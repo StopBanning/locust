@@ -258,6 +258,7 @@ pub struct ScoutFixes {
     deps: Arc<dyn ScoutFixDeps>,
     scheduler: Arc<dyn ScoutScheduler>,
     state: Mutex<FixEngineState>,
+    copy_actions: Mutex<()>,
 }
 
 impl ScoutFixes {
@@ -273,6 +274,7 @@ impl ScoutFixes {
             deps,
             scheduler,
             state: Mutex::new(FixEngineState::new()),
+            copy_actions: Mutex::new(()),
         })
     }
 
@@ -561,6 +563,7 @@ impl ScoutFixes {
     /// Into the person's folder, beside their own edits; refused, file by file, where they changed
     /// the same files since.
     pub fn apply(&self, fix_id: &str) -> FixApplyResult {
+        let _copy=self.copy_actions.lock().unwrap_or_else(|e|e.into_inner());
         if !is_fix_id(fix_id) {
             return FixApplyResult::Gone;
         }
@@ -582,7 +585,19 @@ impl ScoutFixes {
         }
     }
 
+    pub fn apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
+        let _copy=self.copy_actions.try_lock().map_err(|_|"Scout is already working on a fix. Try again.")?;
+        if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
+        let copies=self.deps.copies();
+        Ok(match copies.keep_in(fix_id,folder)?{
+            BringIn::Brought(files)=>{let _=copies.discard(fix_id);FixApplyResult::Brought(files)},
+            BringIn::YourChanges(files)=>FixApplyResult::YourChanges(files),
+            BringIn::Nothing=>FixApplyResult::Nothing,
+        })
+    }
+
     pub fn discard(&self, fix_id: &str) {
+        let _copy=self.copy_actions.lock().unwrap_or_else(|e|e.into_inner());
         if is_fix_id(fix_id) {
             let _ = self.deps.copies().discard(fix_id);
         }

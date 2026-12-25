@@ -56,6 +56,7 @@ pub(super) struct Panel {
     pub started: bool,
     pub state: Option<ScoutState>,
     pub state_seq: u64,
+    change_waker:Option<rune::Waker>,
     /// Optional fixed timestamp for deterministic rendering in unit tests.
     pub now_ms: Option<i64>,
     // ScoutWatching/ScoutLooked own a minute clock only while mounted on Home.
@@ -87,7 +88,8 @@ pub(super) struct Panel {
     pub post_edits: HashMap<String, TextEdit>,
     pub post_busy: HashSet<String>,
     // FixLine in Electron keeps an independent busy interval per card.
-    fix_jobs: HashMap<String, Latest<()>>,
+    fix_jobs: HashMap<String, Latest<Result<(),String>>>,
+    fix_errors: HashMap<String,String>,
     #[cfg(test)]
     fix_work_for_test: Option<Arc<dyn Fn(FixAction, String) + Send + Sync>>,
     pub post_errors: HashMap<String, String>,
@@ -96,7 +98,7 @@ pub(super) struct Panel {
     pub in_flight_comment_card: Option<(String, String, Option<String>)>,
     pub setting_busy: bool,
     pub setting_message: Option<String>,
-    pub state_job: Latest<ScoutState>,
+    pub state_job: Latest<Result<ScoutState,String>>,
     pub action_job: Latest<ActionOutcome>,
     pub log_job: Latest<Result<ScoutLogSnapshot, String>>,
     pub opencode_job: Latest<Vec<engine::Models>>,
@@ -111,6 +113,7 @@ impl Default for Panel {
             started: false,
             state: None,
             state_seq: 0,
+            change_waker:None,
             now_ms: None,
             watch_drawn: std::cell::Cell::new(false),
             watch_ms: None,
@@ -138,6 +141,7 @@ impl Default for Panel {
             post_edits: HashMap::new(),
             post_busy: HashSet::new(),
             fix_jobs: HashMap::new(),
+            fix_errors: HashMap::new(),
             #[cfg(test)]
             fix_work_for_test: None,
             post_errors: HashMap::new(),
@@ -156,6 +160,8 @@ impl Default for Panel {
 }
 
 pub(super) fn setup_wakers(s: &mut State, waker: &rune::Waker) {
+    s.scout.change_waker=Some(waker.clone());
+    if let Some(host)=&s.scout.host{host.deps.set_change_waker(waker.clone());}
     s.scout.state_job.set_waker(waker.clone());
     s.scout.action_job.set_waker(waker.clone());
     for work in s.scout.fix_jobs.values() {
@@ -229,7 +235,7 @@ fn workspace_folder(s: &State) -> Option<PathBuf> {
 
 pub(super) fn ensure_host(s: &mut State) -> Option<Arc<ScoutHost>> {
     let store = s.data.clone()?;
-    if s.scout.host.is_some() && s.scout.host_root.as_deref() == Some(store.root()) {
+    if s.scout.host.as_ref().is_some_and(|host|host.matches_store(&store)) {
         if let Some(host) = &s.scout.host {
             let folder = workspace_folder(s);
             if host.deps.workspace_folder_override() != folder {
@@ -239,20 +245,22 @@ pub(super) fn ensure_host(s: &mut State) -> Option<Arc<ScoutHost>> {
         return s.scout.host.clone();
     }
     let host = Arc::new(ScoutHost::start(store.clone()));
+    if let Some(waker)=s.scout.change_waker.clone(){host.deps.set_change_waker(waker);}
     host.deps.set_folder(workspace_folder(s));
     s.scout.host = Some(host.clone());
     s.scout.host_root = Some(store.root().to_path_buf());
     s.scout.state_seq = 0;
+    s.scout.state=None;
     s.scout.started = false;
     let load_host = host.clone();
-    s.scout.state_job.request((), move |()| load_host.scout.state());
+    s.scout.state_job.request((), move |()| load_host.scout.state_checked());
     Some(host)
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     if s.data.is_some()
-        && s.scout.host_root.as_deref() != s.data.as_ref().map(|d| d.root())
+        && s.data.as_ref().is_some_and(|store|s.scout.host.as_ref().is_none_or(|host|!host.matches_store(store)))
     {
         let _ = ensure_host(s);
     }
@@ -269,7 +277,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         && let Some(host) = s.scout.host.clone()
     {
         s.scout.started = true;
-        std::thread::spawn(move || host.scout.start(15_000));
+        std::thread::spawn(move || {let _=host.scout.start_checked(15_000);});
     }
 
     if !s.demo
@@ -298,7 +306,10 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
 
     if let Some(st) = s.scout.state_job.take() {
-        s.scout.state = Some(st);
+        match st{
+            Ok(st)=>s.scout.state=Some(st),
+            Err(why)=>s.scout.setting_message=Some(why),
+        }
         changed = true;
     }
 
@@ -311,6 +322,9 @@ pub(super) fn poll(s: &mut State) -> bool {
                 s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
                 if let Some(pending) = s.scout.goal_pending.take() {
                     s.scout.goal_draft.get_or_insert_with(|| TextEdit::new(&pending));
+                }
+                if let Some(pending)=s.scout.notes_pending.take(){
+                    s.scout.notes_draft.get_or_insert_with(||TextEdit::new(&pending));
                 }
             }
             ActionOutcome::State(st) => {
@@ -397,9 +411,14 @@ pub(super) fn poll(s: &mut State) -> bool {
 
     // The host publishes its current state via state_seq. A completed fix only releases
     // its own controls; do not overwrite a newer state with its old answer.
-    let held = s.scout.fix_jobs.len();
-    s.scout.fix_jobs.retain(|_, work| work.is_pending());
-    changed |= held != s.scout.fix_jobs.len();
+    let held=s.scout.fix_jobs.len();
+    for (id,work) in &mut s.scout.fix_jobs{
+        if let Some(result)=work.take(){
+            match result{Ok(())=>{s.scout.fix_errors.remove(id);},Err(why)=>{s.scout.fix_errors.insert(id.clone(),why);}}
+        }
+    }
+    s.scout.fix_jobs.retain(|_,work|work.is_pending());
+    changed|=held!=s.scout.fix_jobs.len();
 
     if let Some(res) = s.scout.log_job.take() {
         s.scout.log_loading = false;
@@ -478,7 +497,7 @@ pub(super) fn compute_scout_route<'a>(groups: impl Iterator<Item = &'a engine::M
 
 pub(super) fn request_refresh_state(s: &mut State) {
     if let Some(host) = ensure_host(s) {
-        s.scout.state_job.request((), move |()| host.scout.state());
+        s.scout.state_job.request((), move |()| host.scout.state_checked());
     }
 }
 
@@ -493,17 +512,17 @@ pub(super) fn look_now(s: &mut State) {
     let fake = s.scout.look_work_for_test.clone();
     #[cfg(not(test))]
     let fake: Option<Arc<dyn Fn() -> ScoutState + Send + Sync>> = None;
-    let work: Box<dyn FnOnce() -> ScoutState + Send> = if let Some(work) = fake {
-        Box::new(move || work())
+    let work: Box<dyn FnOnce() -> Result<ScoutState,String> + Send> = if let Some(work) = fake {
+        Box::new(move || Ok(work()))
     } else {
         let Some(host) = ensure_host(s) else { return };
-        Box::new(move || host.scout.look())
+        Box::new(move || host.scout.look_checked())
     };
     s.scout.looking = true;
     s.scout.setting_busy = true;
     s.scout.setting_message = None;
     s.scout.action_job.request((), move |()| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ActionOutcome::Looked(work())))
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match work(){Ok(state)=>ActionOutcome::Looked(state),Err(_)=>ActionOutcome::SettingFailed}))
             .unwrap_or(ActionOutcome::SettingFailed)
     });
 }
@@ -532,6 +551,9 @@ pub(super) fn turn_on_scout(s: &mut State, from_invite: bool) {
     }
     let store = s.data.clone();
     s.scout.action_job.request((), move |()| {
+        if let Err(why)=host.scout.state_checked(){
+            return ActionOutcome::TurnedOn{outcome:TurnOnOutcome::Refused(why),roster:None};
+        }
         if route.is_none() && can_lookup_models {
             if let Ok(parsed) =
                 locust_core::door::list_models_here(None).and_then(|t| engine::parse_models(&t))
@@ -592,7 +614,9 @@ pub(super) fn save_notes(s: &mut State, text: String) {
     s.scout.setting_busy = true;
     s.scout.setting_message = None;
     s.scout.action_job.request((), move |()| {
-        ActionOutcome::State(host.scout.save_notes(&text))
+        match host.scout.save_notes_checked(&text){
+            Ok(state)=>ActionOutcome::State(state),Err(_)=>ActionOutcome::SettingFailed,
+        }
     });
 }
 
@@ -604,7 +628,7 @@ pub(super) fn load_log(s: &mut State) {
     s.scout.log_loading = true;
     s.scout
         .log_job
-        .request((), move |()| Ok(host.scout.log()));
+        .request((), move |()| host.scout.log_checked());
 }
 
 pub(super) fn dismiss_card(s: &mut State, card_id: String, how: Option<ScoutOutcome>) {
@@ -630,11 +654,11 @@ pub(super) fn dismiss_cards(s: &mut State, card_ids: Vec<String>, how: Option<Sc
         s.scout.action_job.request((), move |()| {
             let mut state = None;
             for card_id in &card_ids {
-                state = Some(host.scout.dismiss(card_id, how));
+                match host.scout.dismiss_checked(card_id,how){Ok(st)=>state=Some(st),Err(_)=>return ActionOutcome::SettingFailed};
             }
             match state {
                 Some(state) => ActionOutcome::State(state),
-                None => ActionOutcome::State(host.scout.state()),
+                None => match host.scout.state_checked(){Ok(st)=>ActionOutcome::State(st),Err(_)=>ActionOutcome::SettingFailed},
             }
         });
     } else if let Some(st) = &mut s.scout.state {
@@ -661,7 +685,7 @@ pub(super) fn edit_post(s: &mut State, card_id: String, message: String) {
         let id = card_id.clone();
         s.scout.action_job.request((), move |()| ActionOutcome::PostEdited {
             card_id: id.clone(),
-            result: host.scout.edit_post(&id, &message),
+            result: host.scout.edit_post_checked(&id, &message),
         });
     } else if let Some(st) = &mut s.scout.state {
         if message.trim().is_empty() {
@@ -696,25 +720,7 @@ pub(super) fn post_comment(s: &mut State, card_id: String) {
     s.scout.post_busy.insert(card_id.clone());
     s.scout.post_errors.remove(&card_id);
     s.scout.action_job.request((), move |()| {
-        let result = host.scout.post(&card_id);
-        let result = match result {
-            Ok(st) => Ok(st),
-            Err(why) => {
-                let latest = host.scout.state();
-                let recorded = latest
-                    .cards
-                    .iter()
-                    .find(|c| c.card_id == card_id)
-                    .and_then(|c| c.fact.post.as_ref())
-                    .and_then(|p| p.failed.as_deref())
-                    .is_some();
-                if recorded {
-                    Ok(latest)
-                } else {
-                    Err(why)
-                }
-            }
-        };
+        let result=host.scout.post_visible_checked(&card_id);
         ActionOutcome::Posted { card_id, result }
     });
 }
@@ -722,7 +728,7 @@ pub(super) fn post_comment(s: &mut State, card_id: String) {
 pub(super) fn tune_card(s: &mut State, card_id: String) {
     if let Some(host) = ensure_host(s) {
         s.scout.action_job.request((), move |()| {
-            ActionOutcome::State(host.scout.tune(&card_id))
+            match host.scout.tune_checked(&card_id){Ok(st)=>ActionOutcome::State(st),Err(_)=>ActionOutcome::SettingFailed}
         });
     }
 }
@@ -732,20 +738,22 @@ fn request_fix(s: &mut State, card_id: String, action: FixAction) {
     if s.scout.fix_jobs.contains_key(&card_id) {
         return;
     }
-    let job = s.scout.action_job.sibling::<()>();
+    let job = s.scout.action_job.sibling::<Result<(),String>>();
+    s.scout.fix_errors.remove(&card_id);
     #[cfg(test)]
     if let Some(work) = s.scout.fix_work_for_test.clone() {
-        job.request(card_id.clone(), move |card_id| work(action, card_id));
+        job.request(card_id.clone(), move |card_id| {work(action,card_id);Ok(())});
         s.scout.fix_jobs.insert(card_id, job);
         return;
     }
     let Some(host) = ensure_host(s) else { return };
+    let folder=workspace_folder(s);
     job.request(card_id.clone(), move |card_id| {
         match action {
-            FixAction::Apply => { host.scout.apply_fix(&card_id); }
-            FixAction::Skip => { host.scout.skip_fix(&card_id); }
-            FixAction::Again => { host.scout.fix_again(&card_id); }
-        }
+            FixAction::Apply => host.scout.apply_fix_checked(&card_id,folder.as_deref().ok_or("Choose the folder this fix was prepared for.")?),
+            FixAction::Skip => host.scout.skip_fix_checked(&card_id),
+            FixAction::Again => host.scout.fix_again_checked(&card_id),
+        }.map(|_|())
     });
     s.scout.fix_jobs.insert(card_id, job);
 }
@@ -1162,6 +1170,9 @@ fn render_card(
 
     if let Some(fix) = &card.fix {
         box_el = box_el.child(render_fix_line(&card.card_id, fix, l, panel.fix_jobs.contains_key(&card.card_id)));
+        if let Some(reason)=panel.fix_errors.get(&card.card_id){
+            box_el=box_el.child(text(reason.clone()).font(type_::LABEL).color(l.c("text-muted")).wrap());
+        }
     }
 
     if view::card_shows_draft(card)

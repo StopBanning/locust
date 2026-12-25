@@ -147,6 +147,14 @@ mod free_start_tests;
 pub mod context_usage;
 pub mod claude_context;
 pub mod desk;
+pub mod desk_actions;
+pub mod desk_recovery;
+pub mod desk_project;
+pub mod desk_team;
+pub mod desk_team_extra;
+pub mod desk_local_extras;
+pub mod desk_compare;
+pub mod desk_cloud;
 #[cfg(test)]
 mod desk_access_tests;
 #[cfg(test)]
@@ -154,6 +162,9 @@ mod desk_decided_tests;
 #[cfg(test)]
 mod desk_settings_tests;
 pub mod desk_host;
+pub mod desk_history;
+pub mod desk_live;
+pub mod desk_reads;
 mod voice_desk;
 #[cfg(test)]
 mod desk_host_tests;
@@ -216,6 +227,8 @@ pub mod mission_export;
 pub mod models;
 pub mod model_lists;
 pub mod named_files;
+pub mod file_authority;
+pub mod desk_files;
 pub mod named_folder;
 pub mod npm_check;
 pub mod native;

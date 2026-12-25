@@ -108,6 +108,26 @@ fn parsed(v: &Value) -> Option<OwnModel> {
     })
 }
 
+/// Browser read: project only the public DTO and refuse an unreadable
+/// row, rather than hiding it. The URL may itself hold login material;
+/// such a row stays on the computer. Never open a sealed key.
+pub(crate) fn desk_public_list(raw:&Value)->Result<Vec<Value>,String>{
+    const BAD:&str="Your own models could not be read.";
+    let rows=raw["models"].as_array().filter(|_|raw["schemaVersion"]==1).ok_or(BAD)?;
+    rows.iter().map(|row|{
+        let model=parsed(row).ok_or(BAD)?.public();
+        let url=url::Url::parse(&model.base_url).map_err(|_|BAD)?;
+        if !url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some(){
+            return Err(BAD.into());
+        }
+        if [&model.name,&model.base_url,&model.model].iter().any(|text|crate::secrets::redact_secrets(text.as_str())!=text.as_str()){
+            return Err(BAD.into());
+        }
+        Ok(json!({"ownId":model.own_id,"name":model.name,"baseUrl":model.base_url,"model":model.model,
+            "hasKey":model.has_key,"chatOnly":model.chat_only,"createdAt":model.created_at}))
+    }).collect()
+}
+
 fn stored(m: &OwnModel) -> Value {
     let mut v = json!({"ownId": m.own_id, "name": m.name, "baseUrl": m.base_url, "model": m.model, "createdAt": m.created_at});
     if let Some(key) = &m.sealed_key {

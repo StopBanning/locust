@@ -77,6 +77,9 @@ enum PhoneMode {
     Wifi,
 }
 
+#[path = "desk_window_calls.rs"]
+mod desk_window_calls;
+
 #[derive(Default)]
 pub(crate) struct PhoneAnywhereLink {
     pub(super) remote_mcp_change: Option<std::sync::mpsc::Receiver<locust_core::remote_mcp::RemoteMcpState>>,
@@ -89,7 +92,7 @@ pub(crate) struct PhoneAnywhereLink {
     settings_failure: Option<&'static str>,
     away: Option<Arc<ScoutAway>>,
     away_status: Option<ScoutAwayStatus>,
-    away_job: rune::Latest<ScoutAwayStatus>,
+    away_job: rune::Latest<Result<ScoutAwayStatus,String>>,
     /// One PhoneSettings request at a time (PhoneSettings.tsx:76–83).
     phone_job: Option<PhoneJob>,
     away_pulse: Arc<AtomicBool>,
@@ -125,6 +128,19 @@ pub(crate) struct PhoneAnywhereLink {
     /// What this window draws, kept as a browser reads it (desk_snapshot.rs): written on the window's thread each poll,
     /// read on the line's when a browser asks.
     desk_view: Arc<Mutex<Option<DeskSnapshot>>>,
+    desk_appearance: Option<AppearanceReceipt>,
+    /// Last actual environment presented by Rune, including while the app
+    /// has an explicit theme selected.
+    desk_system_dark: std::cell::Cell<Option<bool>>,
+    desk_window_calls: desk_window_calls::Shared,
+    /// The current window scope and already-known reads for the browser.
+    desk_reads: crate::desk_reads::Shared,
+    desk_folder_switch: crate::desk_folder_switch::Shared,
+    desk_conversations: crate::desk_conversations::Shared,
+    desk_team: crate::desk_team_ui::Shared,
+    desk_team_actions: crate::desk_team_actions::Shared,
+    desk_local_extras: crate::desk_local_extras::Shared,
+    desk_routines: crate::desk_routines::Shared,
     /// The settings as a paired browser's last change left them, for the window to show.
     desk_settings: Arc<Mutex<Option<DeskSettings>>>,
     /// The cover's turns (`cover: coverWindow`), told on the line's thread and drawn on the window's.
@@ -201,18 +217,19 @@ type DeskEngineHeard =
 /// What the window has heard, as far as Electron's `isDeskEvent` channels carry it. Each poll's reading is compared
 /// with the last one; what changed is what Electron's main process would have sent its window, so it is what the
 /// browser holding the window is told.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 struct DeskHeard {
     /// Waiting cards, each as the window is told it (`MissionApprovalRequest`), by approval id.
-    cards: Vec<(String, serde_json::Value)>,
+    cards: Vec<locust_core::approval::Request>,
     /// Post-edit checks running: `(mission id, command)`.
     checks: Vec<(String, String)>,
     notices: Vec<locust_core::native::RelayNotice>,
     starting: Option<locust_core::native::RelayStarting>,
-    appearance: serde_json::Value,
-    update: serde_json::Value,
+    appearance: Option<AppearanceReceipt>,
+    update: locust_core::updates::AppUpdateState,
     pr_news: Option<locust_core::pull_requests::PullRequestNews>,
-    scout: Option<serde_json::Value>,
+    scout: Option<locust_core::scout::types::ScoutState>,
+    scout_away: Option<ScoutAwayStatus>,
 }
 
 /// The browser last told, and what the window had heard then.
@@ -382,6 +399,11 @@ pub(crate) fn routine_host(
 
 impl PhoneAnywhereLink {
     #[cfg(test)]
+    pub(super) fn room_test_engine(&self)->Option<Arc<dyn locust_core::engine_api::EngineApi>>{
+        self.desk_reads.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_live(&self) -> bool {
         self.live.is_some()
     }
@@ -547,26 +569,48 @@ const APPEARANCE_GET: &str = "appearance:get";
 /// give the window: `appearanceNow()` for `appearance:get`).
 const DESK_DRAWN: &[&str] = &[APPEARANCE_GET];
 
-/// The window's appearance as `appearance:get` answers it (`AppearanceState`): no Liquid glass here.
-fn appearance_now(s: &State) -> serde_json::Value {
-    let theme = match s.appearance {
-        Some(true) => "dark",
-        Some(false) => "light",
-        None => "system",
-    };
-    let resolved = if s.appearance.unwrap_or(true) { "dark" } else { "light" };
-    serde_json::json!({ "theme": theme, "resolved": resolved, "look": "standard", "liquidOffered": false, "glassGround": "desktop" })
+/// The exact window's appearance receipt, before public JSON is built.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct AppearanceReceipt {
+    theme:locust_core::workspace_settings::ThemeChoice,
+    resolved_dark:bool,
+    look:locust_core::workspace_settings::LookChoice,
+    liquid_offered:bool,
+    ground:locust_core::workspace_settings::GlassGround,
 }
 
-/// Keeps what this window draws where a browser's read finds it; only a change is written.
-fn publish_desk_view(s: &State) {
-    let key = snapshot_key(APPEARANCE_GET, &[]);
-    let value = appearance_now(s);
-    let mut view = s.phone_anywhere_link.desk_view.lock().unwrap_or_else(|e| e.into_inner());
-    if view.as_ref().and_then(|v| v.answers.get(&key)).is_some_and(|kept| kept.value == value) {
-        return;
-    }
-    *view = Some(snapshot_with(view.as_ref(), &key, value, now_ms().max(0) as u64));
+/// The environment belongs to Rune's actual window, not the relay's
+/// worker or a browser's preference. Wake the existing data look only
+/// when a visible System appearance changes.
+pub(crate) fn observe_system_theme(s:&State,dark:bool){
+    let link=&s.phone_anywhere_link;
+    let previous=link.desk_system_dark.replace(Some(dark));
+    if previous!=Some(dark)&&s.appearance.is_none()&&link.desk.is_some()
+        && let Some(wake)=&link.waker {wake();}
+}
+fn current_appearance(s:&State)->Option<AppearanceReceipt>{
+    use locust_core::workspace_settings::ThemeChoice;
+    Some(AppearanceReceipt{theme:ThemeChoice::from_appearance(s.appearance),
+        resolved_dark:s.appearance.or(s.phone_anywhere_link.desk_system_dark.get())?,
+        look:s.settings_panel.look,liquid_offered:s.settings_panel.liquid_offered,ground:s.settings_panel.glass_ground})
+}
+fn appearance_json(appearance:AppearanceReceipt)->serde_json::Value{
+    #[cfg(test)]
+    crate::desk_reads::count_json_build();
+    serde_json::json!({"theme":appearance.theme.as_str(),"resolved":if appearance.resolved_dark{"dark"}else{"light"},
+        "look":appearance.look.as_str(),"liquidOffered":appearance.liquid_offered,"glassGround":appearance.ground.as_str()})
+}
+
+/// Compare typed receipt only, before constructing JSON on a finished look.
+fn publish_desk_view(s: &mut State) {
+    let Some(appearance)=current_appearance(s) else{return;};
+    let link=&mut s.phone_anywhere_link;
+    if link.desk_appearance==Some(appearance){return;}
+    let key=snapshot_key(APPEARANCE_GET,&[]);
+    let value=appearance_json(appearance);
+    let mut view=link.desk_view.lock().unwrap_or_else(|e|e.into_inner());
+    *view=Some(snapshot_with(view.as_ref(),&key,value,now_ms().max(0) as u64));
+    link.desk_appearance=Some(appearance);
 }
 
 /// One read a browser may make, answered from the kept view by its call and arguments.
@@ -583,6 +627,8 @@ fn drawn_read(view: Arc<Mutex<Option<DeskSnapshot>>>, channel: &'static str) -> 
 /// A waiting card as the window hears it (`MissionApprovalRequest`, shared/ipc.ts): for a browser just given the
 /// window, and for one holding it when a card is raised. A native turn's run is `run_<mission>`.
 fn waiting_card(request: &locust_core::approval::Request) -> serde_json::Value {
+    #[cfg(test)]
+    crate::desk_reads::count_json_build();
     serde_json::json!({
         "approvalId": request.approval_id,
         "runId": format!("run_{}", request.mission_id),
@@ -599,6 +645,8 @@ fn waiting_card(request: &locust_core::approval::Request) -> serde_json::Value {
 /// The update state as the window is told it (`AppUpdateState`, shared/ipc.ts). Electron's `heldBack` names three
 /// reasons; this port's fourth (no feed) has no word there, so it is left out.
 fn app_update_json(st: &locust_core::updates::AppUpdateState) -> serde_json::Value {
+    #[cfg(test)]
+    crate::desk_reads::count_json_build();
     use locust_core::updates::HeldBack;
     let mut obj = serde_json::json!({
         "phase": st.phase.as_str(),
@@ -634,18 +682,20 @@ fn desk_engine_heard(s: &State) -> Option<(Vec<locust_core::approval::Request>, 
 
 fn desk_heard(s: &State) -> DeskHeard {
     let (cards, checks) = desk_engine_heard(s).map(|(waiting, checks)| (
-        waiting.iter().filter(|r| !s.approval_delivered.contains(&r.approval_id))
-            .map(|r| (r.approval_id.clone(), waiting_card(r))).collect(), checks
+        waiting.into_iter().filter(|r| !s.approval_delivered.contains(&r.approval_id)).collect(), checks
     )).unwrap_or_else(|| (s.phone_anywhere_link.desk_mirror.heard.cards.clone(), s.phone_anywhere_link.desk_mirror.heard.checks.clone()));
+    let mut update = s.settings_panel.update.clone();
+    if update.held_back == Some(locust_core::updates::HeldBack::NoFeed) { update.held_back = None; }
     DeskHeard {
         cards,
         checks,
         notices: s.relay_live.notices.clone(),
         starting: s.relay_live.starting.clone(),
-        appearance: appearance_now(s),
-        update: app_update_json(&s.settings_panel.update),
+        appearance: current_appearance(s),
+        update,
         pr_news: s.pr.news.clone(),
-        scout: s.scout.state.as_ref().map(|st| st.to_json()),
+        scout: s.scout.state.clone(),
+        scout_away:s.phone_anywhere_link.away_status.clone(),
     }
 }
 
@@ -653,14 +703,14 @@ fn desk_heard(s: &State) -> DeskHeard {
 fn desk_news(was: &DeskHeard, now: &DeskHeard) -> Vec<(&'static str, serde_json::Value)> {
     const MISSION: &str = "codex-mission:update";
     let mut news = Vec::new();
-    for (id, card) in &now.cards {
-        if !was.cards.iter().any(|(had, _)| had == id) {
-            news.push((MISSION_APPROVAL_CHANNEL, card.clone()));
+    for card in &now.cards {
+        if !was.cards.iter().any(|had| had.approval_id == card.approval_id) {
+            news.push((MISSION_APPROVAL_CHANNEL, waiting_card(card)));
         }
     }
-    for (id, _) in &was.cards {
-        if !now.cards.iter().any(|(has, _)| has == id) {
-            news.push(("mission-approval:withdrawn", serde_json::json!(id)));
+    for card in &was.cards {
+        if !now.cards.iter().any(|has| has.approval_id == card.approval_id) {
+            news.push(("mission-approval:withdrawn", serde_json::json!(card.approval_id)));
         }
     }
     // codex-mission.ts: `{ kind: 'edit-check-started', runId: mission.runId, missionId: mission.missionId, command }`.
@@ -708,11 +758,11 @@ fn desk_news(was: &DeskHeard, now: &DeskHeard) -> Vec<(&'static str, serde_json:
             ));
         }
     }
-    if was.appearance != now.appearance {
-        news.push(("appearance:changed", now.appearance.clone()));
+    if was.appearance != now.appearance && let Some(appearance)=now.appearance {
+        news.push(("appearance:changed", appearance_json(appearance)));
     }
     if was.update != now.update {
-        news.push(("app:update-state", now.update.clone()));
+        news.push(("app:update-state", app_update_json(&now.update)));
     }
     if was.pr_news != now.pr_news
         && let Some(n) = &now.pr_news
@@ -725,7 +775,12 @@ fn desk_news(was: &DeskHeard, now: &DeskHeard) -> Vec<(&'static str, serde_json:
     if was.scout != now.scout
         && let Some(st) = &now.scout
     {
-        news.push(("scout:changed", st.clone()));
+        #[cfg(test)]
+        crate::desk_reads::count_json_build();
+        news.push(("scout:changed", st.to_json()));
+    }
+    if was.scout_away!=now.scout_away&&let Some(status)=&now.scout_away{
+        news.push(("scout:away-changed",status.to_public_json()));
     }
     news
 }
@@ -733,12 +788,18 @@ fn desk_news(was: &DeskHeard, now: &DeskHeard) -> Vec<(&'static str, serde_json:
 /// THE ONE PLACE A BROWSER HOLDING THE WINDOW HEARS WHAT THE WINDOW HEARS (index.ts:627 `mirrorToDesk`, which wraps
 /// `webContents.send`). This window is not sent messages; it reads the engine and its own state each poll, so what
 /// changed since the last poll is what Electron would have sent. Called at the end of every `poll` (main.rs). Nothing
-/// is read or told while no browser holds the window; a browser just given it starts from what the window shows then
-/// (it asks for the waiting cards itself, `replay`). `DeskHost::mirror` tells only channels `isDeskEvent` allows.
+/// is told or read afresh from the engine while no browser holds the window. Paired readers can still ask for the
+/// last finished public receipt without taking the cover. A browser just given the window asks for its waiting cards
+/// itself (`replay`). `DeskHost::mirror` tells only channels `isDeskEvent` allows.
 pub(crate) fn mirror_desk(s: &mut State) {
     let Some(host) = s.phone_anywhere_link.desk.clone() else {
         return;
     };
+    publish_desk_view(s);
+    crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    crate::desk_team_actions::publish(s,&s.phone_anywhere_link.desk_team_actions);
+    crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
+    crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     let Some(device) = host.active() else {
         s.phone_anywhere_link.desk_mirror = DeskMirror::default();
         return;
@@ -794,24 +855,102 @@ fn desk_change_settings(store: locust_core::store::Store, pending: Arc<Mutex<Opt
     })
 }
 
+/// The desk's holding page owns one transient event subscription. Starting
+/// it waits for the private feed's handshake on the existing Take call,
+/// before that page can ask for history; taking Locust back only drops a
+/// handle. No window-thread wait and no lock held through connection setup.
+fn desk_live_changed(
+    host: Arc<Mutex<Weak<DeskHost>>>,
+    shared: crate::desk_reads::Shared,
+    store: Option<locust_core::store::Store>,
+) -> Arc<dyn Fn(Option<&str>)+Send+Sync> {
+    let watch:Arc<Mutex<(u64,Option<locust_core::desk_live::Watch>)>>=Arc::new(Mutex::new((0,None)));
+    Arc::new(move|next|{
+        let Some(host)=host.lock().unwrap_or_else(|e|e.into_inner()).upgrade() else{return;};
+        let (active,epoch)=host.live_epoch();
+        if active.as_deref()!=next{return;}
+        // The callback can arrive late behind a Take-back or another Take.
+        // Mark the new epoch before dropping the previous subscription.
+        let old={
+            let mut held=watch.lock().unwrap_or_else(|e|e.into_inner());
+            if held.0>=epoch{return;}
+            held.0=epoch;
+            held.1.take()
+        };
+        drop(old);
+        let (Some(device),Some(store))=(active,store.as_ref()) else{return;};
+        // The constructor may have captured the store before the data
+        // look published its first receipt. Subscribe now; the delivery
+        // below and history reads both require the finished scope.
+        let weak=Arc::downgrade(&host);
+        let scope=shared.clone();
+        let retained=store.clone();
+        let receiver=device.clone();
+        let send=match DeskHost::sender(&host) {
+            Ok(send)=>send,
+            Err(_)=>{host.mirror_persisted_event(&device,epoch,None);return;}
+        };
+        let deliver=Arc::new(move|update|{
+            if let Some(host)=weak.upgrade().filter(|_|crate::desk_reads::still_owns(&scope,&retained)){
+                host.mirror_persisted_event(&receiver,epoch,update);
+                send();
+            }
+        });
+        match locust_core::desk_live::watch(store.root(),locust_core::engine_api::shared(),deliver) {
+            Ok(next_watch)=>{
+                let mut held=watch.lock().unwrap_or_else(|e|e.into_inner());
+                if held.0==epoch {held.1=Some(next_watch);}
+            }
+            Err(_)=>host.mirror_persisted_event(&device,epoch,None),
+        }
+    })
+}
+
 /// The window's desk host (index.ts `createDeskHost`): told through whichever link is live, its cover drawn by this
 /// window, its reads answered from what this window draws.
 fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Arc<DeskHost> {
     if let Some(host) = &s.phone_anywhere_link.desk {
         return host.clone();
     }
-    publish_desk_view(s);
+    // A host opened by a press outside the data look needs its initial
+    // view. When a saved link is restored *inside* a look, its first
+    // completed receipt is published at that look's end instead.
+    if !s.engine_presentation_poll {
+        publish_desk_view(s);
+        crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    crate::desk_team_actions::publish(s,&s.phone_anywhere_link.desk_team_actions);
+    crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
+    crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
+    }
     let link = &s.phone_anywhere_link;
     let view = link.desk_view.clone();
     let mut handlers: std::collections::HashMap<String, DeskHandler> =
         DESK_DRAWN.iter().map(|&channel| (channel.to_owned(), drawn_read(view.clone(), channel))).collect();
     if let Some(store) = s.data.clone() {
+        crate::desk_reads::register(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::issue_list::register_desk_reads(s,&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::connectors_section::register_desk_read(s,&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::claude_app_card::register_desk_reads(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::desk_reads::register_actions(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::desk_reads::register_projects(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::desk_reads::register_cloud_reads(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::pull_request_chip::register_desk_watch(s,&mut handlers,store.clone(),link.desk_reads.clone(),link.waker.clone());
+        crate::desk_folder_switch::register(&mut handlers,store.clone(),link.desk_folder_switch.clone(),link.waker.clone());
+        crate::desk_conversations::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_conversations.clone(),link.waker.clone());
+        crate::desk_team_ui::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
+        crate::desk_team_actions::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team_actions.clone(),link.waker.clone());
+        crate::desk_team_ui::register_extras(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
+        crate::desk_local_extras::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_local_extras.clone(),link.waker.clone());
+        crate::desk_routines::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_routines.clone());
+        desk_window_calls::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_window_calls.clone(),link.waker.clone());
         handlers.insert("workspace-settings:change".to_owned(),
             desk_change_settings(store, link.desk_settings.clone(), link.waker.clone()));
     }
     let shared = link.shared.clone();
     let covers = link.desk_cover.clone();
     let waker = link.waker.clone();
+    let live_owner=Arc::new(Mutex::new(Weak::<DeskHost>::new()));
+    let live_changed=desk_live_changed(live_owner.clone(),link.desk_reads.clone(),s.data.clone());
     let host = Arc::new(DeskHost::new(DeskHostDeps {
         handlers: Arc::new(Mutex::new(handlers)),
         window: Arc::new(|| {
@@ -835,7 +974,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
                 .as_ref()
                 .and_then(|v| v.answers.get(&snapshot_key(APPEARANCE_GET, &[])))
                 .and_then(|kept| kept.value["resolved"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| "dark".to_owned());
+                .ok_or_else(|| "The computer's appearance is not known yet.".to_owned())?;
             Ok(DeskHelloInfo {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 computer: computer().unwrap_or_default(),
@@ -843,8 +982,9 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
             })
         }),
         waiting: Arc::new(|| locust_core::engine_api::api().waiting().iter().map(waiting_card).collect()),
-        changed: None,
+        changed: Some(live_changed),
     }));
+    *live_owner.lock().unwrap_or_else(|e|e.into_inner())=Arc::downgrade(&host);
     let back = host.clone();
     s.elsewhere_cover.on_take_back = Some(Arc::new(move || {
         back.take_back();
@@ -854,12 +994,22 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     host
 }
 
-/// The desk's news for this window: what it draws is kept for a browser, and the cover goes up or down.
+/// The desk cover goes up or down. The public receipt waits until the
+/// whole data look has finished (mirror_desk), not this middle of it.
 fn poll_desk(s: &mut State) -> bool {
-    publish_desk_view(s);
+    let calls=s.phone_anywhere_link.desk_window_calls.clone();
+    let changed=desk_window_calls::poll(s,&calls);
+    let notices=s.phone_anywhere_link.desk_conversations.clone();
+    let changed=changed|crate::desk_conversations::poll(s,&notices);
+    let team=s.phone_anywhere_link.desk_team.clone();
+    let changed=changed|crate::desk_team_ui::poll(s,&team);
+    let actions=s.phone_anywhere_link.desk_team_actions.clone();
+    let changed=changed|crate::desk_team_actions::poll(s,&actions);
+    let local=s.phone_anywhere_link.desk_local_extras.clone();
+    let changed=changed|crate::desk_local_extras::poll(s,&local);
     let turns: Vec<bool> = std::mem::take(&mut *s.phone_anywhere_link.desk_cover.lock().unwrap_or_else(|e| e.into_inner()));
     let Some(&covered) = turns.last() else {
-        return false;
+        return changed;
     };
     let active = s.phone_anywhere_link.desk.as_ref().and_then(|host| host.active());
     let device = active.and_then(|id| {
@@ -977,8 +1127,11 @@ fn scout_away_time_zone() -> String {
 
 fn ensure_scout_away(s: &mut State) -> Option<Arc<ScoutAway>> {
     if s.demo || scout_away_policy().is_some() { return None; }
-    if let Some(away) = &s.phone_anywhere_link.away { return Some(away.clone()); }
     let root = s.data.as_ref()?.root().to_path_buf();
+    if let Some(away)=s.phone_anywhere_link.away.as_ref().filter(|away|away.matches_file(&root.join(SCOUT_AWAY_FILE))){
+        return Some(away.clone());
+    }
+    s.phone_anywhere_link.away=None;
     let host = crate::scout_cards::ensure_host(s)?;
     let weak_deps = Arc::downgrade(&host.deps);
     let relay = Arc::new(ScoutRelay(Arc::downgrade(&s.phone_anywhere_link.shared.live)));
@@ -1001,6 +1154,16 @@ fn ensure_scout_away(s: &mut State) -> Option<Arc<ScoutAway>> {
     Some(away)
 }
 
+pub(super) fn scout_away_owner(s:&State)->Option<Arc<ScoutAway>>{
+    let root=s.data.as_ref()?.root();
+    s.phone_anywhere_link.away.as_ref().filter(|away|away.matches_file(&root.join(SCOUT_AWAY_FILE))).cloned()
+}
+pub(super) fn land_desk_away(s:&mut State,status:ScoutAwayStatus)->bool{
+    if s.phone_anywhere_link.away_job.is_pending(){return false;}
+    s.phone_anywhere_link.away_status=Some(status);
+    true
+}
+
 pub(super) fn scout_away_view(s: &State) -> (Option<&ScoutAwayStatus>, bool) {
     (s.phone_anywhere_link.away_status.as_ref(), s.phone_anywhere_link.away_job.is_pending())
 }
@@ -1013,12 +1176,13 @@ pub(super) fn set_scout_away_test_status(s: &mut State, status: ScoutAwayStatus)
 pub(super) fn set_scout_away(s: &mut State, action: ScoutAwaySet) {
     if let Some(away) = ensure_scout_away(s) {
         s.phone_anywhere_link.away_job.request(action, move |action| {
+            away.status_checked(false)?;
             let on = action == ScoutAwaySet::On;
             let status = away.set(action);
             if on && !matches!(&status, ScoutAwayStatus::Off { .. }) {
                 away.leave_told();
             }
-            status
+            Ok(status)
         });
     }
 }
@@ -1063,7 +1227,7 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
     let mut changed = false;
     if let Some(status) = result {
         changed = true;
-        link.away_status = Some(status);
+        match status{Ok(status)=>link.away_status=Some(status),Err(why)=>s.scout.setting_message=Some(why)}
     }
     link.away_gone |= phone_went_off;
     if link.away_job.is_pending() { return changed; }
@@ -1078,7 +1242,8 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
             let room_gone = marker.is_some_and(|path| {
                 std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             });
-            away.phone_gone(room_gone)
+            away.status_checked(false)?;
+            Ok(away.phone_gone(room_gone))
         });
         return true;
     }
@@ -1101,8 +1266,9 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
     }
     if refresh || check {
         link.away_job.request((), move |()| {
+            away.status_checked(false)?;
             if refresh { away.refresh(); }
-            away.status(check)
+            away.status_checked(check)
         });
         changed = true;
     }
@@ -1346,11 +1512,13 @@ fn poll_at(s: &mut State, now: f64, mut tx: Option<&mut Tx>) -> bool {
     let phone_answer = reply.is_some_and(|reply| poll_phone_work(s, reply));
     poll_phone_alerts(s);
     let covered = poll_desk(s);
+    let folder_switch=s.phone_anywhere_link.desk_folder_switch.clone();
+    let switched=tx.as_deref_mut().is_some_and(|tx|crate::desk_folder_switch::poll(s,&folder_switch,tx));
     let phone_went_off = before.as_ref().is_some_and(|phone| phone.enabled)
         && s.phone_anywhere.as_ref().is_some_and(|phone| !phone.enabled);
     let away = poll_scout_away_at(s, phone_went_off, now, tx.as_deref_mut());
     let clocks = tx.is_some_and(|tx| poll_link_clocks(s, now, tx));
-    s.phone_anywhere != before || phone_answer || covered || away || clocks
+    s.phone_anywhere != before || phone_answer || covered || switched || away || clocks
 }
 
 /// The existing presentation revision asks for an alert receipt only when
@@ -3190,7 +3358,10 @@ mod tests {
         link(&mut s.phone_anywhere_link);
         let mut rt = rune::Runtime::new(
             s,
-            |s, _| if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() },
+            |s, cx| {
+                observe_system_theme(s,cx.system_dark());
+                if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() }
+            },
             (1200.0, 1400.0),
             rune::Env::new(true, 1.0),
         );
@@ -3516,7 +3687,7 @@ mod tests {
 
     fn probe_away_merge(rt: &mut rune::Runtime<State>) {
         let away = rt.state.phone_anywhere_link.away.as_ref().unwrap().clone();
-        rt.update(move |s, _| s.phone_anywhere_link.away_job.request((), move |()| away.status(true)));
+        rt.update(move |s, _| s.phone_anywhere_link.away_job.request((), move |()| away.status_checked(true)));
         rt.frame(0.05);
         pump_until(rt, "Scout away GitHub check", |s| !s.phone_anywhere_link.away_job.is_pending());
         rt.update(|s, _| { poll(s); });
@@ -3847,6 +4018,438 @@ mod tests {
             })
             .filter(|said| said["kind"] == "desk")
             .collect()
+    }
+
+    include!("desk_action_mount_tests.rs");
+    include!("desk_team_removal_mount_tests.rs");
+    include!("desk_conversation_more_mount_tests.rs");
+    include!("desk_window_calls_mount_tests.rs");
+    include!("desk_compare_mount_tests.rs");
+    include!("desk_panel_mount_tests.rs");
+    include!("desk_project_mount_tests.rs");
+    include!("desk_cloud_mount_tests.rs");
+    include!("desk_pr_watch_mount_tests.rs");
+    include!("desk_folder_switch_mount_tests.rs");
+    include!("desk_conversations_mount_tests.rs");
+    include!("desk_team_mount_tests.rs");
+    include!("desk_local_extras_mount_tests.rs");
+    include!("desk_small_reads_mount_tests.rs");
+    include!("desk_routines_mount_tests.rs");
+    include!("desk_live_mount_tests.rs");
+
+    fn job219_desk_answer(relay:&FakeRelay,browser:&DeskBrowser,id:&str)->Option<serde_json::Value>{
+        told_desk(relay,browser,0).into_iter().flat_map(|f|f["items"].as_array().cloned().unwrap_or_default())
+            .find(|v|v["kind"]=="res"&&v["id"]==id)
+    }
+    fn job219_read_value(relay:&FakeRelay,browser:&DeskBrowser,id:&str)->serde_json::Value{
+        let answer=job219_desk_answer(relay,browser,id).expect("actual sealed desk reply");
+        assert_eq!(answer["ok"],true,"{answer}");
+        serde_json::from_str(answer["value"].as_str().unwrap()).unwrap()
+    }
+
+    // main/index.ts:9477–9500,7325–7339,9342–9393,9335–9340: a
+    // paired browser gets the actual window's project, sidebar and thread,
+    // without needing to take the window. No calls are fabricated by test.
+    #[test]
+    fn job219_desk_boot_reads_the_real_project_roster_and_ledger() {
+        use serde_json::json;
+        let (root,store)=temp_store("desk-boot-read");
+        let project=root.0.join("project");std::fs::create_dir(&project).unwrap();
+        let project=std::fs::canonicalize(project).unwrap();
+        store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[{
+            "teammateId":"t_fixture","name":"Fixture teammate","hue":"lime",
+            "role":"Code & Migrations","createdAt":"2026-01-01T00:00:00Z",
+            "route":{"runtime":"codex","model":"account-default","mode":"ask"}}],
+            "missionOwners":{"m_desk_fixture":"t_fixture"},"missionTitles":{"m_desk_fixture":"A real saved thread"}})).unwrap();
+        let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_desk_fixture","A project question","account-default","codex","codex",&[],None,
+            &json!({"workspaceId":locust_core::people::workspace_id(&project),"mode":"ask"})).unwrap();
+        writer.append("message.delta",json!({"itemId":"reply","operation":"replace","text":"The saved reply","final":true,"evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();drop(writer);
+        let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+        click_key(&mut rt,"phone-switch");
+        pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);
+        rt.update(|s,_|{
+            s.home.folder_path=Some(project.to_string_lossy().into_owned());
+            let mut known=locust_core::engine_api::PresentationReads::default();known.live_mission_ids=Some(vec![]);
+            s.engine_presentation=Some(Arc::new(known));
+            s.engine_presentation_known=true;s.engine_presentation_poll=true;
+            mirror_desk(s);
+        });
+        desk_frame(&relay,&browser,1,json!([
+            {"kind":"call","id":"app","channel":"app:info","args":"[]"},
+            {"kind":"call","id":"team","channel":"teammates:list","args":"[]"},
+            {"kind":"call","id":"history","channel":"mission-history:list","args":"[]"},
+            {"kind":"call","id":"one","channel":"mission-history:read","args":"[\"m_desk_fixture\"]"},
+            {"kind":"call","id":"denied","channel":"terminal:create","args":"[]"}
+        ]));
+        pump_until(&mut rt,"initial desk answers",|_|job219_desk_answer(&relay,&browser,"denied").is_some());
+        let app=job219_read_value(&relay,&browser,"app");assert_eq!(app["workspacePath"],project.to_string_lossy().as_ref());
+        assert_eq!(app["workspaceEmpty"],true);assert_eq!(app["workspaceName"],"project");
+        let team=job219_read_value(&relay,&browser,"team");assert_eq!(team["data"]["teammates"][0]["name"],"Fixture teammate");
+        assert_eq!(team["data"]["missionOwners"]["m_desk_fixture"],"t_fixture");
+        let history=job219_read_value(&relay,&browser,"history");assert_eq!(history["ok"],true,"{history}");
+        assert_eq!(history["data"]["missions"][0]["missionId"],"m_desk_fixture");
+        let one=job219_read_value(&relay,&browser,"one");assert_eq!(one["ok"],true,"{one}");
+        assert_eq!(one["data"]["mission"]["events"][0]["payload"]["text"],"The saved reply");
+        assert_eq!(job219_desk_answer(&relay,&browser,"denied").unwrap()["refused"],true);
+        assert!(!rt.state.elsewhere_cover.covered,"reads did not claim the window");
+
+        // A later unreadable store refuses rather than make the sidebar empty.
+        std::fs::write(store.root().join("teammates.json"),"{damaged").unwrap();
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"damaged","channel":"teammates:list","args":"[]"}]));
+        pump_until(&mut rt,"refused roster read",|_|job219_desk_answer(&relay,&browser,"damaged").is_some());
+        let damaged=job219_read_value(&relay,&browser,"damaged");assert_eq!(damaged["ok"],false,"{damaged}");
+        assert_eq!(damaged["error"]["code"],"TEAMMATES_UNAVAILABLE");
+
+        // An unknown engine answer is not a successful empty live list.
+        rt.update(|s,_|{s.engine_presentation_known=false;s.engine_presentation_poll=true;mirror_desk(s);});
+        desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"unknown","channel":"mission-history:list","args":"[]"}]));
+        pump_until(&mut rt,"unknown engine refusal",|_|job219_desk_answer(&relay,&browser,"unknown").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"unknown")["ok"],false);
+    }
+
+    // The actual read call over the paired fake socket can be held while
+    // the mounted window draws and handles a key. The answer must not land
+    // under a different project after that window moves.
+    #[test]
+    fn job219_desk_read_held_across_project_change_refuses_old_answer() {
+        use serde_json::json;
+        let (root,store)=temp_store("desk-project-change");let first=root.0.join("before");let second=root.0.join("after");
+        std::fs::create_dir(&first).unwrap();std::fs::create_dir(&second).unwrap();
+        let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store,&relay));
+        click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);
+        let (entered,heard)=std::sync::mpsc::channel();let (release,wait)=std::sync::mpsc::channel();let wait=Mutex::new(Some(wait));
+        rt.update(|s,_|{
+            s.home.folder_path=Some(first.to_string_lossy().into_owned());mirror_desk(s);
+            s.phone_anywhere_link.desk_reads.lock().unwrap().before_read=Some(Arc::new(move|channel|{
+                if channel=="app:info"&&let Some(wait)=wait.lock().unwrap().take(){entered.send(()).unwrap();wait.recv_timeout(Duration::from_secs(30)).unwrap();}
+            }));
+        });
+        std::thread::scope(|scope|{
+            let held=scope.spawn(||desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"held","channel":"app:info","args":"[]"}])));
+            heard.recv_timeout(Duration::from_secs(30)).unwrap();
+            rt.frame(0.05);assert!(rt.find("phone-switch").is_some());
+            rt.key(rune::Key::Tab.into());rt.frame(0.05);
+            rt.update(|s,_|{s.home.folder_path=Some(second.to_string_lossy().into_owned());mirror_desk(s);
+                s.home.folder_path=Some(first.to_string_lossy().into_owned());mirror_desk(s);});
+            assert!(job219_desk_answer(&relay,&browser,"held").is_none());
+            release.send(()).unwrap();held.join().unwrap();
+        });
+        pump_until(&mut rt,"old scope refusal",|_|job219_desk_answer(&relay,&browser,"held").is_some());
+        let answer=job219_desk_answer(&relay,&browser,"held").expect("refused old read");
+        assert_eq!(answer["ok"],false,"{answer}");assert!(answer["message"].as_str().unwrap().contains("folder or profile changed"));
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"new","channel":"app:info","args":"[]"}]));
+        pump_until(&mut rt,"new scope answer",|_|job219_desk_answer(&relay,&browser,"new").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"new")["workspacePath"],first.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn job219_desk_queue_and_switch_reads_refuse_unclear_or_unreadable_receipts() {
+        use serde_json::json;
+        use crate::composer::{queue::{QueuedRow,Origin,QUEUE_UNCERTAIN_NOTE},queue_store};
+        let (_root,store)=temp_store("desk-queue");let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+        click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);rt.update(|s,_|{mirror_desk(s);});
+        let row=QueuedRow{id:"one".into(),key:"m_fixture".into(),text:"Queued words".into(),origin:Origin::Person,attachments:vec![],issue:None,restored:false,held:None,retry_at:None,tries:None,wait_for:None,cloud_runtime:None,cloud_after:None};
+        queue_store::write_queue(&store,&[row.clone()]).unwrap();
+        store.save_json(locust_core::keep_awake::BACKGROUND_FILE,&json!({"keepRunning":true})).unwrap();
+        desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"queue","channel":"queued-messages:read","args":"[]"},{"kind":"call","id":"switch","channel":"keep-running:get","args":"[]"}]));
+        pump_until(&mut rt,"queue and switch replies",|_|job219_desk_answer(&relay,&browser,"switch").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"queue"),json!({"ok":true,"rows":[{"id":"one","key":"m_fixture","text":"Queued words"}]}));
+        assert_eq!(job219_read_value(&relay,&browser,"switch"),json!({"keepRunning":true}));
+        let mut held=row.clone();held.held=Some(QUEUE_UNCERTAIN_NOTE.into());
+        queue_store::write_queue(&store,&[held]).unwrap();
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"held","channel":"queued-messages:read","args":"[]"}]));
+        pump_until(&mut rt,"held queue refusal",|_|job219_desk_answer(&relay,&browser,"held").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"held")["ok"],false);
+        let mut cloud=row.clone();cloud.cloud_runtime=Some("codex".into());cloud.cloud_after=Some("m_fixture".into());
+        queue_store::write_queue(&store,&[cloud]).unwrap();
+        desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"cloud","channel":"queued-messages:read","args":"[]"}]));
+        pump_until(&mut rt,"cloud queue refusal",|_|job219_desk_answer(&relay,&browser,"cloud").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"cloud")["ok"],false);
+        let mut waits=row.clone();waits.wait_for=Some("m_other".into());
+        queue_store::write_queue(&store,&[waits]).unwrap();
+        desk_frame(&relay,&browser,4,json!([{"kind":"call","id":"waits","channel":"queued-messages:read","args":"[]"}]));
+        pump_until(&mut rt,"addressed queue refusal",|_|job219_desk_answer(&relay,&browser,"waits").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"waits")["ok"],false);
+        queue_store::write_queue(&store,&[row.clone()]).unwrap();queue_store::write_dispatch(&store,&[],&[row]).unwrap();
+        std::fs::write(store.root().join(locust_core::keep_awake::BACKGROUND_FILE),"{broken").unwrap();
+        desk_frame(&relay,&browser,5,json!([{"kind":"call","id":"dispatching","channel":"queued-messages:read","args":"[]"},{"kind":"call","id":"broken","channel":"keep-running:get","args":"[]"}]));
+        pump_until(&mut rt,"dispatch and switch refusals",|_|job219_desk_answer(&relay,&browser,"broken").is_some());
+        assert_eq!(job219_desk_answer(&relay,&browser,"dispatching").unwrap()["ok"],false);
+        assert_eq!(job219_desk_answer(&relay,&browser,"broken").unwrap()["ok"],false);
+        assert!(job219_desk_answer(&relay,&browser,"dispatching").unwrap()["message"].as_str().unwrap().contains("not confirmed"));
+    }
+
+    #[test]
+    fn job219_desk_old_profile_link_cannot_read_after_the_window_replaces_it() {
+        use serde_json::json;
+        let (_root,store)=temp_store("desk-old-profile");let (_next,new_store)=temp_store("desk-new-profile");
+        let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store,&relay));
+        click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);rt.update(|s,_|{mirror_desk(s);});
+        desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"old","channel":"teammates:list","args":"[]"}]));
+        pump_until(&mut rt,"old profile answer",|_|job219_desk_answer(&relay,&browser,"old").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"old")["ok"],true);
+        // The captured old link still exists during profile replacement.
+        rt.update(|s,_|{s.data=Some(new_store);mirror_desk(s);});
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"after","channel":"teammates:list","args":"[]"}]));
+        pump_until(&mut rt,"old profile refusal",|_|job219_desk_answer(&relay,&browser,"after").is_some());
+        let answer=job219_desk_answer(&relay,&browser,"after").expect("old profile refusal");
+        assert_eq!(answer["ok"],false,"{answer}");assert!(answer["message"].as_str().unwrap().contains("profile changed"));
+    }
+
+    // index.ts:6085–6089: the current manager's answer, never a second CLI
+    // reader and never its private folder or session identifier.
+    #[test]
+    fn job219_desk_background_list_keeps_the_manager_receipt_and_refuses_bad_disk() {
+        use serde_json::json;
+        let (root,store)=temp_store("desk-background");let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();
+        let file=locust_core::native::background_runs_path(&store);
+        let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+        click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);
+        std::fs::write(&file,json!([{"id":"ad39859a","folder":folder,"sessionId":"private-session","prompt":"A background ask","startedAt":"2026-01-01T00:00:00Z","state":"working"}]).to_string()).unwrap();
+        rt.update(|s,_|{let mut manager=locust_core::native::background_runs_for_with_program(&store,"fixture-no-background-program",vec![],vec![]);s.background_runs.runs=manager.list();s.background_runs.watcher=Some(manager);mirror_desk(s);});
+        desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"bg","channel":"background:list","args":"[]"}]));
+        pump_until(&mut rt,"background reply",|_|job219_desk_answer(&relay,&browser,"bg").is_some());
+        let read=job219_read_value(&relay,&browser,"bg");assert_eq!(read[0]["id"],"ad39859a");assert_eq!(read[0]["prompt"],"A background ask");
+        assert!(read[0].get("folder").is_none()&&read[0].get("sessionId").is_none());
+        // The only manager leaves the window for the next operation. A
+        // durable list shrinking meanwhile cannot replace its last receipt.
+        let mut manager=None;rt.update(|s,_|{manager=s.background_runs.watcher.take();mirror_desk(s);});
+        std::fs::write(&file,"[]").unwrap();
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"heldbg","channel":"background:list","args":"[]"}]));
+        let deadline=std::time::Instant::now()+Duration::from_secs(30);
+        while job219_desk_answer(&relay,&browser,"heldbg").is_none(){assert!(std::time::Instant::now()<deadline,"the sealed background receipt did not arrive");std::thread::yield_now();}
+        assert_eq!(job219_read_value(&relay,&browser,"heldbg"),read);
+        std::fs::write(&file,"{damaged").unwrap();desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"badbg","channel":"background:list","args":"[]"}]));
+        pump_until(&mut rt,"background refusal",|_|job219_desk_answer(&relay,&browser,"badbg").is_some());
+        assert_eq!(job219_desk_answer(&relay,&browser,"badbg").unwrap()["ok"],false);
+        drop(manager);
+    }
+
+    // A completed Scout worker is applied late in the data look, *after*
+    // the phone poll. Do not give the browser the earlier value or rely on
+    // a second wake: read the actual sealed reply without polling again.
+    #[test]
+    fn job220_a1_browser_reads_the_last_scout_receipt_before_the_window_rests() {
+        use serde_json::json;
+        let (_root, store) = temp_store("desk-last-look");
+        let relay = FakeRelay::new();
+        let mut rt = Box::new(headless_phone_window(store, &relay));
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        let browser = pair_desk_browser(&mut rt, &relay);
+
+        let mut after = rt.state.scout.state.clone().expect("Scout's first read");
+        after.model_said = Some("The final Scout receipt".into());
+        // The genuine host's current generation has already been applied.
+        // No late host notification can mask the one staged worker answer.
+        let seq = rt.state.scout.host.as_ref().unwrap().deps.state_seq();
+        rt.state.scout.state_seq = seq;
+        rt.state.scout.state_job.request((), move |_| Ok(after));
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.state_job.is_pending() {
+            assert!(std::time::Instant::now() < end, "the late Scout reading settles");
+            std::thread::yield_now();
+        }
+
+        let (looks, _) = crate::desk_reads::window_work();
+        // One full application data poll, including the real late Scout
+        // landing and the ordinary finished-look publication.
+        poll_once(&mut rt);
+        assert_eq!(rt.state.scout.state.as_ref().unwrap().model_said.as_deref(), Some("The final Scout receipt"));
+        assert_eq!(crate::desk_reads::window_work().0, looks + 1, "one publication, from the completed look");
+
+        desk_frame(&relay, &browser, 1, json!([{"kind":"call","id":"late-scout","channel":"scout:state","args":"[]"}]));
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while job219_desk_answer(&relay, &browser, "late-scout").is_none() {
+            assert!(std::time::Instant::now() < end, "the browser reads with the window at rest");
+            std::thread::yield_now();
+        }
+        assert_eq!(job219_read_value(&relay, &browser, "late-scout")["modelSaid"], "The final Scout receipt");
+        assert_eq!(crate::desk_reads::window_work().0, looks + 1, "no second data look supplied the answer");
+    }
+
+    #[test]
+    fn job220_a1_saved_phone_creates_no_second_publication_in_its_look() {
+        let (_root, store, _) = job219_alert_store("desk-saved-look");
+        let relay = FakeRelay::new();
+        let mut s = State::default();
+        s.browser.initialized = true;
+        s.engine = Some(Kind::Native);
+        s.settings_panel.phone = Some(off_wifi());
+        s.data = Some(store);
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+        s.phone_anywhere_link.desk_engine = Some(Arc::new(|| (Vec::new(), Vec::new())));
+        s.phone_anywhere_link.set_test_relay(relay.connector(), "https://relay.test", None);
+        // Do not consume even the first restored receipt before counting.
+        let mut rt = Box::new(rune::Runtime::new(
+            s, |s, _| if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() },
+            (1200.0, 1400.0), rune::Env::new(true, 1.0),
+        ));
+        rt.frame(0.0);
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let before = crate::desk_reads::window_work().0;
+            poll_once(&mut rt);
+            let after = crate::desk_reads::window_work().0;
+            assert_eq!(after - before, rt.state.phone_anywhere_link.desk.is_some() as usize,
+                "saved link construction must not publish before the end of that look");
+            if rt.state.phone_anywhere.as_ref().is_some_and(|phone| phone.connected)
+                && !rt.state.phone_anywhere_link.phone_busy() { break; }
+            assert!(std::time::Instant::now() < end, "the saved link's receipt arrives");
+            std::thread::yield_now();
+        }
+    }
+
+    // Paired readers need not hold the cover. Exercise the exact beginning
+    // and end of a desk look, while no other producer changes its inputs.
+    // The build counter is advanced only at the real JSON construction
+    // boundary, not by the number of channels or by a dirty flag.
+    #[test]
+    fn job220_a1_idle_paired_and_active_desk_looks_build_no_json() {
+        use serde_json::json;
+        let (_root, store) = temp_store("desk-idle-look");
+        let relay = FakeRelay::new();
+        let mut rt = Box::new(headless_phone_window(store, &relay));
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        let browser = pair_desk_browser(&mut rt, &relay);
+        rt.update(|s, _| {
+            s.home.changelog_read = true;
+            s.home.current_version = "0.1.0".into();
+            s.home.changelog = vec![crate::changelog::ChangelogEntry {
+                version: "0.1.0".into(), date: None, body: "Shipped note".into(),
+                big: false, groups: vec![crate::changelog::ChangelogGroup { label: None, text: "A note".into() }],
+            }];
+            s.keychain_asking = false;
+            mirror_desk(s);
+        });
+        let before = crate::desk_reads::window_work();
+        for _ in 0..20 {
+            rt.update(|s, _| { poll_desk(s); mirror_desk(s); });
+        }
+        assert_eq!(crate::desk_reads::window_work(), (before.0 + 20, before.1),
+            "twenty unchanged paired looks build no JSON");
+
+        // Browser now holds the window: its live event receipt is also
+        // compared before encoding a waiting card, update, theme or Scout.
+        rt.state.phone_anywhere_link.desk_engine = Some(Arc::new(|| (
+            vec![card("ap_idle", "m_idle")], vec![("m_idle".into(), "npm test".into())],
+        )));
+        take_window(&mut rt, &relay, &browser);
+        let before = crate::desk_reads::window_work();
+        for _ in 0..20 {
+            rt.update(|s, _| { poll_desk(s); mirror_desk(s); });
+        }
+        assert_eq!(crate::desk_reads::window_work(), (before.0 + 20, before.1),
+            "twenty unchanged active looks build no JSON");
+
+        let before = crate::desk_reads::window_work();
+        rt.update(|s, _| { s.keychain_asking = true; poll_desk(s); mirror_desk(s); });
+        assert_eq!(crate::desk_reads::window_work(), (before.0 + 1, before.1 + 1),
+            "one changed answer rebuilds only that answer");
+        desk_frame(&relay, &browser, 2, json!([{"kind":"call","id":"asking","channel":"keychain:asking","args":"[]"}]));
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while job219_desk_answer(&relay, &browser, "asking").is_none() {
+            assert!(std::time::Instant::now() < end, "the changed answer reaches the paired browser");
+            std::thread::yield_now();
+        }
+        assert_eq!(job219_read_value(&relay, &browser, "asking"), json!({"asking":true}));
+    }
+
+    #[test]
+    fn job220_a1_unknown_engine_never_publishes_an_empty_running_list() {
+        use serde_json::json;
+        let (root, store) = temp_store("desk-unknown-engine");
+        let project = root.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let relay = FakeRelay::new();
+        let mut rt = Box::new(headless_phone_window(store, &relay));
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        let browser = pair_desk_browser(&mut rt, &relay);
+        let query = |q, id: &str| {
+            desk_frame(&relay, &browser, q, json!([{"kind":"call","id":id,"channel":"mission-history:list","args":"[]"}]));
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            while job219_desk_answer(&relay, &browser, id).is_none() {
+                assert!(std::time::Instant::now() < end, "the paired history response arrives");
+                std::thread::yield_now();
+            }
+            job219_read_value(&relay, &browser, id)
+        };
+        rt.update(|s, _| {
+            s.home.folder_path = Some(project.to_string_lossy().into_owned());
+            let mut known = locust_core::engine_api::PresentationReads::default();
+            known.live_mission_ids = Some(vec![]);
+            s.engine_presentation = Some(Arc::new(known));
+            s.engine_presentation_poll = true;
+            s.engine_presentation_known = true;
+            mirror_desk(s);
+        });
+        assert_eq!(query(1, "known-empty")["ok"], true, "the empty project is a readable history");
+        rt.update(|s, _| {
+            s.engine_presentation_known = false; // the last known receipt still exists
+            mirror_desk(s);
+        });
+        let unknown = query(2, "unknown-engine");
+        assert_eq!(unknown["ok"], false, "unknown live state is not an empty running list");
+        assert_eq!(unknown["error"]["code"], "HISTORY_UNAVAILABLE");
+    }
+
+    #[test]
+    fn job220_a1_loaned_background_receipt_cannot_follow_the_window_to_another_folder() {
+        use serde_json::json;
+        let (root, store) = temp_store("desk-cache-scope");
+        let first = root.0.join("first");
+        let second = root.0.join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let relay = FakeRelay::new();
+        let mut rt = Box::new(headless_phone_window(store.clone(), &relay));
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        let browser = pair_desk_browser(&mut rt, &relay);
+        std::fs::write(locust_core::native::background_runs_path(&store),
+            json!([{"id":"ad39859a","folder":first,"prompt":"The held run","startedAt":"2026-01-01T00:00:00Z","state":"working"}]).to_string()).unwrap();
+        let mut manager = None;
+        rt.update(|s, _| {
+            s.home.folder_path = Some(first.to_string_lossy().into_owned());
+            let mut owned = locust_core::native::background_runs_for_with_program(&store, "fixture-no-background-program", vec![], vec![]);
+            s.background_runs.runs = owned.list();
+            s.background_runs.watcher = Some(owned);
+            mirror_desk(s);
+            manager = s.background_runs.watcher.take();
+            // A manager out on the worker may not replace its earlier
+            // receipt with the absent/incomplete local result.
+            s.background_runs.runs.clear();
+        });
+        let read = |q, id: &str| {
+            desk_frame(&relay, &browser, q, json!([{"kind":"call","id":id,"channel":"background:list","args":"[]"}]));
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Some(answer) = job219_desk_answer(&relay, &browser, id) { return answer; }
+                assert!(std::time::Instant::now() < end, "the sealed background read arrives");
+                std::thread::yield_now();
+            }
+        };
+        rt.update(|s, _| mirror_desk(s));
+        let kept = read(1, "same-folder");
+        assert_eq!(kept["ok"], true, "{kept}");
+        assert_eq!(job219_read_value(&relay, &browser, "same-folder")[0]["prompt"], "The held run");
+
+        rt.update(|s, _| {
+            s.home.folder_path = Some(second.to_string_lossy().into_owned());
+            mirror_desk(s);
+        });
+        let refused = read(2, "other-folder");
+        assert_eq!(refused["ok"], false, "a previous project's receipt is not this project's list: {refused}");
+        drop(manager);
     }
 
     #[test]

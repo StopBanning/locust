@@ -1175,7 +1175,7 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
     let mut incomplete = HashSet::new();
     let mut cut_tail_only = HashSet::new();
     // A folder not there is empty; one there that cannot be listed is said, not taken for empty.
-    let (theirs, mut ours) = if first {
+    let (theirs, ours) = if first {
         let dirs: Vec<&Path> = [electron.as_deref(), native_dir.as_deref()].into_iter().flatten().collect();
         let mut lists = crate::history_cache::global().read_first_tracked(&dirs, limit).0.into_iter();
         let mut next = || match lists.next()? {
@@ -1204,8 +1204,14 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
         (electron.as_ref().and_then(|d| read(d)), native_dir.as_ref().and_then(|d| read(d)))
     };
     // A run whose answer belongs to an Electron panel (a commit message, a walkthrough) is never a conversation.
-    let panel_runs = electron_dir().map(|d| crate::panel_runs::PanelRuns::of_electron(&d).ids()).unwrap_or_default();
-    let theirs = theirs.map(|t| t.into_iter().filter(|s| !panel_runs.contains(&s.mission_id)).collect::<Vec<_>>());
+    let mut panel_runs = electron_dir().map(|d| crate::panel_runs::PanelRuns::of_electron(&d).ids()).unwrap_or_default();
+    if let Some(store) = store() {
+        panel_runs.extend(crate::panel_runs::PanelRuns::of_electron(store.root()).ids());
+    }
+    let visible = |s: &ledger::Summary| !panel_runs.contains(&s.mission_id)
+        && !crate::panel_runs::is_hidden(s.started_by_kind.as_deref());
+    let theirs = theirs.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
+    let mut ours = ours.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
     // A native folder not made yet is simply empty; only the native engine reads that as "nothing to show".
     if ours.is_none() && native_engine && native_dir.as_ref().is_some_and(|d| !d.exists()) {
         ours = Some(Vec::new());
@@ -1902,6 +1908,12 @@ pub fn running_ids() -> Vec<String> {
     with_running(|m| m.keys().cloned().collect())
 }
 
+/// The same run-register look names the stop aliases and each turn itself.
+/// Browser history's liveMissionIds is the latter, never its old anchor.
+pub(crate) fn running_with_live_mission_ids() -> (Vec<String>, Vec<String>) {
+    with_running(|m| (m.keys().cloned().collect(), running_turn_ids(m)))
+}
+
 /// The folder Locust has open: Electron's last workspace, read only.
 pub fn open_folder() -> Option<PathBuf> {
     workspace_folder(store()?.electron())
@@ -1915,13 +1927,24 @@ pub fn owns(conversation: &str) -> bool {
 /// What a press of Stop means for a run that may not have a name yet (Electron's `stopPress`).
 pub use crate::stop_press::{StopPress, StoppableRun, is_stoppable, stop_press};
 
+fn request_stop(flag: Arc<AtomicBool>) -> String {
+    flag.store(true, Ordering::Relaxed);
+    "Stop requested".to_string()
+}
 pub fn stop(conversation: &str) -> Result<String, String> {
-    with_running(|m| m.get(conversation).cloned())
-        .map(|flag| {
-            flag.store(true, Ordering::Relaxed);
-            "Stop requested".to_string()
-        })
+    with_running(|m| m.get(conversation).cloned()).map(request_stop)
         .ok_or_else(|| "This window did not start that turn, so it will not stop it.".to_string())
+}
+
+pub const STOP_MISSION_NOT_ACTIVE: &str = "That mission is no longer active.";
+
+/// Browser cancel names an exact run, not an anchor. Check and take its flag
+/// together: an older run's mission id may be a NEW run's conversation key.
+pub fn stop_mission(mission: &str) -> Result<String, String> {
+    with_running(|m| {
+        running_turn_ids(m).iter().any(|id| id == mission)
+            .then(|| m.get(mission).cloned()).flatten()
+    }).map(request_stop).ok_or_else(|| STOP_MISSION_NOT_ACTIVE.into())
 }
 
 static SHUTDOWN: std::sync::LazyLock<Mutex<Arc<crate::quit_receipt::QuitReceipt>>> =
@@ -2333,6 +2356,29 @@ fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String
 }
 
 fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], source_folder: Option<&Path>, write: bool) -> Result<RouteSwitch, String> {
+    let earlier = earlier_turns(&prior.metadata);
+    route_switch_from_earlier(store, tip, prior, reply, left_out_by_you, source_folder, write, &earlier)
+}
+
+/// The browser has already read a whole, checked chain from its own
+/// profile. Compose the same preview as Send without consulting a second
+/// process's current folder or writing any attachments/checkpoints.
+pub(crate) fn desk_handoff_preview(store:&Store,tip:&str,prior:TurnRecords,runtime:&str,reply:&str,leave:&[String],earlier:&[crate::carry_on::EarlierTurn])->Value {
+    let from=prior.metadata["runtime"].as_str().unwrap_or_default().to_owned();
+    if from==runtime{return json!({"kind":"same"});}
+    match route_switch_from_earlier(store,tip,prior,Some(reply),leave,None,false,earlier){
+        Ok(sw)=>{
+            let mut out=json!({"kind":"switch","fromRuntime":from,"kept":sw.kept,"omitted":sw.omitted,
+                "unsettledCount":sw.checkpoint["unsettledActions"].as_array().map_or(0,Vec::len),
+                "taskByFile":sw.task_by_file,"taskClipped":sw.task_clipped});
+            if let Some(leave)=sw.link.get("leftOutByYou"){out["leftOutByYou"]=leave.clone();}
+            out
+        }
+        Err(message)=>json!({"kind":"refused","message":message}),
+    }
+}
+
+fn route_switch_from_earlier(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], source_folder: Option<&Path>, write: bool, earlier:&[crate::carry_on::EarlierTurn]) -> Result<RouteSwitch, String> {
     let epoch = prior.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&prior.metadata, &prior.events, prior.incomplete, "route-switch", epoch, &crate::ledger_write::now());
     if checkpoint["resumeSafety"] == "unsafe" {
@@ -2357,7 +2403,7 @@ fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option
         &checkpoint,
         crate::carry_on::display_name(from),
         reply,
-        &earlier_turns(&prior.metadata),
+        earlier,
         crate::carry_on::how_turn_ended(&prior.events),
         left_out_by_you,
         task_file.as_deref(),
@@ -2656,6 +2702,103 @@ fn resume_from_checkpoint(
     send_from(job, origin)
         .and_then(|s| real_tip(&s.conversation_id))
         .map_err(|why| format!("The mission could not be resumed. {why}"))
+}
+
+/// A browser Resume has an explicit route, source and the host's chosen
+/// project. The owner rechecks the source; a wire client cannot make the
+/// ordinary carry API stand in for this operation.
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+pub struct ResumeRequest{
+    pub mission:String,pub runtime:String,pub mode:String,
+    pub model:Option<String>,pub effort:Option<String>,pub account:Option<String>,
+    pub folder:PathBuf,
+}
+struct ResumePrepared{anchor:String,mission:String,link:Value,omitted:Vec<String>}
+static RESUMING:Mutex<Vec<(PathBuf,String)>>=Mutex::new(Vec::new());
+struct ResumeClaim((PathBuf,String));
+impl Drop for ResumeClaim{
+    fn drop(&mut self){crate::invariants::lock(&RESUMING).retain(|m|m!=&self.0);}
+}
+pub fn resume_recorded(request:ResumeRequest)->Result<Value,String>{
+    let store=store().ok_or("Native data folder could not be determined.")?;
+    resume_recorded_with(&store,request,&|m|owns(m),|job,origin,prepared|send_inner_with_place(job,origin,None,None,Some(prepared),false))
+}
+fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)->bool,
+    start:impl FnOnce(Send,Origin,&ResumePrepared)->Result<Started,String>)->Result<Value,String>{
+    let error=|code:&str,message:&str|json!({"ok":false,"error":{"code":code,"message":message}});
+    let refused=|message:&str|error("HANDOFF_REFUSED",message);
+    if !ledger::safe_id(&request.mission){return Ok(error("RUN_NOT_ACTIVE","That mission id is not one this app wrote."));}
+    let mission=&request.mission;
+    let mode=requested_mode(Some(&request.mode));
+    if mode==Mode::Auto{return Err(crate::desk::WINDOW_ONLY_SAYS.into());}
+    // A source may have been removed or carried elsewhere since the
+    // browser showed it. Reuse the existing local conversation authority.
+    if let Err(why)=crate::desk_actions::desk_queue_destination(store,&request.folder,mission){return Ok(refused(&why));}
+    let anchor=crate::desk_actions::conversation_root(store,mission)?;
+    if active(mission)||active(&anchor){return Ok(refused("That mission is still running, so there is nothing to resume."));}
+    if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str()){
+        return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
+    }
+    let _claim={
+        let key=(store.root().to_owned(),mission.clone());
+        let mut claims=crate::invariants::lock(&RESUMING);
+        if claims.contains(&key){return Ok(refused("That mission is already being resumed."));}
+        claims.push(key.clone());ResumeClaim(key)
+    };
+    if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str())||active(&anchor)||active(mission){
+        return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
+    }
+    let (path,record)=match crate::desk_actions::recorded_ledger(store,mission){
+        Ok(r)=>r,Err(_)=>return Ok(refused("That mission could not be read back from the local ledger, so there is nothing to continue from.")),
+    };
+    // Electron's data folder is read-only. A typed service must be able
+    // to vouch for the checkpoint it names in its response.
+    if !store.ledger_dir().is_ok_and(|d|path.starts_with(d)){
+        return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
+    }
+    let metadata=record.records.first().and_then(|r|r.get("metadata")).ok_or("The mission could not be reconciled, so nothing was resumed.")?;
+    let route=recorded_turn_route(metadata).ok_or("The conversation's route could not be read.")?;
+    let switching=route.runtime!=request.runtime||route.account!=request.account;
+    let epoch=record.records.iter().filter_map(|r|r["checkpoint"]["epoch"].as_u64()).max().unwrap_or(0)+1;
+    let events=record.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
+    let reason=if switching{"route-switch"}else{"manual"};
+    let checkpoint=crate::carry_on::reconcile(metadata,&events,false,reason,epoch,&crate::ledger_write::now());
+    if checkpoint["resumeSafety"]=="unsafe"{
+        return Ok(refused(&format!("This mission cannot be resumed: {}",checkpoint["safetyReason"].as_str().unwrap_or_default())));
+    }
+    let owners=crate::people::presentation_owners(store)?.0;
+    let mut teammate=match owners.get(mission){
+        Some(id)=>roster_in(store)?.into_iter().find(|t|t.id==*id).ok_or("That teammate is no longer in the team.")?,
+        None=>nobody(None,None),
+    };
+    let workspace=metadata["workspaceId"].as_str().filter(|s|!s.is_empty()&&*s!="native").ok_or("The conversation's folder could not be read.")?;
+    let folder=match run_folder_choice(store,store.electron(),&teammate,Some(request.folder.clone()),Some(workspace))?{
+        RunFolder::Here(path)=>path.canonicalize().map_err(|_|"The conversation's folder could not be read.")?,
+        why=>return Ok(refused(&why.refusal().unwrap_or_default())),
+    };
+    // The exact requested route (missing model/effort/account is the
+    // requested default, not the old account). Ordinary Send then applies
+    // its own policy, spend, mode and account admission checks.
+    teammate.runtime=Some(request.runtime.clone());teammate.model=request.model.clone();teammate.account=request.account.clone();
+    let original=metadata["prompt"].as_str().unwrap_or_default();
+    let file=crate::carry_on::long_task_file(original,&folder,mission);
+    let Some(brief)=crate::carry_on::compose_handoff_brief(original,&checkpoint,crate::carry_on::display_name(&route.runtime),
+        None,&[],crate::carry_on::how_turn_ended(&events),&[],file.as_deref())else{return Ok(refused("The original request is too long to carry into a resumed run."));};
+    let prompt=match &file{Some(file)=>crate::attachments::with_attachments(&brief.prompt,std::slice::from_ref(file)),None=>brief.prompt};
+    if crate::ledger_write::append_checkpoint(&path,&checkpoint).is_err(){
+        return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
+    }
+    let prepared=ResumePrepared{anchor:anchor.clone(),mission:mission.clone(),link:json!({"missionId":mission,"checkpointEpoch":epoch,"reason":if switching{"route-switch"}else{"follow-up"}}),omitted:brief.omitted};
+    let job=Send{teammate,conversation:Some(anchor.clone()),prompt,model:request.model,effort:request.effort};
+    let origin=Origin{mode:Some(mode),folder:Some(folder),started_by:Some(json!({"kind":"resume","epoch":epoch})),
+        runtime:Some(request.runtime),account:Some(request.account),..Default::default()};
+    let started=match start(job,origin,&prepared){
+        Ok(started)=>started,
+        Err(why) if crate::desk_actions::unknown(&why)=>return Err("Resume not confirmed. Check the conversation before trying again.".into()),
+        Err(why)=>return Ok(error(crate::desk_actions::start_error_code(&why),&format!("The mission could not be resumed. {why}"))),
+    };
+    crate::desk_actions::resume_receipt(store,started,&anchor,mission,epoch)
+        .ok_or("Resume not confirmed. Check the conversation before trying again.".into())
 }
 
 /// main/carry-on.ts onRunEnded: when the person picked an agent in Settings and turned on Without asking, a turn
@@ -2985,7 +3128,7 @@ impl NativeRelayHost {
 }
 
 /// The turn's actual route, not today's profile. Imported Electron headers may keep the account only in the route id.
-fn recorded_turn_route(metadata: &Value) -> Option<crate::relay::TurnRoute> {
+pub(crate) fn recorded_turn_route(metadata: &Value) -> Option<crate::relay::TurnRoute> {
     let text = |key: &str| metadata[key].as_str().filter(|s| !s.is_empty());
     Some(crate::relay::TurnRoute {
         runtime: text("runtime")?.to_owned(),
@@ -3304,7 +3447,17 @@ const PEER_LINKS_REFUSED: &str = "The messages this mission was shown could not 
 
 /// codex-mission.ts validPrompt: some words, at most MAX_PROMPT_LENGTH, and no NUL.
 fn valid_prompt(prompt: &str) -> bool {
-    !prompt.trim().is_empty() && prompt.encode_utf16().count() <= MAX_PROMPT_LENGTH && !prompt.contains('\0')
+    prompt_within(prompt, MAX_PROMPT_LENGTH)
+}
+
+/// The most a commit draft or a walkthrough is asked with: up to 40,000 characters of changes and the list of files.
+/// Electron cuts the changes at 40,000 and then refuses its own request over 8,000 (codex-mission.ts:1805), so a
+/// change of any size could not be drafted there.
+pub(crate) const MAX_PANEL_PROMPT_LENGTH: usize = 200_000;
+const PANEL_PROMPT_TOO_LONG: &str = "There are too many changed files to read at once.";
+
+fn prompt_within(prompt: &str, longest: usize) -> bool {
+    !prompt.trim().is_empty() && prompt.encode_utf16().count() <= longest && !prompt.contains('\0')
 }
 
 /// codex-mission.ts notReadyRefusal: which kind of not ready, as discovery found it.
@@ -3415,7 +3568,7 @@ pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
 }
 
 fn send_inner(job: Send, origin: Origin, handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
-    send_inner_with_place(job, origin, handoff, None)
+    send_inner_with_place(job, origin, handoff, None, None, false)
 }
 
 /// An explicitly addressed cloud send never falls through to the local
@@ -3429,7 +3582,7 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
         return Err(CloudDispatchError::RuntimeStartFailed { message: crate::cloud_service::OFF_REASON.into() });
     }
     let mut cloud_error = None;
-    send_inner_with_place(job, origin, None, Some(&mut cloud_error))
+    send_inner_with_place(job, origin, None, Some(&mut cloud_error), None, false)
         .map_err(|message| cloud_error.unwrap_or(CloudDispatchError::RuntimeStartFailed { message }))
 }
 
@@ -3437,13 +3590,17 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
 #[path = "native/cloud_native.rs"]
 mod cloud_native;
 
-fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>) -> Result<Started, String> {
+fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>, panel_prompt: bool) -> Result<Started, String> {
     let cloud = cloud_error.is_some();
     if CLOSING.load(Ordering::SeqCst) {
         return Err(SHUTTING_DOWN.into());
     }
     // codex-mission.ts validPrompt: refused before anything is read, started or recorded.
-    if !valid_prompt(&job.prompt) {
+    let is_panel = origin.slot.is_some()
+        && crate::panel_runs::is_hidden(origin.started_by.as_ref().and_then(|v| v["kind"].as_str()));
+    if is_panel && panel_prompt {
+        if !prompt_within(&job.prompt, MAX_PANEL_PROMPT_LENGTH) { return Err(PANEL_PROMPT_TOO_LONG.into()); }
+    } else if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
     }
     // A cloud-computer turn uses the account signed in there, not this
@@ -3739,6 +3896,15 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         let tip = prior.metadata["missionId"].as_str().ok_or(live_handoff::NOT_ACTIVE)?.to_owned();
         switched = Some(route_switch_from(&store, &tip, prior, None, &origin.left_out_by_you, origin.folder.as_deref(), true)?);
         (None, None, Some(tip))
+    } else if let Some(prepared)=checkpoint_resume {
+        // Explicit Resume is a new session briefed from the actual
+        // checkpoint, even on the same runtime (codex-mission.ts:3792–3808).
+        // Do not enter ordinary follow-up or route-switch reconciliation.
+        if real_tip(&prepared.anchor).ok().as_deref()!=Some(prepared.mission.as_str())||owns(&prepared.mission){
+            return Err("A later turn continues this conversation, so this one is not resumed.".into());
+        }
+        rewind_link=Some(prepared.link.clone());
+        (None,None,Some(prepared.mission.clone()))
     } else if let Some(side) = &side_req {
         let prepared = crate::side_question::prepare(&side.of, runtime_name, mode, &job.prompt)?;
         side_prompt = Some(prepared.runtime_prompt);
@@ -4145,9 +4311,25 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         }
     }
     let skill_copies = SkillCopies { copies: crate::skills::copies_of(&claude_plugins, run_skills.as_ref()), mission: id.clone() };
-    let kilo_home = match kilo_home {
-        None if runtime_name == "kilo" => Some(crate::runtime::kilo::conversation_home(&store, &id).map_err(|e| e.to_string())?.0),
-        held => held,
+    // A panel never continues this Kilo session. Unlike a conversation's
+    // durable home, its one-shot directory is ours to remove. Take its
+    // guard before any later refusal and move it into the actual worker.
+    struct PanelKiloHome(PathBuf);
+    impl Drop for PanelKiloHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let panel_kilo_home = if is_panel && runtime_name == "kilo" {
+        let home = std::env::temp_dir().join(format!("locust-kilo-{id}"));
+        // Exclusive creation: never take ownership of a pre-existing path.
+        std::fs::create_dir(&home).map_err(|e| e.to_string())?;
+        Some(PanelKiloHome(home))
+    } else { None };
+    let kilo_home = match (kilo_home, panel_kilo_home.as_ref()) {
+        (_, Some(home)) => Some(home.0.clone()),
+        (None, None) if runtime_name == "kilo" => Some(crate::runtime::kilo::conversation_home(&store, &id).map_err(|e| e.to_string())?.0),
+        (held, None) => held,
     };
     // The conversation counts as busy for `/context` from here until this start returns, running or refused
     // (codex-mission.ts `contextStarting`): before the turn registers and writes its ledger row, no read starts.
@@ -4270,6 +4452,13 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let flag = Arc::new(AtomicBool::new(false));
     let registered = register_turn(&id, &anchor, &job.teammate, &folder, runtime_name, effective_account.as_deref(),
         side_slot.as_deref(), compare_slot.as_deref(), &flag, handoff.as_deref(), false)?;
+    // Now the ordinary anchor is reserved: a competing start cannot slip
+    // between the final exact-tip read and the new ledger's admission.
+    if let Some(prepared)=checkpoint_resume{
+        if real_tip(&prepared.anchor).ok().as_deref()!=Some(prepared.mission.as_str()){
+            return Err("A later turn continues this conversation, so this one is not resumed.".into());
+        }
+    }
     drop(account_starting);
     let channel = approvals_channel();
     // Claude Code asks through the bridge in every mode but Auto, as Electron's host has it: a connector, a web fetch
@@ -4371,10 +4560,19 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         "sandbox": mode.sandbox(),
         "workspaceId": turn_workspace_id,
         "resolvedRouteId": resolved_route_id,
+        // The browser's start response must distinguish an empty workroom
+        // from its unreadable one (codex-mission.ts:3521–3522). The actual
+        // preparation knows; a later read cannot reconstruct the answer.
+        "peerDeliveryFailed": workroom_unreadable,
+        "receivedPeerCount": delivered.len(),
     });
     if !sealed && !is_side && !is_slot {
         extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
     }
+    // A column/panel's ledger exists before the comparison store can
+    // remember its admission. Mark it at the admission itself; never offer
+    // it as a normal conversation queue while that other receipt is pending.
+    if is_slot { extra["panelSlot"] = json!(true); }
     if runtime_name == "opencode" {
         if let Some(version) = opencode_cli_version(&command) {
             extra["cliVersion"] = json!(version);
@@ -4400,8 +4598,14 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     if let Some(link) = &rewind_link {
         extra["continuesFrom"] = link.clone();
     }
+    if let Some(prepared)=checkpoint_resume{
+        extra["resumeOmittedBriefing"]=json!(prepared.omitted);
+    }
     if let Some(switch) = &switched {
         extra["continuesFrom"] = switch.link.clone();
+        // The browser's start receipt (codex-mission.ts:2148–2155) says
+        // exactly what was unsettled at the switch, not what a later read sees.
+        if let Some(actions)=switch.checkpoint["unsettledActions"].as_array() { extra["switchUnsettledCount"] = json!(actions.len()); }
         // The stopped turn's checkpoint, written into its own ledger when that ledger is the native engine's;
         // Electron's ledgers are only read.
         if let Some(path) = &switch.native_prior {
@@ -4409,10 +4613,20 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 .map_err(|_| "That conversation could not be reconciled, so it cannot be continued on another runtime.".to_string())?;
         }
     }
-    if job.conversation.is_none() && let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
-        extra["windowSendId"] = json!(marker);
+    if let Some(marker)=origin.window_send_id.as_deref().filter(|id|crate::ledger::safe_id(id))
+        && (job.conversation.is_none() || origin.slot.is_some() && marker.starts_with("compare_send_"))
+    {
+        extra["windowSendId"]=json!(marker);
     }
-    let mut writer = LedgerWriter::create_for_command(
+    // The hidden receipt must exist BEFORE the ledger can be listed.
+    // An unreadable native list refuses the run, rather than exposing it.
+    if is_panel { crate::panel_runs::hide_before_start(&store, &id)?; }
+    let record_command = if is_panel && panel_prompt {
+        LedgerWriter::create_for_panel_command
+    } else {
+        LedgerWriter::create_for_command
+    };
+    let mut writer = record_command(
         &store,
         &id,
         &job.prompt,
@@ -4700,7 +4914,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     && !transcript.items.iter().any(
                         |item| matches!(item, ledger::Item::Note { text, .. } if text == "Stopped"),
                     );
-                if completed && !is_side && !sealed {
+                if completed && !is_side && !sealed && !is_panel {
                     let reply = transcript
                         .items
                         .iter()
@@ -4852,6 +5066,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
+            // The one-shot panel's process has really exited (or the
+            // turn caught its failure). Remove only its own home BEFORE
+            // releasing the run slot and answering the panel.
+            drop(panel_kilo_home);
             // Released as the turn stops being this window's (codex-mission.ts clearActive), before anything its ending
             // starts: a queued message, a carry-on or a check-fix resumes the same session.
             drop(session_lock);
@@ -4884,7 +5102,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     Ok(())
                 });
             }
-            if !is_side {
+            if !is_side && !is_panel {
                 let ended = crate::relay::EndedMission { mission_id: memory_id.clone(), peer: relay_teammate, relay: relay_origin };
                 run_end.ended(
                     || Ok(()),
@@ -4921,9 +5139,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             }
             // After the relay's and rooms' own endings, before Scout's (main/index.ts run-end steps).
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);
-            crate::scout::host::on_run_ended(&memory_store, &memory_id);
-            // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
-            if !switching { crate::app_queue::on_run_ended(&memory_id); }
+            if !is_panel {
+                crate::scout::host::on_run_ended(&memory_store, &memory_id);
+                // Last of the hosts' steps: the queued message belongs to a conversation.
+                if !switching { crate::app_queue::on_run_ended(&memory_id); }
+            }
             #[cfg(any(test, feature = "test-hooks"))]
             {
                 let hold = crate::invariants::lock(&hooks::BEFORE_CARRY_ON).take();
@@ -4931,11 +5151,16 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     hold(&memory_id);
                 }
             }
-            settle_end_before_chat(unsaid, || {
-                if person_sent && !switching && !panicked {
-                    carry_on_without_asking(&memory_store, &memory_id);
-                }
-            });
+            if is_panel {
+                // The final reply goes only to the panel which asked.
+                drop(unsaid);
+            } else {
+                settle_end_before_chat(unsaid, || {
+                    if person_sent && !switching && !panicked {
+                        carry_on_without_asking(&memory_store, &memory_id);
+                    }
+                });
+            }
             if let Some(checked_turn) = checked_turn {
                 if let Some(result) = check_result {
                     run_check_fix(
@@ -5059,128 +5284,73 @@ fn run_check_fix(
     );
 }
 
-/// One short read-only run for a panel ("Write it from the changes"), as Electron's panel runs are: the teammate's own
-/// agent and model, always Ask, kept in `panel-runs` beside the native ledgers so it is never listed as a
-/// conversation, stopped after three minutes. Answers with the run's final reply. Blocks: call it off the UI thread.
-pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<String, String> {
-    if !supported(teammate) {
-        return Err(format!("{} runs in Locust for now.", teammate.name));
+/// One short read-only panel run, using the SAME admission and ledger
+/// as messages (Electron main/index.ts:3465–3554). A panel is not a
+/// teammate conversation; it has its own slot, and spends like unowned
+/// work. Blocks only the engine's request worker.
+pub fn run_recorded_panel(mission: &str, folder: &Path, prompt: &str, kind: &str) -> Result<String, String> {
+    if !matches!(kind, "commit-draft" | "walkthrough") || !ledger::safe_id(mission) {
+        return Err("That conversation is not in the record.".into());
     }
     let store = store().ok_or("Native data folder could not be determined.")?;
-    let panel = Store::new(store.root().join("panel-runs"), store.electron().to_path_buf()).map_err(|e| e.to_string())?;
-    let runtime_name = teammate.runtime.as_deref().unwrap_or("codex");
-    let _account_lease = account_use_lease(&store, runtime_name, teammate.account.as_deref())?;
-    let launch_env = account_launch_env(&store, runtime_name, teammate.account.as_deref())?;
+    let recorded = crate::desk_actions::recorded(&store, mission)
+        .map_err(|_| "That conversation is not in the record.")?;
+    let route = recorded_turn_route(&recorded).ok_or("That conversation is not in the record.")?;
+    let mut teammate = nobody(Some(route.runtime), route.model);
+    teammate.account = route.account;
+    run_panel(&teammate, folder, prompt, kind, mission, route.effort)
+}
+
+/// Kept for core tooling and its stand-ins. The app supplies its actual
+/// recorded turn through run_recorded_panel instead.
+pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<String, String> {
+    run_panel(teammate, folder, prompt, "panel-once", &teammate.id, None)
+}
+
+fn run_panel(teammate: &Teammate, folder: &Path, prompt: &str, kind: &str, of: &str,
+    effort: Option<String>) -> Result<String, String> {
+    let store = store().ok_or("Native data folder could not be determined.")?;
+    let runtime = teammate.runtime.clone().unwrap_or_else(|| "codex".into());
     let model = teammate.model.clone().filter(|m| !m.is_empty() && m != "account-default");
-    let session = if runtime_name == "copilot" { Some(uuid_v4().map_err(|e| e.to_string())?) } else { None };
-    struct PanelKiloHome(PathBuf);
-    impl Drop for PanelKiloHome {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    // A panel Kilo run gets its own temp folder, kept alive until run_once ends and removed on drop.
-    let _kilo_home = if runtime_name == "kilo" {
-        let own = std::env::temp_dir().join(format!("locust-kilo-{}", new_id()));
-        std::fs::create_dir_all(&own).map_err(|e| e.to_string())?;
-        Some(PanelKiloHome(own))
-    } else {
-        None
-    };
-    let mut command = command_for_turn(
-        runtime_name,
-        folder,
-        model.as_deref(),
-        Mode::Ask,
-        None,
-        prompt,
-        None,
-        session.as_deref(),
-        &[],
-        None,
-        false,
-        _kilo_home.as_ref().map(|h| h.0.as_path()),
-    )
-    .map_err(|e| e.to_string())?;
-    if let Some(home) = &_kilo_home {
-        for (key, value) in crate::runtime::kilo::isolation_env(&home.0) {
-            command.env(key, value);
-        }
-    }
-    command.current_dir(folder);
-    for (key, value) in &launch_env {
-        command.env(key, value);
-    }
-    if runtime_name == "opencode"
-        && let Some(own) = model.as_deref().filter(|m| crate::own_models::is_own_route_model(m))
-    {
-        crate::own_models::add_provider_env(&mut command, &store, own)?;
-    }
-    let codex_home = launch_env
-        .iter()
-        .find(|(k, _)| *k == "CODEX_HOME")
-        .map(|(_, v)| PathBuf::from(v));
-    let id = new_id();
-    let writer = LedgerWriter::create_for_command(
-        &panel,
-        &id,
-        prompt,
-        model.as_deref().unwrap_or("account-default"),
-        runtime_name,
-        &command,
-        None,
-        &Value::Null,
-    )
-    .map_err(|e| e.to_string())?;
-    let turn = Turn {
-        prompt: prompt.to_owned(),
-        folder: folder.to_owned(),
-        model,
-        effort: None,
-        resume: None,
-        mode: Mode::Ask,
-        approvals: None,
-        mission_id: id.clone(),
-        run_id: format!("run_{id}"),
-    };
-    let flag = Arc::new(AtomicBool::new(false));
+    let slot = format!("{kind}:{of}");
+    let started = send_inner_with_place(Send {
+        teammate: nobody(Some(runtime.clone()), model.clone()),
+        conversation: None, prompt: prompt.to_owned(), model, effort,
+    }, Origin {
+        mode: Some(Mode::Ask), runtime: Some(runtime), account: Some(teammate.account.clone()),
+        folder: Some(folder.to_owned()), slot: Some(SlotOrigin { key: slot, cwd: Some(folder.to_owned()), ..Default::default() }),
+        started_by: Some(json!({"kind":kind})), ..Default::default()
+    }, None, None, None, true).map_err(|why| {
+        if why == "A turn is already running in this conversation." {
+            if kind == "walkthrough" {"It is being walked through already.".into()} else {"A message is being written already.".into()}
+        } else { why }
+    })?;
+    let id = started.turn.ok_or("The panel run's start was not confirmed.")?;
+    // Electron waits at most 180 seconds for a draft, 240 for a
+    // walkthrough, then stops the exact run, never tries a second one.
+    let timeout = if kind == "walkthrough" { 240 } else { 180 };
+    let timed_out = Arc::new(AtomicBool::new(false));
     let done = TurnDeadline::new();
     let watcher = {
-        // Three minutes, as Electron waits, then the run is stopped (never retried).
-        let (flag, done) = (flag.clone(), done.clone());
-        std::thread::spawn(move || done.wait_and_flag(Duration::from_secs(180), &flag))
+        let (flag, done) = (timed_out.clone(), done.clone());
+        std::thread::spawn(move || done.wait_and_flag(Duration::from_secs(timeout), &flag))
     };
-    run_turn(
-        writer,
-        command,
-        turn,
-        flag.clone(),
-        Registered(Vec::new(), None, None),
-        runtime_name.to_owned(),
-        approvals_channel(),
-        None,
-        panel.clone(),
-        false,
-        false,
-        codex_home,
-        None,
-        None,
-    );
+    while owns(&id) && !timed_out.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     done.finish();
     let _ = watcher.join();
-    if flag.load(Ordering::Relaxed) {
-        return Err("It took too long to write.".into());
+    if timed_out.load(Ordering::Relaxed) && owns(&id) {
+        let _ = stop_mission(&id);
+        return Err(if kind == "walkthrough" {"It took too long."} else {"It took too long to write."}.into());
     }
-    let transcript = ledger::read_transcript(panel.write_path(&id).map_err(|e| e.to_string())?);
-    transcript
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            ledger::Item::Assistant { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .next_back()
-        .filter(|t| !t.trim().is_empty())
+    let recorded = crate::desk_actions::recorded(&store, &id)
+        .map_err(|_| "It did not answer.")?;
+    if !crate::panel_runs::is_hidden(recorded["startedBy"]["kind"].as_str()) {
+        return Err("The panel run could not be read.".into());
+    }
+    let records = turn_records(&id).ok_or("It did not answer.")?;
+    crate::carry_on::latest_final(&records.events).filter(|t| !t.trim().is_empty())
         .ok_or_else(|| "It did not answer.".to_owned())
 }
 
@@ -6201,3 +6371,135 @@ mod auto_compact_launch_tests;
 #[cfg(test)]
 #[path = "carry_reply_129_core_tests.rs"]
 mod carry_reply_129_core_tests;
+
+#[cfg(test)]
+#[path = "native/desk_stop_tests.rs"]
+mod desk_stop_tests;
+
+#[cfg(test)]
+mod job222_resume_tests{
+    use super::*;
+    struct Fixture{root:PathBuf,store:Store,folder:PathBuf}
+    impl Fixture{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("locust-resume-{}",crate::invariants::unique_nanos()));
+            let folder=root.join("project");std::fs::create_dir_all(&folder).unwrap();
+            let folder=folder.canonicalize().unwrap();
+            let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+            let mut writer=LedgerWriter::create_runtime_with(&store,"m_resume_source","Original task","old-model","fixture","codex",&[],None,
+                &json!({"workspaceId":crate::people::workspace_id(&folder),"cwd":folder,"mode":"accept-edits","sandbox":"workspace-write"})).unwrap();
+            writer.append("message.delta",json!({"itemId":"last","operation":"append","text":"Already inspected the report.","final":true,
+                "evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+            writer.append("run.cancelled",json!({"reason":"stopped","evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+            // A previous checkpoint shows why epoch 1 cannot be invented.
+            let path=store.ledger_dir().unwrap().join("m_resume_source.jsonl");
+            let read=crate::ledger::read_ledger(&path).unwrap();
+            let metadata=&read.records[0]["metadata"];
+            let events=read.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
+            let checkpoint=crate::carry_on::reconcile(metadata,&events,false,"manual",1,&crate::ledger_write::now());
+            crate::ledger_write::append_checkpoint(&path,&checkpoint).unwrap();
+            Self{root,store,folder}
+        }
+        fn request(&self,runtime:&str)->ResumeRequest{
+            ResumeRequest{mission:"m_resume_source".into(),runtime:runtime.into(),mode:"plan".into(),model:Some("asked-model".into()),effort:Some("high".into()),account:None,folder:self.folder.clone()}
+        }
+        fn start(&self,job:Send,origin:Origin,prepared:&ResumePrepared)->Result<Started,String>{
+            let runtime=origin.runtime.clone().unwrap();
+            let mode=origin.mode.unwrap();
+            assert_eq!(job.model.as_deref(),Some("asked-model"));
+            assert_eq!(job.effort.as_deref(),Some("high"));
+            assert_eq!(mode,Mode::Plan);
+            assert_eq!(origin.account,Some(None));
+            assert_eq!(origin.folder.as_deref(),Some(self.folder.as_path()));
+            assert_eq!(job.conversation.as_deref(),Some("m_resume_source"));
+            assert!(job.prompt.contains("Original task"));assert!(job.prompt.contains("Already inspected the report."));
+            assert_eq!(prepared.link["checkpointEpoch"],2);
+            assert_eq!(prepared.link["reason"],if runtime=="codex"{"follow-up"}else{"route-switch"});
+            let (_,old)=crate::desk_actions::recorded_ledger(&self.store,"m_resume_source").unwrap();
+            assert!(old.records.iter().any(|r|r["checkpoint"]["epoch"]==2),"the source checkpoint is already durable");
+            let mission="m_resume_new";
+            let model=job.model.as_deref().unwrap();
+            let _writer=LedgerWriter::create_runtime_with(&self.store,mission,&job.prompt,model,"fixture",&runtime,&[],None,
+                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"effort":job.effort,
+                    "continuesFrom":prepared.link,"startedBy":origin.started_by,"resumeOmittedBriefing":prepared.omitted,
+                    "peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:mode.as_str().into(),turn:Some(mission.into())})
+        }
+    }
+    impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
+    #[test]
+    fn job222_resume_uses_requested_route_and_durable_checkpoint_not_carry(){
+        for runtime in ["codex","claude"]{
+            let f=Fixture::new();
+            let value=resume_recorded_with(&f.store,f.request(runtime),&|_|false,|job,origin,prepared|f.start(job,origin,prepared)).unwrap();
+            assert_eq!(value["ok"],true,"{value}");
+            let d=&value["data"];
+            assert_eq!(d["runId"],"run_m_resume_new");assert_eq!(d["missionId"],"m_resume_new");
+            assert_eq!(d["runtime"],runtime);assert_eq!(d["mode"],"plan");assert_eq!(d["model"],"asked-model");
+            assert_eq!(d["sandbox"],"read-only");
+            assert_eq!(d["continuesFrom"],json!({"missionId":"m_resume_source","checkpointEpoch":2}));
+            assert_eq!(d["resumeSafety"],"safe");assert_eq!(d["unsettledCount"],0);
+            assert!(d["omittedBriefing"].is_array());assert_eq!(d["peerMessages"],json!([]));assert_eq!(d["peerDeliveryFailed"],false);
+            assert!(d.get("followsUp").is_none()&&d.get("switchedFrom").is_none());
+            assert_eq!(resume_recorded_with(&f.store,f.request(runtime),&|_|false,|_,_,_|panic!("old source must not start again")).unwrap()["ok"],false);
+        }
+    }
+    #[test]
+    fn job222_resume_production_admission_writes_epoch_and_requested_effort_before_fake_runtime(){
+        let f=Fixture::new();
+        let fake=(PathBuf::from("python3"),vec![
+            concat!(env!("CARGO_MANIFEST_DIR"),"/../scripts/fixtures/m1-app-server.py").into(),"success".into()]);
+        let _guard=hooks::install(f.store.clone(),Some(fake));
+        // A real ordinary admission, not the test's fabricated receipt.
+        let value=resume_recorded(f.request("codex")).unwrap();
+        assert_eq!(value["ok"],true,"{value}");
+        let id=value["data"]["missionId"].as_str().unwrap();
+        let meta=crate::ledger::read_metadata(&f.store.ledger_dir().unwrap().join(format!("{id}.jsonl"))).unwrap();
+        assert_eq!(meta.mode.as_deref(),Some("plan"));
+        assert_eq!(meta.effort.as_deref(),Some("high"));
+        assert_eq!(meta.checkpoint_epoch,Some(2));
+        assert_eq!(meta.parent.as_deref(),Some("m_resume_source"));
+        assert_eq!(meta.continues_reason.as_deref(),Some("follow-up"));
+        assert_eq!(value["data"]["continuesFrom"],json!({"missionId":"m_resume_source","checkpointEpoch":2}));
+        let deadline=std::time::Instant::now()+crate::load_waits::UNDER_LOAD;
+        while owns(id){
+            assert!(std::time::Instant::now()<deadline,"fake Resume did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[test]
+    fn job222_resume_preserves_a_known_start_refusal_and_unknown_answer(){
+        let f=Fixture::new();
+        let refused=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|_,_,_|Err(too_many_live())).unwrap();
+        assert_eq!(refused["error"]["code"],"RUN_ALREADY_ACTIVE");
+        assert!(refused["error"]["message"].as_str().unwrap().starts_with("The mission could not be resumed."));
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|_,_,_|Err("Locust's engine did not answer: fixture lost receipt".into()));
+        assert!(result.unwrap_err().contains("Resume not confirmed"));
+    }
+    #[test]
+    fn job222_resume_wrong_successor_epoch_is_unconfirmed_not_success(){
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|job,origin,prepared|{
+            let mut wrong=ResumePrepared{anchor:prepared.anchor.clone(),mission:prepared.mission.clone(),link:prepared.link.clone(),omitted:prepared.omitted.clone()};
+            let mode=origin.mode.unwrap();let runtime=origin.runtime.clone().unwrap();
+            wrong.link["checkpointEpoch"]=json!(1); // the successor does not name the checkpoint just written
+            let _writer=LedgerWriter::create_runtime_with(&f.store,"m_resume_new",&job.prompt,job.model.as_deref().unwrap(),"fixture",&runtime,&[],None,
+                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"continuesFrom":wrong.link,
+                    "startedBy":origin.started_by,"resumeOmittedBriefing":wrong.omitted,"peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:mode.as_str().into(),turn:Some("m_resume_new".into())})
+        });
+        assert!(result.unwrap_err().contains("Resume not confirmed"));
+    }
+    #[test]
+    fn job222_resume_refuses_active_source_and_auto_before_checkpoint_or_launch(){
+        let f=Fixture::new();
+        let path=f.store.ledger_dir().unwrap().join("m_resume_source.jsonl");
+        let before=std::fs::read(&path).unwrap();
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|true,|_,_,_|panic!("active run")).unwrap();
+        assert_eq!(result["ok"],false);
+        assert!(result["error"]["message"].as_str().unwrap().contains("still running"));
+        let mut request=f.request("codex");request.mode="auto".into();
+        assert!(resume_recorded_with(&f.store,request,&|_|false,|_,_,_|panic!("Auto from browser")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+    }
+}

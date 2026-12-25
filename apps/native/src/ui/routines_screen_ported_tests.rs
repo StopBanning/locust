@@ -182,6 +182,8 @@ fn a_second_press_a_settle_later_removes_the_routine() {
     press(&mut rt, "routine-remove-rt_one");
     age_the_arm(&mut rt);
     press(&mut rt, "routine-remove-rt_one");
+    rt.update(|s, _| wait_for_write_test(s));
+    settle(&mut rt);
     assert_eq!(saved_ids(&rt.state), ["rt_two"], "the confirmed press removed only that routine");
     assert!(!has(&rt, "routine-rt_one"));
     assert!(rt.state.routines.armed_remove.is_none());

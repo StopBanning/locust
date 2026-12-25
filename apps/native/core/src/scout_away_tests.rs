@@ -570,3 +570,52 @@ fn goes_on_as_it_was_when_the_update_is_closed_without_merging_and_can_be_offere
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn job223_scout_away_hours_keep_the_existing_room_and_private_record(){
+    struct RoomRelay(Arc<std::sync::atomic::AtomicBool>);
+    impl ScoutAwayRelay for RoomRelay{
+        fn room(&self)->Option<(String,String)>{Some(("https://app.locust.lol".into(),if self.0.load(Ordering::Acquire){ROOM.into()}else{"another-room".into()}))}
+        fn connected(&self)->bool{true}
+        fn away_open(&self,_:&str)->bool{panic!("must not open another relay")}
+        fn away_close(&self)->bool{panic!("must not close this relay")}
+        fn keep_away_alerts(&self)->bool{true}
+        fn post(&self,_:&str,_:&str)->bool{panic!("must not send an alert")}
+    }
+    struct HoursGh(Arc<AtomicUsize>);
+    impl ScoutAwayGh for HoursGh{
+        fn run(&self,args:&[&str],cwd:&str,input:Option<&str>)->Result<String,String>{
+            assert_eq!(args,["secret","set",crate::scout_away::AWAY_SECRET,"--repo",REPO]);
+            assert_eq!(cwd,"/fixture");
+            let data:Value=serde_json::from_str(input.unwrap()).unwrap();
+            assert_eq!(data["room"],ROOM);
+            assert_eq!(data["quiet"],json!({"from":22,"to":6}));
+            assert_eq!(data["briefAt"],8);
+            assert!(data["key"].as_str().is_some_and(|v|v=="fixture-key"));
+            assert!(data["token"].as_str().is_some_and(|v|v=="fixture-token"));
+            self.0.fetch_add(1,Ordering::SeqCst);Ok(String::new())
+        }
+    }
+    let dir=std::env::temp_dir().join(format!("scout-hours-{}",crate::invariants::unique_nanos()));
+    std::fs::create_dir(&dir).unwrap();
+    let path=dir.join("scout-away.json");
+    // public-guard: allow — synthetic secret fixture, never external.
+    let seed=json!({"v":1,"repo":REPO,"folder":"/fixture","login":"fixture","key":"fixture-key","token":"fixture-token","room":ROOM,"every":1,"private":false,"branch":"main","merged":true,"script":""});
+    std::fs::write(&path,seed.to_string()).unwrap();
+    let posts=Arc::new(AtomicUsize::new(0));
+    let matching=Arc::new(std::sync::atomic::AtomicBool::new(false));let same=matching.clone();
+    let away=ScoutAway::new(ScoutAwayDeps{file:path.clone(),folder:Arc::new(||Some("/fixture".into())),gh:Arc::new(HoursGh(posts.clone())),
+        relay:Arc::new(move||Some(Arc::new(RoomRelay(same.clone())) as Arc<dyn ScoutAwayRelay>)),
+        script:Arc::new(String::new),tz:Arc::new(||"America/New_York".into()),now:Arc::new(||dt("2026-10-27T14:00:00Z"))});
+    let public=away.status_checked(false).unwrap().to_public_json();
+    assert_eq!(public["state"],"on");assert!(public.get("key").is_none());assert!(public.get("token").is_none());
+    away.hours_changed(Some(ScoutQuietHours{from:22,to:6}),Some(8));assert_eq!(posts.load(Ordering::SeqCst),0);
+    matching.store(true,Ordering::Release);
+    away.hours_changed(Some(ScoutQuietHours{from:22,to:6}),Some(8));assert_eq!(posts.load(Ordering::SeqCst),1);
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap(),seed);
+    let mut wrong=seed.clone();wrong["update"]=json!({"url":"https://github.com/elsewhere/project/pull/1","number":1});
+    std::fs::write(&path,wrong.to_string()).unwrap();
+    assert!(away.status_checked(false).is_err(),"an unrelated PR is never exposed");
+    away.hours_changed(Some(ScoutQuietHours{from:22,to:6}),Some(8));assert_eq!(posts.load(Ordering::SeqCst),1);
+    let _=std::fs::remove_dir_all(dir);
+}

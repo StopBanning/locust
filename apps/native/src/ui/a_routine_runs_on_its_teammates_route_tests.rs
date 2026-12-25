@@ -75,6 +75,8 @@ fn saves_the_route_of_the_teammate_the_person_named_in_the_dialog() {
     assert!(rt.state.routines.choose_runner, "an ownerless conversation asks who runs it");
     press(&mut rt, "routine-runner-scout");
     press(&mut rt, "routine-save");
+    rt.update(|s, _| wait_for_write_test(s));
+    rt.frame(0.05);
     assert_eq!(rt.state.routines.error, "", "saved");
     let saved = crate::routines::list(&store).unwrap()["routines"][0].clone();
     assert_eq!(saved["teammateId"], "scout");
@@ -113,6 +115,7 @@ fn takes_the_mode_the_conversation_actually_ran_in_not_a_guess() {
     assert_eq!(mode_shown(&rt).len(), 2, "what a run may do starts from the mode it ran in");
     press(&mut rt, "routine-runner-scout");
     press(&mut rt, "routine-save");
+    rt.update(|s, _| wait_for_write_test(s));
     assert_eq!(rt.state.routines.error, "", "saved");
     let saved = crate::routines::list(&store).unwrap()["routines"][0].clone();
     assert_eq!(saved["route"], json!({"runtime": "cursor", "model": "composer-2.5-fast", "mode": "auto"}));
@@ -139,6 +142,7 @@ fn a_new_routine_opens_on_its_teammates_route_and_keeps_only_read() {
     rt.frame(0.016);
     press(&mut rt, "routine-may-read");
     press(&mut rt, "routine-save");
+    rt.update(|s, _| wait_for_write_test(s));
     assert_eq!(rt.state.routines.error, "", "saved");
     let saved = crate::routines::list(&store).unwrap()["routines"][0].clone();
     assert_eq!(saved["route"], json!({"runtime": "opencode", "model": "opencode/deepseek-v4.1-flash-free", "mode": "ask"}));

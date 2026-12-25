@@ -157,8 +157,20 @@ pub struct CloudServiceHooks {
     pub dispatch: Option<Arc<dyn DispatchRuntime>>,
 }
 
+/// The paired browser's narrower read authority. Kept distinct from
+/// legacy desktop lookups so a missing/damaged receipt can be refused and
+/// Patch uses the same checked source folder as its exact remote target.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DeskRead {
+    Computers,
+    Folder(PathBuf),
+    Turns{folder:PathBuf,ids:Vec<String>},
+    Patch{folder:PathBuf,id:String},
+}
+
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Request {
+    DeskRead(DeskRead),
     Startup,
     Computers,
     ForFolder(PathBuf),
@@ -365,6 +377,12 @@ pub struct Ticket(Arc<Job>);
 impl Ticket {
     pub fn poll(&self) -> Option<Result<Reply, CloudComputerError>> {
         self.0.answer.get().cloned()
+    }
+
+    #[cfg(any(test,feature="test-hooks"))]
+    pub fn completed_for_test(result:Result<Reply,CloudComputerError>)->Self{
+        let answer=OnceLock::new();let _=answer.set(result);
+        Self(Arc::new(Job{answer,state:Mutex::new(JobState::default()),cancelled:AtomicBool::new(false)}))
     }
 
     pub fn progress(&self) -> Option<Progress> {
@@ -853,10 +871,11 @@ impl Inner {
         // Electron cloud-turns.ts:507–516 returns no patch without a task
         // receipt. Inspecting a missing receipt needs neither gh nor migration.
         if let Request::Patch(id) = &request
-            && crate::cloud_turns::recorded_of(&self.paths.native_turns, id).is_none()
-        {
-            return Ok(Reply::Patch(None));
-        }
+            && crate::cloud_turns::recorded_of(&self.paths.native_turns,id).is_none()
+        { return Ok(Reply::Patch(None)); }
+        if let Request::DeskRead(DeskRead::Patch{folder,id})=&request
+            && !crate::cloud_turns::view_has_turn(&self.paths.native_turns,id,folder).map_err(other)?
+        {return Ok(Reply::Patch(None));}
         match &request {
             Request::Settled(id)
                 if crate::cloud_turns::recorded_state(&self.paths.native_turns, id)
@@ -1005,7 +1024,7 @@ impl Inner {
             return Err(other(message));
         }
         // Reading attribution needs no gh binary and must not import receipts.
-        let local = matches!(request, Request::Of(_) | Request::Turns(_));
+        let local = matches!(request, Request::Of(_) | Request::Turns(_) | Request::DeskRead(DeskRead::Turns{..}));
         let gh_exe = if local {
             PathBuf::new()
         } else {
@@ -1103,6 +1122,12 @@ impl Inner {
             ).map(Reply::Of).map_err(other),
             Request::Turns(ids) => Ok(Reply::Turns(turns.turns(&strs(&ids)))),
             Request::Patch(id) => Ok(Reply::Patch(turns.patch(&id))),
+            Request::DeskRead(read)=>match read {
+                DeskRead::Computers=>turns.computers_readable(CloudComputerHost::list).map(Reply::Computers),
+                DeskRead::Folder(folder)=>turns.folder_readable(&folder).map(Reply::Folder),
+                DeskRead::Turns{folder,ids}=>turns.turns_readable(&strs(&ids),&folder).map(Reply::Turns).map_err(other),
+                DeskRead::Patch{folder,id}=>turns.patch_readable(&id,&folder).map(Reply::Patch).map_err(other),
+            },
             Request::Apply(id) => Ok(Reply::TurnAction(turns.apply(&id))),
             Request::Discard(id) => Ok(Reply::TurnAction(turns.discard(&id))),
             Request::PullRequest {

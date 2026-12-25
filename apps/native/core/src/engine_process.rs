@@ -7,7 +7,7 @@
 //! - **One engine at a time.** The server holds an exclusive lock on `engine.lock` for as long as it runs. A second
 //!   engine finds the lock taken and refuses to start. A stale socket left by a crash is replaced only by the process
 //!   that holds the lock.
-//! - **Only state crosses the socket.** Windows still follow the ledger files for streaming.
+//! - **Windows follow the ledger files for streaming.** A holding browser opts into a bounded, read-only event feed.
 //! - **One request at a time per connection.** One JSON line goes in and one comes out. A connection whose reply was
 //!   not read whole is closed, never used again, so a half-read reply can never be mistaken for the next one.
 //! - **Reads share a kept connection; everything else gets its own.** The window asks `running`, `waiting` and the
@@ -495,10 +495,40 @@ fn attach_cloud_revision(reads: &mut Value, revision: Option<u64>) {
 
 fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
-        "send" => {
-            let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
+        "send" | "compare-send" => {
+            let origin=origin_from(&request["origin"])?;
+            if request["op"]=="compare-send" && !origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){
+                return Err(crate::compare::UNKNOWN_COMPARISON.into());
+            }
+            let started = engine.send(send_from(&request["job"])?, origin)?;
             Ok(json!({"conversationId": started.conversation_id, "missionId": started.turn, "mode": started.mode}))
         }
+        "room-post" => {
+            // The internal window sends its profile identity; it is never
+            // permission to open a supplied store. The owner uses its own.
+            let store=native::store().ok_or("Locust's room profile could not be read.")?;
+            if request["root"].as_str()!=store.root().to_str() || request["electron"].as_str()!=store.electron().to_str(){
+                return Ok(json!({"kind":"refused","message":"The room profile changed. Open Locust there again."}));
+            }
+            let room=needed(request,"room")?;let text=needed(request,"text")?;
+            let to=match request.get("to"){
+                None|Some(Value::Null)=>None,
+                Some(Value::Array(rows))=>Some(rows.iter().map(|id| id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect::<Option<Vec<_>>>().ok_or("The room recipients could not be read.")?),
+                _=>return Err("The room recipients could not be read.".into()),
+            };
+            let workspace=match request.get("workspace"){
+                None|Some(Value::Null)=>None,
+                Some(Value::String(path)) if std::path::Path::new(path).is_absolute()=>Some(std::path::Path::new(path)),
+                _=>return Ok(json!({"kind":"refused","message":"The folder choice changed or could not be read. Nothing was posted."})),
+            };
+            Ok(match engine.room_post(&store,&room,&text,to.as_deref(),workspace){
+                Ok(answer)=>json!({"kind":"posted","room":room,"data":answer.owner_json()}),
+                Err(why) if why==crate::rooms::POST_UNCONFIRMED=>json!({"kind":"unknown"}),
+                Err(why)=>json!({"kind":"refused","message":crate::secrets::redact_secrets(&why)}),
+            })
+        }
+        "panel-run" => engine.run_panel(&needed(request,"mission")?, Path::new(&needed(request,"folder")?),
+            &needed(request,"prompt")?, &needed(request,"kind")?).map(Value::from),
         "cloud-send" => {
             if request["kind"] != "cloud-computer" {
                 Err("The engine does not know that cloud kind.".into())
@@ -517,6 +547,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             Ok(json!({"conversationId": answer.started.conversation_id, "missionId": answer.mission, "mode": answer.started.mode}))
         }
         "stop" => engine.stop(&needed(request, "conversation")?).map(Value::from),
+        "stop-mission" => engine.stop_mission(&needed(request, "mission")?).map(Value::from),
         "owns" => Ok(Value::from(engine.owns(&needed(request, "conversation")?))),
         "steer" => Ok(Value::from(
             engine
@@ -524,6 +555,8 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .word(),
         )),
         "running" => Ok(json!(engine.running())),
+        "running-missions" => engine.running_missions_now().map(|ids|json!(ids)),
+
         "running_checks" => Ok(json!(engine.running_checks())),
         "waiting" => Ok(Value::Array(engine.waiting().iter().map(card_json).collect())),
         "decide" => engine
@@ -602,6 +635,10 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
             Ok(json!(engine.alert_held_since(since).iter().map(|r|r.to_json()).collect::<Vec<_>>()))
         }
+        "alert-held-since-checked" => {
+            let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
+            Ok(json!(engine.alert_held_since_checked(since)?.iter().map(|r|r.to_json()).collect::<Vec<_>>()))
+        }
         "phone-alert-retire" => {
             let token=needed(request,"receipt")?;
             engine.phone_alert_retire(&token);
@@ -627,7 +664,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         // Everything a window reads, in one answer (its client's reader asks this twice a second).
         "reads" => {
             if let Some(away) = request["chatAway"].as_bool() { engine.chat_away(away); }
-            let running = engine.running();
+            let (running, live_mission_ids) = engine.running_with_live_missions();
             let (unsaid, carried) = engine.end_attention_state();
             let mut reads = json!({
             "running": running,
@@ -643,6 +680,9 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "start_labels": engine.start_labels(),
             });
             attach_cloud_revision(&mut reads, engine.cloud_revision());
+            if let Some(live) = live_mission_ids {
+                reads["live_mission_ids"] = json!(live);
+            }
             if let Some(failures) = engine.ledger_failures() {
                 reads["ledger_failures"] = json!(failures);
             }
@@ -651,6 +691,8 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             }
             Ok(reads)
         }
+        "resume-recorded" => engine.resume_recorded(serde_json::from_value(request["request"].clone()).map_err(|_|"The resume request was rejected.")?),
+        "undo-recorded-turn" => engine.undo_recorded_turn(&needed(request,"run")?),
         "undo-checkpoint" => engine.undo_checkpoint(Path::new(&needed(request, "folder")?), &needed(request, "mission")?),
         "put-back-checkpoint" => engine.put_back_checkpoint(Path::new(&needed(request, "folder")?), &strings(&request["turns"])),
         "ping" => Ok(Value::from("engine")),
@@ -678,6 +720,10 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
                 conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true, request["commandEvents"] == true);
+                return;
+            }
+            Ok(request) if request["op"] == "watch-desk-events" => {
+                crate::desk_live::serve(root, stream, &mut reader);
                 return;
             }
             Ok(request) if request["op"] == "cloud-request" => {
@@ -940,6 +986,9 @@ impl Line {
             let _ = self.stream.set_read_timeout(Some(native::live_handoff::IPC_WAIT));
         } else if request["op"] == "cloud-send" {
             let _ = self.stream.set_read_timeout(Some(Duration::from_secs(30 * 60)));
+        } else if request["op"] == "panel-run" {
+            // Up to 240s after admission, plus ordinary turn preparation.
+            let _ = self.stream.set_read_timeout(Some(Duration::from_secs(300)));
         }
         self.reader.read_line(&mut line).map_err(|e| format!("Locust's engine did not answer: {e}"))?;
         self.used = std::time::Instant::now();
@@ -967,7 +1016,7 @@ impl Clone for Reads {
     fn clone(&self) -> Self {
         WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
         Self {
-            running: self.running.clone(), mid_turn: self.mid_turn.clone(),
+            running: self.running.clone(), live_mission_ids: self.live_mission_ids.clone(), mid_turn: self.mid_turn.clone(),
             checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, cloud_revision: self.cloud_revision, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
             ledger_failures: self.ledger_failures.clone(),
@@ -1069,9 +1118,16 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     let ledger_failures: Option<std::collections::BTreeMap<String, String>> = v.get("ledger_failures")
         .and_then(|field| serde_json::from_value(field.clone()).ok());
     ledger_failures.hash(&mut fingerprint);
+    // An older owner's running list included its stop aliases, not exact
+    // named missions. Missing or malformed is unknown, not an empty list.
+    let live_mission_ids: Option<Vec<String>> = v.get("live_mission_ids").and_then(Value::as_array)
+        .and_then(|ids| ids.iter().map(|id| id.as_str().filter(|id| crate::ledger::safe_id(id)).map(str::to_owned)).collect());
+    let mut live_key = live_mission_ids.clone();
+    if let Some(ids) = &mut live_key { ids.sort(); }
+    live_key.hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
-        running: strings(&v["running"]),
+        running: strings(&v["running"]), live_mission_ids,
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
@@ -1585,11 +1641,44 @@ impl EngineApi for Client {
         { let _ = request; Err(crate::cloud_service::OFF_REASON.into()) }
     }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
-        let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
+        // An older owner must refuse by operation name, not ignore the
+        // new admission marker and launch an unguarded comparison.
+        let op=if origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){"compare-send"}else{"send"};
+        let v = self.changing(self.call(json!({"op":op, "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })
+    }
+    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)
+        ->Result<crate::rooms::RoomPostOutcome,String>{
+        // One changing connection with no retry. Even a broken response
+        // may follow a committed post. Only an explicit refusal is known.
+        let result=self.changing(self.call(json!({"op":"room-post","root":store.root(),
+            "electron":store.electron(),"room":room,"text":text,"to":to,"workspace":workspace})));
+        let receipt=match result{
+            Ok(receipt)=>receipt,
+            Err(why) if why=="The engine does not know the request room-post."=>return Err(crate::rooms::POST_UNSUPPORTED.into()),
+            Err(_)=>return Err(crate::rooms::POST_UNCONFIRMED.into()),
+        };
+        match receipt["kind"].as_str(){
+            Some("posted") if receipt["room"]==room && receipt["data"]["post"]["text"]==text =>
+                crate::rooms::RoomPostOutcome::from_owner_json(&receipt["data"]).ok_or_else(||crate::rooms::POST_UNCONFIRMED.into()),
+            Some("refused")=>Err(receipt["message"].as_str().unwrap_or(crate::rooms::POST_UNCONFIRMED).to_owned()),
+            _=>Err(crate::rooms::POST_UNCONFIRMED.into()),
+        }
+    }
+    fn run_panel(&self, mission: &str, folder: &Path, prompt: &str, kind: &str) -> Result<String, String> {
+        let result = self.changing(self.call(json!({"op":"panel-run","mission":mission,"folder":folder,"prompt":prompt,"kind":kind})));
+        match result {
+            Ok(value) => value.as_str().map(str::to_owned).ok_or_else(|| "The panel run's answer was not confirmed. Check Locust before asking again.".into()),
+            Err(why) if crate::desk_actions::unknown(&why) => Err("The panel run's answer was not confirmed. Check Locust before asking again.".into()),
+            Err(why) => Err(why),
+        }
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         Ok(self.changing(self.call(json!({"op": "stop", "conversation": conversation})))?.as_str().unwrap_or_default().to_owned())
+    }
+    fn stop_mission(&self, mission: &str) -> Result<String, String> {
+        self.changing(self.call(json!({"op": "stop-mission", "mission": mission})))?
+            .as_str().map(str::to_owned).ok_or_else(|| "Locust's engine gave an answer that could not be read.".into())
     }
     fn owns(&self, conversation: &str) -> bool {
         self.reads().is_some_and(|r| r.running.iter().any(|id| id == conversation))
@@ -1597,7 +1686,7 @@ impl EngineApi for Client {
     fn steer_message(&self, mission: &str, text: &str, from: &str, message_id: &str) -> crate::mid_turn::Given {
         // A lost answer is not a no: the engine may have given it, so the caller reconciles from the run's record.
         match self.call(json!({"op": "steer", "mission": mission, "text": text, "from": from, "messageId": message_id})) {
-            Ok(v) => crate::mid_turn::Given::from_word(v.as_str().unwrap_or("refused")),
+            Ok(v) => crate::mid_turn::Given::from_word(v.as_str().unwrap_or("unknown")),
             Err(_) => crate::mid_turn::Given::Unknown,
         }
     }
@@ -1629,6 +1718,17 @@ impl EngineApi for Client {
         {
             Err("Locust's engine is not running.".to_string())
         }
+    }
+    fn running_missions_now(&self)->Result<Vec<String>,String>{
+        let answer=self.call(json!({"op":"running-missions"}))?;
+        answer.as_array().and_then(|ids|ids.iter().map(|id|id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect())
+            .ok_or_else(||"The engine could not say which missions are still running.".into())
+    }
+    fn running_checks_now(&self)->Result<Vec<(String,String)>,String>{
+        let answer=self.call(json!({"op":"running_checks"}))?;
+        answer.as_array().and_then(|rows|rows.iter().map(|row|match row.as_array()?.as_slice(){
+            [mission,command]=>Some((mission.as_str()?.to_owned(),command.as_str()?.to_owned())),_=>None,
+        }).collect()).ok_or_else(||"The engine could not say which checks are still running.".into())
     }
     fn running_checks(&self) -> Vec<(String, String)> {
         self.reads().map(|r| r.checks.clone()).unwrap_or_default()
@@ -1717,6 +1817,13 @@ impl EngineApi for Client {
     fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{
         self.call(json!({"op":"alert-held-since","since":since})).ok().map_or_else(Vec::new,|v|crate::phone_alert_owner::held_from(&v))
     }
+    fn alert_held_since_checked(&self,since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+        let v=self.call(json!({"op":"alert-held-since-checked","since":since}))?;
+        let count=v.as_array().ok_or("Scout's held alerts could not be read.")?.len();
+        let rows=crate::phone_alert_owner::held_from(&v);
+        if rows.len()!=count{return Err("Scout's held alerts could not be read.".into());}
+        Ok(rows)
+    }
     fn phone_alert_retire(&self,token:&str){
         let _=self.call(json!({"op":"phone-alert-retire","receipt":token}));
     }
@@ -1765,6 +1872,12 @@ impl EngineApi for Client {
         let (unsaid, carried) = reads.end_attention.as_ref()?;
         if unsaid.iter().any(|id| id == mission) { return None; }
         Some(!carried.iter().any(|id| id == mission))
+    }
+    fn resume_recorded(&self,request:native::ResumeRequest)->Result<Value,String>{
+        self.changing(self.call(json!({"op":"resume-recorded","request":request})))
+    }
+    fn undo_recorded_turn(&self,run:&str)->Result<Value,String>{
+        self.call(json!({"op":"undo-recorded-turn","run":run}))
     }
     fn undo_checkpoint(&self, folder: &Path, mission: &str) -> Result<Value, String> {
         self.call(json!({"op": "undo-checkpoint", "folder": folder, "mission": mission}))
@@ -1889,5 +2002,75 @@ mod chat_owner_tests {
         assert_eq!(client.chat(crate::chat_apps::ChatAppId::Telegram, crate::chat_host::ChatChange::Read),
             Err(crate::chat_host::UNSUPPORTED.into()));
         worker.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod job222_room_owner_wire_tests{
+    use super::*;
+    #[test]
+    fn job222_room_post_wire_lost_reply_is_not_retried(){
+        use std::io::{BufRead,Write};
+        use crate::rooms::rooms_run_end_tests::{Job222RoomEngine,job222_roster};
+        const CHILD:&str="LOCUST_TEST_JOB222_ROOM_OWNER_WIRE";
+        const NAME:&str="engine_process::job222_room_owner_wire_tests::job222_room_post_wire_lost_reply_is_not_retried";
+        if let Some(root)=std::env::var_os(CHILD){
+            let root=std::path::PathBuf::from(root);
+            let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+            let _hooks=native::hooks::install(store.clone(),None);
+            job222_roster(&store);
+            native::set_open_folder(&store,&root).unwrap();
+            let room=crate::room_store::create(&store,"Room",&["tm_unclear".into()]).unwrap();
+            let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address=listener.local_addr().unwrap();
+            let owner=Job222RoomEngine{store:store.clone(),calls:Default::default()};
+            let room_id=room.room_id.clone();
+            let worker=std::thread::spawn(move||{
+                // Stale chosen project first: the proof crosses the actual
+                // wire. Then real admission whose reply is lost, then a
+                // wrong profile. No refusal or lost reply may replay a post.
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                let reply=answer(&owner,&request);
+                assert_eq!(reply["ok"]["kind"],"refused");
+                writeln!(socket,"{reply}").unwrap();
+                drop(socket);
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                assert_eq!(request["op"],"room-post");
+                let reply=answer(&owner,&request);
+                assert_eq!(reply["ok"]["kind"],"posted");
+                assert_eq!(reply["ok"]["room"],room_id);
+                drop(socket);
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                let reply=answer(&owner,&request);
+                writeln!(socket,"{reply}").unwrap();
+                owner.calls.into_inner().unwrap()
+            });
+            let client=Client::chat_loopback(address);
+            assert_eq!(client.room_post(&store,&room.room_id,"Wrong folder",None,Some(&root.join("wrong-native"))).unwrap_err(),"The folder choice changed or could not be read. Nothing was posted.");
+            assert_eq!(client.room_post(&store,&room.room_id,"One question",None,Some(&root)).unwrap_err(),crate::rooms::POST_UNCONFIRMED);
+            let wrong=crate::store::Store::new(root.join("wrong-native"),root.join("wrong-electron")).unwrap();
+            assert_eq!(client.room_post(&wrong,&room.room_id,"Second",None,None).unwrap_err(),"The room profile changed. Open Locust there again.");
+            assert_eq!(worker.join().unwrap(),vec!["tm_unclear".to_owned()]);
+            let posts=crate::room_store::get(&store,&room.room_id).unwrap().unwrap().posts;
+            assert_eq!(posts.len(),1);
+            assert_eq!(posts[0].starting,["tm_unclear"]);
+            return;
+        }
+        let root=std::env::temp_dir().join(format!("locust-room-wire-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+        for name in ["native","electron","wrong-native","wrong-electron"]{std::fs::create_dir_all(root.join(name)).unwrap();}
+        let mut child=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",NAME,"--test-threads=1","--nocapture"]).env(CHILD,&root).spawn().unwrap();
+        let expiry=std::time::Instant::now()+Duration::from_secs(30);
+        loop{
+            if let Some(status)=child.try_wait().unwrap(){let _=std::fs::remove_dir_all(&root);assert!(status.success());break;}
+            if std::time::Instant::now()>=expiry{let _=child.kill();let _=child.wait();let _=std::fs::remove_dir_all(&root);panic!("room owner wire witness did not finish");}
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

@@ -795,6 +795,9 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 if is_post && let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() {
                     s.rooms.draft.replace_text(words);
                 }
+                // The post may already be in the record. Keep the words
+                // and the explicit uncertainty, never auto-send them.
+                if is_post && e==rooms::POST_UNCONFIRMED {need_refresh=true;}
                 if matches!(s.rooms.active, RoomView::New | RoomView::List) {
                     s.rooms.create_error = Some(e);
                 } else {
@@ -949,9 +952,15 @@ pub(super) fn submit_post(s: &mut State) {
     // as a message that had not gone (RoomScreen.tsx:555-564).
     s.rooms.draft.replace_text("");
     s.rooms.sending = Some(text.clone());
+    #[cfg(test)]
+    let stand_in=s.phone_anywhere_link.room_test_engine();
     s.rooms.action_job.request((), move |()| {
-        let outcome = rooms::post_to_room(&store, &room_id, &text, to.as_deref())?;
-        let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
+        #[cfg(test)]
+        let engine:&dyn locust_core::engine_api::EngineApi=match &stand_in{Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api()};
+        #[cfg(not(test))]
+        let engine=locust_core::engine_api::api();
+        let outcome = engine.room_post(&store,&room_id,&text,to.as_deref(),None)?;
+        let snapshot = load_snapshot_for(&store,&live_ids,&peer_links).map_err(|_|rooms::POST_UNCONFIRMED.to_owned())?;
         Ok(RoomActionOutcome::Posted { outcome, snapshot })
     });
 }
@@ -1758,6 +1767,7 @@ fn view_post(
     let mut statuses: Vec<PostMemberStatus> = Vec::with_capacity(room.teammate_ids.len());
     let mut answers: Vec<BuiltAnswer<'_>> = Vec::new();
     let mut queued_names: Vec<String> = Vec::new();
+    let mut starting_names: Vec<String> = Vec::new();
     let mut absent: Vec<AbsentMember> = Vec::new();
     let mut refused_members: Vec<RefusedMember> = Vec::new();
 
@@ -1817,6 +1827,9 @@ fn view_post(
                 model_line: roster_model_line(tm, tr),
                 elapsed_s,
             });
+        } else if post.starting.contains(member_id) {
+            starting_names.push(name.clone());
+            statuses.push(PostMemberStatus { teammate_id:member_id.clone(), name, state:MemberPostState::Absent });
         } else if post.queued.contains(member_id) {
             queued_names.push(name.clone());
             statuses.push(PostMemberStatus {
@@ -1972,6 +1985,10 @@ fn view_post(
         );
     }
 
+    if !starting_names.is_empty(){
+        post_el=post_el.child(text(format!("{}: {}",starting_names.join(", "),locust_core::room_store::START_UNCONFIRMED))
+            .key(format!("room-post-unconfirmed-{}",post.post_id)).font(l.ty.label).color(p.amber).wrap());
+    }
     if let Some(line) = absent_line(&absent) {
         post_el = post_el.child(
             text(line)
@@ -3175,6 +3192,21 @@ mod tests {
         rt
     }
 
+    #[test]
+    fn job222_room_draws_uncertain_member_as_held_not_waiting(){
+        let room=PublicRoom{
+            room_id:"room_held".into(),name:"Room".into(),teammate_ids:vec!["tm_pip".into()],
+            created_at:"2026-01-01T00:00:00.000Z".into(),tasks:vec![],
+            posts:vec![RoomPost{post_id:"held".into(),text:"Question".into(),at:"2026-01-01T00:00:00.000Z".into(),
+                missions:BTreeMap::new(),queued:vec![],starting:vec!["tm_pip".into()],refused:BTreeMap::new(),to:vec![]}],
+        };
+        let rt=Box::new(render_room_texts(room,vec![tm("tm_pip","Pip")],HashMap::new(),false));
+        let drawn=job107_item(&rt,"room-post-unconfirmed-held");
+        assert_eq!(drawn.text.as_deref(),Some("Pip: Locust could not confirm whether this teammate started. Nothing was started again."));
+        assert!(drawn.visible[3]>0.0);
+        assert!(!rt.elements().iter().any(|el|el.text.as_deref().is_some_and(|text|text.contains("Waiting for a slot"))));
+    }
+
     fn code_without_comments(src: &str) -> String {
         let end = src.find("#[cfg(test)]").unwrap_or(src.len());
         src[..end]
@@ -3203,7 +3235,7 @@ mod tests {
                     post_id: "post".into(), text: "Two approaches".into(),
                     at: "2026-09-27T05:01:00.000Z".into(),
                     missions: BTreeMap::from([("tm_wren".into(), "first".into()), ("tm_pip".into(), "second".into())]),
-                    queued: vec![], refused: BTreeMap::new(), to: vec![],
+                    queued: vec![], starting: Vec::new(), refused: BTreeMap::new(), to: vec![],
                 }], tasks: vec![],
             };
             let mut rt = render_room_texts(room, vec![tm("tm_wren", "Wren"), tm("tm_pip", "Pip")],
@@ -3316,6 +3348,7 @@ mod tests {
                 at: "2026-09-27T11:58:00.000Z".into(),
                 missions: BTreeMap::from([("tm_pip".into(), "m_whole".into())]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3401,7 +3434,7 @@ mod tests {
                 post_id: "jump".into(), text: "Two arguments".into(),
                 at: "2026-09-27T05:01:00.000Z".into(),
                 missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
-                queued: vec![], refused: BTreeMap::new(), to: vec![],
+                queued: vec![], starting: Vec::new(), refused: BTreeMap::new(), to: vec![],
             }], tasks: vec![],
         };
         let long = (0..40).map(|i| format!("A paragraph of the answer, point {i}.")).collect::<Vec<_>>().join("\n\n");
@@ -3450,6 +3483,7 @@ mod tests {
                     ("tm_pip".into(), "m2".into()),
                 ]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3554,6 +3588,7 @@ mod tests {
                     at: "2026-09-26T05:01:00.000Z".into(),
                     missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
                     queued: Vec::new(),
+                    starting: Vec::new(),
                     refused: BTreeMap::new(),
                     to: Vec::new(),
                 },
@@ -3563,6 +3598,7 @@ mod tests {
                     at: "2026-09-26T05:02:00.000Z".into(),
                     missions: BTreeMap::from([("tm_wren".into(), "m3".into())]),
                     queued: Vec::new(),
+                    starting: Vec::new(),
                     refused: BTreeMap::new(),
                     to: vec!["tm_wren".into()],
                 },
@@ -3656,6 +3692,7 @@ mod tests {
                 at: "2026-09-05T05:00:00.000Z".into(),
                 missions,
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3716,6 +3753,7 @@ mod tests {
                 at: "2026-09-27T11:58:00.000Z".into(),
                 missions: BTreeMap::new(),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3753,6 +3791,7 @@ mod tests {
             at: (*at).into(),
             missions: BTreeMap::new(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: BTreeMap::new(),
             to: Vec::new(),
         }).collect();
@@ -3820,6 +3859,7 @@ mod tests {
                 at: "2026-09-27T05:01:00.000Z".into(),
                 missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],

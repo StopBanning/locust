@@ -22,6 +22,9 @@ use std::sync::{Arc, OnceLock};
 #[derive(Default)]
 pub struct PresentationReads {
     pub running: Vec<String>,
+    /// Actual named turns, not their stop aliases. Older owners have no
+    /// answer for browser history; None is not evidence that no turns run.
+    pub live_mission_ids: Option<Vec<String>>,
     pub mid_turn: Vec<String>,
     pub checks: Vec<(String, String)>,
     pub waiting: Vec<Request>,
@@ -58,7 +61,8 @@ impl PresentationReads {
         if self.fingerprint != 0 && other.fingerprint != 0 {
             return self.fingerprint == other.fingerprint && self.mid_turn == other.mid_turn;
         }
-        self.running == other.running && self.mid_turn == other.mid_turn && self.checks == other.checks
+        self.running == other.running && self.live_mission_ids == other.live_mission_ids
+            && self.mid_turn == other.mid_turn && self.checks == other.checks
             && self.chat_changes == other.chat_changes && self.cloud_revision == other.cloud_revision && self.start_labels == other.start_labels
             && self.end_attention == other.end_attention && self.ledger_failures == other.ledger_failures
             && self.waiting.len() == other.waiting.len()
@@ -75,8 +79,9 @@ impl PresentationReads {
     /// whose read methods take short memory locks, never perform transport I/O.
     /// Not the default implementation for arbitrary EngineApi implementations.
     pub fn from_local(engine: &dyn EngineApi) -> Arc<Self> {
+        let (running, live_mission_ids) = engine.running_with_live_missions();
         Arc::new(Self {
-            running: engine.running(), mid_turn: engine.taking_mid_turn(),
+            running, live_mission_ids, mid_turn: engine.taking_mid_turn(),
             checks: engine.running_checks(), waiting: engine.waiting(),
             // ACP has its own accessor; its local store may load/save on disk.
             chat_changes: engine.chat_changes(), cloud_revision: engine.cloud_revision(), acp_capabilities: Default::default(),
@@ -110,12 +115,28 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// Start or continue a turn. Returns once its ledger exists; the window follows the ledger file.
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String>;
+    /// The room post and all of its member admissions belong to this
+    /// engine's owner, never to a second process-local queue drain.
+    fn room_post(&self,_store:&crate::store::Store,_room:&str,_text:&str,_to:Option<&[String]>,_workspace:Option<&std::path::Path>)
+        ->Result<crate::rooms::RoomPostOutcome,String>{
+        Err(crate::rooms::POST_UNSUPPORTED.into())
+    }
+    /// A read-only panel reply, owned by the same engine as ordinary turns.
+    /// A previous engine must refuse, never run a second local owner.
+    fn run_panel(&self, _mission: &str, _folder: &std::path::Path, _prompt: &str, _kind: &str) -> Result<String, String> {
+        Err("This engine does not know the panel-run operation.".into())
+    }
     /// Switch a live mission by its exact writer and preserve its conversation.
     fn handoff(&self, _request: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
         Err("This engine cannot hand off a live mission.".into())
     }
     /// Ask a running turn to stop. Errs when this engine does not own it.
     fn stop(&self, conversation: &str) -> Result<String, String>;
+    /// Exact mission cancel (browser runId), never a conversation alias. An
+    /// older engine must refuse rather than stop a newer turn for this anchor.
+    fn stop_mission(&self, _mission: &str) -> Result<String, String> {
+        Err("This engine does not know the exact mission stop operation.".into())
+    }
     /// Does this engine run a turn in this conversation (or tip)?
     fn owns(&self, conversation: &str) -> bool;
     /// Give a running turn a person's or an app's message at its next step (mid_turn.rs); `from` is "person" or "app".
@@ -142,10 +163,21 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn start_label(&self, _id: &str) -> Option<String> { None }
     /// The conversations with a running turn.
     fn running(&self) -> Vec<String>;
+    /// One presentation read. A stand-in or old owner that knows only stop
+    /// aliases must not give those names as the actual live turns.
+    fn running_with_live_missions(&self) -> (Vec<String>, Option<Vec<String>>) {
+        (self.running(), None)
+    }
     /// An authoritative reading for destructive actions, not a cached rendering snapshot.
     fn running_now(&self) -> Result<Vec<String>, String> {
         Ok(self.running())
     }
+    /// Exact live mission addresses, fresh at the destructive action. An
+    /// older owner/stand-in that knows aliases alone cannot authorize Keep.
+    fn running_missions_now(&self)->Result<Vec<String>,String>{
+        self.running_with_live_missions().1.ok_or_else(||"The engine could not say which missions are still running.".into())
+    }
+
     /// The owner's last ACP initialize answers, not a window's first-loaded disk cache.
     fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
@@ -155,6 +187,9 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// A local panel's ACP agent may also tell this owner what it can do.
     fn record_acp_capabilities(&self, _runtime: &str, _said: [bool; 6]) {}
+    /// Fresh, fallible read before a browser asks the judge; a wire failure
+    /// is not the empty list of post-edit checks.
+    fn running_checks_now(&self)->Result<Vec<(String,String)>,String>{Ok(self.running_checks())}
     /// Post-edit checks currently running: `(mission_id, command)`.
     fn running_checks(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -209,6 +244,9 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn chat_shutdown(&self) {}
     fn alert_event(&self,_event:crate::phone_alert_owner::Event)->Result<(),String>{Err("This engine does not know alerts.".into())}
     fn alert_held_since(&self,_since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{Vec::new()}
+    fn alert_held_since_checked(&self,_since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+        Err("Scout's held alerts could not be read.".into())
+    }
     fn phone_alert_receipt(&self,_token:&str,_night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{Err("This engine does not know phone alert receipts.".into())}
     fn phone_alert_retire(&self,_token:&str){}
 
@@ -254,6 +292,13 @@ pub trait EngineApi: std::marker::Send + Sync {
     /// Read bundle's authoritative ending and carried-on mission ids.
     fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { Default::default() }
     /// File restoration must share its running-folder gate with the turn owner.
+    /// Exact recorded run id, no caller-supplied folder.
+    fn resume_recorded(&self,_request:native::ResumeRequest)->Result<serde_json::Value,String>{
+        Err("This engine does not know the checkpoint Resume operation.".into())
+    }
+    fn undo_recorded_turn(&self,_run:&str)->Result<serde_json::Value,String>{
+        Err("This engine does not know recorded-turn Undo.".into())
+    }
     fn undo_checkpoint(&self, _folder: &std::path::Path, _mission: &str) -> Result<serde_json::Value, String> {
         Err("This engine cannot undo a checkpoint.".into())
     }
@@ -302,10 +347,24 @@ impl EngineApi for InProcess {
         crate::cloud_service::owner_request(request)
     }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
+        if let Some(marker)=origin.window_send_id.clone().filter(|marker|crate::compare::comparison_marker(marker)){
+            let store=native::store().ok_or(crate::compare::UNKNOWN_COMPARISON)?;
+            return crate::compare::with_marked_admission(&store,&marker,||native::send_from(job,origin));
+        }
         native::send_from(job, origin)
+    }
+    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)
+        ->Result<crate::rooms::RoomPostOutcome,String>{
+        crate::rooms::post_to_room_with(self,store,room,text,to,workspace)
+    }
+    fn run_panel(&self, mission: &str, folder: &std::path::Path, prompt: &str, kind: &str) -> Result<String, String> {
+        native::run_recorded_panel(mission, folder, prompt, kind)
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         native::stop(conversation)
+    }
+    fn stop_mission(&self, mission: &str) -> Result<String, String> {
+        native::stop_mission(mission)
     }
     fn owns(&self, conversation: &str) -> bool {
         native::owns(conversation)
@@ -323,6 +382,10 @@ impl EngineApi for InProcess {
     fn start_label(&self, id: &str) -> Option<String> { crate::start_timing::live_label(id) }
     fn running(&self) -> Vec<String> {
         native::running_ids()
+    }
+    fn running_with_live_missions(&self) -> (Vec<String>, Option<Vec<String>>) {
+        let (running, live) = native::running_with_live_mission_ids();
+        (running, Some(live))
     }
     fn running_checks(&self) -> Vec<(String, String)> {
         native::running_checks()
@@ -380,6 +443,9 @@ impl EngineApi for InProcess {
     fn chat_shutdown(&self) { crate::cloud_service::close_owner(); crate::chat_host::stop_local(); }
     fn alert_event(&self,event:crate::phone_alert_owner::Event)->Result<(),String>{crate::chat_host::alert_event(event)}
     fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{crate::chat_host::held_alerts(since)}
+    fn alert_held_since_checked(&self,since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+        crate::chat_host::held_alerts_checked(since)
+    }
     fn phone_alert_receipt(&self,token:&str,night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{Ok(crate::chat_host::phone_receipt(token,night))}
     fn phone_alert_retire(&self,token:&str){crate::chat_host::phone_retire(token);}
 
@@ -406,6 +472,13 @@ impl EngineApi for InProcess {
     fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { native::take_memory_changes() }
     fn may_tell_of_end(&self, mission: &str) -> Option<bool> { native::may_tell_of_end(mission) }
     fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { native::end_attention_state() }
+    fn resume_recorded(&self,request:native::ResumeRequest)->Result<serde_json::Value,String>{
+        native::resume_recorded(request)
+    }
+    fn undo_recorded_turn(&self,run:&str)->Result<serde_json::Value,String>{
+        let store=native::store().ok_or("Locust's store is not available.")?;
+        crate::desk_recovery::undo_at(&store,run)
+    }
     fn undo_checkpoint(&self, folder: &std::path::Path, mission: &str) -> Result<serde_json::Value, String> {
         let store = native::store().ok_or("Locust's store is not available.")?;
         crate::checkpoints::undo_here(&store, folder, mission).map_err(|e| e.to_string())

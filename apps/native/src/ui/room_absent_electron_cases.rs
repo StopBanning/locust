@@ -23,6 +23,7 @@ fn room(started: usize, content: &str) -> (PublicRoom, Vec<Teammate>, HashMap<St
             at: "2026-09-05T05:00:00.000Z".into(),
             missions: (0..started).map(|i| (format!("tm_{i}"), format!("m_{i}"))).collect(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: BTreeMap::new(),
             to: Vec::new(),
         }],

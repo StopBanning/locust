@@ -213,6 +213,8 @@ fn same_profile(s:&State,moved:&Move)->bool{
 }
 /// A real chooser's committed selection supersedes even a choice of the
 /// same path: an older refusal cannot put that person's project back.
+pub(super) fn folder_revision(s:&State)->u64{s.named_project.folder_revision}
+
 pub(super) fn chosen_folder(s:&mut State){
     s.named_project.active=None;
     s.named_project.folder_revision=s.named_project.folder_revision.wrapping_add(1);

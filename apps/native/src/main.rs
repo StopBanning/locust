@@ -408,6 +408,20 @@ mod compare_chart;
 mod trash_section;
 #[path = "ui/phone_section.rs"]
 mod phone_section;
+#[path = "ui/desk_reads.rs"]
+mod desk_reads;
+#[path = "ui/desk_folder_switch.rs"]
+mod desk_folder_switch;
+#[path = "ui/desk_conversations.rs"]
+mod desk_conversations;
+#[path = "ui/desk_team_ui.rs"]
+mod desk_team_ui;
+#[path = "ui/desk_team_actions.rs"]
+mod desk_team_actions;
+#[path = "ui/desk_local_extras.rs"]
+mod desk_local_extras;
+#[path = "ui/desk_routines.rs"]
+mod desk_routines;
 #[path = "ui/your_account_section.rs"]
 mod your_account_section;
 #[path = "ui/side_chat.rs"]
@@ -1372,6 +1386,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.people_panel.lesson_job.set_waker(waker.clone());
     s.people_panel.skill_job.set_waker(waker.clone());
     s.routines.shelf_job.set_waker(waker.clone());
+    s.routines.write_job.set_waker(waker.clone());
     s.tune_ledger.set_waker(waker.clone());
     s.people_panel.share_card_job.set_waker(waker.clone());
     people_panel::set_voice_preview_waker(s, waker.clone());
@@ -4241,6 +4256,7 @@ fn page_shown(s: &State) -> pages::Page {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    phone_section::observe_system_theme(s,cx.system_dark());
     startup_mark!("first_view");
     // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
     let _memo = s.view_memo.open();

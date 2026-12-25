@@ -380,10 +380,28 @@ pub struct CommitDetail {
     pub at: String,
 }
 pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
+    read_inner(folder,sha,false)
+}
+
+/// Browser-only variant: keep the window's established handling of local
+/// symlinks, but never send a file from across the project boundary.
+pub fn read_for_browser(folder: &Path, sha: Option<&str>) -> Result<Folder,String> {
+    let folder=folder.canonicalize().map_err(|_|"The folder could not be read.")?;
+    read_inner(&folder,sha,true)
+}
+fn read_inner(folder: &Path, sha: Option<&str>, browser:bool) -> Result<Folder, String> {
     if repository(folder) != Some(true) {
         return Err("This folder is not a git repository, so there are no changes to show.".into());
     }
-    let run = |a: &[&str]| git(folder, a).unwrap_or_default();
+    let run = |a: &[&str]| {
+        if browser && a.iter().any(|arg|matches!(*arg,"diff"|"show")) {
+            // A textconv driver can run code. Neither the browser nor
+            // this read asks to start one.
+            let mut args=a.to_vec();
+            if let Some(at)=args.iter().position(|arg|matches!(*arg,"diff"|"show")){args.insert(at+1,"--no-textconv");}
+            git(folder,&args).unwrap_or_default()
+        }else{git(folder,a).unwrap_or_default()}
+    };
     let branch = run(&["symbolic-ref", "--short", "-q", "HEAD"])
         .trim()
         .to_owned();
@@ -497,6 +515,15 @@ pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
                 break;
             }
             let full = folder.join(p);
+            if browser {
+                // Pathnames from git are not browser authority either.
+                // A checked descriptor, not stat/readFile across a link.
+                if let Ok(file)=crate::file_authority::checked_read(&full.to_string_lossy(),&[folder.to_owned()],|_|false) {
+                    if file.len>512*1024 {text.push_str(&format!("diff --git a/{p} b/{p}\nnew file mode 100644\n"));}
+                    else if let Ok(bytes)=file.bytes(512*1024){text.push_str(&new_file(p,&bytes));}
+                }
+                continue;
+            }
             // Follow symlinks to files like Electron's stat/readFile; skip directories.
             if let Ok(info) = std::fs::metadata(&full) {
                 if !info.is_file() {

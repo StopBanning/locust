@@ -529,3 +529,11 @@ fn the_same_turns_in_another_order_never_wake_the_window() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn job219_an_older_engine_refuses_exact_mission_stop_without_using_conversation_stop() {
+    let engine = Named::new("m_old");
+    let response = answer(engine.as_ref(), &json!({"op":"stop-mission","mission":"m_old"}));
+    assert_eq!(response["error"],"This engine does not know the exact mission stop operation.");
+    assert_eq!(engine.stops.load(Ordering::Relaxed),0);
+}

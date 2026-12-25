@@ -276,3 +276,205 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
     let room = room_store::get(&t.1, &room.room_id).unwrap().unwrap();
     assert!(room.posts[0].missions.contains_key("tm_wren"), "the child actually executed the startup");
 }
+
+// A made-up exact first record, with the same origin fields written by
+// native.rs before a real room turn's runtime starts.
+fn marked_ledger(store:&Store,id:&str,room:&str,post:&str,member:Option<&str>) {
+    let mut metadata=json!({"missionId":id,"startedBy":{"kind":"room","roomId":room,"postId":post}});
+    if let Some(member)=member{metadata["roomMemberId"]=json!(member);}
+    let dir=store.ledger_dir().unwrap();std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.jsonl")),format!("{}\n",json!({"recordType":"mission.created","metadata":metadata}))).unwrap();
+}
+
+#[test]
+fn job222_post_and_start_keeps_a_lost_answer_out_of_the_drain_and_restart(){
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren"])).unwrap();
+    let posted=post_and_start(&t.1,&room.room_id,"Question",None,|store,room,who,post|{
+        let kept=room_store::get(store,&room.room_id).unwrap().unwrap().posts.remove(0);
+        assert_eq!(kept.starting,[who]);assert!(kept.queued.is_empty());
+        assert_eq!(kept.post_id,post.post_id);
+        (classify_send_error("Locust's engine did not answer: fixture"),who.into())
+    }).unwrap();
+    assert_eq!(posted.post.starting,["tm_wren"]);assert!(posted.post.queued.is_empty());
+    assert!(posted.post.refused.is_empty());
+    on_slot_released(&t.1);resume_after_restart(&t.1);on_slot_released(&t.1);
+    let kept=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(kept.starting,["tm_wren"]);assert!(kept.missions.is_empty());
+    // Legacy roster ownership is not enough for a marked member.
+    marked_ledger(&t.1,"m_old",&room.room_id,&kept.post_id,None);
+    job222_roster(&t.1);
+    crate::people::assign_mission(&t.1,"tm_wren","m_old").unwrap();
+    assert_eq!(crate::people::mission_owners(&t.1).unwrap().get("m_old").map(String::as_str),Some("tm_wren"));
+    // Make sure the old-style receipt is actually a usable roster fallback
+    // on this exact room/post: only the marked-member guard can reject it.
+    let snapshot=room_store::list(&t.1).unwrap();
+    let receipts=room_receipts(&t.1,&snapshot).unwrap();
+    assert_eq!(receipts[&(room.room_id.clone(),kept.post_id.clone())],
+        vec![("m_old".into(),Some("tm_wren".into()),false)]);
+    on_slot_released(&t.1);
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
+    // Wrong post/room and wrong member are not receipts for this reservation.
+    marked_ledger(&t.1,"m_wrong_member",&room.room_id,&kept.post_id,Some("tm_booty"));
+    marked_ledger(&t.1,"m_wrong_room","room_other",&kept.post_id,Some("tm_wren"));
+    on_slot_released(&t.1);
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
+    marked_ledger(&t.1,"m_exact",&room.room_id,&kept.post_id,Some("tm_wren"));
+    on_slot_released(&t.1);
+    let known=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert!(known.starting.is_empty());assert!(known.queued.is_empty());
+    assert_eq!(known.missions["tm_wren"],"m_exact");
+}
+
+#[test]
+fn job222_post_receipt_write_failure_never_starts_the_marked_member_again(){
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren"])).unwrap();
+    let path=t.1.rooms_json_path().unwrap();
+    let bytes=std::cell::RefCell::new(Vec::new());
+    let answer=post_and_start(&t.1,&room.room_id,"Ask once",None,|store,room,who,post|{
+        marked_ledger(store,"m_exact",&room.room_id,&post.post_id,Some(who));
+        // Fail exactly the post-start save: keep the already-reserved
+        // on-disk bytes so a later reader sees what survived.
+        *bytes.borrow_mut()=std::fs::read(&path).unwrap();
+        std::fs::write(&path,b"damaged before receipt write").unwrap();
+        (StartMemberOutcome::Started{mission_id:"m_exact".into()},who.into())
+    });
+    assert!(answer.is_err());
+    std::fs::write(&path,bytes.into_inner()).unwrap();
+    let held=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(held.starting,["tm_wren"]);assert!(held.queued.is_empty());
+    // The real drain reconciles the exact header rather than asking again.
+    on_slot_released(&t.1);
+    let ready=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(ready.missions["tm_wren"],"m_exact");
+    assert!(ready.starting.is_empty());
+}
+
+#[test]
+fn job222_restart_recovers_only_an_unambiguous_exact_marked_receipt(){
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren","tm_booty","tm_unclear"])).unwrap();
+    let post=room_store::add_post(&t.1,&room.room_id,NewPostInput{
+        text:"One question".into(),missions:BTreeMap::new(),queued:ids(&["tm_wren","tm_booty","tm_unclear"]),
+        refused:BTreeMap::new(),to:Vec::new()
+    }).unwrap();
+    for member in ["tm_wren","tm_booty","tm_unclear"]{
+        assert!(room_store::reserve_starting(&t.1,&room.room_id,&post.post_id,member).unwrap());
+    }
+    marked_ledger(&t.1,"m_exact",&room.room_id,&post.post_id,Some("tm_wren"));
+    marked_ledger(&t.1,"m_ambiguous_1",&room.room_id,&post.post_id,Some("tm_booty"));
+    marked_ledger(&t.1,"m_ambiguous_2",&room.room_id,&post.post_id,Some("tm_booty"));
+    resume_after_restart(&t.1);
+    let held=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(held.missions,BTreeMap::from([("tm_wren".into(),"m_exact".into())]));
+    assert_eq!(held.starting,["tm_booty","tm_unclear"]);
+    assert!(held.queued.is_empty());assert!(held.refused.is_empty());
+    on_slot_released(&t.1);
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0],held);
+}
+
+pub(crate) struct Job222RoomEngine {
+    pub(crate) store:Store,
+    pub(crate) calls:std::sync::Mutex<Vec<String>>,
+}
+impl EngineApi for Job222RoomEngine {
+    fn send(&self,job:SendJob,origin:Origin)->Result<crate::engine::Started,String>{
+        let origin=origin.started_by.unwrap();
+        let room=origin["roomId"].as_str().unwrap();let post=origin["postId"].as_str().unwrap();
+        let who=job.teammate.id;
+        let held=room_store::get(&self.store,room).unwrap().unwrap().posts.into_iter().find(|row|row.post_id==post).unwrap();
+        assert!(held.starting.contains(&who),"the actual drain reserved before admission");
+        assert!(!held.queued.contains(&who));
+        self.calls.lock().unwrap().push(who.clone());
+        match who.as_str(){
+            "tm_wren"=>Ok(crate::engine::Started{conversation_id:"m_wren".into(),mode:"ask".into(),turn:Some("m_wren".into())}),
+            "tm_booty"=>Err("Fixture refused this member.".into()),
+            _=>Err("Locust's engine did not answer: fixture".into()),
+        }
+    }
+    fn room_post(&self,store:&Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)->Result<RoomPostOutcome,String>{post_to_room_with(self,store,room,text,to,workspace)}
+    fn stop(&self,_:&str)->Result<String,String>{panic!("not a Stop")}
+    fn owns(&self,_:&str)->bool{false}
+    fn running(&self)->Vec<String>{vec![]}
+    fn waiting(&self)->Vec<crate::approval::Request>{vec![]}
+    fn decide(&self,_:&str,_:crate::approval::Decision,_:Option<String>)->Result<(),String>{panic!("not Decide")}
+    fn answer(&self,_:&str,_:Vec<(String,Vec<String>)>)->Result<(),String>{panic!("not Answer")}
+    fn save_rule_and_decide(&self,_:&crate::approval::Request,_:crate::approval_rules::RuleEffect)->Result<(),String>{panic!("not a rule")}
+    fn carry(&self,_:&str,_:&str,_:Option<&str>)->Result<(String,Option<String>,String),String>{panic!("not carry")}
+    fn shut_down(&self){}
+    fn wait_for_shutdown(&self){}
+    fn room_notices(&self)->Vec<crate::room_tasks::RoomNotice>{vec![]}
+}
+pub(crate) fn job222_roster(store:&Store){
+    let rows=["tm_wren","tm_booty","tm_unclear"].into_iter().map(|id|json!({
+        "teammateId":id,"name":id,"hue":"lime","role":"Code & Migrations","createdAt":"2026-01-01T00:00:00Z",
+        "route":{"runtime":"codex","model":"account-default","mode":"ask"}
+    })).collect::<Vec<_>>();
+    store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":rows,"missionOwners":{},"settings":{}})).unwrap();
+}
+#[test]
+fn job222_actual_drain_reserves_before_engine_and_never_retries_lost_member(){
+    let t=temp();job222_roster(&t.1);
+    let room=room_store::create(&t.1,"Room",&ids(&["tm_unclear"])).unwrap();
+    let post=room_store::add_post(&t.1,&room.room_id,NewPostInput{
+        text:"One question".into(),missions:BTreeMap::new(),queued:ids(&["tm_unclear"]),refused:BTreeMap::new(),to:Vec::new()
+    }).unwrap();
+    let engine=Job222RoomEngine{store:t.1.clone(),calls:Default::default()};
+    let host=NativeRoomHost{store:&t.1,engine:&engine};
+    room_tasks::on_slot_released(&host);room_tasks::on_slot_released(&host);
+    assert_eq!(&*engine.calls.lock().unwrap(),&["tm_unclear"]);
+    let held=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(held.starting,["tm_unclear"]);assert!(held.queued.is_empty());
+    marked_ledger(&t.1,"m_exact",&room.room_id,&post.post_id,Some("tm_unclear"));
+    resume_after_restart(&t.1);
+    let ready=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(ready.missions["tm_unclear"],"m_exact");assert!(ready.starting.is_empty());
+}
+#[test]
+fn job222_desk_room_post_keeps_the_real_owner_and_exact_refusals(){
+    use crate::desk_host::DeskValue;
+    let t=temp();job222_roster(&t.1);
+    let room=room_store::create(&t.1,"Room",&ids(&["tm_wren","tm_booty","tm_unclear"])).unwrap();
+    let engine=Job222RoomEngine{store:t.1.clone(),calls:Default::default()};
+    let args=|to:Value|[DeskValue::Json(json!({"roomId":room.room_id,"text":"One question","to":to}))];
+    let (blocked,refresh)=desk_post(&t.1,None,&engine,&args(Value::Null));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(json!([17])));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    assert!(engine.calls.lock().unwrap().is_empty());
+    // An admitted browser press proves the owner still has the exact
+    // host-chosen folder, not a fallback when its own receipt is absent.
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    let other=t.0.join("other");std::fs::create_dir(&other).unwrap();
+    crate::native::set_open_folder(&t.1,&other).unwrap();
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    std::fs::write(t.1.root().join("workspace.json"),b"broken").unwrap();
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    assert!(engine.calls.lock().unwrap().is_empty());
+    assert!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.is_empty());
+    crate::native::set_open_folder(&t.1,&t.0).unwrap();
+    // The recipient's refusal must hold even when the chosen project has
+    // already been proved. A failed workspace check cannot hide this guard.
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(json!([17])));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    assert!(engine.calls.lock().unwrap().is_empty());
+    assert!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.is_empty());
+    crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState{
+        path:"fixture-policy".into(),present:true,policy:Default::default(),error:Some("Fixture policy could not be read.".into())
+    }));
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
+    crate::org_policy::use_policy_on_this_thread(None);
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};
+    assert_eq!(blocked["error"]["message"],"Fixture policy could not be read.");
+    assert!(engine.calls.lock().unwrap().is_empty());
+    assert!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.is_empty());
+    let (answer,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
+    assert!(refresh);let DeskValue::Json(answer)=answer.unwrap() else{panic!("not the post")};
+    assert_eq!(answer["ok"],true);
+    assert_eq!(answer["data"]["refused"],json!([{"teammateId":"tm_booty","name":"tm_booty","message":"Fixture refused this member."}]));
+    assert_eq!(answer["data"]["post"]["missions"]["tm_wren"],"m_wren");
+    assert_eq!(&*engine.calls.lock().unwrap(),&["tm_wren","tm_booty","tm_unclear"]);
+    let kept=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(kept.starting,["tm_unclear"]);assert!(kept.queued.is_empty());
+}

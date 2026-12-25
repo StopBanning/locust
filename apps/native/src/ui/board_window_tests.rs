@@ -190,6 +190,7 @@ fn posted_room(id: &str, name: &str, post_missions: &[&[(&str, &str)]]) -> locus
             at: ago(50 - i as i64),
             missions: missions.iter().map(|(mate, id)| (mate.to_string(), id.to_string())).collect(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: Default::default(),
             to: Vec::new(),
         }).collect(),

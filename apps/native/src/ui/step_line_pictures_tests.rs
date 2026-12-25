@@ -202,6 +202,35 @@ fn a_live_window_reads_two_at_a_time_off_its_own_thread_and_ends_with_all_three(
 }
 
 #[test]
+fn a_picture_still_being_read_keeps_its_place_from_an_older_one() {
+    let (mut s, dir) = state_in_folder();
+    s.browser.initialized = true;
+    s.picture_checks.live_capture = true;
+    let items: Vec<_> = (0..5).map(|n| {
+        picture(&dir.0, &format!("shot{n}.png"), 60, 40, RED, BLUE);
+        tool(&format!("t{n}"), "Read", &format!("shot{n}.png"))
+    }).collect();
+    // The newest picture's read is held until the test lets go.
+    let folder = PathBuf::from(crate::activity_drawers::foot_workspace(&s).expect("the folder"));
+    scope(&s, &folder);
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let job = s.picture_checks.scan.sibling();
+    job.request((), move |()| { let _ = held.recv(); None });
+    s.picture_checks.small_reads.borrow_mut().insert((None, small_key(&folder, "shot4.png")), job);
+    let mut rt = window(s, items);
+    let until = Instant::now() + Duration::from_secs(30);
+    while names(&rt) != ["shot2.png", "shot3.png"] {
+        assert!(!names(&rt).iter().any(|n| n == "shot0.png" || n == "shot1.png"), "an older one stands in: {:?}", names(&rt));
+        assert!(Instant::now() < until, "{:?}", names(&rt));
+        rt.update_if(|s, _| poll_changed(s, 1.0));
+        rt.frame(0.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(older(&rt).as_deref(), Some("+2"), "the one still coming is not counted as older");
+    drop(go);
+}
+
+#[test]
 fn a_picture_written_again_gets_a_new_preview_even_when_the_first_read_caught_it_half_written() {
     let (mut s, dir) = state_in_folder();
     s.browser.initialized = true;

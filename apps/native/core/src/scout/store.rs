@@ -21,6 +21,52 @@ use super::types::{
     iso_string, notes_from, regex_day, scout_day, scout_settings_from, week_from,
 };
 
+/// Read only the fixed owner receipt. Check the opened descriptor, not a
+/// second pathname; a swapped FIFO must never hold a worker. Only initial
+/// NotFound permits an Electron fallback. A file disappearing during open
+/// is an unknown receipt, not an empty one.
+pub(crate) fn checked_receipt(path: &Path, max: u64) -> io::Result<Option<Value>> {
+    use std::io::Read;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() && meta.len() <= max => {},
+        Ok(_) => return Err(io::Error::other("Unreadable Scout receipt")),
+        Err(e) => return Err(e),
+    }
+    let root = path.parent().ok_or_else(|| io::Error::other("No Scout receipt folder"))?.canonicalize()?;
+    let real = root.join(path.file_name().ok_or_else(|| io::Error::other("No Scout receipt name"))?);
+    let mut options = std::fs::OpenOptions::new(); options.read(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)] {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    #[cfg(test)]
+    CHECKED_BEFORE_OPEN.with(|slot| if let Some(hook)=slot.borrow_mut().take(){hook();});
+    let file=options.open(&real)?;
+    let meta=file.metadata()?;
+    if !meta.is_file() || meta.len()>max {return Err(io::Error::other("Unreadable Scout receipt"));}
+    #[cfg(any(target_os="linux",target_os="macos"))]
+    if !crate::file_authority::opened_here(&file,&real,&[root])? {
+        return Err(io::Error::other("Scout receipt moved"));
+    }
+    #[cfg(test)]
+    CHECKED_BEFORE_READ.with(|slot| if let Some(hook)=slot.borrow_mut().take(){hook();});
+    let mut bytes=Vec::new();
+    file.take(max+1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64>max{return Err(io::Error::other("Scout receipt is too large"));}
+    // Deliberately parse only after a bounded descriptor read.
+    serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other)
+}
+#[cfg(test)]
+thread_local!{
+    pub(crate) static CHECKED_BEFORE_OPEN:std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {std::cell::RefCell::new(None)};
+    pub(crate) static CHECKED_BEFORE_READ:std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {std::cell::RefCell::new(None)};
+}
+
 pub const SCOUT_FILE: &str = "scout.json";
 pub const SCOUT_LOG_FILE: &str = "scout-looks.json";
 pub const MAX_LOOK_IDS: usize = 200;

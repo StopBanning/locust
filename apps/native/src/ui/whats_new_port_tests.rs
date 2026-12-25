@@ -125,7 +125,6 @@ fn seeing_every_version_closes_the_splash_and_opens_its_settings_page() {
 }
 
 const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
-const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
 const APP: &str = include_str!("../../../desktop/src/renderer/src/App.tsx");
 const WHATS_NEW: &str = include_str!("../../../desktop/src/renderer/src/components/WhatsNew.tsx");
 

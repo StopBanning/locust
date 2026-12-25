@@ -28,7 +28,7 @@ fn teammate(root: &Path) -> Teammate {
     }
 }
 
-fn window() -> (Dirs, Store, Runtime<State>) {
+fn window_state() -> (Dirs, Store, State) {
     let root = std::env::temp_dir().join(format!(
         "locust-compare-drive-{}-{}",
         std::process::id(),
@@ -67,9 +67,21 @@ fn window() -> (Dirs, Store, Runtime<State>) {
         },
     ];
     apply_team(&mut s, vec![teammate(&root)]);
-    let mut rt = Runtime::new(s, view, (1280.0, 820.0), Env::new(true, 1.0));
+    (Dirs(root), store, s)
+}
+
+fn window() -> (Dirs, Store, Runtime<State>) {
+    let (dirs,store,s)=window_state();
+    let mut rt=Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0));
     rt.frame(0.0);
-    (Dirs(root), store, rt)
+    (dirs,store,rt)
+}
+
+fn boxed_window() -> (Dirs,Store,Box<Runtime<State>>){
+    let (dirs,store,s)=window_state();
+    let mut rt=Box::new(Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0)));
+    rt.frame(0.0);
+    (dirs,store,rt)
 }
 
 fn fake(script: &str, scenario: &str) -> Option<(PathBuf, Vec<String>)> {
@@ -516,7 +528,7 @@ fn a_column_run_again_answers_again() {
     cmp_store.add_turn(&cmp.compare_id, locust_core::compare::CompareSlotId::A, "m_ok_a").unwrap();
     cmp_store.add_turn(&cmp.compare_id, locust_core::compare::CompareSlotId::B, "m_fail_b").unwrap();
 
-    let _g = native::hooks::install(store, fake("m1-app-server.py", "success"));
+    let _g = native::hooks::install(store, fake("m1-app-server.py", "compare-retry"));
 
     rt.update(|s, tx| {
         crate::pages::show(s, crate::pages::Page::Compare);
@@ -1919,6 +1931,8 @@ impl locust_core::engine_api::EngineApi for KeepStopEngine {
         }
         Ok(self.running())
     }
+    fn running_missions_now(&self)->Result<Vec<String>,String>{ self.running_now() }
+    fn stop_mission(&self,id:&str)->Result<String,String>{self.stop(id)}
     fn owns(&self, id: &str) -> bool { self.running().iter().any(|run| run == id) }
     fn stop(&self, id: &str) -> Result<String, String> {
         let saved = locust_core::compare::CompareStore::from_store(&self.store).unwrap()
@@ -2064,4 +2078,51 @@ fn job211_keep_does_not_touch_the_copies_when_the_live_list_is_unknown() {
     assert!(copies.iter().all(|copy| copy.is_dir()));
     assert!(CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap().kept.is_none());
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|words| words.contains("The engine did not answer the live list."))));
+}
+
+// A browser holds the same comparison operation while the actual desktop
+// Keep button is pressed. Keep must say why, and cannot touch either copy.
+#[test]
+fn job221_window_keep_cannot_pass_a_browser_held_operation(){
+    let (dirs,store,mut rt,id)=compare_two_changed_copies();
+    let cmp=locust_core::compare::CompareStore::from_store(&store).unwrap();
+    let guard=locust_core::compare::begin_operation(&store,&id).unwrap();
+    let workspace=dirs.0.join("work");
+    let copies=locust_core::compare_copies::compare_root(&store);
+    let before=std::fs::read(workspace.join("notes.txt")).unwrap();
+    let a=copies.join(format!("{id}-a")).join("notes.txt");
+    let before_copy=std::fs::read(&a).unwrap();
+    click(&mut rt,"compare-keep-a");
+    wait_for_compare_file_work(&mut rt);
+    assert_eq!(rt.state.compare.problem.as_deref(),Some(locust_core::compare::OPERATION_BUSY));
+    assert!(cmp.get(&id).unwrap().unwrap().kept.is_none());
+    assert_eq!(std::fs::read(workspace.join("notes.txt")).unwrap(),before);
+    assert_eq!(std::fs::read(a).unwrap(),before_copy);
+    drop(guard);
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
+}
+
+#[test]
+fn job223_compare_unknown_reopen_button_does_not_send(){
+    use locust_core::compare::{CompareRoute,CompareStore,CreateCompareInput,UNKNOWN_COMPARISON,ACKNOWLEDGED_UNKNOWN};
+    let (_dirs,store,mut rt)=boxed_window();
+    let compare=CompareStore::from_store(&store).unwrap().create(CreateCompareInput{
+        teammate_id:None,prompt:"Compare".into(),routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("claude","b")],
+        changes:false,changes_in:None,blind:false,base:None,rerun_of:None
+    }).unwrap();
+    let id=compare.compare_id.clone();
+    drop(locust_core::compare::begin_operation(&store,&id).unwrap());
+    std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+    std::fs::write(store.root().join("compare-operations").join(format!("{id}.lock")),b"begin start-a compare_send_1_2\n").unwrap();
+    assert!(matches!(locust_core::compare::begin_operation(&store,&id),Err(e) if e==UNKNOWN_COMPARISON));
+    rt.update(|s,_|{
+        crate::pages::show(s,crate::pages::Page::Compare);
+        s.compare.active_id=Some(id.clone());s.compare.compares=vec![compare.clone()];s.compare.loaded=true;
+        s.compare.problem=Some(UNKNOWN_COMPARISON.into());
+    });
+    click(&mut rt,"compare-reopen-unknown");
+    pump(&mut rt,"unknown acknowledged",|s|s.compare.problem.as_deref()==Some(ACKNOWLEDGED_UNKNOWN));
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
+    assert!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().next().is_none(),"acknowledgement never launches an agent");
+    assert!(rt.find("compare-reopen-unknown").is_none());
 }

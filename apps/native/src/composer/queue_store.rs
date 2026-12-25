@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const SCHEMA_VERSION: u64 = 1;
 
-// The managed queue's writer and synchronously restored draft path can both
-// mutate a receipt. Keep their short read/replace transaction together.
-static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// The managed window writer, the browser append and a synchronous
+// restoration can change one profile's queue from separate processes.
+// Store::hold_queue_writes uses the same OS lock as other durable indexes.
 
 static ID_TICK: AtomicU64 = AtomicU64::new(1);
 
@@ -22,7 +22,7 @@ pub fn new_queue_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    format!("q-{ms}-{n}")
+    format!("q-{ms}-{}-{n}", std::process::id())
 }
 
 /// The nonce keeps concurrent starts apart; the non-authoritative origin is only
@@ -214,26 +214,48 @@ pub fn read_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
     Ok(read_file(store)?.0)
 }
 
+/// A browser cannot turn a reserved, possibly-already-sent packet into an
+/// ordinary local queued message. Reading the file does not recover or write it.
+pub(crate) fn read_for_desk(store: &Store) -> Result<Vec<QueuedRow>, String> {
+    let (rows, dispatches)=read_file(store)?;
+    if !dispatches.is_empty(){return Err("The queue has a message whose send was not confirmed. Open Locust on your computer to review it.".into());}
+    Ok(rows)
+}
+
 /// Opening after a lost answer preserves the exact removed rows, always held.
 /// Deduplicate the original IDs if removal had not committed yet (or a refusal
 /// had already copied them back). Clear the journal in the same atomic write.
 pub(crate) fn recover_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
-    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.hold_queue_writes(true)?;
     let (mut rows, mut dispatches) = read_file(store)?;
     if dispatches.is_empty() { return Ok(rows); }
-    rows.retain(|row| !dispatches.iter().any(|entry| entry.id == row.id));
-    for row in &mut dispatches {
+    let mut leases = std::collections::HashMap::new();
+    for entry in &dispatches {
+        if leases.contains_key(&entry.key) { continue; }
+        let lease = match store.hold_queue_dispatch(&entry.key) {
+            Ok(lease) => Some(lease),
+            Err(why) if why.starts_with("Another Locust is saving this data.") => None,
+            Err(why) => return Err(why),
+        };
+        leases.insert(entry.key.clone(), lease);
+    }
+    let (mut recovered, pending): (Vec<_>, Vec<_>) = dispatches.drain(..)
+        .partition(|entry|leases.get(&entry.key).is_some_and(Option::is_some));
+    if recovered.is_empty() { return Ok(rows); }
+    rows.retain(|row| !recovered.iter().any(|entry| entry.id == row.id));
+    for row in &mut recovered {
         row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
     }
-    dispatches.append(&mut rows);
-    write_file(store, &dispatches, &[])?;
-    Ok(dispatches)
+    recovered.append(&mut rows);
+    write_file(store, &recovered, &pending)?;
+    Ok(recovered)
 }
 
 /// Write the rows which remain and their removed originals together, before
 /// dispatch. No intermediate durable file can lose the original words.
+#[cfg(test)]
 pub(crate) fn write_dispatch(store: &Store, rows: &[QueuedRow], originals: &[QueuedRow]) -> Result<(), String> {
-    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.hold_queue_writes(true)?;
     let (_, mut pending) = read_file(store)?;
     for original in originals {
         if !pending.iter().any(|row| row.id == original.id) { pending.push(original.clone()); }
@@ -243,7 +265,7 @@ pub(crate) fn write_dispatch(store: &Store, rows: &[QueuedRow], originals: &[Que
 
 /// A verified admission clears only its own original IDs, not unrelated sends.
 pub(crate) fn finish_dispatch(store: &Store, ids: &[String]) -> Result<(), String> {
-    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.hold_queue_writes(true)?;
     let (rows, mut pending) = read_file(store)?;
     pending.retain(|row| !ids.contains(&row.id));
     write_file(store, &rows, &pending).map(|_| ())
@@ -253,7 +275,7 @@ pub(crate) fn finish_dispatch(store: &Store, ids: &[String]) -> Result<(), Strin
 /// its words back in the ordinary queue, keep the uncertainty in that row and
 /// settle the journal in the same write (subsequent Edit/Send acts on that row).
 pub fn write_queue(store: &Store, rows: &[QueuedRow]) -> Result<Vec<QueuedRow>, String> {
-    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.hold_queue_writes(false)?;
     let (_, mut pending) = read_file(store)?;
     let mut saved = rows.to_vec();
     for row in &mut saved {
@@ -269,6 +291,184 @@ pub fn write_queue(store: &Store, rows: &[QueuedRow]) -> Result<Vec<QueuedRow>, 
     }
     write_file(store, &saved, &pending)?;
     Ok(saved.into_iter().filter(|r| r.origin == Origin::Person).collect())
+}
+
+/// Compare the persisted fields, not transient retry/held state. A local
+/// caller's observed list is an edit baseline, never authority to replace
+/// rows that another window saved after that observation.
+fn durable_row(row: &QueuedRow) -> Result<String, String> {
+    serialize_queued(std::slice::from_ref(row))
+}
+
+const QUEUE_CHANGED: &str = "Saved messages changed in another Locust window. Review them before trying again.";
+
+fn validate_unique(rows: &[QueuedRow]) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    if rows.iter().filter(|r| r.origin == Origin::Person).any(|r| !ids.insert(&r.id)) {
+        return Err(QUEUE_CHANGED.into());
+    }
+    Ok(())
+}
+
+/// Apply only the current window's changes to the list it has seen. Unseen
+/// disk rows keep their words; rows which disappeared in the meantime stay
+/// gone. A conflicting mutation refuses the whole transaction.
+fn merge_observed(
+    disk: &[QueuedRow], pending: &[QueuedRow], before: &[QueuedRow],
+    after: &[QueuedRow], returning: &[String],
+) -> Result<Vec<QueuedRow>, String> {
+    for rows in [disk, pending, before, after] { validate_unique(rows)?; }
+    let mut result = Vec::new();
+    for row in after {
+        if row.origin != Origin::Person {
+            result.push(row.clone());
+            continue;
+        }
+        let old = before.iter().find(|r| r.id == row.id);
+        let now = disk.iter().find(|r| r.id == row.id);
+        let reserved = pending.iter().any(|r| r.id == row.id);
+        if let Some(old) = old {
+            if durable_row(old)? == durable_row(row)? {
+                // No edit. Keep the current disk version (or its absence),
+                // preserving local transient state when the bytes still match.
+                if let Some(now) = now {
+                    result.push(if durable_row(now)? == durable_row(row)? { row.clone() } else { now.clone() });
+                }
+                continue;
+            }
+            if reserved || now.map(durable_row).transpose()?.as_ref() != Some(&durable_row(old)?) {
+                return Err(QUEUE_CHANGED.into());
+            }
+        } else if now.is_some() || (reserved && !returning.contains(&row.id)) {
+            return Err(QUEUE_CHANGED.into());
+        }
+        result.push(row.clone());
+    }
+    for old in before.iter().filter(|r| r.origin == Origin::Person && !after.iter().any(|a| a.id == r.id)) {
+        // A stale remove is not authority to dispatch the old words again.
+        if pending.iter().any(|r| r.id == old.id)
+            || disk.iter().find(|r| r.id == old.id).map(durable_row).transpose()?.as_ref() != Some(&durable_row(old)?)
+        {
+            return Err(QUEUE_CHANGED.into());
+        }
+    }
+    // Keep the disk's relative order, including recovered uncertain rows that
+    // did not exist in before. In the no-concurrency case the requested order
+    // itself is authoritative (a refused send can return to the front).
+    if serialize_queued(disk)? == serialize_queued(before)? { return Ok(result); }
+    let mut ordered = Vec::new();
+    for current in disk {
+        if let Some(at) = result.iter().position(|r| r.id == current.id) {
+            let preceding = result[..at].iter().filter(|r| !disk.iter().any(|d| d.id == r.id)).cloned().collect::<Vec<_>>();
+            // Do not insert a new row ahead of an unseen earlier disk row.
+            for row in preceding {
+                if !ordered.iter().any(|r: &QueuedRow| r.id == row.id) { ordered.push(row); }
+            }
+            ordered.push(result[at].clone());
+        } else if !before.iter().any(|r| r.id == current.id) {
+            ordered.push(current.clone());
+        }
+    }
+    for row in result {
+        if !ordered.iter().any(|r| r.id == row.id) { ordered.push(row); }
+    }
+    Ok(ordered)
+}
+
+/// The observed edit and its durable dispatch reserve share the transaction
+/// gate. Only the caller's own acknowledged reservation may be returned.
+pub(crate) fn write_observed(
+    store: &Store, before: &[QueuedRow], after: &[QueuedRow],
+    originals: Option<&[QueuedRow]>, returning: &[String], wait: bool,
+) -> Result<Vec<QueuedRow>, String> {
+    write_observed_with_refusal(store,before,after,originals,returning,&[],wait)
+}
+
+/// A proved refusal of a mid-turn handover returns the original rows in
+/// exactly their prior state. An unknown handover never uses this exception.
+pub(crate) fn write_observed_with_refusal(
+    store: &Store, before: &[QueuedRow], after: &[QueuedRow],
+    originals: Option<&[QueuedRow]>, returning: &[String], refused: &[String], wait: bool,
+) -> Result<Vec<QueuedRow>, String> {
+    let _write = store.hold_queue_writes(wait)?;
+    let (disk, mut pending) = read_file(store)?;
+    let mut merged = merge_observed(&disk, &pending, before, after, returning)?;
+    if let Some(originals) = originals {
+        validate_unique(originals)?;
+        if let Some(first) = originals.first() {
+            let front = disk.iter().filter(|r| r.key == first.key).take(originals.len());
+            if !front.map(|r| &r.id).eq(originals.iter().map(|r| &r.id))
+                || pending.iter().any(|r| r.key == first.key)
+            {
+                return Err(QUEUE_CHANGED.into());
+            }
+        }
+        for original in originals {
+            if pending.iter().any(|r| r.id == original.id)
+                || merged.iter().any(|r| r.id == original.id)
+                || disk.iter().find(|r| r.id == original.id).map(durable_row).transpose()?.as_ref() != Some(&durable_row(original)?)
+            {
+                return Err(QUEUE_CHANGED.into());
+            }
+            pending.push(original.clone());
+        }
+    } else {
+        for row in &mut merged {
+            if returning.contains(&row.id) && pending.iter().any(|r| r.id == row.id) {
+                if row.held.is_none() && row.retry_at.is_none() && !refused.contains(&row.id) {
+                    row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+                }
+                pending.retain(|r| r.id != row.id);
+            }
+        }
+    }
+    write_file(store, &merged, &pending)?;
+    Ok(merged)
+}
+
+/// Browser replacement has no operation or message ID that distinguishes
+/// Edit/Discard from the first half of a Send. Accept only an exact
+/// append to the window owner's idle list, preserving every old row. A
+/// new row is held for a deliberate desktop Send, not scheduled twice.
+pub(crate) fn append_for_desk(
+    store:&Store, workspace:&std::path::Path, before:&[QueuedRow], after:&[QueuedRow],
+)->Result<Vec<QueuedRow>,String>{
+    let _write=store.hold_queue_writes(true)?;
+    let (disk,pending)=read_file(store)?;
+    if !pending.is_empty() || disk.iter().any(|r|r.held.is_some()||r.cloud_runtime.is_some()||r.wait_for.is_some()) {
+        return Err("The queue has a message that is held or whose send was not confirmed. Open Locust on your computer to review it.".into());
+    }
+    if serialize_queued(&disk)?!=serialize_queued(before)? {
+        return Err("Saved messages changed. Open Locust on your computer to review them.".into());
+    }
+    let existing:Vec<_>=before.iter().filter(|r|r.origin==Origin::Person).collect();
+    let proposed:Vec<_>=after.iter().filter(|r|r.origin==Origin::Person).collect();
+    let same=|a:&&QueuedRow,b:&&QueuedRow| -> Result<bool,String> {
+        Ok(serialize_queued(std::slice::from_ref(*a))?==serialize_queued(std::slice::from_ref(*b))?)
+    };
+    if proposed.len()<existing.len() || !existing.iter().zip(proposed.iter())
+        .map(|(a,b)|same(a,b)).collect::<Result<Vec<_>,_>>()?.into_iter().all(|yes|yes) {
+        return Err("Send, edit or remove saved messages in Locust on your computer.".into());
+    }
+    let mut ids:std::collections::HashSet<_>=existing.iter().map(|r|r.id.as_str()).collect();
+    for row in proposed.iter().skip(existing.len()){
+        if !ids.insert(row.id.as_str()) || row.held.is_some() || row.cloud_runtime.is_some()
+            || row.wait_for.is_some() || row.issue.is_some() || !row.attachments.is_empty(){
+            return Err("This queued message must be saved in Locust on your computer.".into());
+        }
+        locust_core::desk_actions::desk_queue_destination(store,workspace,&row.key)?;
+    }
+    let mut result=before.to_vec();
+    result.extend(proposed.into_iter().skip(existing.len()).map(|r| {
+        let mut row=(*r).clone();
+        row.restored=true;
+        row
+    }));
+    // No caller-controlled mutation bypasses the same writer that keeps the
+    // local queue's receipts; the compare, validation and replacement are
+    // one write transaction.
+    write_file(store,&result,&[])?;
+    Ok(result)
 }
 
 fn write_file(store: &Store, rows: &[QueuedRow], pending: &[QueuedRow]) -> Result<Vec<QueuedRow>, String> {
@@ -327,6 +527,221 @@ fn write_file(store: &Store, rows: &[QueuedRow], pending: &[QueuedRow]) -> Resul
 mod tests {
     use super::*;
     use crate::composer::queue::QueuedRow;
+
+    // Child tests run through the actual queue transaction, not a fake
+    // lock. Parent owns the OS gate, and waits for the child's bounded
+    // refusal while the marker remains on the same descriptor.
+    #[test]
+    fn job221_queue_gate_child() {
+        let Some(root)=std::env::var_os("LOCUST_JOB221_QUEUE_GATE_ROOT").map(PathBuf::from) else{return;};
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=read_queue(&store).unwrap();
+        let workspace=root.join("work");
+        let operation=std::env::var("LOCUST_JOB221_QUEUE_GATE_OPERATION").unwrap();
+        let result=match operation.as_str(){
+            "append"=>append_for_desk(&store,&workspace,&rows,&rows).map(|_|()),
+            "dispatch"=>write_dispatch(&store,&[],&rows),
+            "recover"=>recover_queue(&store).map(|_|()),
+            "finish"=>finish_dispatch(&store,&["q_held".into()]),
+            "replace"=>write_queue(&store,&rows).map(|_|()),
+            _=>panic!("unknown fixture operation"),
+        };
+        let held=std::env::var("LOCUST_JOB221_QUEUE_GATE_HELD").as_deref()==Ok("1");
+        if held{
+            assert!(result.unwrap_err().contains("Another Locust is saving this data"));
+        }else{result.unwrap();}
+    }
+
+    // The window's own thread is told at once that a write is under way; the queue's worker waits for it to end.
+    #[test]
+    fn the_queues_worker_waits_its_turn_and_the_windows_thread_does_not() {
+        let root=std::env::temp_dir().join(format!("queue-turn-{}-{}",std::process::id(),new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([{"id":"one","key":"run_one","text":"First words."}])).unwrap();
+        let guard=store.hold_queue_writes(true).unwrap();
+        assert!(write_observed(&store,&[],&rows,None,&[],false).unwrap_err().contains("is saving this data"));
+        let (asking,asked)=std::sync::mpsc::channel();
+        let worker=std::thread::spawn({let (store,rows)=(store.clone(),rows.clone());move||{asking.send(()).unwrap();write_observed(&store,&[],&rows,None,&[],true)}});
+        asked.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(guard);
+        assert_eq!(worker.join().unwrap().unwrap(),rows);
+        assert_eq!(read_queue(&store).unwrap()[0].text,"First words.");
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job221_two_processes_cannot_cross_the_queue_transaction_gate() {
+        use std::process::{Child,Command,Stdio};
+        use std::time::{Instant,Duration};
+        struct Fixture(PathBuf);
+        impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        struct Worker(Child);
+        impl Drop for Worker{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+        let root=Fixture(std::env::temp_dir().join(format!("queue-gate-{}-{}",std::process::id(),new_queue_id())));
+        std::fs::create_dir_all(root.0.join("electron")).unwrap();
+        std::fs::create_dir_all(root.0.join("work")).unwrap();
+        let store=Store::with_codex(root.0.join("native"),root.0.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([{"id":"q_held","key":"m_held","text":"Do not lose these words"}])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        let child=|operation:&str,held:bool|{
+            let mut process=Worker(Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","composer::queue_store::tests::job221_queue_gate_child","--nocapture"])
+                .env("LOCUST_JOB221_QUEUE_GATE_ROOT",&root.0).env("LOCUST_JOB221_QUEUE_GATE_OPERATION",operation)
+                .env("LOCUST_JOB221_QUEUE_GATE_HELD",if held{"1"}else{"0"})
+                .stdin(Stdio::null()).spawn().unwrap());
+            let deadline=Instant::now()+Duration::from_secs(30);
+            loop{
+                if let Some(status)=process.0.try_wait().unwrap(){assert!(status.success(),"{operation} crossed the queue gate");break;}
+                assert!(Instant::now()<deadline,"{operation} did not answer under the queue gate");
+                std::thread::yield_now();
+            }
+        };
+        let bytes=std::fs::read(queue_path(&store).unwrap()).unwrap();
+        let guard=store.hold_queue_writes(true).unwrap();
+        // No scheduler race: the parent keeps the gate until each child
+        // finishes. Every operation must actually refuse in another process.
+        for operation in ["append","dispatch","recover","finish","replace"] {
+            child(operation,true);
+            assert_eq!(std::fs::read(queue_path(&store).unwrap()).unwrap(),bytes,"{operation}");
+        }
+        drop(guard);
+        child("dispatch",false);
+        // A browser still holding the original list cannot replace the
+        // now-durable, possibly already sent packet after the gate reopens.
+        assert!(append_for_desk(&store,&root.0.join("work"),&rows,&rows).is_err());
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.len(),1);
+        assert_eq!(recovered[0].text,"Do not lose these words");
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+    }
+
+    #[test]
+    fn job222_b_stale_edits_and_unreadable_queue_are_not_authority() {
+        let root=std::env::temp_dir().join(format!("queue-conflict-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let original=saved_queued_messages(&serde_json::json!([
+            {"id":"one","key":"m_one","text":"First words"},
+            {"id":"two","key":"m_one","text":"Second words"}
+        ])).unwrap();
+        write_queue(&store,&original).unwrap();
+        let mut changed=original.clone();
+        changed[0].text="Revised by another window".into();
+        write_observed(&store,&original,&changed,None,&[],false).unwrap();
+        let mut stale_edit=original.clone();
+        stale_edit[0].text="An older edit".into();
+        assert!(write_observed(&store,&original,&stale_edit,None,&[],false).is_err());
+        assert!(write_observed(&store,&original,&original[1..],None,&[],false).is_err());
+        // Appending to a stale but unchanged row uses the current bytes.
+        let mut append=original.clone();
+        let mut added=original[1].clone();added.id="new".into();added.text="New words".into();append.push(added);
+        let merged=write_observed(&store,&original,&append,None,&[],false).unwrap();
+        assert_eq!(merged[0].text,"Revised by another window");
+        assert_eq!(merged.len(),3);
+        let mut collision=merged.clone();collision.push(merged[0].clone());
+        assert!(write_observed(&store,&merged,&collision,None,&[],false).is_err());
+        // An independently owned first row must not be overwritten by a new
+        // row reusing its ID, even though the old window never saw the ID.
+        let mut reused=original.clone();reused.push(merged[2].clone());
+        assert!(write_observed(&store,&original,&reused,None,&[],false).is_err());
+        // New writes must not repair an unreadable queue as though it were empty.
+        let path=queue_path(&store).unwrap();
+        std::fs::write(&path,b"{not a list").unwrap();
+        assert!(write_observed(&store,&[],&original,None,&[],false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),b"{not a list");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job222_b_a_later_send_cannot_pass_an_unseen_earlier_row_or_claim_a_foreign_reservation() {
+        let root=std::env::temp_dir().join(format!("queue-front-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([
+            {"id":"first","key":"m_one","text":"Earlier words"},
+            {"id":"next","key":"m_one","text":"Later words"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        // Another window only saw next, but the disk now has first before it.
+        assert!(write_observed(&store,&rows[1..],&[],Some(&rows[1..]),&[],true).is_err());
+        let saved=write_observed(&store,&rows,&rows[1..],Some(&rows[..1]),&[],true).unwrap();
+        // A new row with a reserved ID is not a restoration by this owner.
+        assert!(write_observed(&store,&saved,&rows,None,&[],false).is_err());
+        // A still-unknown first receipt is not permission to send later words.
+        assert!(write_observed(&store,&saved,&[],Some(&saved),&[],true).is_err());
+        // Only the owner can return its original, and it is held even if
+        // the local failure carried no explicit retry/hold note.
+        let restored=write_observed(&store,&saved,&rows,None,&["first".into()],false).unwrap();
+        assert_eq!(restored[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        assert_eq!(restored.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["first","next"]);
+        assert!(read_for_desk(&store).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job222_b_live_dispatch_protects_only_its_own_address() {
+        let root=std::env::temp_dir().join(format!("queue-address-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([
+            {"id":"one","key":"m_one","text":"First words"},
+            {"id":"two","key":"m_two","text":"Second words"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        let live=store.hold_queue_dispatch("m_one").unwrap();
+        let other=store.hold_queue_dispatch("m_two").unwrap();
+        let remaining=write_observed(&store,&rows,&rows[1..],Some(&rows[..1]),&[],true).unwrap();
+        write_observed(&store,&remaining,&[],Some(&rows[1..]),&[],true).unwrap();
+        assert!(recover_queue(&store).unwrap().is_empty(),"neither live receipt may be recovered");
+        drop(other);
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["two"]);
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        assert!(read_for_desk(&store).is_err(),"the first receipt is still live");
+        drop(live);
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","two"]);
+        assert!(recovered.iter().all(|r|r.held.as_deref()==Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job222_b_observed_edits_never_reorder_or_replace_unseen_receipts() {
+        let root = std::env::temp_dir().join(format!("queue-observed-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let original=saved_queued_messages(&serde_json::json!([
+            {"id":"old","key":"m_run","text":"Old words"},
+            {"id":"next","key":"m_run","text":"Later words"}
+        ])).unwrap();
+        write_queue(&store,&original).unwrap();
+        let stale=original.clone();
+        let reserved=write_observed(&store,&original,&original[1..],Some(&original[..1]),&[],true).unwrap();
+        assert_eq!(reserved,original[1..]);
+        // The existing desktop edit must keep the dispatch journal, even
+        // though its own unchanged list still contains that removed row.
+        let added=saved_queued_messages(&serde_json::json!([{"id":"new","key":"m_run","text":"New words"}])).unwrap();
+        let mut proposed=stale.clone();proposed.extend(added);
+        let saved=write_observed(&store,&stale,&proposed,None,&[],false).unwrap();
+        assert_eq!(saved.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["next","new"]);
+        assert!(read_for_desk(&store).is_err());
+        // Neither a stale send of the original nor of the next message may
+        // pass the first still-unconfirmed original.
+        assert!(write_observed(&store,&stale,&stale[1..],Some(&stale[..1]),&[],true).is_err());
+        assert!(write_observed(&store,&saved,&saved[1..],Some(&saved[..1]),&[],true).is_err());
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["old","next","new"]);
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        // A stale unchanged full array must never move the newly restored
+        // held message after a newer addition.
+        let mut later=saved.clone();later.push(saved_queued_messages(&serde_json::json!([{"id":"last","key":"m_run","text":"Last words"}])).unwrap().remove(0));
+        let saved=write_observed(&store,&saved,&later,None,&[],false).unwrap();
+        assert_eq!(saved.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["old","next","new","last"]);
+        assert_eq!(saved[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn persistence_matches_electron_utf16_bounds_issue_and_private_file() {

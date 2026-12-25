@@ -234,6 +234,8 @@ fn job218_rerun_notice_during_startup_list_read_draws_the_fresh_columns() {
         recover_after_join(s);
     });
     entry.recv_timeout(Duration::from_secs(30)).unwrap();
+    // The window's first look makes the one owner whose workers raise this flag; none can raise it before that.
+    rt.update_if(|s,_| poll(s));
     let latest = add(&store, &old, "Third choice");
     // A fake reruns worker writes and signals the ordinary dirty receipt.
     rt.state.compare.rerun_dirty.store(true, std::sync::atomic::Ordering::Release);

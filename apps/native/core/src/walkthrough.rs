@@ -277,6 +277,16 @@ pub fn walk(
     said: Option<&str>,
     teammate: &crate::engine::Teammate,
 ) -> Result<Walkthrough, String> {
+    walk_using(folder, sha, asks, said, |prompt| crate::native::run_once(teammate, folder, prompt))
+}
+
+pub fn walk_recorded(engine: &dyn crate::engine_api::EngineApi, mission: &str,
+    folder: &std::path::Path, sha: Option<&str>, asks: &[String], said: Option<&str>) -> Result<Walkthrough,String> {
+    walk_using(folder, sha, asks, said, |prompt| engine.run_panel(mission, folder, prompt, "walkthrough"))
+}
+
+fn walk_using(folder: &std::path::Path, sha: Option<&str>, asks: &[String], said: Option<&str>,
+    run: impl FnOnce(&str) -> Result<String,String>) -> Result<Walkthrough,String> {
     let no = |why: &str| format!("{} The changes are as they were.", why.trim_end());
     let one = sha.filter(|s| (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
     let change = crate::changes::read(folder, one).ok();
@@ -286,7 +296,7 @@ pub fn walk(
     };
     let asks = &asks[asks.len().saturating_sub(5)..];
     let prompt = walkthrough_prompt(&change.raw, change.truncated, &paths, asks, said);
-    let answer = crate::native::run_once(teammate, folder, &prompt).map_err(|why| no(&why))?;
+    let answer = run(&prompt).map_err(|why| no(&why))?;
     read_walkthrough(&answer, &paths).ok_or_else(|| no("It did not answer with a walkthrough."))
 }
 

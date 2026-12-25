@@ -707,6 +707,9 @@ fn only_codex_runs_natively_and_nothing_else_is_started() {
     let first: Value = serde_json::from_str(fs::read_to_string(&newest).unwrap().lines().next().unwrap()).unwrap();
     let meta = &first["metadata"];
     assert_eq!(meta["continuesFrom"], json!({"missionId": "claude_c", "checkpointEpoch": 1, "reason": "route-switch"}));
+    // codex-mission.ts:2148–2155: the start receipt, including the actual
+    // checkpoint's unsettled count, is written by admission itself.
+    assert_eq!(meta["switchUnsettledCount"].as_u64(), Some(checkpoint["checkpoint"]["unsettledActions"].as_array().unwrap().len() as u64));
     let brief = meta["prompt"].as_str().unwrap();
     assert!(brief.starts_with("You are taking over this conversation from another agent (Claude Code), which finished its last turn."), "{brief}");
     assert!(brief.ends_with("The person now asks:\n\nSynthetic follow-up"), "{brief}");
@@ -4897,6 +4900,92 @@ fn turn_deadline_watcher_does_not_poll_and_wakes_immediately_on_finish() {
     assert!((1..=2).contains(&short_wakes), "expected 1..=2 wakes for deadline expiry, got {short_wakes}");
 }
 
+// Electron main/index.ts:3465–3505 uses ordinary admission and its
+// hidden receipt. These run the real fake runtime, not a substitute gate.
+#[test]
+fn job222_panel_run_is_hidden_but_counted_and_uses_the_ordinary_gates() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), fake("success"));
+    let denied = ManagedHere::with(json!({"allowedAgents":["claude"]}));
+    assert!(run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap_err().contains("allowed AI agent"));
+    assert_eq!(turns_recorded(&store),0);
+    drop(denied);
+    let managed = ManagedHere::with(json!({"monthlyLimitUsd":10}));
+    spend_receipt(&t,"fixture_panel_spend",10.0,&chrono::Local::now().to_rfc3339(),false);
+    assert!(run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap_err().contains("10.00 USD"));
+    assert_eq!(turns_recorded(&store),0);
+    drop(managed);
+    let keys=with_running(|m|{
+        let keys:Vec<_>=(0..MAX_LIVE_TURNS).map(|i|format!("fixture-panel-slot-{i}")).collect();
+        for id in &keys {m.insert(id.clone(),Arc::new(AtomicBool::new(false)));}
+        keys
+    });
+    let full=run_once(&codex(&t), &t.0, "Synthetic prompt");
+    with_running(|m|for id in &keys{m.remove(id);});
+    assert_eq!(full.unwrap_err(),too_many_live());
+    assert_eq!(turns_recorded(&store),0);
+    let answer=run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap();
+    assert_eq!(answer,"Hello world");
+    let panel=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(panel.len(),1);
+    let path=store.write_path(&panel[0]).unwrap();
+    let rec=records(&path);
+    assert_eq!(rec[0]["metadata"]["mode"],"ask");
+    assert_eq!(rec[0]["metadata"]["startedBy"]["kind"],"panel-once");
+    assert!(crate::usage_ledger::usage_turns_readable(&store).unwrap().iter().any(|u|u.conversation==panel[0]));
+    assert!(!list_recent(100,true).unwrap().summaries.iter().any(|s|s.mission_id==panel[0]));
+}
+
+#[test]
+fn job222_panel_owner_uses_the_recorded_route_and_never_guesses_a_missing_account(){
+    let t=Temp::new();let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    for (id,account) in [("m_panel_default","default"),("m_panel_named","account_00000000000000000000000000000001")] {
+        let extra=json!({"resolvedRouteId":format!("codex:synthetic-model-account:{account}"),"effort":"low","mode":"ask"});
+        let mut writer=crate::ledger_write::LedgerWriter::create_runtime_with(&store,id,"Original","synthetic-model","fixture","codex",&[],None,&extra).unwrap();
+        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+    }
+    let refusal=run_recorded_panel("m_panel_named",&t.0,"Synthetic prompt","commit-draft").unwrap_err();
+    assert!(!refusal.is_empty());
+    assert_eq!(turns_recorded(&store),2,"a named account never falls back to the machine");
+    assert_eq!(run_recorded_panel("m_panel_default",&t.0,"Synthetic prompt","commit-draft").unwrap(),"Hello world");
+    let hidden=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(hidden.len(),1);
+    let written=records(&store.write_path(&hidden[0]).unwrap());
+    let meta=&written[0]["metadata"];
+    assert_eq!(meta["model"],"synthetic-model");
+    assert_eq!(meta["effort"],"low");
+    assert_eq!(meta["resolvedRouteId"],"codex:synthetic-model-account:default");
+}
+
+// A commit draft carries up to 40,000 characters of changes; only the person's own words stop at 8,000.
+#[test]
+fn a_draft_of_a_big_change_is_asked_for_and_a_message_that_long_is_not() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), fake("panel-large-change"));
+    let long = "+ a changed line\n".repeat(2_600);
+    assert!(long.len() > crate::commit_draft::MAX_DRAFT_DIFF_CHARS);
+    assert_eq!(run_once(&codex(&t), &t.0, &long).unwrap(), "Hello world");
+    let kept = turns_recorded(&store);
+    let refused = run_once(&codex(&t), &t.0, &"a".repeat(MAX_PANEL_PROMPT_LENGTH + 1)).unwrap_err();
+    assert_eq!(refused, PANEL_PROMPT_TOO_LONG);
+    let typed = Send { teammate: codex(&t), conversation: None, prompt: long, model: None, effort: None };
+    assert_eq!(send_from(typed, Origin::default()).err().as_deref(), Some(INVALID_PROMPT));
+    assert_eq!(turns_recorded(&store), kept, "a refused request leaves no record");
+}
+
+#[test]
+fn job222_panel_run_refuses_a_damaged_hidden_receipt_before_an_agent_runs(){
+    let t=Temp::new();let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    store.save_json("panel-runs.json",&json!({"missionIds":"damaged"})).unwrap();
+    let refusal=run_once(&codex(&t),&t.0,"Synthetic prompt").unwrap_err();
+    assert!(refusal.contains("panel run could not be recorded"),"{refusal}");
+    assert_eq!(turns_recorded(&store),0);
+}
+
 /// A panel's short run ("Write it from the changes") answers when it ends, not when its three minutes are up.
 #[test]
 fn a_panel_run_answers_as_soon_as_it_ends() {
@@ -5016,4 +5105,49 @@ fn job217_issue_admission_refused_before_folder_resolution_never_checks_out_a_br
     assert!(ledgers(&t).is_empty());
     assert!(!work.join(".locust/worktrees/tm_codec").exists());
     assert_eq!(issue_branch_git(&work,&["branch","--list","fix/23-fix-note"]),"");
+}
+
+#[test]
+fn job223_a_persons_send_cannot_gain_the_panel_prompt_limit_by_naming_a_panel() {
+    let t=Temp::new();
+    let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    for kind in ["commit-draft","walkthrough","panel-once"] {
+        let typed=Send{teammate:codex(&t),conversation:None,prompt:"a".repeat(MAX_PROMPT_LENGTH+1),model:None,effort:None};
+        let origin=Origin{started_by:Some(json!({"kind":kind})),slot:Some(SlotOrigin{key:format!("{kind}:fixture"),..Default::default()}),..Default::default()};
+        // Exercise the same serialized Origin that an ordinary engine
+        // request accepts, not the internal run_panel constructor.
+        let origin=crate::engine_process::origin_from(&crate::engine_process::origin_json(&origin)).unwrap();
+        assert_eq!(send_from(typed,origin).err().as_deref(),Some(INVALID_PROMPT));
+    }
+    assert_eq!(turns_recorded(&store),0);
+}
+
+#[test]
+fn job223_the_large_panel_prompt_is_recorded_whole_but_not_by_the_ordinary_writer() {
+    let t=Temp::new();
+    let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("panel-large-record"));
+    let prompt="fixture change\n".repeat(3_000);
+    let metadata=json!({"startedBy":{"kind":"commit-draft"},"panelSlot":true,"mode":"ask","sandbox":"read-only"});
+    assert!(LedgerWriter::create_runtime_with(&store,"m_forged",&prompt,"fixture","fixture","codex",&[],None,&metadata).is_err());
+    let mut command=Command::new("fixture");
+    command.current_dir(&t.0);
+    for (field,value) in [
+        ("startedBy",json!({"kind":"scout"})),("panelSlot",json!(false)),
+        ("mode",json!("auto")),("sandbox",json!("workspace-write")),
+    ] {
+        let mut wrong=metadata.clone();wrong[field]=value;
+        assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,None,&wrong).is_err(),"{field}");
+    }
+    let continuation=crate::ledger_write::Continuation{mission_id:"m_before".into(),thread:None};
+    let mut hidden_continuation=metadata.clone();hidden_continuation["continuesFrom"]=Value::Null;
+    assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,Some(&continuation),&hidden_continuation).is_err());
+    assert_eq!(turns_recorded(&store),0);
+    assert_eq!(run_once(&codex(&t),&t.0,&prompt).unwrap(),"Hello world");
+    let hidden=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(hidden.len(),1);
+    let kept=records(&store.write_path(&hidden[0]).unwrap());
+    assert_eq!(kept[0]["metadata"]["prompt"],prompt);
+    assert_eq!(kept[0]["metadata"]["sandbox"],"read-only");
 }

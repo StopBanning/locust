@@ -834,3 +834,33 @@ fn job213_setup_and_settings_share_the_one_sign_in_controller() {
     let _ = wait(replacement);
     assert_eq!(ports.makes.load(Ordering::SeqCst), 1, "only the explicit Set up press may ask to create");
 }
+
+#[cfg(unix)]
+#[test]
+fn job223_f_cloud_browser_reads_fail_closed_and_bind_the_exact_stored_copy(){
+    let f=Fixture::new(EMPTY);
+    let folder=f.root.join("work");fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    let other=f.root.join("other");fs::create_dir(&other).unwrap();let other=other.canonicalize().unwrap();
+    let id="mission_cloud_fixture";
+    let ports=Arc::new(FakePorts::default());
+    let service=CloudService::with_ports(true,f.paths(),CloudServiceHooks::default(),ports.clone());
+    let turns=|folder:PathBuf|Request::DeskRead(DeskRead::Turns{folder,ids:vec![id.into()]});
+    assert!(matches!(result(&service,turns(folder.clone())),Ok(Reply::Turns(rows)) if rows.is_empty()));
+    fs::write(&f.paths.native_turns,"damaged").unwrap();
+    assert!(result(&service,turns(folder.clone())).is_err(),"unknown must not turn into empty");
+    assert!(result(&service,Request::DeskRead(DeskRead::Patch{folder:folder.clone(),id:id.into()})).is_err());
+    assert_eq!(ports.lookups.load(Ordering::SeqCst),0);
+    let receipt=serde_json::json!({"tasks":{"t_abcdef":{"taskId":"t_abcdef","codespace":"made-hearth","repo":"acme/hearth",
+        "folder":folder,"base":"a".repeat(40),"createdAt":"2026-01-01T00:00:00Z"}},
+        "turns":{(id):{"missionId":id,"taskId":"t_abcdef","state":"there","at":"2026-01-01T00:00:00Z","files":[{"path":"hello.txt","added":1,"removed":0}]}}});
+    fs::write(&f.paths.native_turns,receipt.to_string()).unwrap();
+    assert!(matches!(result(&service,turns(folder.clone())),Ok(Reply::Turns(rows)) if rows.len()==1&&rows[0].mission_id==id));
+    assert!(result(&service,turns(other.clone())).is_err());
+    assert!(result(&service,Request::DeskRead(DeskRead::Patch{folder:other,id:id.into()})).is_err());
+    assert_eq!(ports.lookups.load(Ordering::SeqCst),0,"a wrong-folder patch must not reach gh");
+    assert_eq!(ports.makes.load(Ordering::SeqCst),0);
+    // The browser's stricter reader may not follow a linked cloud receipt.
+    let outside=f.root.join("elsewhere.json");fs::rename(&f.paths.native_turns,&outside).unwrap();
+    std::os::unix::fs::symlink(outside,&f.paths.native_turns).unwrap();
+    assert!(result(&service,turns(folder)).is_err());
+}

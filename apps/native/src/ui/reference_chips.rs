@@ -195,7 +195,7 @@ fn remove(s: &mut State, owner: &Target, id: &str, path: &str) {
 }
 
 /// Electron main/folders.ts:176 sorts the registry by last use; App.tsx:10883 omits app installs.
-fn is_install_folder(path: &std::path::Path) -> bool {
+pub(super) fn is_install_folder(path: &std::path::Path) -> bool {
     let install = locust_core::workspace_launch::startup_install_directory(std::env::current_exe().ok().as_deref());
     let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let real_install = install.map(|dir| std::fs::canonicalize(&dir).ok()

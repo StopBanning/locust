@@ -5,7 +5,11 @@ const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again
 
 #[path = "queue_io.rs"]
 mod queue_io;
-pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
+pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit, desk_append};
+#[cfg(test)]
+pub(crate) fn hold_desk_queue_write_for_test(s:&mut State,gate:Option<std::sync::Arc<dyn Fn()+Send+Sync>>) {
+    s.queue_io.desk_gate=gate;
+}
 #[cfg(test)]
 pub(crate) fn begin_queue_for_test(s: &mut State) {
     let store = s.data.clone().expect("fixture store");
@@ -314,12 +318,17 @@ pub(super) fn persist_queue(s: &mut State) -> bool {
     // unread queue back in that window would silently erase the saved queue.
     if s.queue_io.reading() { return s.queue_rows.is_empty(); }
 
-    let Some(store) = s.data.as_ref() else {
+    let Some(store) = s.data.clone() else {
         return s.demo;
     };
-    match composer::write_queue(store, &s.queue_rows) {
-        Ok(saved) => {
-            queue_io::carry_uncertainty(&mut s.queue_rows, &saved);
+    let written = if s.queue_io.managed() {
+        queue_io::persist_observed(s, &store)
+    } else {
+        composer::write_queue(&store, &s.queue_rows).map(|saved|
+            queue_io::carry_uncertainty(&mut s.queue_rows, &saved))
+    };
+    match written {
+        Ok(()) => {
             s.queue_error = None;
             return true;
         }
@@ -1288,7 +1297,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
     // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
     settle_steer(s);
-    if s.steering.is_pending() {
+    if s.steering.is_pending() || s.queue_io.blocked() {
         return;
     }
     let Some(key) = queue_key_now(s) else {
@@ -1398,7 +1407,9 @@ const APP_QUEUE_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 /// The turn on screen, when it takes a message at its next step now: the mission to give it to (App.tsx@3dd0bca:
 /// 7396-7405 `steerableKey`, and :11199, `queueKey === steerableKey && queueKey === liveOnScreen`).
 pub(super) fn steerable_now(s: &State) -> Option<String> {
-    if crate::cloud_window::selected_agent(s).is_some() || queue_front(s).is_some_and(|r| r.cloud_runtime.is_some()) { return None; }
+    if crate::cloud_window::selected_agent(s).is_some()
+        || queue_front(s).is_some_and(|r| r.cloud_runtime.is_some()
+            || r.held.as_deref()==Some(composer::queue::QUEUE_UNCERTAIN_NOTE)) { return None; }
     let pane = s.ledger.as_ref().filter(|pane| pane.snapshot.running)?;
     if pane.conversation.conversation_id.is_none() || pane.conversation.conversation_id != queue_key_now(s) {
         return None;
@@ -1426,30 +1437,37 @@ pub(super) fn steer_queued_now(s: &mut State) -> bool {
         return false;
     }
     let went: Vec<composer::QueuedRow> = own[..own.len() - (folded.len() - 1)].to_vec();
+    if s.queue_io.managed() { return queue_io::steer_row(s,mission,going.text,went); }
     let before = s.queue_rows.clone();
     s.queue_rows.retain(|row| !went.iter().any(|w| w.id == row.id));
     if !persist_queue(s) {
         s.queue_rows = before;
         return false;
     }
+    start_steering(s,mission,going.text,went);
+    true
+}
+
+fn start_steering(s:&mut State,mission:String,text:String,went:Vec<composer::QueuedRow>) {
     let message_id = format!("steer_{}", composer::new_queue_id());
-    s.steering.request((mission, going.text, message_id, went), |(mission, text, message_id, went): (String, String, String, Vec<composer::QueuedRow>)| {
+    s.steering.request((mission, text, message_id, went), |(mission, text, message_id, went): (String, String, String, Vec<composer::QueuedRow>)| {
         // The receiver validates the live mission and current steer capability
         // in the same request (mid_turn::steer_message). The painted snapshot
         // is not admission, and a refusal restores the exact queue rows.
         let given = locust_core::engine_api::api().steer_message(&mission, &text, "person", &message_id);
         (went, given)
     });
-    true
 }
 
-/// A Send now's answer. Refused, its rows go back at the front, still waiting, as they were (App.tsx@3dd0bca:11214);
-/// anything else (given, or its answer lost) is not queued again (`steerInto`: `!== 'refused'`).
+/// A Send now's answer. Refused, its rows go back at the front, still waiting, as they were (App.tsx@3dd0bca:11214).
+/// Native's durable queue additionally keeps an unknown delivery held, never an automatic retry.
 pub(super) fn settle_steer(s: &mut State) -> bool {
     let Some((went, given)) = s.steering.take() else {
         return false;
     };
-    if given == locust_core::mid_turn::Given::Refused {
+    if s.queue_io.managed() {
+        queue_io::steer_returned(s,went,given);
+    } else if given == locust_core::mid_turn::Given::Refused {
         let mut rows = went;
         rows.append(&mut s.queue_rows);
         s.queue_rows = rows;

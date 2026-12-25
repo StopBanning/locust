@@ -31,6 +31,7 @@ fn state_without_peer_links(starting: Option<RelayStarting>) -> State {
             ("tm_gem".into(), "m_gem1".into()),
         ]),
         queued: Vec::new(),
+        starting: Vec::new(),
         refused: BTreeMap::new(),
         to: Vec::new(),
     };

@@ -191,6 +191,7 @@ pub trait ScoutDeps: Send + Sync {
     fn held_alerts(&self, _since_ms: i64) -> Vec<ScoutHeldAlert> {
         Vec::new()
     }
+    fn held_alerts_checked(&self,since_ms:i64)->Result<Vec<ScoutHeldAlert>,String>{Ok(self.held_alerts(since_ms))}
     fn has_fixes(&self) -> bool {
         false
     }
@@ -202,6 +203,10 @@ pub trait ScoutDeps: Send + Sync {
     }
     fn fix_apply(&self, _fix_id: &str) -> FixApplyResult {
         FixApplyResult::Gone
+    }
+    /// Apply only to the folder named by this checked action.
+    fn fix_apply_in(&self,_fix_id:&str,_folder:&std::path::Path)->Result<FixApplyResult,String>{
+        Err("The fix's folder could not be checked.".into())
     }
     fn fix_discard(&self, _fix_id: &str) {}
     fn fix_stop(&self, _why: &str) {}
@@ -349,6 +354,7 @@ pub struct Scout {
     scheduler: Arc<dyn ScoutScheduler>,
     state: Mutex<EngineState>,
     write_lock: Mutex<()>,
+    fix_actions: Mutex<()>,
     log_write_lock: Mutex<()>,
     comment_read_lock: Mutex<()>,
     disposed: AtomicBool,
@@ -470,6 +476,7 @@ impl Scout {
             scheduler,
             state: Mutex::new(EngineState::new()),
             write_lock: Mutex::new(()),
+            fix_actions: Mutex::new(()),
             log_write_lock: Mutex::new(()),
             comment_read_lock: Mutex::new(()),
             away: Mutex::new(None),
@@ -1850,6 +1857,44 @@ impl Scout {
         }
     }
 
+    /// The mounted owner must not invoke the legacy recovery that treats
+    /// a damaged receipt as a fresh Scout. Seed the exact checked bytes
+    /// when this is its first read; keep in-memory work already admitted.
+    pub fn state_checked(&self)->Result<ScoutState,String>{
+        let checked=self.checked_kept()?;
+        let mut state=self.state.lock().unwrap_or_else(|e|e.into_inner());
+        if state.kept.is_none(){state.kept=Some(checked);state.save_to_disk=true;}
+        Ok(state.kept.as_ref().expect("checked Scout receipt").state(self.deps.now()))
+    }
+
+    pub fn start_checked(self:&Arc<Self>,first_look_ms:u64)->Result<(),String>{
+        self.state_checked()?;self.start(first_look_ms);Ok(())
+    }
+
+    pub fn look_checked(self:&Arc<Self>)->Result<ScoutState,String>{self.state_checked()?;Ok(self.look())}
+    pub fn dismiss_checked(&self,id:&str,how:Option<ScoutOutcome>)->Result<ScoutState,String>{
+        let _action=self.checked_fix_action()?;
+        self.state_checked()?;Ok(self.dismiss(id,how))
+    }
+    pub fn tune_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.tune(id))}
+    pub fn skip_fix_checked(&self,id:&str)->Result<ScoutState,String>{let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.skip_fix(id))}
+    pub fn fix_again_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.fix_again(id))}
+    pub fn post_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;self.post(id)}
+
+    /// A refused/lost GitHub response leaves the durable attempted card and
+    /// its failure for the window to display, not a retryable blank draft.
+    pub fn post_visible_checked(&self,id:&str)->Result<ScoutState,String>{
+        match self.post_checked(id){
+            Ok(state)=>Ok(state),
+            Err(why)=>{
+                let Ok(latest)=self.state_checked()else{return Err(why)};
+                if latest.cards.iter().find(|c|c.card_id==id).and_then(|c|c.fact.post.as_ref()).is_some_and(|p|p.failed.is_some()){
+                    Ok(latest)
+                }else{Err(why)}
+            }
+        }
+    }
+
     pub fn state(&self) -> ScoutState {
         self.load().state(self.deps.now())
     }
@@ -2027,6 +2072,29 @@ impl Scout {
         Ok(state)
     }
 
+    pub fn log_checked(&self)->Result<ScoutLogSnapshot,String>{
+        const BAD:&str="Scout’s look record could not be read.";
+        self.state_checked()?;
+        let path=match self.deps.files(){
+            ScoutFiles::Store(store)=>store.root().join(SCOUT_LOG_FILE),
+            ScoutFiles::Paths{log_file,..}=>log_file.ok_or(BAD)?,
+        };
+        let entries=match self::store::checked_receipt(&path,8*1024*1024).map_err(|_|BAD)?{
+            None=>Vec::new(),
+            Some(value)=>{
+                let count=value.as_array().ok_or(BAD)?.len();
+                let entries=crate::scout::log::scout_log_from(&value);
+                if entries.len()!=count{return Err(BAD.into());}
+                entries
+            }
+        };
+        let mut state=self.state.lock().unwrap_or_else(|e|e.into_inner());
+        if state.look_log.is_none(){state.look_log=Some(entries);state.log_to_disk=true;}
+        let entries=state.look_log.clone().unwrap_or_default();drop(state);
+        let since_ms=self.deps.now().timestamp_millis()-SCOUT_LOG_DAYS*86_400_000;
+        Ok(ScoutLogSnapshot{entries,held:self.deps.held_alerts_checked(since_ms)?})
+    }
+
     pub fn log(&self) -> ScoutLogSnapshot {
         ScoutLogSnapshot {
             entries: self.load_log(),
@@ -2154,6 +2222,7 @@ impl Scout {
 
     /// The Settings switch must not appear to save a change the profile refused.
     pub fn set_from_settings(self: &Arc<Self>, change: &ScoutChange) -> Result<ScoutState, String> {
+        self.state_checked()?;
         self.set_settings(change, true)
     }
 
@@ -2188,6 +2257,10 @@ impl Scout {
             || state.settings.watches.comments != before.watches.comments
         {
             self.restart(&state.settings);
+        }
+        if (before.quiet,before.brief_at)!=(state.settings.quiet,state.settings.brief_at){
+            let away=self.away.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
+            if let Some(away)=away{away.hours_changed(state.settings.quiet,state.settings.brief_at);}
         }
         if before.on && !state.settings.on {
             self.stop_looks(OFF_SAYS);
@@ -2426,6 +2499,23 @@ impl Scout {
     /// A ready fix into the folder (0.828, scout-fix.ts), beside the person's own edits; refused
     /// where they changed the same files.
     pub fn apply_fix(&self, card_id: &str) -> ScoutState {
+        self.apply_fix_with(card_id,|id|Ok(self.deps.fix_apply(id))).unwrap_or_else(|_|self.state())
+    }
+
+    // Window and browser cannot simultaneously mutate a ready copy. No
+    // window thread waits: these checked operations return a plain refusal
+    // while an accepted action is still working (the caller may press again).
+    fn checked_fix_action(&self)->Result<std::sync::MutexGuard<'_,()>,String>{
+        self.fix_actions.try_lock().map_err(|_|"Scout is already working on a card. Try again.".into())
+    }
+
+    pub fn apply_fix_checked(&self,card_id:&str,folder:&std::path::Path)->Result<ScoutState,String>{
+        let _action=self.checked_fix_action()?;
+        self.state_checked()?;
+        self.apply_fix_with(card_id,|id|self.deps.fix_apply_in(id,folder))
+    }
+
+    fn apply_fix_with(&self,card_id:&str,bring:impl FnOnce(&str)->Result<FixApplyResult,String>)->Result<ScoutState,String>{
         let from = self.load();
         let card = from.cards.iter().find(|one| one.card_id == card_id);
         let Some(ScoutFix::Ready {
@@ -2435,15 +2525,15 @@ impl Scout {
             ..
         }) = card.and_then(|c| c.fix.as_ref())
         else {
-            return self.state();
+            return Ok(self.state());
         };
         if !self.deps.has_fixes() {
-            return self.state();
+            return Ok(self.state());
         }
         let fix_id = fix_id.clone();
         let name = name.clone();
         let mission_id = mission_id.clone();
-        let brought = self.deps.fix_apply(&fix_id);
+        let brought = bring(&fix_id)?;
         // Special cases (`scout.ts:1102, 1104, 1106`): map BringIn variants onto applied/stale/unfixed.
         let next_fix = match brought {
             FixApplyResult::Brought(files) => ScoutFix::Applied { files },
@@ -2465,7 +2555,7 @@ impl Scout {
             },
         };
         let applied = matches!(next_fix, ScoutFix::Applied { .. });
-        self.mutate(|latest| {
+        Ok(self.mutate(|latest| {
             let mut next = latest.clone();
             for one in &mut next.cards {
                 if one.card_id == card_id {
@@ -2476,7 +2566,7 @@ impl Scout {
                 }
             }
             next
-        })
+        }))
     }
 
     /// The fix set aside: its copy goes, and the card stays as Locust wrote it.
@@ -2601,12 +2691,47 @@ impl Scout {
         })
     }
 
+    fn notes_kept(latest:&Kept, text:&str)->Kept {
+        let mut next=latest.clone();
+        next.notes=notes_from(text);
+        next
+    }
     pub fn save_notes(&self, text: &str) -> ScoutState {
-        self.mutate(|latest| {
-            let mut next = latest.clone();
-            next.notes = notes_from(text);
-            next
-        })
+        self.mutate(|latest| Self::notes_kept(latest,text))
+    }
+
+    /// Browser and Settings writes share the existing kept state and file
+    /// owner, but cannot turn a damaged saved record into an empty one.
+    /// Check before load(): its legacy recovery renames damaged files.
+    fn checked_kept(&self)->Result<Kept,String> {
+        const REFUSED:&str="Scout’s record could not be read. Nothing was changed.";
+        let files=self.deps.files();
+        let native=match &files{
+            ScoutFiles::Store(store)=>store.root().join(SCOUT_FILE),
+            ScoutFiles::Paths{file,..}=>file.clone(),
+        };
+        let mut paths=vec![native];if let Some(electron)=files.electron_scout_path(){paths.push(electron);}
+        for path in paths{
+            let Some(record)=self::store::checked_receipt(&path,8*1024*1024).map_err(|_|REFUSED)?else{continue;};
+            if !record.is_object()
+                || record.get("settings").is_some_and(|v|!v.is_object())
+                || ["cards","notes","prs"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_array())){
+                return Err(REFUSED.into());
+            }
+            let parsed=Kept::from_json(&record);
+            if record["cards"].as_array().is_some_and(|rows|rows.len()!=parsed.cards.len())
+                || record["prs"].as_array().is_some_and(|rows|rows.len()!=parsed.prs.len())
+                || record["notes"].as_array().is_some_and(|rows|rows.iter().any(|row|!row.is_string())){
+                return Err(REFUSED.into());
+            }
+            return Ok(parsed);
+        }
+        Ok(Kept::default())
+    }
+
+    pub fn save_notes_checked(&self,text:&str)->Result<ScoutState,String>{
+        self.state_checked()?;
+        self.try_mutate(|latest|Ok(Self::notes_kept(latest,text)),true)
     }
 
     pub fn provider_refused(self: &Arc<Self>, mission_id: &str, why: &str) {
@@ -2708,6 +2833,15 @@ impl Scout {
     }
 
     pub fn edit_post(&self, card_id: &str, message: &str) -> Result<ScoutState, String> {
+        self.edit_post_with(card_id,message,false)
+    }
+
+    pub fn edit_post_checked(&self,card_id:&str,message:&str)->Result<ScoutState,String>{
+        self.state_checked()?;
+        self.edit_post_with(card_id,message,true)
+    }
+
+    fn edit_post_with(&self,card_id:&str,message:&str,must_write:bool)->Result<ScoutState,String>{
         if message.trim().is_empty() {
             return Err("Write a reply before keeping it.".to_owned());
         }
@@ -2730,7 +2864,7 @@ impl Scout {
                 post.message = body.clone();
                 Ok(next)
             },
-            false,
+            must_write,
         )
     }
 

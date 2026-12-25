@@ -71,6 +71,26 @@ fn request_health(s: &mut State, invalidate: bool) {
     });
 }
 
+/// Share the window's existing connector reader instead of starting
+/// another health-checker. This handler is executed on DeskHost's worker.
+pub(super) fn register_desk_read(s:&State,handlers:&mut std::collections::HashMap<String,locust_core::desk_host::DeskHandler>,
+    store:locust_core::store::Store,desk:crate::desk_reads::Shared){
+    #[cfg(test)]
+    let reader=s.connectors.reader.clone();
+    #[cfg(not(test))]
+    let reader=connector_reader::shared();
+    #[cfg(not(test))]
+    let _=s;
+    handlers.insert("connectors:list".into(),std::sync::Arc::new(move|_,args|{
+        if !args.is_empty(){return Err("That request was rejected.".into());}
+        crate::desk_reads::in_scope(&desk,&store,|_,_,_,_|{
+            #[cfg(test)]
+            let Some(reader)=reader.as_ref() else{return Err("That request was rejected.".into())};
+            Ok(locust_core::desk_host::DeskValue::Json(reader.desk_list()))
+        },"connectors:list")
+    }));
+}
+
 pub(super) fn poll(s: &mut State) -> bool {
     let added = crate::add_connector::poll(s);
     added | match s.connectors_job.take() {

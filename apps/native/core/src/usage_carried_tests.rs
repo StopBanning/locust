@@ -119,3 +119,90 @@ fn is_added_to_the_ledger_where_usage_is_read() {
         assert!(!source.contains("usage_ledger::usage_turns("), "{name} still reads the ledger alone");
     }
 }
+
+/// The spending limits read a ledger folder a person has linked elsewhere, as they did before the browser's window
+/// existed: refusing it would stop every paid run. What is sent to a browser refuses the link.
+#[cfg(unix)]
+#[test]
+fn a_linked_ledger_folder_counts_for_this_computers_limits_and_is_refused_to_a_browser() {
+    let root = scratch("linked");
+    let store = Store::with_codex(root.0.join("native"), root.0.join("electron"), vec![]).unwrap();
+    fs::create_dir_all(store.root()).unwrap();
+    let elsewhere = root.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let ledger = store.root().join("mission-ledger");
+    std::os::unix::fs::symlink(&elsewhere, &ledger).unwrap();
+    assert!(usage_turns_readable(&store).is_ok());
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+    assert_eq!(usage_turns_by_mission_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+
+    // A record that is a link: the same two answers.
+    fs::remove_file(&ledger).unwrap();
+    fs::create_dir_all(&ledger).unwrap();
+    let record = elsewhere.join("m_linked.jsonl");
+    fs::write(&record, "{}\n").unwrap();
+    std::os::unix::fs::symlink(&record, ledger.join("m_linked.jsonl")).unwrap();
+    assert!(usage_turns_readable(&store).is_ok());
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+    assert_eq!(usage_turns_by_mission_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+
+    // A damaged one still stops both: a cap is checked on every receipt or not at all.
+    fs::write(&record, "not json\n").unwrap();
+    assert_eq!(usage_turns_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+}
+
+#[cfg(any(target_os="linux",target_os="macos"))]
+#[test]
+fn job223_browser_usage_checks_the_open_record_not_just_its_old_path() {
+    use std::os::unix::fs::symlink;
+    let root=scratch("record-swapped");
+    let store=Store::with_codex(root.0.join("native"),root.0.join("electron"),vec![]).unwrap();
+    let ledger=store.root().join("mission-ledger");
+    fs::create_dir_all(&ledger).unwrap();
+    let record=ledger.join("m_fixture.jsonl");
+    fs::write(&record,"{}\n").unwrap();
+    let replacement=root.0.join("outside");
+    fs::create_dir(&replacement).unwrap();
+    fs::write(replacement.join("m_fixture.jsonl"),"{}\n").unwrap();
+    let old=root.0.join("old");
+    let (before,after)=(ledger.clone(),replacement.clone());
+    BEFORE_USAGE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move ||{
+        fs::rename(&before,old).unwrap();
+        symlink(after,before).unwrap();
+    })));
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(),USAGE_READ_FAIL);
+}
+
+// A broken link means a known ledger cannot be read, not "no spending".
+#[cfg(unix)]
+#[test]
+fn job223_dangling_ledger_refuses_local_spend_instead_of_returning_empty() {
+    let root=scratch("dangling");
+    let store=Store::with_codex(root.0.join("native"),root.0.join("electron"),vec![]).unwrap();
+    fs::create_dir_all(store.root()).unwrap();
+    std::os::unix::fs::symlink(root.0.join("not-here"),store.root().join("mission-ledger")).unwrap();
+    assert_eq!(usage_turns_readable(&store).unwrap_err(),USAGE_READ_FAIL);
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(),USAGE_READ_FAIL);
+}
+
+#[cfg(unix)]
+#[test]
+fn job223_linked_ledger_money_is_still_counted_for_local_caps() {
+    let root=scratch("linked-money");
+    let store=Store::with_codex(root.0.join("native"),root.0.join("electron"),vec![]).unwrap();
+    fs::create_dir_all(store.root()).unwrap();
+    let actual=root.0.join("actual");
+    fs::create_dir_all(&actual).unwrap();
+    let ledger=store.root().join("mission-ledger");
+    let receipt=[
+        json!({"recordType":"mission.created","metadata":{"missionId":"m_linked","runtime":"claude","model":"fixture","createdAt":"2026-11-02T00:00:00Z"}}),
+        json!({"recordType":"mission.event","event":{"type":"run.completed","occurredAt":"2026-11-02T00:01:00Z","payload":{"usage":{"usd":0.5,"inputTokens":5}}}}),
+    ];
+    fs::write(actual.join("m_linked.jsonl"),format!("{}\n{}\n",receipt[0],receipt[1])).unwrap();
+    std::os::unix::fs::symlink(&actual,&ledger).unwrap();
+    let turns=usage_turns_readable(&store).unwrap();
+    assert_eq!(turns.len(),1);
+    assert_eq!(turns[0].usd,Some(0.5));
+    assert_eq!(usage_turns_by_mission_readable(&store).unwrap_err(),USAGE_READ_FAIL);
+}

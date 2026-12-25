@@ -701,7 +701,11 @@ fn read_for_admission(file: &Path) -> Result<CloudStore, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(CloudStore::default()),
         Err(_) => return Err(PREPARE_RECEIPT_FAILED.into()),
     };
-    let value: Value = serde_json::from_str(&text).map_err(|_| PREPARE_RECEIPT_FAILED.to_owned())?;
+    parse_admission(&text)
+}
+
+fn parse_admission(text:&str)->Result<CloudStore,String>{
+    let value: Value = serde_json::from_str(text).map_err(|_| PREPARE_RECEIPT_FAILED.to_owned())?;
     if !value.is_object() || !value["turns"].is_object() || !value["tasks"].is_object() {
         return Err(PREPARE_RECEIPT_FAILED.into());
     }
@@ -714,6 +718,62 @@ fn read_for_admission(file: &Path) -> Result<CloudStore, String> {
         return Err(PREPARE_RECEIPT_FAILED.into());
     }
     Ok(parsed)
+}
+
+// A display read that crosses the engine boundary must not report unknown
+// as no computers/turns/usage. Read the exact checked receipt descriptor;
+// leave the established admission and mutation parsers unchanged.
+const VIEW_RECEIPT_FAILED:&str="Locust could not read the cloud computer's saved changes.";
+fn read_for_view(file:&Path)->Result<CloudStore,String>{read_for_view_before_open(file,||{})}
+fn read_for_view_before_open(file:&Path,before_open:impl FnOnce())->Result<CloudStore,String>{
+    use std::io::Read;
+    const LIMIT:u64=16*1024*1024;
+    match fs::symlink_metadata(file){
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(CloudStore::default()),
+        Ok(meta) if meta.is_file()&&meta.len()<=LIMIT=>{},
+        _=>return Err(VIEW_RECEIPT_FAILED.into()),
+    }
+    let directory=file.parent().ok_or(VIEW_RECEIPT_FAILED)?.canonicalize().map_err(|_|VIEW_RECEIPT_FAILED)?;
+    let expected=directory.join(file.file_name().ok_or(VIEW_RECEIPT_FAILED)?);
+    let mut options=fs::OpenOptions::new();options.read(true);
+    #[cfg(unix)]{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK);
+    }
+    before_open();
+    let opened=options.open(file).map_err(|_|VIEW_RECEIPT_FAILED)?;
+    if !opened.metadata().map_err(|_|VIEW_RECEIPT_FAILED)?.is_file()
+        || !crate::file_authority::opened_here(&opened,&expected,&[directory]).map_err(|_|VIEW_RECEIPT_FAILED)?
+    {return Err(VIEW_RECEIPT_FAILED.into());}
+    let mut text=String::new();
+    opened.take(LIMIT+1).read_to_string(&mut text).map_err(|_|VIEW_RECEIPT_FAILED)?;
+    if text.len() as u64>LIMIT{return Err(VIEW_RECEIPT_FAILED.into());}
+    let value:Value=serde_json::from_str(&text).map_err(|_|VIEW_RECEIPT_FAILED)?;
+    let parsed=parse_admission(&text).map_err(|_|VIEW_RECEIPT_FAILED)?;
+    // Forgiving parser defaults are not affirmative display evidence.
+    if parsed.tasks.iter().any(|(id,task)|id!=&task.task_id||!task_id_re().is_match(id)
+        ||!safe_computer_identity(&task.codespace)||crate::cloud_tasks::github_repo_of(&format!("https://github.com/{}",task.repo)).as_ref()!=Some(&task.repo)||!Path::new(&task.folder).is_absolute())
+        ||parsed.turns.iter().any(|(id,turn)|!crate::ledger::safe_id(id)
+            ||value["turns"][id]["state"].as_str()!=Some(turn.state.as_str())
+            ||value["turns"][id].get("files").is_some_and(|files|files.as_array().map(Vec::len)!=turn.files.as_ref().map(Vec::len)))
+        ||value.get("use").is_some_and(|u|!u.is_object()||serde_json::to_value(&parsed.usage).ok().as_ref()!=Some(u))
+    {return Err(VIEW_RECEIPT_FAILED.into());}
+    Ok(parsed)
+}
+
+/// Browser authorization compares the persisted task's own source folder,
+/// not a remote copy path or a folder supplied by the browser.
+fn view_task<'a>(store:&'a CloudStore,id:&str,folder:&Path)->Result<Option<&'a StoredTask>,String>{
+    let Some(turn)=store.turns.get(id)else{return Ok(None)};
+    let task=store.tasks.get(&turn.task_id).ok_or(VIEW_RECEIPT_FAILED)?;
+    let actual=Path::new(&task.folder).canonicalize().map_err(|_|VIEW_RECEIPT_FAILED)?;
+    if actual!=folder{return Err("That cloud turn is not in this folder.".into());}
+    Ok(Some(task))
+}
+
+pub(crate) fn view_has_turn(file:&Path,id:&str,folder:&Path)->Result<bool,String>{
+    let store=read_for_view(file)?;
+    Ok(view_task(&store,id,folder)?.is_some())
 }
 
 /// Only an admitted receipt is proof a previously sent mission cannot be
@@ -1746,6 +1806,37 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 public_turn(&store, turn)
             })
             .collect()
+    }
+
+    pub(crate) fn turns_readable(&self,mission_ids:&[&str],folder:&Path)->Result<Vec<PublicCloudTurn>,String>{
+        let store=read_for_view(&self.file)?;
+        let mut result=Vec::new();
+        for id in mission_ids {
+            if view_task(&store,id,folder)?.is_some(){
+                result.push(store.turns.get(*id).and_then(|turn|public_turn(&store,turn)).ok_or(VIEW_RECEIPT_FAILED)?);
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn patch_readable(&self,mission_id:&str,folder:&Path)->Result<Option<String>,String>{
+        let store=read_for_view(&self.file)?;
+        let Some(task)=view_task(&store,mission_id,folder)? else{return Ok(None)};
+        Ok(self.computers.change(&task.codespace,&task.task_id,&task.base).ok().map(|change|change.patch))
+    }
+
+    pub(crate) fn computers_readable(&self,list_owned:impl FnOnce(&C)->Result<Vec<Codespace>,CloudComputerError>)->Result<CloudComputerListing,CloudComputerError>{
+        let store=read_for_view(&self.file).map_err(CloudComputerError::Other)?;
+        let computers=list_owned(self.computers)?;
+        let usage=time(&(self.now)()).and_then(|now|usage_from_store(&store,now));
+        Ok(CloudComputerListing{computers:computers.into_iter().map(|computer|Self::computer_reading(&store,computer,usage.as_ref())).collect(),usage})
+    }
+
+    pub(crate) fn folder_readable(&self,folder:&Path)->Result<CloudFolder,CloudComputerError>{
+        let store=read_for_view(&self.file).map_err(CloudComputerError::Other)?;
+        let (repo,branch)=self.github_folder(folder)?;
+        let computer=self.computers.find(&repo)?.map(|computer|Self::computer_reading(&store,computer,None));
+        Ok(CloudFolder{repo,branch,computer})
     }
 
     pub fn apply(&self, mission_id: &str) -> CloudTurnAction {

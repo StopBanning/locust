@@ -53,7 +53,7 @@ pub(super) struct Panel {
     /// Loaded once for this window; keep the original comparison range while a splash is on screen.
     pub seen_version: Option<String>,
     seen_version_loaded: bool,
-    changelog_marked: bool,
+    pub(super) changelog_marked: bool,
     splash_closed: bool,
     pub current_version: String,
     pub first_launch_done: bool,
@@ -337,6 +337,10 @@ pub(super) fn refresh_changelog(s: &mut State) {
 
 /// Just this profile's one-line receipt, not a seeded copy from Electron (main/index.ts:9438,9445,9486).
 const SEEN_VERSION_FILE: &str = "seen-version.json";
+pub(super) fn save_seen_version(store: &crate::store::Store, version: &str) -> Result<(), String> {
+    store.save_json(SEEN_VERSION_FILE, &serde_json::json!({ "version": version }))
+}
+
 
 fn previous_seen(folder: &std::path::Path) -> Option<String> {
     use std::io::Read;
@@ -386,7 +390,7 @@ pub(super) fn update_whats_new(s: &mut State, tx: &Tx) -> bool {
     {
         s.home.changelog_marked = true;
         if let Some(store) = &s.data {
-            let _ = store.save_json(SEEN_VERSION_FILE, &serde_json::json!({ "version": s.home.current_version }));
+            let _ = save_seen_version(store, &s.home.current_version);
         }
     }
     changed

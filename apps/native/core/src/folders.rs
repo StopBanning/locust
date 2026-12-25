@@ -147,7 +147,7 @@ pub fn absolute_anywhere(path: &str) -> bool {
     path.starts_with(['/', '\\']) || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
 }
 
-fn parse_folders(value: &Value) -> Vec<KnownFolder> {
+pub(crate) fn parse_folders(value: &Value) -> Vec<KnownFolder> {
     value
         .get("folders")
         .and_then(|v| v.as_array())

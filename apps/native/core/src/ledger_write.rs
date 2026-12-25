@@ -441,6 +441,7 @@ fn write_after(path: &std::path::Path, tail: Tail, records: Vec<Value>) -> io::R
             reads
         });
     if kept {
+        crate::desk_live::written(path, &state.header["metadata"], &records);
         let mut end = tail.end;
         end.extend_from_slice(&bytes);
         let known = Known { id: file_id(&meta), len: meta.len(), modified: meta.modified().ok(), end: last_bytes(&end), state };
@@ -693,13 +694,15 @@ where
     after_tail();
     let Some(records) = event_records(&view, make_events)? else { return Ok(()) };
     let mut buf = Vec::new();
-    for record in records {
-        serde_json::to_writer(&mut buf, &record)?;
+    for record in &records {
+        serde_json::to_writer(&mut buf, record)?;
         buf.push(b'\n');
     }
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(&buf)?;
-    sync_ledger(&file, path)
+    sync_ledger(&file, path)?;
+    crate::desk_live::written(path, view.meta(), &records);
+    Ok(())
 }
 
 pub fn append_note(path: &std::path::Path, code: &str, message: &str) -> io::Result<()> {
@@ -756,11 +759,14 @@ fn append_note_whole(path: &std::path::Path, level: &str, code: &str, message: &
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let view = TailView::of_lines(&records)?;
     after_tail();
-    let mut line = serde_json::to_vec(&note_record(&view, level, code, message))?;
+    let record = note_record(&view, level, code, message);
+    let mut line = serde_json::to_vec(&record)?;
     line.push(b'\n');
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(&line)?;
-    sync_ledger(&file, path)
+    sync_ledger(&file, path)?;
+    crate::desk_live::written(path, view.meta(), std::iter::once(&record));
+    Ok(())
 }
 
 /// mission-store's `requireText`: nonblank, at most `maximum` UTF-16 units, no NUL.
@@ -1094,6 +1100,28 @@ impl LedgerWriter {
         continues: Option<&Continuation>,
         extra: &Value,
     ) -> io::Result<Self> {
+        Self::create_for_command_bounded(store,id,prompt,model,runtime,command,continues,extra,false)
+    }
+
+    /// Long generated panel prompts have their own private admission. The
+    /// ordinary writer's limit remains the same even with forged metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_for_panel_command(
+        store: &Store, id: &str, prompt: &str, model: &str, runtime: &str,
+        command: &std::process::Command, continues: Option<&Continuation>, extra: &Value,
+    ) -> io::Result<Self> {
+        if !crate::panel_runs::is_hidden(extra["startedBy"]["kind"].as_str()) || continues.is_some() {
+            return Err(io::Error::other("Invalid hidden panel admission"));
+        }
+        Self::create_for_command_bounded(store,id,prompt,model,runtime,command,continues,extra,true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_for_command_bounded(
+        store: &Store, id: &str, prompt: &str, model: &str, runtime: &str,
+        command: &std::process::Command, continues: Option<&Continuation>, extra: &Value,
+        panel: bool,
+    ) -> io::Result<Self> {
         let cwd = match command.get_current_dir() {
             Some(folder) => folder.to_owned(),
             None => std::env::current_dir()?,
@@ -1101,7 +1129,7 @@ impl LedgerWriter {
         let mut metadata = extra.as_object().cloned().unwrap_or_default();
         metadata.insert("cwd".into(), json!(cwd.to_string_lossy()));
         let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        Self::create_runtime_with(store, id, prompt, model, &command.get_program().to_string_lossy(), runtime, &args, continues, &Value::Object(metadata))
+        Self::create_runtime_bounded(store, id, prompt, model, &command.get_program().to_string_lossy(), runtime, &args, continues, &Value::Object(metadata), panel)
     }
 
     /// `create_runtime`, with more of the turn recorded in its `mission.created` metadata: `extra`'s keys (the mode and
@@ -1119,7 +1147,17 @@ impl LedgerWriter {
         continues: Option<&Continuation>,
         extra: &Value,
     ) -> io::Result<Self> {
-        if prompt.trim().is_empty() || prompt.contains('\0') || prompt.encode_utf16().count() > 8000
+        Self::create_runtime_bounded(store,id,prompt,model,executable,runtime,args,continues,extra,false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_runtime_bounded(
+        store: &Store, id: &str, prompt: &str, model: &str, executable: &str,
+        runtime: &str, args: &[String], continues: Option<&Continuation>, extra: &Value,
+        panel: bool,
+    ) -> io::Result<Self> {
+        let limit = if panel { crate::native::MAX_PANEL_PROMPT_LENGTH } else { crate::native::MAX_PROMPT_LENGTH };
+        if prompt.trim().is_empty() || prompt.contains('\0') || prompt.encode_utf16().count() > limit
         {
             return Err(io::Error::other("Prompt must be nonempty text without NUL"));
         }
@@ -1286,6 +1324,9 @@ impl LedgerWriter {
                 None if first => TailState::of_header(&value),
                 Some(mut state) if state.reads(&value, size) => {
                     state.take(&value);
+                    // Only normal post-write records, after scrub_key_values
+                    // and the same reader check; never the provider's raw line.
+                    crate::desk_live::written(&self.path, &state.header["metadata"], std::iter::once(&value));
                     Some(state)
                 }
                 _ => None,

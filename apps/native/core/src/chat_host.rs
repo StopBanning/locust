@@ -640,6 +640,15 @@ pub(crate) fn held_alerts(since:i64)->Vec<crate::scout::log::ScoutHeldAlert> {
     host().and_then(|h|crate::invariants::lock(&h.alerts).clone()).map_or_else(Vec::new,|alerts|alerts.held_since(since))
 }
 
+/// This checked read must never start another owner or promise an
+/// empty list when the single owner's alerts are not loaded yet.
+pub(crate) fn held_alerts_checked(since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+    let owner=HOST.get().and_then(|held|crate::invariants::lock(held).clone())
+        .ok_or("Scout's held alerts could not be read.")?;
+    let alerts=crate::invariants::lock(&owner.alerts).clone().ok_or("Scout's held alerts could not be read.")?;
+    Ok(alerts.held_since(since))
+}
+
 /// Only a scoped phone recipient explicitly opts into this consuming road.
 pub(crate) fn phone_receipt(token:&str,night:bool)->Vec<crate::phone_alert_owner::Delivery> {
     host().map_or_else(Vec::new,|h|h.alert_inputs.read_phone(token,night))

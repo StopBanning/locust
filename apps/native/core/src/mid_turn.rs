@@ -62,8 +62,8 @@ impl Given {
         match word {
             "steered" => Given::Steered,
             "already" => Given::Already,
-            "unknown" => Given::Unknown,
-            _ => Given::Refused,
+            "refused" => Given::Refused,
+            _ => Given::Unknown,
         }
     }
 }

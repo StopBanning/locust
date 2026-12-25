@@ -30,6 +30,7 @@ fn live_room() -> Runtime<State> {
             at: START.into(),
             missions: BTreeMap::from([("tm_wren".into(), "m1".into())]),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: BTreeMap::new(),
             to: Vec::new(),
         }],

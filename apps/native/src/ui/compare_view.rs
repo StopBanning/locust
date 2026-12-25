@@ -315,11 +315,17 @@ pub(super) struct CompareState {
     pub(super) drafting: bool,
     pub(super) draft_mission_id: Option<String>,
     draft_compare_id: Option<String>,
+    // Keep the same shared operation through the answer to the point draft.
+    draft_operation: Option<locust_core::compare::CompareOperation>,
     // CompareView.tsx:721–733,797: a refused draft belongs to its own judge box.
     draft_problem: Option<(String, String)>,
     pub(super) reruns: Option<Arc<CompareReruns>>,
+    rerun_scope: Option<(PathBuf,PathBuf)>,
+    rerun_owner: Option<RerunOwner>,
+    rerun_start: Latest<((PathBuf,PathBuf),String,Result<(),String>)>,
+    rerun_waker: Arc<Mutex<Option<Waker>>>,
     #[cfg(test)]
-    startup_live_read: Option<Box<dyn FnOnce() -> Result<Vec<String>, String> + Send>>,
+    startup_live_read: Option<Box<dyn FnMut() -> Result<Vec<String>, String> + Send>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
     rerun_receipt_problems: Arc<Mutex<Vec<String>>>,
@@ -951,6 +957,8 @@ struct FileReceipt {
     initial_list: Option<Vec<Compare>>,
     receipt_problems: Vec<String>,
     ask_refusal: Option<String>,
+    refused_now:Vec<(CompareSlotId,String)>,
+    uncertain_columns:Vec<CompareSlotId>,
 }
 
 struct AskDraft {
@@ -964,6 +972,7 @@ enum FileAction {
     Launch { tune: Option<crate::tune_teammate::TuneCardState> },
     Keep(CompareSlotId),
     Ask(AskDraft),
+    AcknowledgeUnknown,
 }
 
 pub(super) fn file_work_busy(s: &State) -> bool {
@@ -971,6 +980,8 @@ pub(super) fn file_work_busy(s: &State) -> bool {
 }
 
 pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
+    *s.compare.rerun_waker.lock().unwrap_or_else(|e|e.into_inner())=Some(waker.clone());
+    s.compare.rerun_start.set_waker(waker.clone());
     s.compare.in_place_job.set_waker(waker.clone());
     s.compare.count_job.set_waker(waker.clone());
     s.compare.list_job.set_waker(waker.clone());
@@ -1012,7 +1023,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         && request.draft_key == crate::composer_wiring::conversation_draft_key(s)
         && request.compare == s.compare.active_id;
     match answer {
-        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems, ask_refusal }))) => {
+        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems, ask_refusal,.. }))) => {
             // The original poll does its initial file read only when the list is absent. Carry
             // that first list with the worker receipt so landing cannot fall into its git scan.
             if !s.compare.loaded && let Some(list) = initial_list {
@@ -1047,7 +1058,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
                         s.compare.active_id = Some(compare.compare_id);
                         crate::composer_wiring::sync_draft_key(s);
                     }
-                    FileAction::Ask(_) => {}
+                    FileAction::Ask(_) | FileAction::AcknowledgeUnknown => {}
                     FileAction::Keep(slot) => {
                         s.compare.kept_opening = kept_conversation(&compare).map(|id| (id.to_owned(), s.page_visit));
                         carry_kept_route(s, &compare, slot);
@@ -1142,25 +1153,51 @@ fn launch_compare(
     Ok(())
 }
 
+// An engine reply lost after admission is never a refused start. The
+// comparison's operation inode keeps the marker across a panic or restart.
+fn marked_send(
+    operation:&mut locust_core::compare::CompareOperation,key:&str,
+    send:impl FnOnce(String)->Result<locust_core::engine::Started,String>,
+)->Result<locust_core::engine::Started,String>{
+    let marker=operation.begin_send(key)?;
+    let answer=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||send(marker)));
+    let Ok(answer)=answer else{return Err(locust_core::compare::UNKNOWN_COMPARISON.into())};
+    match answer{
+        Err(error) if unknown_comparison(&error)||crate::send_away::unconfirmed(&error)=>Err(locust_core::compare::UNKNOWN_COMPARISON.into()),
+        Err(error)=>{operation.finish_send(key)?;Err(error)},
+        Ok(started)=>Ok(started),
+    }
+}
+fn unknown_comparison(error:&str)->bool{error==locust_core::compare::UNKNOWN_COMPARISON}
+
 fn create_and_start_columns(
     store: crate::store::Store,
     folder: Option<std::path::PathBuf>,
-    mut input: CreateCompareInput,
+    input: CreateCompareInput,
     teammates: Vec<locust_core::engine::Teammate>,
     initial: bool,
 ) -> Result<FileReceipt, String> {
+    create_and_start_columns_with_engine(store,folder,input,teammates,initial,locust_core::engine_api::api())
+}
+fn create_and_start_columns_with_engine(
+    store:crate::store::Store,folder:Option<PathBuf>,mut input:CreateCompareInput,
+    teammates:Vec<locust_core::engine::Teammate>,initial:bool,engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<FileReceipt,String>{
     let auto_on = auto_is_on(&store);
     (input.changes_in, input.base) = resolve_changes_in(folder.as_deref(), input.changes, None);
     let prompt = input.prompt.clone();
     let cmp_store = locust_core::compare::CompareStore::from_store(&store)
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
-    let created = cmp_store.create(input)?;
+    let (created,mut operation)=cmp_store.create_guarded(input)?;
     let copy_root = compare_root(&store);
     let mut receipt_problems = Vec::new();
+    let mut refused_now=Vec::new();
+    let mut uncertain_columns=Vec::new();
     let mut current = created;
 
     for (col, tm) in current.slots.clone().into_iter().zip(teammates) {
         if let Some(reason) = compare_refusal_of(&col.route.runtime, true) {
+            refused_now.push((col.slot,reason.to_owned()));
             if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, reason) {
                 current = updated;
             }
@@ -1174,6 +1211,7 @@ fn create_and_start_columns(
                     Some(f) => match make_compare_copy(f, &current.compare_id, col.slot, &copy_root, None) {
                         Ok(p) => Some(p),
                         Err(e) => {
+                            refused_now.push((col.slot,e.clone()));
                             if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, &e) {
                                 current = updated;
                             }
@@ -1193,6 +1231,7 @@ fn create_and_start_columns(
                     ) {
                         Ok(p) => Some(p),
                         Err(e) => {
+                            refused_now.push((col.slot,e.clone()));
                             if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, &e) {
                                 current = updated;
                             }
@@ -1220,7 +1259,8 @@ fn create_and_start_columns(
         } else {
             Some(col.route.model.clone())
         };
-        let res = locust_core::engine_api::api().send(
+        let key=format!("start-{}",col.slot.as_str());
+        let res = marked_send(&mut operation,&key,|marker|engine.send(
             native::Send {
                 teammate: tm,
                 conversation: None,
@@ -1229,6 +1269,7 @@ fn create_and_start_columns(
                 effort: col.route.effort.clone(),
             },
             Origin {
+                window_send_id:Some(marker),
                 mode: Some(mode),
                 // The person's folder, not the column's copy: what the run is filed under, and what its attachments
                 // are read from (native.rs slot_project_folder, project_folder).
@@ -1245,15 +1286,17 @@ fn create_and_start_columns(
                 }),
                 ..Default::default()
             },
-        );
+        ));
         match res {
             Ok(started) => {
                 match cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
-                    Ok(updated) => current = updated,
+                    Ok(updated) => {current=updated;if let Err(e)=operation.finish_send(&key){receipt_problems.push(e);}},
                     Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
                 }
             }
+            Err(why) if unknown_comparison(&why)=>{uncertain_columns.push(col.slot);receipt_problems.push(why)},
             Err(why) => {
+                refused_now.push((col.slot,why.clone()));
                 if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, &why) {
                     current = updated;
                 }
@@ -1261,7 +1304,22 @@ fn create_and_start_columns(
         }
     }
 
-    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, ask_refusal: None })
+    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, ask_refusal: None,refused_now,uncertain_columns })
+}
+
+fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
+    if s.compare.active_id.as_deref()!=Some(cmp_id)||file_work_busy(s){return;}
+    if !s.compare.problem.as_deref().is_some_and(|why|why.lines().any(unknown_comparison)){return;}
+    let Some(store)=s.data.clone() else{return;};
+    s.compare.file_request=Some(FileRequest{
+        store:store.clone(),page_visit:s.page_visit,draft_key:crate::composer_wiring::conversation_draft_key(s),
+        draft_words:None,compare:Some(cmp_id.to_owned()),action:FileAction::AcknowledgeUnknown,
+    });
+    s.compare.file_work.request((store,cmp_id.to_owned()),|(store,id)|{
+        let compare=locust_core::compare::acknowledge_unknown(&store,&id)?;
+        Ok(Some(FileReceipt{compare,initial_list:None,receipt_problems:vec![locust_core::compare::ACKNOWLEDGED_UNKNOWN.into()],
+            ask_refusal:None,refused_now:vec![],uncertain_columns:vec![]}))
+    });
 }
 
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
@@ -1295,23 +1353,42 @@ fn keep_files(
     slot: CompareSlotId,
     initial: bool,
 ) -> Result<Option<FileReceipt>, String> {
-    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return Ok(None) };
-    let Ok(Some(cmp)) = cmp_store.get(cmp_id) else { return Ok(None) };
+    keep_files_with_engine(store,folder,cmp_id,slot,initial,locust_core::engine_api::api(),false)
+}
+fn keep_files_with_engine(
+    store:crate::store::Store,mut folder:Option<PathBuf>,cmp_id:&str,slot:CompareSlotId,initial:bool,
+    engine:&dyn locust_core::engine_api::EngineApi,from_desk:bool,
+)->Result<Option<FileReceipt>,String>{
+    let _operation=locust_core::compare::begin_operation(&store,cmp_id)?;
+    let cmp_store=locust_core::compare::CompareStore::from_store(&store)?;
+    let Some(cmp)=cmp_store.get(cmp_id)? else{return Ok(None)};
+    if cmp.rerun_of.is_some(){return Err("A run of your benchmark is a measurement: nothing in it is asked again, kept or added to. Use the comparison it runs again.".into());}
     if cmp.kept.is_some() {
         return Ok(None);
+    }
+    if !cmp.slots.iter().any(|col|col.slot==slot&&!col.mission_ids.is_empty()){
+        return Err("That column has nothing to keep yet.".into());
+    }
+    if from_desk {
+        folder=Some(locust_core::desk_compare::checked_project(&store,folder.as_deref(),&cmp)?);
+        for col in &cmp.slots{locust_core::desk_compare::checked_copy(&store,&cmp,col)?;}
     }
     // App.tsx:5190–5196, at 3f8b2e0b2: only the other columns' named,
     // active runs. Await each request, even a refusal, before touching the
     // folder or writing Keep. In Native the engine's running IDs include
     // the actual mission ID as well as aliases: match only the recorded IDs.
-    let engine = locust_core::engine_api::api();
+
     // An unanswered ownership read is not evidence that there is nobody
     // writing in these copies. A definite Stop refusal below still does not
     // block Keep, as Electron does.
-    let active = engine.running_now()?;
+    let active = engine.running_missions_now()?;
     for column in cmp.slots.iter().filter(|column| column.slot != slot) {
         for id in active.iter().filter(|id| !id.starts_with("pending:") && column.mission_ids.contains(id)) {
-            let _ = engine.stop(id);
+            // Exact stop, not a conversation anchor which a newer run
+            // may share. A definite refusal still does not block Keep.
+            if let Err(why)=engine.stop_mission(id) && crate::send_away::unconfirmed(&why) {
+                return Err("Stop could not be confirmed. Nothing was kept.".into());
+            }
         }
     }
     let copy_root = compare_root(&store);
@@ -1351,7 +1428,7 @@ fn keep_files(
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new(), ask_refusal: None }))
+    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new(), ask_refusal: None,refused_now:vec![],uncertain_columns:vec![] }))
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
@@ -1676,6 +1753,27 @@ fn admit_judge(
     judge_routes: Vec<CompareRoute>, teammates: Vec<locust_core::engine::Teammate>,
     criteria: &str, spoken: HashMap<String, (String, Option<ColumnCheck>)>,
 ) -> Result<Compare, String> {
+    admit_judge_with_engine(store,id,folder,judge_routes,teammates,criteria,spoken,locust_core::engine_api::api())
+}
+fn admit_judge_with_engine(
+    store:&crate::store::Store,id:&str,folder:Option<PathBuf>,judge_routes:Vec<CompareRoute>,
+    teammates:Vec<locust_core::engine::Teammate>,criteria:&str,spoken:HashMap<String,(String,Option<ColumnCheck>)>,
+    engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<Compare,String>{
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_judge_guarded(store,id,folder,judge_routes,teammates,criteria,spoken,engine,operation)
+}
+fn admit_judge_guarded(store:&crate::store::Store,id:&str,folder:Option<PathBuf>,judge_routes:Vec<CompareRoute>,
+    teammates:Vec<locust_core::engine::Teammate>,criteria:&str,spoken:HashMap<String,(String,Option<ColumnCheck>)>,
+    engine:&dyn locust_core::engine_api::EngineApi,mut operation:locust_core::compare::CompareOperation,
+)->Result<Compare,String>{
+    admit_judge_held(store,id,folder,judge_routes,teammates,criteria,spoken,engine,&mut operation,&||false)
+}
+fn admit_judge_held(store:&crate::store::Store,id:&str,folder:Option<PathBuf>,judge_routes:Vec<CompareRoute>,
+    teammates:Vec<locust_core::engine::Teammate>,criteria:&str,spoken:HashMap<String,(String,Option<ColumnCheck>)>,
+    engine:&dyn locust_core::engine_api::EngineApi,operation:&mut locust_core::compare::CompareOperation,
+    stopped:&dyn Fn()->bool,
+)->Result<Compare,String>{
     const FAIL: &str = "The judge could not be asked. Nothing was started.";
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
@@ -1760,13 +1858,13 @@ fn admit_judge(
         has_column_instructions(&cmp),
     )?;
 
-    let start_one = |route: &CompareRoute, tm: locust_core::engine::Teammate, key: String| {
+    let mut start_one = |route: &CompareRoute, tm: locust_core::engine::Teammate, key: String,marker:&str| {
         let model_opt = if route.model == "account-default" {
             None
         } else {
             Some(route.model.clone())
         };
-        locust_core::engine_api::api().send(
+        marked_send(operation,marker,|send_marker|engine.send(
             native::Send {
                 teammate: tm,
                 conversation: None,
@@ -1775,6 +1873,7 @@ fn admit_judge(
                 effort: route.effort.clone(),
             },
             Origin {
+                window_send_id:Some(send_marker),
                 mode: Some(locust_core::approval::Mode::Ask),
                 folder: folder.clone(),
                 runtime: Some(route.runtime.clone()),
@@ -1789,35 +1888,43 @@ fn admit_judge(
                 }),
                 ..Default::default()
             },
-        )
+        ))
     };
 
     let mut teammates = teammates.into_iter();
     let first_route = &judge_routes[0];
-    let first_started = start_one(first_route, teammates.next().ok_or(FAIL)?, format!("judge:{}", cmp.compare_id))?;
+    if stopped(){return Err("The run again was stopped.".into());}
+    let first_started = start_one(first_route, teammates.next().ok_or(FAIL)?, format!("judge:{}", cmp.compare_id),"judge-1")?;
 
     let mut panel_members = Vec::new();
+    let mut sent=vec!["judge-1".to_owned()];
+    let mut unknown=false;
     for (idx, (r, tm)) in judge_routes.iter().skip(1).zip(teammates).enumerate() {
-        if let Ok(started) = start_one(r, tm, format!("judge:{}:{}", cmp.compare_id, idx + 2)) {
-            panel_members.push(JudgePanelMember {
-                route: r.clone(),
-                mission_id: started.conversation_id,
-            });
+        if stopped() || unknown {break;}
+        let marker=format!("judge-{}",idx+2);
+        match start_one(r,tm,format!("judge:{}:{}",cmp.compare_id,idx+2),&marker){
+            Ok(started)=>{sent.push(marker);panel_members.push(JudgePanelMember{route:r.clone(),mission_id:started.conversation_id});},
+            Err(why) if unknown_comparison(&why)=>unknown=true,
+            Err(_)=>{}
         }
     }
 
-    cmp_store.judge(
+    let judged=cmp_store.judge(
         &cmp.compare_id,
         first_route.clone(),
         &first_started.conversation_id,
         criteria_opt,
         panel_members,
-    )
+    ).map_err(|_|locust_core::compare::admitted_receipt_problem(&first_started.conversation_id))?;
+    for marker in sent{operation.finish_send(&marker)?;}
+    if unknown{return Err(locust_core::compare::UNKNOWN_COMPARISON.into())}
+    Ok(judged)
 }
 
 struct DraftReceipt {
     mission_id: String,
     compare: Option<Compare>,
+    operation:locust_core::compare::CompareOperation,
 }
 
 pub(super) fn draft_points(s: &mut State) {
@@ -1851,11 +1958,23 @@ fn admit_draft(
     store: &crate::store::Store, id: &str, tm: locust_core::engine::Teammate,
     route: CompareRoute, folder: Option<PathBuf>,
 ) -> Result<DraftReceipt, String> {
+    admit_draft_with_engine(store,id,tm,route,folder,locust_core::engine_api::api())
+}
+fn admit_draft_with_engine(store:&crate::store::Store,id:&str,tm:locust_core::engine::Teammate,
+    route:CompareRoute,folder:Option<PathBuf>,engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<DraftReceipt,String>{
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_draft_guarded(store,id,tm,route,folder,engine,operation)
+}
+fn admit_draft_guarded(store:&crate::store::Store,id:&str,tm:locust_core::engine::Teammate,
+    route:CompareRoute,folder:Option<PathBuf>,engine:&dyn locust_core::engine_api::EngineApi,
+    mut operation:locust_core::compare::CompareOperation,
+)->Result<DraftReceipt,String>{
     const FAIL: &str = "The points could not be drafted. Write them yourself.";
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
     let prompt = points_draft_request(&cmp.prompt);
-    let started = locust_core::engine_api::api().send(
+    let started = marked_send(&mut operation,"draft",|marker|engine.send(
         native::Send {
             teammate: tm,
             conversation: None,
@@ -1864,6 +1983,7 @@ fn admit_draft(
             effort: None,
         },
         Origin {
+            window_send_id:Some(marker),
             mode: Some(locust_core::approval::Mode::Ask),
             folder: folder.clone(),
             runtime: Some(route.runtime.clone()),
@@ -1878,9 +1998,10 @@ fn admit_draft(
             }),
             ..Default::default()
         },
-    )?;
+    ))?;
     let compare = cmp_store.add_point_draft(&cmp.compare_id, &started.conversation_id).ok();
-    Ok(DraftReceipt { compare, mission_id: started.conversation_id })
+    if compare.is_some(){operation.finish_send("draft")?;}
+    Ok(DraftReceipt { compare, mission_id: started.conversation_id, operation })
 }
 
 /// The worker wakes the window once with its answer; nothing polls an
@@ -1981,11 +2102,13 @@ fn poll_admissions(s: &mut State) -> bool {
             Some(Ok(receipt)) if held.same_store(s) => {
                 if let Some(compare) = receipt.compare { merge_admission(s, compare); }
                 s.compare.draft_mission_id = Some(receipt.mission_id);
+                s.compare.draft_operation=Some(receipt.operation);
             }
             answer => {
                 s.compare.drafting = false;
                 s.compare.draft_compare_id = None;
                 s.compare.draft_mission_id = None;
+                s.compare.draft_operation=None;
                 if held.same_store(s) {
                     let why = match answer {
                         Some(Err(why)) => why,
@@ -2043,7 +2166,7 @@ fn running_at_startup() -> Result<Vec<String>, String> {
     if !knows_what_runs(cfg!(unix), locust_core::engine_api::shared()) {
         return Err("Locust's engine was not joined.".into());
     }
-    locust_core::engine_api::api().running_now()
+    locust_core::engine_api::api().running_missions_now()
 }
 
 pub(super) fn reload_compares(s: &mut State) {
@@ -2074,17 +2197,19 @@ fn request_compares(s: &mut State, recover: bool) {
             if recover {
                 // The ledger can still say a killed run is live. The same
                 // owner that admits turns decides whether any survived.
+                let fresh:Arc<dyn Fn()->Result<Vec<String>,String>+Send+Sync>=Arc::new(running_at_startup);
                 #[cfg(test)]
-                let live = startup_live_read.map_or_else(running_at_startup, |read| read());
-                #[cfg(not(test))]
-                let live = running_at_startup();
-                if let Ok(live) = live {
+                let fresh=if let Some(read)=startup_live_read {
+                    let read=Mutex::new(read);
+                    Arc::new(move || read.lock().unwrap_or_else(|e|e.into_inner())()) as Arc<dyn Fn()->Result<Vec<String>,String>+Send+Sync>
+                }else{fresh};
+                if let Ok(live) = fresh() {
                     let host = Arc::new(NativeRerunsHost {
                         store: store.clone(), cmp_store: cmp_store.clone(),
-                        folder: None, teammates: Vec::new(),
+                        folder: None,
                         progress: Default::default(), dirty: Default::default(),
                         receipt_problems: Default::default(),
-                        recovery_live: Some(live.into_iter().collect()),
+                        recovery_live: Some(RecoveryOwner{initial:live.into_iter().collect(),fresh}), engine:None, waker:Default::default(),
                     });
                     CompareReruns::new(cmp_store.clone(), host).settle_leftover();
                 }
@@ -2264,8 +2389,13 @@ fn send_column_turn(
     conversation: Option<String>,
     origin: Origin,
 ) -> Result<locust_core::engine::Started, String> {
+    send_column_turn_to(locust_core::engine_api::api(),tm,route,prompt,conversation,origin)
+}
+fn send_column_turn_to(engine:&dyn locust_core::engine_api::EngineApi,
+    tm:locust_core::engine::Teammate,route:&CompareRoute,prompt:&str,conversation:Option<String>,origin:Origin,
+)->Result<locust_core::engine::Started,String>{
     let model = (route.model != "account-default").then(|| route.model.clone());
-    locust_core::engine_api::api().send(
+    engine.send(
         native::Send {
             teammate: tm,
             conversation,
@@ -2307,6 +2437,20 @@ fn admit_retry(
     store: &crate::store::Store, id: &str, slot: CompareSlotId, folder: Option<PathBuf>,
     tm: locust_core::engine::Teammate,
 ) -> Result<ColumnReceipt, String> {
+    admit_retry_with_engine(store,id,slot,folder,tm,locust_core::engine_api::api())
+}
+fn admit_retry_with_engine(
+    store:&crate::store::Store,id:&str,slot:CompareSlotId,folder:Option<PathBuf>,
+    tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<ColumnReceipt,String>{
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_retry_guarded(store,id,slot,folder,tm,engine,operation)
+}
+fn admit_retry_guarded(store:&crate::store::Store,id:&str,slot:CompareSlotId,folder:Option<PathBuf>,
+    tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
+    mut operation:locust_core::compare::CompareOperation,
+)->Result<ColumnReceipt,String>{
+
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That column could not be asked again. Nothing was started.")?;
     let cmp = cmp_store.get(id).map_err(|_| "That column could not be asked again. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
     if cmp.kept.is_some() { return Err("You kept one already; this conversation carries on with it.".into()) }
@@ -2315,10 +2459,19 @@ fn admit_retry(
     }
     let col = cmp.slots.iter().find(|c| c.slot == slot).ok_or("That comparison has no such column.")?;
     let follow_id = if col.mission_ids.len() >= 2 { col.mission_ids.get(col.mission_ids.len()-2).cloned() } else { None };
-    let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &compare_root(store), auto_is_on(store));
-    let problem = match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
-        Ok(started) => cmp_store.retry(id, slot, &started.conversation_id).err()
-            .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+    let (copy, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &compare_root(store), auto_is_on(store));
+    if cmp.changes && cmp.changes_in!=Some(ChangesIn::Folder) && copy.is_none(){return Err("That column's copy could not be read.".into());}
+    let key=format!("retry-{}",slot.as_str());
+    let prompt=if let Some(last)=col.mission_ids.last(){
+        // Electron index.ts:8128–8135: repeat this column's own latest ask.
+        locust_core::compare::recorded_question(store,last)?
+    }else{cmp.prompt.clone()};
+    let problem = match marked_send(&mut operation,&key,|marker|send_column_turn_to(engine,tm,&col.route,&prompt,follow_id,Origin{window_send_id:Some(marker),..origin})) {
+        Ok(started) => match cmp_store.retry(id,slot,&started.conversation_id) {
+            Ok(_)=>operation.finish_send(&key).err(),
+            Err(_)=>Some(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+        },
+        Err(why) if unknown_comparison(&why)=>Some(why),
         Err(why) => { let _ = cmp_store.refuse(id, slot, &why); Some(why) }
     };
     Ok(ColumnReceipt { compare: cmp_store.get(id).ok().flatten(), problem })
@@ -2378,8 +2531,17 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str, typed: &str) -> Result<()
 fn admit_ask(
     store: &crate::store::Store, id: &str, prompt: &str, folder: Option<PathBuf>,
     teammates: Vec<(CompareSlotId, locust_core::engine::Teammate)>,
-    mut send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
+    send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
 ) -> Result<FileReceipt, String> {
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_ask_guarded(store,id,prompt,folder,teammates,send,operation,false)
+}
+fn admit_ask_guarded(
+    store:&crate::store::Store,id:&str,prompt:&str,folder:Option<PathBuf>,
+    teammates:Vec<(CompareSlotId,locust_core::engine::Teammate)>,
+    mut send:impl FnMut(locust_core::engine::Teammate,&CompareRoute,&str,Option<String>,Origin)->Result<locust_core::engine::Started,String>,
+    mut operation:locust_core::compare::CompareOperation,from_desk:bool,
+)->Result<FileReceipt,String>{
     const NOT_ASKED: &str = "The comparison could not be asked. Nothing was started.";
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| NOT_ASKED)?;
     let cmp = cmp_store.get(id).map_err(|_| NOT_ASKED)?.ok_or("That comparison is no longer here.")?;
@@ -2392,28 +2554,41 @@ fn admit_ask(
     }
     let copy_root = compare_root(store);
     let mut refused = Vec::new();
+    let mut refused_now=Vec::new();
+    let mut uncertain_columns=Vec::new();
     let mut receipt_problems = Vec::new();
     let mut current = cmp.clone();
+    let mut eligible=0;
     for col in &cmp.slots {
+        if from_desk && (col.refused.is_some()||col.mission_ids.is_empty()){continue;}
+        eligible+=1;
         let tm = teammates.iter().find(|(slot,_)| *slot == col.slot).unwrap().1.clone();
         let follow_id = col.mission_ids.last().cloned();
-        let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(store));
-        match send(tm, &col.route, prompt, follow_id, origin) {
+        let (copy, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(store));
+        if cmp.changes&&cmp.changes_in!=Some(ChangesIn::Folder)&&copy.is_none(){
+            let why="That column's copy could not be read.".to_owned();
+            if let Ok(saved)=cmp_store.refuse(id,col.slot,&why){current=saved;}
+            refused_now.push((col.slot,why.clone()));refused.push(why);continue;
+        }
+        let key=format!("ask-{}",col.slot.as_str());
+        match marked_send(&mut operation,&key,|marker|send(tm, &col.route, prompt, follow_id, Origin{window_send_id:Some(marker),..origin})) {
             Ok(started) => match cmp_store.add_turn(id, col.slot, &started.conversation_id) {
-                Ok(saved) => current = saved,
+                Ok(saved) => {current=saved;if let Err(e)=operation.finish_send(&key){receipt_problems.push(e);}},
                 Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
             },
+            Err(why) if unknown_comparison(&why)=>{uncertain_columns.push(col.slot);receipt_problems.push(why)},
             Err(why) => {
                 let why = if why == "A turn is already running in this conversation." {
                     "This column is still answering. Ask again when it has finished.".to_owned()
                 } else { why };
                 if let Ok(saved) = cmp_store.refuse(id, col.slot, &why) { current = saved; }
+                refused_now.push((col.slot,why.clone()));
                 refused.push(why);
             }
         }
     }
-    let ask_refusal = (!cmp.slots.is_empty() && refused.len() >= cmp.slots.len()).then(|| refused.swap_remove(0));
-    Ok(FileReceipt { compare: current, initial_list: None, receipt_problems, ask_refusal })
+    let ask_refusal = (eligible>0 && refused.len() >= eligible).then(|| refused.swap_remove(0));
+    Ok(FileReceipt { compare: current, initial_list: None, receipt_problems, ask_refusal,refused_now,uncertain_columns })
 }
 
 #[cfg(test)]
@@ -2463,6 +2638,19 @@ fn admit_model(
     store: &crate::store::Store, id: &str, route: CompareRoute, folder: Option<PathBuf>,
     tm: locust_core::engine::Teammate,
 ) -> Result<ColumnReceipt, String> {
+    admit_model_with_engine(store,id,route,folder,tm,locust_core::engine_api::api())
+}
+fn admit_model_with_engine(store:&crate::store::Store,id:&str,route:CompareRoute,folder:Option<PathBuf>,
+    tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<ColumnReceipt,String>{
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_model_guarded(store,id,route,folder,tm,engine,operation)
+}
+fn admit_model_guarded(store:&crate::store::Store,id:&str,route:CompareRoute,folder:Option<PathBuf>,
+    tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
+    mut operation:locust_core::compare::CompareOperation,
+)->Result<ColumnReceipt,String>{
+
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That model could not be asked. Nothing was started.")?;
     let cmp = cmp_store.get(id).map_err(|_| "That model could not be asked. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
     if cmp.rerun_of.is_some() {
@@ -2491,9 +2679,13 @@ fn admit_model(
             }),
             ..Default::default()
         };
-        match send_column_turn(tm, &col.route, &added.prompt, None, origin) {
-            Ok(started) => problem = cmp_store.add_turn(id, col.slot, &started.conversation_id).err()
-                    .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+        let key=format!("add-{}",col.slot.as_str());
+        match marked_send(&mut operation,&key,|marker|send_column_turn_to(engine,tm,&col.route,&added.prompt,None,Origin{window_send_id:Some(marker),..origin})) {
+            Ok(started)=>problem=match cmp_store.add_turn(id,col.slot,&started.conversation_id){
+                Ok(_)=>operation.finish_send(&key).err(),
+                Err(_)=>Some(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+            },
+            Err(why) if unknown_comparison(&why)=>problem=Some(why),
             Err(why) => { let _ = cmp_store.refuse(id, col.slot, &why); }
         }
     }
@@ -2571,303 +2763,294 @@ pub(super) fn preview_column_page(s: &mut State, slot: CompareSlotId, requested:
     s.compare.problem = None;
 }
 
+struct RecoveryOwner {
+    initial:HashSet<String>,
+    fresh:Arc<dyn Fn()->Result<Vec<String>,String>+Send+Sync>,
+}
+
 struct NativeRerunsHost {
     store: locust_core::store::Store,
     cmp_store: locust_core::compare::CompareStore,
-    folder: Option<std::path::PathBuf>,
-    teammates: Vec<locust_core::engine::Teammate>,
+    folder: Option<PathBuf>,
     progress: Arc<Mutex<Vec<RerunProgress>>>,
     dirty: Arc<AtomicBool>,
     receipt_problems: Arc<Mutex<Vec<String>>>,
-    // Only the startup settlement uses a fresh engine ownership receipt.
-    recovery_live: Option<HashSet<String>>,
+    recovery_live: Option<RecoveryOwner>,
+    engine: Option<Arc<dyn locust_core::engine_api::EngineApi>>,
+    waker: Arc<Mutex<Option<Waker>>>,
 }
-
 impl NativeRerunsHost {
-    fn report_receipt(&self, mission_id: &str, result: Result<Compare, String>) {
-        if result.is_err() {
-            self.receipt_problems.lock().unwrap_or_else(|e| e.into_inner()).push(locust_core::compare::admitted_receipt_problem(mission_id));
-            self.dirty.store(true, Ordering::Release);
+    fn engine(&self)->&dyn locust_core::engine_api::EngineApi{
+        self.engine.as_deref().unwrap_or_else(||locust_core::engine_api::api())
+    }
+    fn wake(&self){
+        self.dirty.store(true,Ordering::Release);
+        let waker=self.waker.lock().unwrap_or_else(|e|e.into_inner()).clone();
+        if let Some(waker)=waker{waker();}
+    }
+    fn start_column(&self, compare:&Compare, col:&locust_core::compare::CompareSlot,
+        retry:bool,operation:&mut locust_core::compare::CompareOperation)->Result<(),String>{
+        let tm=locust_core::desk_compare::teammate(&self.store,compare.teammate_id.as_deref(),&col.route)?;
+        let root=compare_root(&self.store);
+        // A retry uses this exact column's durable receipt, not an
+        // existing path of the same name that may have been replaced.
+        if retry { locust_core::desk_compare::checked_copy(&self.store,compare,col)?; }
+        let (copy,origin)=slot_origin_for(compare,col,self.folder.as_deref(),&root,auto_is_on(&self.store));
+        let copy=copy.ok_or("That column's copy could not be read.")?;
+        if compare.changes && compare.changes_in!=Some(ChangesIn::Folder) {
+            let wanted=root.join(locust_core::compare::compare_tree_id(&compare.compare_id,col.slot));
+            if copy!=wanted || !std::fs::symlink_metadata(&copy).is_ok_and(|m|m.is_dir())
+                || copy.canonicalize().ok().and_then(|p|p.parent().map(Path::to_path_buf))!=root.canonicalize().ok()
+            {return Err("That column's copy could not be read.".into());}
         }
+        let marker=format!("{}-{}",if retry{"retry"}else{"start"},col.slot.as_str());
+        match marked_send(operation,&marker,|send_marker|send_column_turn_to(self.engine(),tm,&col.route,&compare.prompt,None,
+            Origin{window_send_id:Some(send_marker),..origin})){
+            Ok(started)=>{
+                let saved=if retry{self.cmp_store.retry(&compare.compare_id,col.slot,&started.conversation_id)}
+                    else{self.cmp_store.add_turn(&compare.compare_id,col.slot,&started.conversation_id)};
+                saved.map_err(|_|locust_core::compare::admitted_receipt_problem(&started.conversation_id))?;
+                operation.finish_send(&marker)?;
+            }
+            Err(why) if unknown_comparison(&why)=>return Err(why),
+            Err(why)=>{self.cmp_store.refuse(&compare.compare_id,col.slot,&why)?;}
+        }
+        Ok(())
     }
 }
-
 impl CompareRerunsHost for NativeRerunsHost {
-    fn begin(&self, compare: &Compare) {
-        let copy_root = compare_root(&self.store);
-        for col in &compare.slots {
-            let tm = compare
-                .teammate_id
-                .as_deref()
-                .and_then(|id| self.teammates.iter().find(|t| t.id == id))
-                .cloned()
-                .unwrap_or_else(|| locust_core::engine::Teammate {
-                    id: "nobody".into(),
-                    name: col.route.label.clone().unwrap_or_else(|| col.route.model.clone()),
-                    role: String::new(),
-                    runtime: Some(col.route.runtime.clone()),
-                    model: Some(col.route.model.clone()),
-                    account: col.route.account.clone(),
-                    busy: false,
-                    runs_in: "ask".into(),
-                    folder: self.folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                });
-            let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
-            match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
-                Ok(started) => {
-                    self.report_receipt(&started.conversation_id, self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id));
-                }
-                Err(why) => {
-                    let _ = self.cmp_store.refuse(&compare.compare_id, col.slot, &why);
-                }
+    // The application only starts via the checked methods, below. The
+    // legacy trait entry points are used by core stand-ins, not this host.
+    fn begin(&self,_:&Compare){}
+    fn judge(&self,_:&Compare,_:&CompareRoute,_:Option<&str>,_:&[CompareRoute])->Option<String>{
+        Some(locust_core::compare::UNKNOWN_COMPARISON.into())
+    }
+    fn retry(&self,_:&Compare,_:CompareSlotId)->Option<String>{Some(locust_core::compare::UNKNOWN_COMPARISON.into())}
+    fn begin_checked(&self,compare:&Compare,operation:Option<&mut locust_core::compare::CompareOperation>,stopped:&dyn Fn()->bool)->Result<(),String>{
+        let operation=operation.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+        for col in &compare.slots{
+            if stopped(){break;}
+            self.start_column(compare,col,false,operation)?;
+        }
+        Ok(())
+    }
+    fn retry_checked(&self,compare:&Compare,slot:CompareSlotId,operation:Option<&mut locust_core::compare::CompareOperation>)->Result<(),String>{
+        let col=compare.slots.iter().find(|c|c.slot==slot).ok_or("That comparison has no such column.")?;
+        self.start_column(compare,col,true,operation.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?)
+    }
+    fn judge_checked(&self,compare:&Compare,route:&CompareRoute,criteria:Option<&str>,panel:&[CompareRoute],
+        operation:Option<&mut locust_core::compare::CompareOperation>,stopped:&dyn Fn()->bool)->Result<Option<String>,String>{
+        let operation=operation.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+        for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,compare,col)?;}
+        let spoken=desk_compare_write::judge_spoken(&self.store,compare,self.engine())?;
+        let routes:Vec<_>=std::iter::once(route.clone()).chain(panel.iter().cloned()).collect();
+        let teammates=routes.iter().map(|r|locust_core::desk_compare::teammate(&self.store,None,r)).collect::<Result<Vec<_>,_>>()?;
+        match admit_judge_held(&self.store,&compare.compare_id,self.folder.clone(),routes,teammates,criteria.unwrap_or_default(),
+            spoken,self.engine(),operation,stopped){
+            Ok(_)=>Ok(None),
+            Err(why) if operation.has_uncertain() || unknown_comparison(&why)=>Err(why),
+            Err(why)=>Ok(Some(why)),
+        }
+    }
+    fn live(&self,mission_id:&str)->bool{self.live_checked(&[mission_id.into()]).map_or(true,|ids|!ids.is_empty())}
+    fn live_checked(&self,ids:&[String])->Result<Vec<String>,String>{
+        let known=if let Some(live)=&self.recovery_live{live.initial.clone()}else{
+            self.engine().running_missions_now().map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?.into_iter().collect()
+        };
+        Ok(ids.iter().filter(|id|known.contains(*id)).cloned().collect())
+    }
+    fn phase_of(&self,mission_id:&str)->Option<String>{self.phase_checked(mission_id).ok().flatten()}
+    fn phase_checked(&self,mission_id:&str)->Result<Option<String>,String>{
+        let snap=locust_core::desk_compare::snapshot(&self.store,mission_id).map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?;
+        if snap.running||snap.run_end.is_none(){return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}
+        Ok(Some(if snap.failed{"failed"}else{"completed"}.into()))
+    }
+    fn stop_mission(&self,mission_id:&str){let _=self.stop_checked(mission_id);}
+    fn stop_checked(&self,mission_id:&str)->Result<(),String>{
+        match self.engine().stop_mission(mission_id){
+            Ok(_)=>Ok(()),
+            Err(why) if why==locust_core::native::STOP_MISSION_NOT_ACTIVE=>Ok(()),
+            Err(_)=>Err(locust_core::compare::UNKNOWN_COMPARISON.into()),
+        }
+    }
+    fn tidy(&self,compare:&Compare){
+        let copy_root=compare_root(&self.store);
+        if compare.changes&&compare.changes_in.is_none(){
+            let slots:Vec<_>=compare.slots.iter().map(|c|c.slot).collect();
+            // A running batch owns its original checked project. On
+            // restart only, use the saved worktree's own repository.
+            if self.recovery_live.is_some(){
+                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id,&slots,&copy_root);
+            }else if let Some(folder)=self.folder.as_deref(){
+                discard_compare_worktrees(folder,&compare.compare_id,&slots,&copy_root);
             }
         }
+        let _=remove_compare_copies(&compare.compare_id,&copy_root);
     }
-
-    fn judge(
-        &self,
-        compare: &Compare,
-        route: &CompareRoute,
-        criteria: Option<&str>,
-        panel: &[CompareRoute],
-    ) -> Option<String> {
-        let Ok(ledger_dir) = self.store.ledger_dir() else {
-            return Some("Could not open ledger.".into());
-        };
-        let electron_ledger = self.store.electron().join("mission-ledger");
-        let copy_root = compare_root(&self.store);
-        let mut answers = Vec::new();
-        for col in &compare.slots {
-            let Some(mid) = col.mission_ids.last() else { continue };
-            let Ok(snap) = ledger::Session::new(ledger_dir.clone(), mid.clone())
-                .also_read(electron_ledger.clone())
-                .poll()
-            else {
-                continue;
-            };
-            let text = snapshot_final_text(&snap);
-            if text.is_empty() {
-                continue;
-            }
-            let diff = if compare.changes && compare.changes_in != Some(ChangesIn::Folder) {
-                let result = self.folder.as_deref()
-                    .and_then(|f| copy_diff(f, &compare.compare_id, col.slot, &copy_root, compare.base.as_deref()).ok());
-                let Some(diff) = result else {
-                    return Some(format!("Answer {}'s original changes could not be read. Its copy or starting files may no longer be here. Nothing was sent to a judge.", col.slot.upper()));
-                };
-                Some(diff)
-            } else {
-                None
-            };
-            answers.push(JudgedAnswer {
-                letter: col.slot.upper().to_owned(),
-                text,
-                diff,
-                file: None,
-                check: None,
-            });
-        }
-        if answers.len() < 2 {
-            return Some("A judge needs at least two finished answers to read.".into());
-        }
-        let changes_kind = if compare.changes {
-            Some(if compare.changes_in == Some(ChangesIn::Folder) {
-                JudgeChangesKind::Folder
-            } else {
-                JudgeChangesKind::Copies
-            })
-        } else {
-            None
-        };
-        let brief = match build_judge_brief(
-            self.folder.as_deref(),
-            &compare.prompt,
-            &answers,
-            criteria,
-            changes_kind,
-            None,
-            has_column_instructions(compare),
-        ) {
-            Ok(b) => b,
-            Err(e) => return Some(e),
-        };
-        let start_one = |r: &CompareRoute, suffix: &str| -> Result<String, String> {
-            let tm = locust_core::engine::Teammate {
-                id: "nobody".into(),
-                name: r.label.clone().unwrap_or_else(|| r.model.clone()),
-                role: String::new(),
-                runtime: Some(r.runtime.clone()),
-                model: Some(r.model.clone()),
-                account: r.account.clone(),
-                busy: false,
-                runs_in: "ask".into(),
-                folder: self.folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            };
-            let key = format!("{}:{}:{suffix}", compare.compare_id, r.model);
-            let origin = Origin {
-                mode: Some(locust_core::approval::Mode::Ask),
-                folder: self.folder.clone(),
-                runtime: Some(r.runtime.clone()),
-                account: Some(r.account.clone()),
-                slot: Some(SlotOrigin {
-                    key,
-                    cwd: None,
-                    instructions: None,
-                    skill: None,
-                    sealed: false,
-                }),
-                ..Default::default()
-            };
-            send_column_turn(tm, r, &brief, None, origin).map(|s| s.conversation_id)
-        };
-        let first_id = match start_one(route, "judge") {
-            Ok(id) => id,
-            Err(e) => return Some(e),
-        };
-        let mut members = Vec::new();
-        for (i, pr) in panel.iter().enumerate() {
-            if let Ok(mid) = start_one(pr, &format!("panel-{i}")) {
-                members.push(JudgePanelMember {
-                    route: pr.clone(),
-                    mission_id: mid,
-                });
-            }
-        }
-        let _ = self.cmp_store.judge(
-            &compare.compare_id,
-            route.clone(),
-            &first_id,
-            criteria,
-            members,
-        );
-        None
+    fn tidy_checked(&self,compare:&Compare,held:bool)->Result<(),String>{
+        let _operation=if held{None}else{Some(locust_core::compare::begin_operation(&self.store,&compare.compare_id)?)};
+        if held{for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,compare,col)?;}}
+        self.tidy(compare);
+        Ok(())
     }
-
-    fn live(&self, mission_id: &str) -> bool {
-        if let Some(live) = &self.recovery_live { return live.contains(mission_id); }
-        let Ok(ledger_dir) = self.store.ledger_dir() else {
-            return false;
-        };
-        let electron_ledger = self.store.electron().join("mission-ledger");
-        ledger::Session::new(ledger_dir, mission_id.to_owned())
-            .also_read(electron_ledger)
-            .poll()
-            .is_ok_and(|s| s.running)
+    fn recover_leftover(&self,store:&locust_core::compare::CompareStore,listed:&Compare)->Result<Option<Compare>,String>{
+        let (_operation,compare,linked)=store.recovery_operation(&listed.compare_id)?;
+        let ids:Vec<_>=compare.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
+            .chain(compare.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
+        // A durable linked child has exact admission/column history.
+        // Its earlier snapshot may have omitted a just-repaired run.
+        // An old, unlinked interrupted row retains the pre-existing
+        // Electron startup cleanup (including a killed ledger without end).
+        if linked{
+            let owner=self.recovery_live.as_ref().ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+            if (owner.fresh)()?.iter().any(|id|ids.contains(id)){return Ok(None);}
+            for id in &ids{self.phase_checked(id)?;}
+            for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,&compare,col)?;}
+        }else if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
+        self.tidy(&compare);
+        store.settle(&compare.compare_id).map(Some)
     }
-
-    fn phase_of(&self, mission_id: &str) -> Option<String> {
-        let ledger_dir = self.store.ledger_dir().ok()?;
-        let electron_ledger = self.store.electron().join("mission-ledger");
-        let snap = ledger::Session::new(ledger_dir, mission_id.to_owned())
-            .also_read(electron_ledger)
-            .poll()
-            .ok()?;
-        if snap.running {
-            None
-        } else if snap.failed {
-            Some("failed".into())
-        } else {
-            Some("completed".into())
-        }
+    fn tell(&self,_compares:Vec<Compare>,progress:Vec<RerunProgress>){
+        *self.progress.lock().unwrap_or_else(|e|e.into_inner())=progress;
+        self.wake();
     }
-
-    fn retry(&self, compare: &Compare, slot: CompareSlotId) -> Option<String> {
-        let col = compare.slots.iter().find(|c| c.slot == slot)?;
-        let copy_root = compare_root(&self.store);
-        let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
-        let tm = locust_core::engine::Teammate {
-            id: "nobody".into(),
-            name: col.route.label.clone().unwrap_or_else(|| col.route.model.clone()),
-            role: String::new(),
-            runtime: Some(col.route.runtime.clone()),
-            model: Some(col.route.model.clone()),
-            account: col.route.account.clone(),
-            busy: false,
-            runs_in: "ask".into(),
-            folder: self.folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
-        };
-        match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
-            Ok(started) => {
-                self.report_receipt(&started.conversation_id, self.cmp_store.retry(&compare.compare_id, slot, &started.conversation_id));
-                None
-            }
-            Err(why) => Some(why),
-        }
-    }
-
-    fn stop_mission(&self, mission_id: &str) {
-        let _ = locust_core::engine_api::api().stop(mission_id);
-    }
-
-    fn tidy(&self, compare: &Compare) {
-        let copy_root = compare_root(&self.store);
-        if compare.changes && compare.changes_in.is_none() {
-            let slots: Vec<CompareSlotId> = compare.slots.iter().map(|c| c.slot).collect();
-            if self.recovery_live.is_some() {
-                // A reopened window may be in another repository. Use
-                // the saved worktree's own repository, never today's folder.
-                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id, &slots, &copy_root);
-            } else if let Some(f) = self.folder.as_deref() {
-                discard_compare_worktrees(f, &compare.compare_id, &slots, &copy_root);
-            }
-        }
-        let _ = remove_compare_copies(&compare.compare_id, &copy_root);
-    }
-
-    fn tell(&self, _compares: Vec<Compare>, progress: Vec<RerunProgress>) {
-        *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = progress;
-        self.dirty.store(true, Ordering::Release);
+    fn problem(&self,_origin:&str,why:&str){
+        self.receipt_problems.lock().unwrap_or_else(|e|e.into_inner()).push(why.to_owned());
+        self.wake();
     }
 }
 
-fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
-    if let Some(r) = &s.compare.reruns {
-        return Some(Arc::clone(r));
+#[derive(Clone)]
+pub(super) struct RerunOwner {
+    runner:Arc<CompareReruns>,
+    host:Arc<NativeRerunsHost>,
+}
+impl RerunOwner {
+    fn start(&self,store:&crate::store::Store,chosen:Option<&Path>,id:&str,times:usize,wait:bool,
+        engine:Option<Arc<dyn locust_core::engine_api::EngineApi>>)->Result<Compare,String>{
+        if self.host.store.root()!=store.root()||self.host.store.electron()!=store.electron(){return Err("That comparison is no longer here.".into());}
+        if self.runner.progress().iter().any(|p|p.origin_id==id){
+            return Err("It is running again already. Stop it, or wait for it to finish.".into());
+        }
+        let operation=locust_core::compare::begin_operation(store,id)?;
+        let cmp=self.host.cmp_store.get(id)?.ok_or("That comparison is no longer here.")?;
+        if let Some(why)=locust_core::compare::rerun_refusal_of(&cmp){return Err(why.into());}
+        for child in &cmp.reruns {
+            let previous=self.host.cmp_store.get(child)?.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+            if previous.rerun_of.as_deref()!=Some(id) || !previous.settled {
+                return Err(locust_core::compare::UNKNOWN_COMPARISON.into());
+            }
+        }
+        let folder=locust_core::desk_compare::checked_project(store,chosen,&cmp)?;
+        let host=Arc::new(NativeRerunsHost{store:store.clone(),cmp_store:self.host.cmp_store.clone(),
+            folder:Some(folder),progress:self.host.progress.clone(),dirty:self.host.dirty.clone(),
+            receipt_problems:self.host.receipt_problems.clone(),recovery_live:None,engine,waker:self.host.waker.clone()});
+        let ids:Vec<_>=cmp.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
+            .chain(cmp.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
+        if !host.live_checked(&ids)?.is_empty(){return Err("Wait for the comparison to finish before running it again.".into());}
+        for id in &ids{let snap=locust_core::desk_compare::snapshot(store,id)?;
+            if snap.run_end.is_none()||snap.running{return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}}
+        self.runner.start_checked(cmp,times,wait,host,operation)
     }
-    let store = s.data.clone()?;
-    let cmp_store = locust_core::compare::CompareStore::from_store(&store).ok()?;
-    let host = Arc::new(NativeRerunsHost {
-        store,
-        cmp_store: cmp_store.clone(),
-        folder: active_folder(s),
-        teammates: s.teammates.clone(),
-        progress: Arc::clone(&s.compare.rerun_progress),
-        dirty: Arc::clone(&s.compare.rerun_dirty),
-        receipt_problems: Arc::clone(&s.compare.rerun_receipt_problems),
-        recovery_live: None,
+    fn checked(&self,origin:&str,cmp:&str)->Result<bool,String>{
+        let Some(row)=self.host.cmp_store.get(cmp)? else{return Ok(false)};
+        if row.rerun_of.as_deref()!=Some(origin){return Ok(false);}
+        Ok(self.runner.checked(origin,cmp))
+    }
+    fn stop(&self,origin:&str){self.runner.stop(origin);}
+}
+
+fn ensure_reruns(s:&mut State)->Option<RerunOwner>{
+    let store=s.data.clone()?;
+    let scope=(store.root().to_owned(),store.electron().to_owned());
+    if s.compare.rerun_scope.as_ref()!=Some(&scope){
+        s.compare.reruns=None;s.compare.rerun_owner=None;
+        s.compare.rerun_progress=Default::default();s.compare.rerun_dirty=Default::default();
+        s.compare.rerun_receipt_problems=Default::default();
+        s.compare.rerun_scope=Some(scope);
+    }
+    if let Some(owner)=&s.compare.rerun_owner{return Some(owner.clone());}
+    let cmp_store=locust_core::compare::CompareStore::from_store(&store).ok()?;
+    let host=Arc::new(NativeRerunsHost{store,cmp_store:cmp_store.clone(),folder:None,
+        progress:s.compare.rerun_progress.clone(),dirty:s.compare.rerun_dirty.clone(),
+        receipt_problems:s.compare.rerun_receipt_problems.clone(),recovery_live:None,engine:None,waker:s.compare.rerun_waker.clone()});
+    let runner=Arc::new(CompareReruns::new(cmp_store,host.clone()));
+    let owner=RerunOwner{runner:runner.clone(),host};
+    s.compare.reruns=Some(runner);s.compare.rerun_owner=Some(owner.clone());
+    Some(owner)
+}
+
+pub(super) fn desk_rerun_owner(s:&State)->Option<RerunOwner>{
+    if s.compare.startup_recovery || s.compare.recover_when_joined {None}else{s.compare.rerun_owner.clone()}
+}
+
+pub(super) fn start_benchmark_rerun(s:&mut State,times:usize){
+    if s.compare.startup_recovery || s.compare.rerun_start.is_pending(){return;}
+    s.compare.recover_when_joined=false;
+    let Some(id)=s.compare.active_id.clone() else{return};
+    let id=s.compare.compares.iter().find(|c|c.compare_id==id).and_then(|c|c.rerun_of.clone()).unwrap_or(id);
+    let Some(folder)=active_folder(s) else{s.compare.benchmark_problem=Some((id,"No conversation folder.".into()));return;};
+    let Some(store)=s.data.clone() else{return};
+    let Some(owner)=ensure_reruns(s) else{return};
+    s.compare.benchmark_problem=None;
+    s.compare.rerun_start.request((store,folder,id,times,owner),|(store,folder,id,times,owner)|{
+        let scope=(store.root().to_owned(),store.electron().to_owned());
+        let answer=owner.start(&store,Some(&folder),&id,times,false,None).map(|_|());
+        (scope,id,answer)
     });
-    let runner = Arc::new(CompareReruns::new(cmp_store, host));
-    s.compare.reruns = Some(Arc::clone(&runner));
-    Some(runner)
 }
 
-pub(super) fn start_benchmark_rerun(s: &mut State, times: usize) {
-    // No fresh rerun enters the set being tidied at startup.
-    if s.compare.startup_recovery { return; }
-    // Pressed before the clean-up began: this start goes without it, and the next one does it.
-    s.compare.recover_when_joined = false;
-    let Some(cmp_id) = s.compare.active_id.clone() else { return };
-    if active_folder(s).is_none() {
-        s.compare.benchmark_problem = Some((cmp_id, "No conversation folder.".into()));
-        return;
-    }
-    s.compare.benchmark_problem = None;
-    let Some(runner) = ensure_reruns(s) else { return };
-    match runner.start(&cmp_id, times, false) {
-        Ok(_) => reload_compares(s),
-        Err(why) => s.compare.benchmark_problem = Some((cmp_id, why)),
-    }
+pub(super) fn stop_benchmark_rerun(s:&mut State){
+    let Some(id)=s.compare.active_id.as_deref() else{return};
+    let origin=s.compare.compares.iter().find(|c|c.compare_id==id).and_then(|c|c.rerun_of.as_deref()).unwrap_or(id);
+    if let Some(owner)=&s.compare.rerun_owner{owner.stop(origin);}
 }
 
-pub(super) fn stop_benchmark_rerun(s: &mut State) {
-    let Some(cmp_id) = s.compare.active_id.as_deref() else { return };
-    if let Some(runner) = &s.compare.reruns {
-        runner.stop(cmp_id);
+/// Electron main/index.ts:8389–8403, these three messages use the SAME
+/// owner as the benchmark controls in the desktop window.
+pub(crate) const DESK_RERUN_CHANNELS:&[&str]=&["compare:rerun","compare:rerun-checked","compare:rerun-stop"];
+pub(super) fn desk_rerun(store:&crate::store::Store,chosen:Option<&Path>,owner:Option<RerunOwner>,
+    engine:Option<Arc<dyn locust_core::engine_api::EngineApi>>,channel:&str,args:&[locust_core::desk_host::DeskValue])
+    ->Result<locust_core::desk_host::DeskValue,String>{
+    use locust_core::desk_host::DeskValue;
+    use serde_json::{Value,json};
+    fn id(arg:&DeskValue)->Option<&str>{match arg{DeskValue::Json(Value::String(s)) if locust_core::ledger::safe_id(s)=>Some(s.as_str()),_=>None}}
+    let owner=owner.ok_or("Locust has not read its benchmark owner yet.")?;
+    if owner.host.store.root()!=store.root()||owner.host.store.electron()!=store.electron(){return Err("The comparison's profile changed.".into());}
+    match channel{
+        "compare:rerun"=>{
+            let outcome=(||{
+                let invalid=||"That comparison cannot be run again.".to_owned();
+                let [first,DeskValue::Json(times),rest@..]=args else{return Err(invalid());};
+                let id=id(first).ok_or_else(invalid)?;
+                let times=times.as_u64().and_then(|n|usize::try_from(n).ok()).ok_or_else(invalid)?;
+                let wait=match rest{[]|[DeskValue::Undefined]=>false,[DeskValue::Json(Value::Bool(v))]=>*v,_=>return Err(invalid())};
+                owner.start(store,chosen,id,times,wait,engine)
+            })();
+            Ok(DeskValue::Json(match outcome{Ok(c)=>json!({"ok":true,"compare":locust_core::desk_compare::public_compare(&c)}),Err(message)=>json!({"ok":false,"message":message})}))
+        }
+        "compare:rerun-checked"=>{
+            let [first,second]=args else{return Ok(DeskValue::Json(json!(false)));};
+            let (Some(origin),Some(cmp))=(id(first),id(second))else{return Ok(DeskValue::Json(json!(false)));};
+            Ok(DeskValue::Json(json!(owner.checked(origin,cmp)?)))
+        }
+        "compare:rerun-stop"=>{
+            if let [first]=args && let Some(origin)=id(first){owner.stop(origin);}
+            Ok(DeskValue::Undefined)
+        }
+        _=>Err("That comparison request was rejected.".into())
     }
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let admissions = poll_admissions(s);
+    let _=ensure_reruns(s);
+    let mut admissions = poll_admissions(s);
+    if let Some((scope,id,result))=s.compare.rerun_start.take(){
+        if compare_list_scope(s).as_ref()==Some(&scope) && let Err(why)=result{
+            s.compare.benchmark_problem=Some((id,why));
+        }
+        admissions=true;
+    }
     // The copy receipt's check stands for its hold, then goes: its press asked a wake for the end, and this poll is
     // where that wake lands. Without this the check stayed until something else rebuilt the window.
     let receipt_ended = s.compare.copied.is_some_and(|(_, at)| at.elapsed() >= crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
@@ -2936,6 +3119,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
         s.compare.drafting = false;
         s.compare.draft_mission_id = None;
+        s.compare.draft_operation=None;
         changed = true;
     }
     if let Some(comb_mid) = s.compare.tune_combine_mission_id.clone()
@@ -4187,6 +4371,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .child(text(bar_sentence).key("compare-bar-said").font(type_::BODY).color(l.c("text-muted")).grow(1.0).wrap());
     if let Some(prob) = &s.compare.problem {
         bar = bar.child(text(prob.clone()).key("compare-problem").font(l.ty.body).color(l.c("amber-text")));
+        if prob.lines().any(unknown_comparison){
+            let id=cmp.compare_id.clone();let busy=file_work_busy(s);
+            let mut button=crate::look::controls::button(&l,"I checked — reopen",crate::look::controls::Tone::Neutral,busy)
+                .key("compare-reopen-unknown").help("The earlier ask may already have been sent. Check its conversations before reopening.");
+            if !busy{button=button.on_press(move|s:&mut State|acknowledge_unknown_compare(s,&id));}
+            bar=bar.child(button);
+        }
     }
     // A way back only from a benchmark's run (to it) or once one is kept (App.tsx:9880-9883): before keeping there is
     // none, the comparison being where the conversation stands.
@@ -7462,6 +7653,81 @@ mod compare_startup_recovery_job217_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn job223_startup_repairs_linked_receipt_then_checks_fresh_owner_and_terminal_before_tidying(){
+        use serde_json::json;
+        let root=std::env::temp_dir().join(format!("rerun-repair-{}",locust_core::invariants::unique_nanos()));
+        let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+        let rows=locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let create=|rerun_of|CreateCompareInput{
+            teammate_id:None,prompt:"Read fixture".into(),routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("codex","b")],
+            changes:true,changes_in:Some(ChangesIn::Copy),blind:false,base:None,rerun_of,
+        };
+        let origin=rows.create(create(None)).unwrap();
+        let fixture=|mission:&str,terminal:bool,own_copy:bool|{
+            let (child,mut operation)=rows.create_guarded(create(Some(origin.compare_id.clone()))).unwrap();
+            rows.add_rerun(&origin.compare_id,&child.compare_id).unwrap();
+            let copy=compare_root(&store).join(locust_core::compare::compare_tree_id(&child.compare_id,CompareSlotId::A));
+            std::fs::create_dir_all(&copy).unwrap();
+            std::fs::write(copy.join("retained.txt"),"fixture").unwrap();
+            let marker=operation.begin_send("start-a").unwrap();
+            locust_core::compare::test_marked_admission(&store,&marker,||{
+                let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,mission,"Question","a","fixture","codex",&[],None,
+                    &json!({"windowSendId":marker,"cwd":if own_copy{copy.to_string_lossy()}else{root.to_string_lossy()}})).unwrap();
+                if terminal{writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();}
+                Ok(locust_core::engine::Started{conversation_id:mission.into(),mode:"ask".into(),turn:Some(mission.into())})
+            }).unwrap();
+            drop(operation); // the request answer or index write was lost
+            (child.compare_id,copy)
+        };
+        let (live,live_copy)=fixture("m_repair_live",true,true);
+        let (missing,missing_copy)=fixture("m_repair_missing",false,true);
+        let (ended,ended_copy)=fixture("m_repair_ended",true,true);
+        let (wrong,wrong_copy)=fixture("m_repair_wrong",true,false);
+        let build=||{
+            let mut s=State::default();
+            s.data=Some(store.clone());s.browser.initialized=true;s.home.folder_path=Some(root.to_string_lossy().into_owned());
+            Box::new(rune::Runtime::new(s,crate::view,(1219.0,800.0),rune::Env::new(true,1.0)))
+        };
+        // A lost fresh answer does not authorize deletion, even after
+        // the operation repaired a receipt. A later launch may check.
+        let mut rt=build();let mut first=true;
+        rt.state.compare.startup_live_read=Some(Box::new(move ||{
+            if std::mem::take(&mut first){Ok(vec![])}else{Err("Fixture owner disappeared".into())}
+        }));
+        rt.update(|s,_|{recover_once_joined(s);recover_after_join(s);});
+        rt.update(|s,_|wait_for_compares(s));
+        for (id,copy,mission) in [(&live,&live_copy,"m_repair_live"),(&missing,&missing_copy,"m_repair_missing"),
+            (&ended,&ended_copy,"m_repair_ended"),(&wrong,&wrong_copy,"m_repair_wrong")]{
+            let row=rows.get(id).unwrap().unwrap();
+            assert_eq!(row.slots[0].mission_ids,[mission],"startup repairs the exact lost receipt");
+            assert!(!row.settled&&copy.is_dir(),"unknown fresh owner keeps the copy");
+        }
+        drop(rt);
+        // Lose the end's index write again on a distinct child to prove
+        // that one successful recovery does not require a second launch.
+        let (later,later_copy)=fixture("m_repair_later",true,true);
+        let mut rt=build();
+        let reads=Arc::new(std::sync::atomic::AtomicUsize::new(0));let seen=reads.clone();
+        rt.state.compare.startup_live_read=Some(Box::new(move ||{
+            // The initial read missed the new child; only a fresh read
+            // after reconciliation knows its exact admitted mission.
+            Ok(if seen.fetch_add(1,Ordering::AcqRel)==0{vec![]}else{vec!["m_repair_live".into()]})
+        }));
+        rt.update(|s,_| {recover_once_joined(s);recover_after_join(s);});
+        rt.update(|s,_|wait_for_compares(s));
+        assert!(reads.load(Ordering::Acquire)>=6);
+        for (id,mission) in [(&live,"m_repair_live"),(&missing,"m_repair_missing"),(&ended,"m_repair_ended"),(&wrong,"m_repair_wrong"),(&later,"m_repair_later")]{
+            assert_eq!(rows.get(id).unwrap().unwrap().slots[0].mission_ids,[mission],"startup repairs the exact lost receipt");
+        }
+        assert!(!rows.get(&live).unwrap().unwrap().settled && live_copy.is_dir(),"fresh live answer keeps the copy");
+        assert!(!rows.get(&missing).unwrap().unwrap().settled && missing_copy.is_dir(),"an absent owner is not an end receipt");
+        assert!(!rows.get(&wrong).unwrap().unwrap().settled && wrong_copy.is_dir(),"a changed copy receipt is not authority");
+        assert!(rows.get(&ended).unwrap().unwrap().settled && !ended_copy.exists(),"known completed copy settles");
+        assert!(rows.get(&later).unwrap().unwrap().settled && !later_copy.exists(),"newly repaired completed copy settles in this same startup");
+        drop(rt);let _=std::fs::remove_dir_all(root);
+    }
+
     // main/index.ts:8388; compare-reruns.ts:183–196. At launch
     // interrupted reruns settle and their copies disappear; a live
     // engine-owned run or unknown engine ownership keeps its copy.
@@ -7573,3 +7839,7 @@ mod compare_startup_recovery_job217_tests {
         let _=std::fs::remove_dir_all(root);
     }
 }
+
+#[path="desk_compare_write.rs"]
+mod desk_compare_write;
+pub(super) use desk_compare_write::{CHANNELS as DESK_WRITE_CHANNELS,write as desk_write};

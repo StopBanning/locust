@@ -374,6 +374,49 @@ pub fn list(gh: &GhIn, folder: &Path) -> Vec<ListedIssue> {
     parse_issue_list(&gh(&["issue", "list", "--state", "open", "--limit", "30", "--json", LIST_FIELDS], folder).unwrap_or_else(|_| "[]".into()))
 }
 
+/// Electron index.ts:3633–3647. Desk readers name only an issue
+/// number; the repository comes from the host's chosen workspace. The
+/// browser cannot mistake a failed gh read for an empty issue list.
+pub fn desk_issues(
+    gh: &GhIn, folder: &Path, number: Option<u64>,
+    mut image: impl FnMut(&str)->Option<ImageResponse>,
+) -> Result<crate::desk_host::DeskValue,String> {
+    use crate::desk_host::DeskValue;
+    use serde_json::json;
+    const BAD:&str="The folder's GitHub issues could not be read.";
+    let named=gh(&["repo","view","--json","nameWithOwner"],folder).map_err(|_|BAD)?;
+    let repo_json:Value=serde_json::from_str(&named).map_err(|_|BAD)?;
+    let repo=repo_json["nameWithOwner"].as_str().ok_or(BAD)?;
+    if repo.split('/').count()!=2 || repo.split('/').any(|part|part.is_empty()||
+        !part.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))) {
+        return Err(BAD.into());
+    }
+    let belongs=|url:&str,n:u64|url.eq_ignore_ascii_case(&format!("https://github.com/{repo}/issues/{n}"));
+    let scrub=crate::secrets::redact_secrets;
+    let value=if let Some(number)=number{
+        if !(1..1_000_000_000).contains(&number){return Err(BAD.into());}
+        let raw=gh(&["issue","view",&number.to_string(),"--json",VIEW_FIELDS],folder).map_err(|_|BAD)?;
+        let issue=parse_issue_view(&raw,number).filter(|issue|belongs(&issue.url,number)).ok_or(BAD)?;
+        let images=read_issue_images(&issue,&mut image);
+        let title=scrub(&issue.title);
+        let brief=scrub(&issue_brief(&issue));
+        json!({"brief":brief,"issue":{"number":number,"title":title,"url":issue.url},
+            "images":images.into_iter().map(|image|json!({"name":image.name,"base64":crate::desk_host::to_base64(&image.bytes)})).collect::<Vec<_>>()})
+    }else{
+        let raw=gh(&["issue","list","--state","open","--limit","30","--json",LIST_FIELDS],folder).map_err(|_|BAD)?;
+        let decoded:Value=serde_json::from_str(&raw).map_err(|_|BAD)?;
+        let total=decoded.as_array().ok_or(BAD)?.len();
+        let issues=parse_issue_list(&raw);
+        if total!=issues.len() || issues.iter().any(|issue|!belongs(&issue.url,issue.number)) {return Err(BAD.into());}
+        json!(issues.into_iter().map(|issue|{
+            let mut row=json!({"number":issue.number,"title":scrub(&issue.title),"url":issue.url,
+                "createdAt":issue.created_at,"labels":issue.labels.iter().map(|label|scrub(label)).collect::<Vec<_>>()});
+            if let Some(author)=issue.author{row["author"]=json!(scrub(&author));} row
+        }).collect::<Vec<_>>())
+    };
+    Ok(DeskValue::Json(value))
+}
+
 /// `issue-<number>-<index+1>.<ext>`, defaulting to `.png` when the URL has no recognised image extension.
 pub fn issue_image_name(number: u64, index: usize, url: &str) -> String {
     let base = url.split('?').next().unwrap_or(url);

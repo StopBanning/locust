@@ -411,7 +411,7 @@ impl SkillLibrary {
     pub fn skills_folder(&self) -> PathBuf {
         self.root.join("skills")
     }
-    fn record_file(&self) -> PathBuf {
+    pub(crate) fn record_file(&self) -> PathBuf {
         self.root.join("library.json")
     }
 

@@ -122,6 +122,7 @@ struct TestFixDeps {
     stopped: Mutex<Vec<String>>,
     ends: Mutex<HashMap<String, FixTurnEnd>>,
     durable_ends: std::sync::atomic::AtomicBool,
+    root_hook: Mutex<Option<Box<dyn FnOnce()+Send>>>,
 }
 
 impl TestFixDeps {
@@ -135,12 +136,14 @@ impl TestFixDeps {
             stopped: Mutex::new(Vec::new()),
             ends: Mutex::new(HashMap::new()),
             durable_ends: std::sync::atomic::AtomicBool::new(false),
+            root_hook: Mutex::new(None),
         })
     }
 }
 
 impl ScoutFixDeps for TestFixDeps {
     fn root(&self) -> PathBuf {
+        let hook=self.root_hook.lock().unwrap().take();if let Some(hook)=hook{hook();}
         self.root.clone()
     }
 
@@ -495,6 +498,7 @@ struct PendingFixOutcome {
     stops: Mutex<Vec<String>>,
     discarded: Mutex<Vec<String>>,
     apply_result: Mutex<FixApplyResult>,
+    apply_hook: Mutex<Option<Box<dyn FnOnce()+Send>>>,
     outcome: Mutex<Option<ScoutFixOutcome>>,
     cv: Condvar,
 }
@@ -505,6 +509,7 @@ impl PendingFixOutcome {
             prepared: Mutex::new(Vec::new()),
             stops: Mutex::new(Vec::new()),
             discarded: Mutex::new(Vec::new()),
+            apply_hook: Mutex::new(None),
             apply_result: Mutex::new(FixApplyResult::Brought(vec!["answer.txt".into()])),
             outcome: Mutex::new(None),
             cv: Condvar::new(),
@@ -610,6 +615,11 @@ impl ScoutDeps for CardHarnessDeps {
     }
     fn fix_apply(&self, _fix_id: &str) -> FixApplyResult {
         self.fix_ctrl.apply_result.lock().unwrap().clone()
+    }
+    fn fix_apply_in(&self,id:&str,_folder:&Path)->Result<FixApplyResult,String>{
+        let hook=self.fix_ctrl.apply_hook.lock().unwrap().take();
+        if let Some(hook)=hook{hook();}
+        Ok(self.fix_apply(id))
     }
     fn fix_discard(&self, fix_id: &str) {
         self.fix_ctrl.discarded.lock().unwrap().push(fix_id.to_owned());
@@ -1113,4 +1123,61 @@ fn a_panicking_fix_prepare_clears_busy_slot_and_marks_the_card_unfixed() {
         mission_id: "mission_fix_2".into(),
     });
     wait_until(|| matches!(check_card(&scout).and_then(|c| c.fix), Some(ScoutFix::Ready { .. })));
+}
+
+#[test]
+fn job223_checked_scout_fix_keeps_only_the_recorded_canonical_folder(){
+    let top=TempDir::new();
+    let first=top.path().join("first");let second=top.path().join("second");
+    fs::create_dir(&first).unwrap();fs::create_dir(&second).unwrap();
+    fs::write(first.join("answer.txt"),"old").unwrap();fs::write(second.join("answer.txt"),"old").unwrap();
+    let copies=crate::routine_copy::RoutineCopies::new(top.path().join("copies"));
+    let id=new_fix_id();
+    let copy=copies.make(&id,&first).unwrap();fs::write(copy.join("answer.txt"),"new").unwrap();
+    assert!(copies.keep_in(&id,&second).is_err());
+    assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"old");
+    assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
+    #[cfg(unix)]{
+        fs::remove_file(first.join("answer.txt")).unwrap();std::os::unix::fs::symlink(second.join("answer.txt"),first.join("answer.txt")).unwrap();
+        assert!(copies.keep_in(&id,&first).is_err());
+        assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
+        fs::remove_file(first.join("answer.txt")).unwrap();fs::write(first.join("answer.txt"),"old").unwrap();
+    }
+    assert_eq!(copies.keep_in(&id,&first).unwrap(),crate::routine_copy::BringIn::Brought(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"new");
+}
+
+#[test]
+fn job223_checked_scout_apply_keeps_its_card_while_another_control_is_pressed(){
+    let(top,deps,scout)=scout_harness();
+    let seed=serde_json::json!({"settings":{"on":false},"cards":[{"cardId":"card-ready","at":"2026-10-23T11:00:00Z","key":"check:fixture:fails","urgency":"now","said":"Fixture","fix":{"state":"ready","fixId":new_fix_id(),"name":"Fixture","files":["answer.txt"],"missionId":"m_fix"}}]});
+    fs::write(&deps.file,seed.to_string()).unwrap();
+    let second=Arc::downgrade(&scout);
+    *deps.fix_ctrl.apply_hook.lock().unwrap()=Some(Box::new(move||{
+        let host=second.upgrade().unwrap();
+        assert!(host.skip_fix_checked("card-ready").is_err());
+        assert!(host.dismiss_checked("card-ready",None).is_err());
+        assert!(matches!(host.state_checked().unwrap().cards[0].fix,Some(ScoutFix::Ready{..})));
+    }));
+    let applied=scout.apply_fix_checked("card-ready",top.path()).unwrap();
+    assert!(matches!(applied.cards[0].fix,Some(ScoutFix::Applied{..})));
+    assert!(deps.fix_ctrl.discarded.lock().unwrap().is_empty());
+}
+
+#[test]
+fn job223_checked_scout_copy_refuses_a_second_apply_before_the_first_write(){
+    let top=TempDir::new();let project=top.path().join("project");fs::create_dir(&project).unwrap();
+    fs::write(project.join("answer.txt"),"old").unwrap();
+    let root=top.path().join("copies");
+    let copies=crate::routine_copy::RoutineCopies::new(&root);
+    let id=new_fix_id();let copy=copies.make(&id,&project).unwrap();fs::write(copy.join("answer.txt"),"new").unwrap();
+    let deps=TestFixDeps::new(root,FakeScheduler::new(0),Arc::new(|_,_|panic!("no agent should start")));
+    let fixes=ScoutFixes::new(deps.clone());let second=Arc::downgrade(&fixes);let second_id=id.clone();let folder=project.clone();
+    *deps.root_hook.lock().unwrap()=Some(Box::new(move||{
+        let result=second.upgrade().unwrap().apply_in(&second_id,&folder);
+        assert!(result.is_err(),"a second apply must not touch the first copy");
+        assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"old");
+    }));
+    assert_eq!(fixes.apply_in(&id,&project).unwrap(),FixApplyResult::Brought(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(project.join("answer.txt")).unwrap(),"new");
 }
