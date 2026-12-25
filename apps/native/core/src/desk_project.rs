@@ -114,7 +114,9 @@ fn commit_args(args:&[DeskValue])->Option<(&str,Then,Vec<String>,Option<u32>)> {
     let [message,then,DeskValue::Json(Value::Array(shown)),rest @ ..]=args else{return None;};
     let message=text(message)?;
     if message.encode_utf16().count()>20_000 || message.contains('\0') || shown.len()>100_000{return None;}
-    let then=match text(then)? {"commit"=>Then::Commit,"push"=>Then::Push,"pull-request"=>Then::PullRequest,_=>return None};
+    // desk_access permits only the commit itself from a browser. Keep
+    // that boundary even if this adapter is used by another host.
+    let then=match text(then)? {"commit"=>Then::Commit,_=>return None};
     let shown=shown.iter().map(|v|v.as_str().filter(|s|s.encode_utf16().count()<=4096 && !s.contains('\0')).map(str::to_owned)).collect::<Option<Vec<_>>>()?;
     let fixes=match rest {[] | [DeskValue::Undefined]=>None,[DeskValue::Json(n)]=>Some(n.as_u64().filter(|n|(1..1_000_000_000).contains(n))? as u32),_=>return None};
     Some((message,then,shown,fixes))
@@ -166,6 +168,8 @@ fn worktree(store:&Store,chosen:Option<&Path>,running:&dyn Fn()->Result<Vec<Stri
     let result=(||->Result<Value,String>{
         let team=crate::people::team_read_only(store)?;
         let teammate=crate::native::parse_roster(&team.to_string())?.into_iter().find(|t|t.id==id).ok_or("That teammate has no own branch here.")?;
+        let row=team["teammates"].as_array().and_then(|rows|rows.iter().find(|row|row["teammateId"]==id)).ok_or("That teammate has no own branch here.")?;
+        if row.get("folder").is_some_and(|f|!f.is_null()) && teammate.folder.is_none() { return Err("That teammate's folder could not be read.".into()); }
         let folder=match teammate.folder.as_deref(){
             Some(f)=>checked_folder(Path::new(f)),None=>chosen.map(Path::to_owned)
         }.ok_or("That teammate has no own branch here.")?;
@@ -174,9 +178,8 @@ fn worktree(store:&Store,chosen:Option<&Path>,running:&dyn Fn()->Result<Vec<Stri
             let live=running()?;
             // Match index.ts:9782–9786, but do not turn an unreadable
             // owner register or an unanswered engine into idle.
-            let team=crate::people::team_read_only(store)?;
-            let owners=team["missionOwners"].as_object().ok_or("The turn owners could not be read.")?;
-            Ok(live.iter().any(|m|owners.get(m).and_then(Value::as_str)==Some(id)))
+            let (owners,_)=crate::people::presentation_owners(store)?;
+            Ok(live.iter().any(|m|owners.get(m).map(String::as_str)==Some(id)))
         };
         Ok(match (channel,rest) {
             ("worktrees:review",[])=>ok(public_review(manager.review(id)?)),
@@ -275,7 +278,7 @@ mod tests {
         let before=git(&work,&["rev-parse","HEAD"]);
         let stale=call(&s,&store,Some(&work),"folder:commit",vec![json!("Save"),json!("commit"),json!([])]).to_json_lossy();
         assert_eq!(stale["kind"],"refused");assert_eq!(git(&work,&["rev-parse","HEAD"]),before);
-        for bad in [vec![json!("Save"),json!("--force"),json!(["one.txt"])],vec![json!("Save"),json!("commit"),json!(["one.txt"]),json!(0)],vec![json!("Save"),json!("commit")]] {
+        for bad in [vec![json!("Save"),json!("--force"),json!(["one.txt"])],vec![json!("Save"),json!("push"),json!(["one.txt"])],vec![json!("Save"),json!("pull-request"),json!(["one.txt"])],vec![json!("Save"),json!("commit"),json!(["one.txt"]),json!(0)],vec![json!("Save"),json!("commit")]] {
             assert_eq!(call(&s,&store,Some(&work),"folder:commit",bad).to_json_lossy(),commit_refused("That commit request was not understood."));
         }
         assert_eq!(git(&work,&["rev-parse","HEAD"]),before);
@@ -337,6 +340,10 @@ mod tests {
         assert_eq!(s.answer_with(&store,Some(&work),&live,"worktrees:resolve",&args(vec![json!("tm_wren")])).unwrap().to_json_lossy()["ok"],false);
         assert_eq!(s.answer_with(&store,Some(&work),&||Err("No engine answer".into()),"worktrees:land",&land).unwrap().to_json_lossy()["ok"],false);
         assert_eq!(git(&other,&["rev-parse","HEAD"]),before);
+        let mut broken=serde_json::from_str::<Value>(&std::fs::read_to_string(store.root().join("teammates.json")).unwrap()).unwrap();
+        broken["teammates"][0]["folder"]=json!({"not":"a folder"});
+        store.save_json("teammates.json",&broken).unwrap();
+        assert_eq!(call(&s,&store,Some(&other),"worktrees:review",vec![json!("tm_wren")]).to_json_lossy()["ok"],false);
         std::fs::write(store.root().join("teammates.json"),"{broken").unwrap();
         assert_eq!(call(&s,&store,Some(&work),"worktrees:review",vec![json!("tm_wren")]).to_json_lossy()["ok"],false);
         assert_eq!(git(&other,&["rev-parse","HEAD"]),before);
