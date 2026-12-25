@@ -2041,14 +2041,14 @@ pub(super) fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> O
 }
 
 /// `@media (max-height: 860px)` (shell.css:23992): the window is this tall or less. False before it is measured.
-fn window_short() -> bool {
+pub(super) fn window_short() -> bool {
     rune::memo::layout_with("app-window", |r| r[3] <= SHORT_WINDOW_HEIGHT).unwrap_or(false)
 }
 
 /// A team card's minimum height, vertical padding and left padding (shell.css:7339, the tight rule at 23856 and the
 /// short window's at 24007): the tight rule is the more specific, so it keeps its height and padding; the short
 /// window's rule still gives the left padding its 12.
-fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
+pub(super) fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
     let left = if short { 12.0 } else { 14.0 };
     match (tight, short) {
         (true, _) => (66.0, 8.0, left),
@@ -2159,7 +2159,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
         one = one.child(home_team_card(s, l, p, mate, &faces));
     }
     if crate::scout_cards::invite_offer_active(s) {
-        one = one.child(crate::scout_cards::invite_team_tile(l));
+        one = one.child(crate::scout_cards::invite_team_tile(s, l));
     }
     section.child(one)
 }

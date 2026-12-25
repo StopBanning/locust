@@ -447,7 +447,7 @@ pub const SCOUT_INVITE_NAME_PX: f32 = 14.0;
 /// Scout invite role.
 pub const SCOUT_INVITE_ROLE_PX: f32 = 12.5;
 /// Scout invite route.
-pub const SCOUT_INVITE_ROUTE_PX: f32 = 11.5;
+pub const SCOUT_INVITE_ROUTE_PX: f32 = 12.0;
 /// Scout invite title.
 pub const SCOUT_INVITE_TITLE_PX: f32 = 16.0;
 /// Scout model note.
