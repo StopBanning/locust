@@ -107,6 +107,7 @@ struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicB
 struct ReceiptFault {
     store:crate::store::Store,
     fail_at:usize,
+    saved:Mutex<Option<Vec<u8>>>,
 }
 impl ReceiptFault{
     fn answer(&self,count:usize,job:&native::Send,origin:&Origin)->Result<locust_core::engine::Started,String>{
@@ -127,7 +128,7 @@ impl ReceiptFault{
                 // The row and link have already been read and written.
                 // Refuse only the receipt write AFTER this admission.
                 let path=self.store.root().join("compares.json");
-                std::fs::copy(&path,self.store.root().join("compares.fixture-saved")).unwrap();
+                *self.saved.lock().unwrap()=Some(std::fs::read(&path).unwrap());
                 std::fs::write(path,b"not a compare index").unwrap();
             }
             Ok(locust_core::engine::Started{conversation_id:mission.clone(),mode:"ask".into(),turn:Some(mission)})
@@ -428,7 +429,7 @@ fn a_benchmark_run_that_started_but_could_not_be_written_down_is_named() {
         kept.state.browser.initialized=true;
         let store=kept.state.data.clone().unwrap();
         let engine=Arc::new(FakeEngine::default());
-        *engine.4.lock().unwrap()=Some(ReceiptFault{store:store.clone(),fail_at});
+        *engine.4.lock().unwrap()=Some(ReceiptFault{store:store.clone(),fail_at,saved:Mutex::new(None)});
         let cmp=kept_store.create(CreateCompareInput{
             teammate_id:None,prompt:"Explain the cause.".into(),routes:routes(false),
             changes:false,changes_in:None,blind:false,base:None,rerun_of:None,
@@ -450,7 +451,8 @@ fn a_benchmark_run_that_started_but_could_not_be_written_down_is_named() {
         }
         // Restore the precise saved index after the worker has answered.
         // This is a fixture fault only, not a retry of the request.
-        std::fs::rename(store.root().join("compares.fixture-saved"),store.root().join("compares.json")).unwrap();
+        let saved=engine.4.lock().unwrap().as_ref().unwrap().saved.lock().unwrap().take().unwrap();
+        std::fs::write(store.root().join("compares.json"),saved).unwrap();
         let calls=engine.0.lock().unwrap();
         assert_eq!(calls.len(),fail_at,"each admitted column started once; an unknown receipt stops the batch");
         if fail_at==4{
