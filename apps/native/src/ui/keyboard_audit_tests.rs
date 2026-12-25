@@ -571,8 +571,37 @@ fn job228_routine_step_mode_copy_and_goal_choices_have_real_keyboard_seats() {
 // Choose a fixture file, only attaching its path to the draft.
 #[test]
 fn job228_completion_file_option_can_be_attached_by_keyboard() {
+    // Composer.tsx:1509–1525 deliberately takes Tab in the field as
+    // "choose", not "move focus". Preserve that ordinary keyboard road.
+    let mut field_rt = window(crate::scenes::composer_mention_scene);
+    let field_choice = info(&field_rt,"file-completion-0");
+    let first_path=field_choice.help.expect("the first drawn path");
+    assert!(field_choice.item_selected);
+    let (x,y)=field_rt.find("composer").expect("message field");
+    field_rt.pointer_down(x,y);field_rt.pointer_up(x,y);settle(&mut field_rt);
+    press_key(&mut field_rt,Key::Tab);
+    assert!(field_rt.state.attached.contains(&first_path));
+    assert!(field_rt.find("at-menu").is_none());
+    assert_eq!(focused(&field_rt).and_then(|e|e.key).as_deref(),Some("composer"));
+
+    // With the completion still displayed but the keyboard elsewhere in
+    // this composer, the HTML buttons are also ordinary Tab seats. Start
+    // at the footer (the fixture's prior focus), then use real reverse Tab
+    // so we do not pass through the field's own "choose on Tab" handler.
     let mut rt = window(crate::scenes::composer_mention_scene);
-    let choice = tab_to(&mut rt,"file-completion-0");
+    rt.update(|_,tx| tx.focus_key("folder-chip"));settle(&mut rt);
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("folder-chip"));
+    let mut choice=None;
+    for _ in 0..120 {
+        rt.key(KeyEvent{key:Key::Tab,mods:rune::Mods{shift:true,..Default::default()}});
+        settle(&mut rt);
+        let focus=focused(&rt).expect("reverse Tab keeps a keyboard seat");
+        if focus.key.as_deref()==Some("file-completion-0") && focus.focus_visible {
+            choice=Some(focus);break;
+        }
+        assert!(rt.find("at-menu").is_some(),"reverse Tab must reach the options before the field");
+    }
+    let choice=choice.expect("reverse Tab reaches the actual first completion button");
     assert_eq!(choice.role,"option");
     let path=choice.help.expect("the path of the drawn completion");
     assert!(choice.label.as_deref().unwrap().contains(&path));
