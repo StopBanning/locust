@@ -89,6 +89,17 @@ synthetic('codex','thoughts-silent-and-spoken',[ev('codex','step.started',{itemI
 // Apple Intelligence has no tools. Gemini's current integration does not
 // have its own tool adapter; a message-only record must invent no groups.
 for(const runtime of ['apple','gemini'])synthetic(runtime,'message-only', [ev(runtime,'message.delta',{itemId:'m1',text:'Reply.',operation:'append',final:true})])
+// Late naming during completion may fill in blanks, never replace the
+// target or title that the start already named. Both cases exercise the
+// original event projection instead of inventing a Rust expected string.
+const late=(runtime,id,command,title,endCommand,endTitle)=>{
+ const common={itemId:id,name:'odd',toolKind:'command_execution'}
+ return [ev(runtime,'tool.started',{...common, ...(command===undefined?{}:{command}), ...(title===undefined?{}:{title}),phase:'started'}),
+ ev(runtime,'tool.completed',{...common,command:endCommand,title:endTitle,phase:'completed',exitCode:0})]
+}
+synthetic('codex','fill-late-command-title',late('codex','late1',undefined,undefined,'git status','Check the repository'))
+synthetic('codex','keep-start-command-title',late('codex','late2','git status','Check the repository','rg --files','Wrong later title'))
+synthetic('codex','keep-start-command',late('codex','late3','git status',undefined,'rg --files',undefined))
 for(const c of cases){
  for(const running of [false,true]){
   let events=c.events.filter(e=>!running||!['run.completed','run.failed','run.cancelled'].includes(e.type))
