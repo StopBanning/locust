@@ -28,7 +28,7 @@ fn job220_browser_sees_a_live_turn_and_fresh_reopen_has_the_whole_reply_once() {
         known.live_mission_ids=Some(vec!["m_live_browser".into()]);
         s.engine_presentation=Some(Arc::new(known));
         s.engine_presentation_known=true;s.engine_presentation_poll=true;
-        poll_desk(s);
+        mirror_desk(s);
     });
     let events=||told_events(&relay,&browser,0).into_iter().filter_map(|(channel,args)| {
         (channel=="codex-mission:update"&&args[0]["kind"]=="event"&&args[0]["missionId"]=="m_live_browser")

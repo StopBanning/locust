@@ -834,7 +834,9 @@ fn desk_live_changed(
         };
         drop(old);
         let (Some(device),Some(store))=(active,store.as_ref()) else{return;};
-        if !crate::desk_reads::still_owns(&shared,store){return;}
+        // The constructor may have captured the store before the data
+        // look published its first receipt. Subscribe now; the delivery
+        // below and history reads both require the finished scope.
         let weak=Arc::downgrade(&host);
         let scope=shared.clone();
         let retained=store.clone();
