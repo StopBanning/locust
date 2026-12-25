@@ -327,8 +327,9 @@ fn job223_browser_rerun_checks_only_its_recorded_child_and_shares_the_operation(
     assert_eq!(start["compare"]["compareId"],origin);
     let mut child=None;
     pump_until(&mut rt,"benchmark waiting for exact child check",|s|{
-        child=s.compare.rerun_progress.lock().unwrap().iter().find(|p|p.origin_id==origin&&p.step==RerunStep::Checking).and_then(|p|p.compare_id.clone());
-        child.is_some()
+        let rows=s.compare.rerun_progress.lock().unwrap();
+        child=rows.iter().find(|p|p.origin_id==origin&&p.step==RerunStep::Checking).and_then(|p|p.compare_id.clone());
+        child.is_some()||rows.is_empty()
     });
     let child=child.unwrap();
     let comparisons=CompareStore::from_store(&store).unwrap();
@@ -381,7 +382,7 @@ fn job223_browser_rerun_stop_names_only_its_admitted_mission_and_waits_for_end()
     pump_until(&mut rt,"stop receipt",|_|job219_desk_answer(&relay,&browser,"stop").is_some());
     assert_eq!(job219_desk_answer(&relay,&browser,"stop").unwrap()["ok"],true);
     release.send(()).unwrap();
-    pump_until(&mut rt,"exact stop reached engine",|_|!engine.stops.lock().unwrap().is_empty());
+    pump_until(&mut rt,"exact stop reached engine",|s|!engine.stops.lock().unwrap().is_empty()||s.compare.rerun_progress.lock().unwrap().is_empty());
     assert_eq!(*engine.stops.lock().unwrap(),vec![mission.clone()]);
     assert!(!comparisons.get(&child).unwrap().unwrap().settled,"a requested Stop is not its ending");
     *engine.live.lock().unwrap()=Ok(vec!["other-mission".into()]);
@@ -517,5 +518,54 @@ fn job223_browser_rerun_keeps_copy_when_column_receipt_changes_before_judge_or_c
         assert!(!row.settled,"unproved copy must not be removed");
         assert!(copy.is_dir());
         assert_eq!(engine.sends.lock().unwrap().len(),if during_judge{6}else{5},"a wrong receipt before Judge must not send a judge");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn job223_browser_rerun_never_retries_an_unproved_failed_column_or_treats_missing_end_as_done(){
+    use serde_json::json;
+    use locust_core::compare::{CompareStore,CompareSlotId};
+    for missing_end in [false,true]{
+        let (root,store)=temp_store("desk-rerun-retry-receipt");
+        let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+        let git=|args:&[&str]|assert!(std::process::Command::new("git").current_dir(&folder).args(args).output().unwrap().status.success());
+        git(&["init","-q"]);std::fs::write(folder.join("note.txt"),"original\n").unwrap();
+        git(&["add","."]);git(&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-qm","initial"]);
+        let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+        let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+        let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(true));
+        assert_eq!(start["ok"],true,"{start}");
+        let origin=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+        let judge=compare_call(&mut rt,&relay,&browser,3,"compare:judge",json!([{"compareId":origin,"route":{"runtime":"codex","model":"judge"}}]));
+        assert_eq!(judge["ok"],true,"{judge}");
+        let (seen_a,heard_a)=std::sync::mpsc::channel();let (release_a,wait_a)=std::sync::mpsc::channel();
+        *engine.hold.lock().unwrap()=Some((seen_a,wait_a));
+        let start=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,1,false]));
+        assert_eq!(start["ok"],true,"{start}");
+        let mut held=false;pump_until(&mut rt,"first held",|_|{held|=heard_a.try_recv().is_ok();held});
+        let (seen_b,heard_b)=std::sync::mpsc::channel();let (release_b,wait_b)=std::sync::mpsc::channel();
+        *engine.hold.lock().unwrap()=Some((seen_b,wait_b));
+        release_a.send(()).unwrap();
+        let mut held=false;pump_until(&mut rt,"second held",|_|{held|=heard_b.try_recv().is_ok();held});
+        let comparisons=CompareStore::from_store(&store).unwrap();
+        let child=comparisons.get(&origin).unwrap().unwrap().reruns[0].clone();
+        let row=comparisons.get(&child).unwrap().unwrap();
+        let file=store.write_path(row.slots[0].mission_ids.last().unwrap()).unwrap();
+        let mut records:Vec<serde_json::Value>=std::fs::read_to_string(&file).unwrap().lines().map(|l|serde_json::from_str(l).unwrap()).collect();
+        let end=records.iter().position(|r|r["event"]["type"]=="run.completed").unwrap();
+        if missing_end{records.remove(end);}else{
+            records[0]["metadata"]["command"]["cwd"]=json!(folder.to_string_lossy());
+            records[end]["event"]["type"]=json!("run.failed");
+            records[end]["event"]["payload"]=json!({"message":"Fixture failed"});
+        }
+        std::fs::write(file,records.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
+        release_b.send(()).unwrap();
+        pump_until(&mut rt,"unproved record releases worker",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+        let row=comparisons.get(&child).unwrap().unwrap();
+        assert!(!row.settled);
+        assert!(row.judge.is_none());
+        assert_eq!(engine.sends.lock().unwrap().len(),5);
+        assert!(locust_core::compare_copies::compare_root(&store).join(locust_core::compare::compare_tree_id(&child,CompareSlotId::A)).is_dir());
     }
 }
