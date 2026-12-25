@@ -382,3 +382,32 @@ fn job223_rerun_reconciles_only_its_linked_exact_column_and_keeps_aggregate_unkn
     store.settle(&settled.compare_id).unwrap();
     assert!(matches!(begin_operation(&f.store,&settled.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
 }
+
+#[test]
+fn job224_closed_window_cannot_reopen_an_admitted_rubric_draft_while_the_owner_is_live_or_unknown(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let (comparison,mut operation)=store.create_guarded(input()).unwrap();
+    let marker=operation.begin_send("draft").unwrap();
+    let started=with_marked_admission(&f.store,&marker,||{
+        crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_rubric","Draft","model","fixture","codex",&[],None,
+            &json!({"windowSendId":marker})).unwrap();
+        Ok(crate::engine::Started{conversation_id:"m_rubric".into(),turn:Some("m_rubric".into()),mode:"ask".into()})
+    }).unwrap();
+    store.add_point_draft(&comparison.compare_id,&started.conversation_id).unwrap();
+    // The window died while waiting for the draft's answer. Its point
+    // ledger is gone, but the owner still says its exact mission runs.
+    drop(operation);
+    std::fs::remove_file(f.store.ledger_dir().unwrap().join("m_rubric.jsonl")).unwrap();
+    DRAFT_LIVE_FOR_TEST.with(|hook|*hook.borrow_mut()=Some(Box::new(|id|{assert_eq!(id,"m_rubric");Ok(true)})));
+    let live=begin_operation(&f.store,&comparison.compare_id).err();
+    DRAFT_LIVE_FOR_TEST.with(|hook|*hook.borrow_mut()=Some(Box::new(|_|Err("The fixture owner did not answer.".into()))));
+    let unknown=begin_operation(&f.store,&comparison.compare_id).err();
+    DRAFT_LIVE_FOR_TEST.with(|hook|*hook.borrow_mut()=Some(Box::new(|_|Ok(false))));
+    let ended=begin_operation(&f.store,&comparison.compare_id).err();
+    DRAFT_LIVE_FOR_TEST.with(|hook|*hook.borrow_mut()=None);
+    assert_eq!(live.as_deref(),Some(OPERATION_BUSY));
+    assert_eq!(unknown.as_deref(),Some(UNKNOWN_COMPARISON));
+    assert!(ended.is_some_and(|why|why.contains("did start")&&why.contains("history")));
+    assert!(begin_operation(&f.store,&comparison.compare_id).is_ok());
+    assert_eq!(store.get(&comparison.compare_id).unwrap().unwrap().point_drafts,["m_rubric"]);
+}
