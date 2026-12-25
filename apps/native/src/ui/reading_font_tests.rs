@@ -142,6 +142,36 @@ fn job225_real_font_radios_change_the_open_conversation_and_release_preview_face
     eprintln!("font registrations: launch 5/{base_bytes} bytes, preview 14/{preview_bytes} bytes; selected/left counts verified");
 }
 
+#[test]
+fn job225_all_font_previews_fit_and_press_at_the_minimum_window_width() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let f=store();
+    let mut s=State::default();transcript(&mut s);
+    s.data=Some(f.1.clone());s.settings_panel.settings=settings::load(&f.1).unwrap();
+    appearance(&mut s);
+    let mut rt=mount(s);
+    rt.set_viewport((locust_core::window_bounds::MIN_WINDOW_WIDTH as f32,1200.0),1.0);
+    settle(&mut rt);
+    for (kind, ids) in [("reply",settings::REPLY_FONTS),("code",settings::CODE_FONTS)] {
+        for &id in ids {
+            let row=by_key(&rt,&format!("settings-line-{kind}-font-row"));
+            let key=format!("settings-{kind}-font-{id}");
+            let radio=by_key(&rt,&key);
+            let [x,y,w,h]=radio.rect;
+            let expected=rune::text::measure(radio.text.as_deref().unwrap(),&[],radio.text_style.unwrap(),None).0;
+            assert!(w >= expected, "{key}: the whole preview fits, not a clipped shorter label: {w} vs {expected}");
+            assert_eq!(h,24.0,"{key}: the original control height");
+            assert!(x >= row.rect[0]+row.rect[2]/2.0 && x+w <= row.rect[0]+row.rect[2]+0.5,
+                "{key}: the preview is inside the right half of its line: {:?} vs {:?}",radio.rect,row.rect);
+            assert!(y >= row.rect[1] && y+h <= row.rect[1]+row.rect[3]+0.5);
+            press(&mut rt,&key);
+            let selected=if kind=="reply" {&rt.state.settings_panel.settings.reply_font} else {&rt.state.settings_panel.settings.code_font};
+            assert_eq!(selected.as_str(),id,"the actual visible radio accepted the press");
+            settle(&mut rt);
+        }
+    }
+}
+
 fn with_reader(s:&mut State) {s.settings_panel.settings.reply_font="atkinson".into();}
 
 #[inline(never)]
