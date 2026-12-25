@@ -2925,6 +2925,11 @@ impl NativeRerunsHost {
         }
         let ids:Vec<_>=compare.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
             .chain(compare.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
+        let checked_cleanup=expected_origin.is_some()&&compare.changes&&compare.changes_in!=Some(ChangesIn::Folder)
+            &&compare.slots.iter().any(|c|!c.mission_ids.is_empty());
+        if checked_cleanup{
+            locust_core::desk_compare::checked_project(&self.store,self.folder.as_deref(),&compare)?;
+        }
         // A durable linked child has exact admission/column history.
         // Its earlier snapshot may have omitted a just-repaired run.
         // An old, unlinked interrupted row retains the pre-existing
@@ -2941,7 +2946,12 @@ impl NativeRerunsHost {
             }
             for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,&compare,col)?;}
         }else if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
-        self.tidy_copy(&compare,true);
+        self.tidy_copy(&compare,expected_origin.is_none());
+        // The existing tidy helpers may ignore a git or file-removal
+        // failure. A deliberate press may not call that a recovered copy.
+        if checked_cleanup&&!locust_core::desk_compare::checked_recovery_copies_absent(&self.store,&compare,self.folder.as_deref())?{
+            return Err(locust_core::compare::UNKNOWN_COMPARISON.into());
+        }
         store.settle(&compare.compare_id).map(Some)
     }
     fn start_column(&self, compare:&Compare, col:&locust_core::compare::CompareSlot,

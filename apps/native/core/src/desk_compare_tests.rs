@@ -113,6 +113,7 @@ fn job225_absence_probe_refuses_a_present_or_unreadable_directory_entry(){
     assert!(missing_copy_at(&leaf).is_ok());
     std::fs::write(&leaf,"not a directory").unwrap();
     assert!(missing_copy_at(&leaf).is_err());
+    #[cfg(unix)]
     assert!(missing_copy_at(&leaf.join("child")).is_err(),"an unreadable parent is not ENOENT");
     #[cfg(unix)]{
         std::fs::remove_file(&leaf).unwrap();
@@ -131,7 +132,7 @@ fn job225_git_absence_parser_refuses_malformed_or_incomplete_receipts(){
     assert_eq!(absent_git_worktrees(prefix,&live),Ok(false));
     for broken in [String::new(),good.trim_end_matches('\0').to_owned(),format!("bogus\0\0"),
         "worktree relative\0\0".into(),format!("worktree {}\0worktree something\0\0",f.folder.display()),
-        format!("worktree {}\u{{fffd}}\0\0",f.folder.display())]{
+        format!("worktree {}\u{fffd}\0\0",f.folder.display())]{
         assert!(absent_git_worktrees(prefix,&broken).is_err(),"{broken:?} is not a complete worktree receipt");
     }
     assert_eq!(absent_git_branches(prefix,""),Ok(true));

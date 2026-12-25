@@ -576,11 +576,31 @@ fn job225_deliberate_rerun_recovers_only_its_ended_linked_copy_before_a_new_batc
     assert_ne!(child,next_child);
     assert_eq!(comparisons.get(&origin).unwrap().unwrap().reruns,[child,next_child.clone()]);
     assert_eq!(engine.sends.lock().unwrap().len(),count+2,"only the two new columns were asked");
+    // Keep this second measurement on a lost owner answer too; a
+    // deliberate recovery must not mistake git's refused removal as tidy.
+    *engine.live.lock().unwrap()=Err("Fixture owner reply lost after the checks".into());
     desk_frame(&relay,&browser,16,json!([{"kind":"call","id":"stop-next","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
     pump_until(&mut rt,"new Stop answered",|_|job219_desk_answer(&relay,&browser,"stop-next").is_some());
     pump_until(&mut rt,"new measurement released",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+    assert!(!comparisons.get(&next_child).unwrap().unwrap().settled);
+    let locked=locust_core::compare_copies::compare_root(&store).join(locust_core::compare::compare_tree_id(&next_child,CompareSlotId::A));
+    assert!(locked.is_dir());
+    git(&["worktree","lock",locked.to_str().unwrap()]);
+    *engine.live.lock().unwrap()=Ok(vec!["unrelated-run".into()]);
+    let incomplete=compare_call(&mut rt,&relay,&browser,17,"compare:rerun",json!([origin,1,true]));
+    assert_eq!(incomplete["ok"],false,"git's refused worktree cleanup is not a settlement: {incomplete}");
+    assert!(!comparisons.get(&next_child).unwrap().unwrap().settled);
+    assert_eq!(engine.sends.lock().unwrap().len(),count+2,"no extra start after the failed cleanup");
+    git(&["worktree","unlock",locked.to_str().unwrap()]);
+    git(&["worktree","prune","--expire","now"]);
+    let repaired=compare_call(&mut rt,&relay,&browser,18,"compare:rerun",json!([origin,1,true]));
+    assert_eq!(repaired["ok"],true,"{repaired}");
     assert!(comparisons.get(&next_child).unwrap().unwrap().settled);
-    assert_eq!(engine.sends.lock().unwrap().len(),count+2,"no extra start on cleanup");
+    pump_until(&mut rt,"third measurement waits for checks",|s|s.compare.rerun_progress.lock().unwrap().iter().any(|p|p.origin_id==origin&&p.step==RerunStep::Checking));
+    desk_frame(&relay,&browser,19,json!([{"kind":"call","id":"stop-final","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
+    pump_until(&mut rt,"final Stop answered",|_|job219_desk_answer(&relay,&browser,"stop-final").is_some());
+    pump_until(&mut rt,"final measurement released",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+    assert_eq!(engine.sends.lock().unwrap().len(),count+4,"no extra start on cleanup");
 }
 
 #[cfg(unix)]
