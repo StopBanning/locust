@@ -358,7 +358,7 @@ fn a_busy_providers_newest_note_holds_the_switch_under_its_words() {
     near(press.rect[3], length(&css(".lc-diagnostic__action", "height")), "its height");
     let label = said(&rt, "Stop and switch to Beam Free");
     near(label.rect[0] - press.rect[0], 1.0 + length(css(".lc-diagnostic__action", "padding").strip_prefix("0 ").unwrap()), "its inside");
-    assert_eq!(size_of(&rt, &label), length(&css(".lc-diagnostic", "font-size")), "`font: inherit`");
+    assert_eq!(label.text_style.unwrap().size, length(&css(".lc-diagnostic", "font-size")), "`font: inherit`");
     assert_eq!(label.text_color, Some(colour(&css(".lc-diagnostic__action", "color"))));
     assert_eq!(press.fill, colour(&css(".lc-diagnostic__action", "background")));
     assert_eq!(press.border, colour(css(".lc-diagnostic__action", "border").strip_prefix("1px solid ").unwrap()));

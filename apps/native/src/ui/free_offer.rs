@@ -49,7 +49,8 @@ pub(super) fn busy_press(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::of(p);
     let press = move |s: &mut State, _: &mut Tx| apply_switch(s, &teammate, "opencode", &next, &prompt);
     Some(row().key("busy-free-offer")
-        .h(crate::look::shape::FREE_OFFER_NOTE_PRESS_HEIGHT).px(l.t.px("space-4")).center_y()
+        // Rune draws a border over the padding; the stylesheet's takes a point of its own on each side.
+        .h(crate::look::shape::FREE_OFFER_NOTE_PRESS_HEIGHT).px(1.0 + l.t.px("space-4")).center_y()
         .radius(crate::look::shape::FREE_OFFER_NOTE_PRESS_PILL)
         .fill(l.c("bg-control")).border(1.0, l.c("border-control"))
         .hover(l.c("hover-surface")).hover_border(l.c("border-hover")).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
