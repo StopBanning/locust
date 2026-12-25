@@ -85,7 +85,21 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
         }
         press(&mut rt, "file-reader/reload");
         assert_ne!(rt.state.file_view_page.tab, old, "Electron remounts the frame");
-        assert!(matches!(take_commands(&rt.state).as_slice(), [Command::Load(original)] if original == &address));
+        // FileViewer.tsx:180,319–335 increments the frame key and restarts its
+        // original source. A Native remount also revokes the prior grant.
+        let [Command::Load(reloaded)]: [Command; 1] = take_commands(&rt.state).try_into().expect("one remounted load") else { panic!("not a reloaded preview") };
+        assert!(reloaded.starts_with("locust-page://") && reloaded.ends_with("/preview.html"), "{reloaded}");
+        assert_ne!(reloaded, address, "a remounted frame must have a fresh origin");
+        {
+            let host = crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap());
+            let new = rt.state.file_view_page.tab.unwrap();
+            assert_eq!(host.read_preview(old.unwrap(), &address, &address).status, 404);
+            assert_eq!(host.read_preview(new, &reloaded, &address).status, 404);
+            assert_eq!(host.read_preview(new, &address, &reloaded).status, 404);
+            let received = host.read_preview(new, &reloaded, &reloaded);
+            assert_eq!(received.status, 200);
+            assert_eq!(received.body, HTML.as_bytes(), "Reload uses the original source, not the visited page");
+        }
         press(&mut rt, "file-reader/source");
         assert!(rt.find("file-reader/code").is_some());
         for control in ["file-reader/frame", "file-reader/point", "file-reader/reload"] { assert!(rt.find(control).is_none(), "{control}"); }
