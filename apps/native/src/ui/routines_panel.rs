@@ -1168,7 +1168,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
     ] {
         let selected =
             panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
-        editor=editor.child(button(label,p).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
+        editor=editor.child(button(label,p).key(format!("routine-schedule-kind-{kind}")).role("radio").label(label)
+            .focusable(true).checked(selected).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
             if s.routines.schedule["kind"]==kind {return;}
             s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":(chrono::Local::now()+chrono::Duration::days(1)).format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
             let value=if kind=="every"{"4".into()}else if kind=="once"{s.routines.schedule["on"].as_str().unwrap_or("").to_owned()}else if kind=="files"{"inbox".into()}else if kind=="hook"{String::new()}else{"09:00".into()};s.routines.fields[1]=field(&value);
@@ -1253,7 +1254,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
                 .as_array()
                 .is_some_and(|ds| ds.contains(&json!(day)));
             days = days.child(
-                button(label, p)
+                button(label, p).key(format!("routine-schedule-day-{day}")).role("button").label(label)
+                    .focusable(true).checked(selected)
                     .fill(if selected { p.selected } else { p.raised })
                     .on_press(move |s: &mut State| {
                         let mut ds = s.routines.schedule["days"]
