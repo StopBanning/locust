@@ -245,3 +245,111 @@ fn job222_browser_and_desktop_room_post_share_the_engine_road(){
     assert_eq!(&*engine.sends.lock().unwrap(),&["t_first","t_first"]);
     assert!(locust_core::room_store::get(&store,&room.room_id).unwrap().unwrap().posts.iter().all(|post|post.starting==["t_first"]&&post.queued.is_empty()));
 }
+
+// Electron main/index.ts:8775–8794. Every browser action enters the same
+// Scout host that Settings and Home already use. The fake gh input port
+// sees the attempted receipt on disk before an unconfirmed post.
+#[test]
+fn job223_browser_scout_uses_one_checked_owner_and_never_retries_an_uncertain_post(){
+    use serde_json::json;
+    let(root,store)=temp_store("desk-scout-checked");
+    let project=root.0.join("project");let other=root.0.join("other");
+    std::fs::create_dir(&project).unwrap();std::fs::create_dir(&other).unwrap();
+    let project=project.canonicalize().unwrap();let other=other.canonicalize().unwrap();
+    std::fs::write(project.join("answer.txt"),"old").unwrap();std::fs::write(other.join("answer.txt"),"old").unwrap();
+    let fixes=root.0.join("fixes");let copies=locust_core::routine_copy::RoutineCopies::new(&fixes);
+    let fix=locust_core::scout::fix::new_fix_id();let wrong=locust_core::scout::fix::new_fix_id();
+    std::fs::write(copies.make(&fix,&project).unwrap().join("answer.txt"),"new").unwrap();
+    std::fs::write(copies.make(&wrong,&other).unwrap().join("answer.txt"),"wrong").unwrap();
+    let card=|id:&str,key:&str|json!({"cardId":id,"at":"2026-09-16T10:00:00Z","key":key,"urgency":"now","said":"Fixture"});
+    let mut post=card("card-post","comment-answer:fixture/project:3");
+    post["post"]=json!({"repository":"fixture/project","number":3,"message":"fixture words"});
+    let mut tune=card("card-tune","week:fixture");tune["tune"]=json!({"label":"Look less","everyMinutes":30});
+    let mut ready=card("card-apply","check:fixture:fails");ready["fix"]=json!({"state":"ready","fixId":fix,"name":"Fixture","files":["answer.txt"],"missionId":"m_fix"});
+    let mut elsewhere=card("card-wrong","check:wrong:fails");elsewhere["fix"]=json!({"state":"ready","fixId":wrong,"name":"Fixture","files":["answer.txt"],"missionId":"m_other"});
+    let mut skip=card("card-skip","check:skip:fails");skip["fix"]=json!({"state":"held","why":"fixture"});
+    let mut again=card("card-again","check:again:fails");again["fix"]=json!({"state":"unfixed","name":"Fixture","why":"fixture"});
+    let seed=json!({"settings":{"on":false},"cards":[post,tune,ready,elsewhere,skip,again,card("card-dismiss","fixture")],"notes":["kept"]});
+    store.save_json("scout.json",&seed).unwrap();
+    store.save_json("scout-looks.json",&json!([])).unwrap();
+    let relay=FakeRelay::new();let engine=BrowserEngine::new(store.clone());
+    let mut rt=job219_browser_action_window(store.clone(),&relay,engine,&project);
+    pump_until(&mut rt,"Scout loaded",|s|s.scout.host.is_some()&&s.scout.state.is_some());
+    let host=rt.state.scout.host.as_ref().unwrap().clone();
+    host.deps.set_fix_root(Some(fixes));
+    host.deps.set_gh_hook(Some(Arc::new(|_,_|panic!("the off Scout must not look at GitHub"))));
+    let held_ok=Arc::new(std::sync::atomic::AtomicBool::new(true));let known=held_ok.clone();
+    host.deps.set_held_hook(Arc::new(move|_|if known.load(Ordering::Acquire){Ok(vec![])}else{Err("Held alerts unknown".into())}));
+    let saved=store.root().join("scout.json");let disk=saved.clone();
+    let posts=Arc::new(AtomicU64::new(0));let count=posts.clone();
+    let here=std::thread::current().id();let expected=project.clone();
+    host.deps.set_gh_input_hook(Some(Arc::new(move|args,folder,input|{
+        assert_ne!(std::thread::current().id(),here);
+        assert_eq!(folder,expected);assert_eq!(args,["api","repos/fixture/project/issues/3/comments","--method","POST","--input","-"]);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(input).unwrap(),json!({"body":"fixture words"}));
+        let record:serde_json::Value=serde_json::from_slice(&std::fs::read(&disk).unwrap()).unwrap();
+        assert_eq!(record["cards"][0]["post"]["attempted"],true);
+        count.fetch_add(1,Ordering::SeqCst);
+        Err(locust_core::scout::github::GhError::Failed("The comment could not be confirmed.".into()))
+    })));
+    let browser=pair_desk_browser(&mut rt,&relay);
+    let call=|id:&str,channel:&str,args:serde_json::Value|json!({"kind":"call","id":id,"channel":channel,"args":args.to_string()});
+    let mut q=1;
+    let mut ask=|rt:&mut rune::Runtime<State>,id:&str,channel:&str,args:serde_json::Value|{
+        desk_frame(&relay,&browser,q,json!([call(id,channel,args)]));q+=1;
+        pump_until(rt,id,|_|job219_desk_answer(&relay,&browser,id).is_some());
+        job219_desk_answer(&relay,&browser,id).unwrap()
+    };
+    assert_eq!(ask(&mut rt,"inactive","scout:post",json!(["card-post"]))["ok"],false);
+    assert_eq!(posts.load(Ordering::SeqCst),0);
+    // Read-only browser can read log.
+    assert_eq!(ask(&mut rt,"log","scout:log",json!([]))["ok"],true);
+    assert_eq!(job219_read_value(&relay,&browser,"log"),json!({"entries":[],"held":[]}));
+    held_ok.store(false,Ordering::Release);
+    assert_eq!(ask(&mut rt,"unknown-held","scout:log",json!([]))["ok"],false);
+    held_ok.store(true,Ordering::Release);
+    // Avoid borrowing the frame counter through the helper when taking.
+    drop(ask);
+    desk_frame(&relay,&browser,q,json!([{"kind":"take","id":"take-scout"}]));q+=1;
+    pump_until(&mut rt,"browser active",|s|s.elsewhere_cover.covered&&job219_desk_answer(&relay,&browser,"take-scout").is_some());
+    let mut ask=|rt:&mut rune::Runtime<State>,id:&str,channel:&str,args:serde_json::Value|{
+        desk_frame(&relay,&browser,q,json!([call(id,channel,args)]));q+=1;
+        pump_until(rt,id,|_|job219_desk_answer(&relay,&browser,id).is_some());
+        job219_desk_answer(&relay,&browser,id).unwrap()
+    };
+    assert_eq!(ask(&mut rt,"set","scout:set",json!([{"goal":"Watch fixture","everyMinutes":60,"notify":false}]))["ok"],true);
+    assert_eq!(job219_read_value(&relay,&browser,"set")["settings"]["everyMinutes"],60);
+    for (i,bad) in [json!({"fixes":{"on":true}}),json!({"teammateId":"t_not_scout"}),json!({"quiet":{"from":8,"to":8}}),json!({"everyMinutes":1}),json!({"watches":{"unknown":true}}),json!({"notify":"yes"})].into_iter().enumerate(){
+        assert_eq!(ask(&mut rt,&format!("invalid-{i}"),"scout:set",json!([bad]))["ok"],false);
+    }
+    assert_eq!(ask(&mut rt,"look","scout:look",json!([]))["ok"],true);
+    assert_eq!(job219_read_value(&relay,&browser,"look")["settings"]["goal"],"Watch fixture");
+    assert_eq!(ask(&mut rt,"tune","scout:tune",json!(["card-tune"]))["ok"],true);
+    assert_eq!(job219_read_value(&relay,&browser,"tune")["settings"]["everyMinutes"],30);
+    assert_eq!(ask(&mut rt,"wrong-fix","scout:fix-apply",json!(["card-wrong"]))["ok"],false);
+    assert_eq!(std::fs::read_to_string(other.join("answer.txt")).unwrap(),"old");
+    assert_eq!(ask(&mut rt,"apply","scout:fix-apply",json!(["card-apply"]))["ok"],true);
+    assert_eq!(std::fs::read_to_string(project.join("answer.txt")).unwrap(),"new");
+    for (id,channel,card_id) in [("skip","scout:fix-skip","card-skip"),("again","scout:fix-again","card-again"),("dismiss","scout:dismiss","card-dismiss")]{
+        assert_eq!(ask(&mut rt,id,channel,json!([card_id]))["ok"],true);
+    }
+    assert_eq!(ask(&mut rt,"post","scout:post",json!(["card-post"]))["ok"],true);
+    let state=job219_read_value(&relay,&browser,"post");
+    assert_eq!(state["cards"][0]["post"]["attempted"],true);
+    assert!(state["cards"][0]["post"]["failed"].is_string());
+    assert_eq!(ask(&mut rt,"post-again","scout:post",json!(["card-post"]))["ok"],true);
+    assert_eq!(posts.load(Ordering::SeqCst),1);
+    assert!(Arc::ptr_eq(rt.state.scout.host.as_ref().unwrap(),&host));
+    assert_eq!(ask(&mut rt,"away","scout:away-status",json!([false]))["ok"],true);
+    let away=job219_read_value(&relay,&browser,"away");
+    assert_eq!(away["state"],"off");assert!(away.get("key").is_none());assert!(away.get("token").is_none());
+    std::fs::write(store.root().join("scout-away.json"),b"damaged").unwrap();
+    assert_eq!(ask(&mut rt,"bad-away","scout:away-status",json!([]))["ok"],false);
+    std::fs::write(store.root().join("scout-looks.json"),b"damaged").unwrap();
+    assert_eq!(ask(&mut rt,"bad-log","scout:log",json!([]))["ok"],false);
+    std::fs::write(&saved,b"damaged").unwrap();
+    assert_eq!(ask(&mut rt,"bad-look","scout:look",json!([]))["ok"],false);
+    assert_eq!(ask(&mut rt,"bad-post","scout:post",json!(["card-post"]))["ok"],false);
+    assert_eq!(posts.load(Ordering::SeqCst),1);
+    assert_eq!(std::fs::read(&saved).unwrap(),b"damaged");
+}
