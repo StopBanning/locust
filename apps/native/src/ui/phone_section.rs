@@ -3942,6 +3942,7 @@ mod tests {
     }
 
     include!("desk_action_mount_tests.rs");
+    include!("desk_compare_mount_tests.rs");
     include!("desk_project_mount_tests.rs");
     include!("desk_conversations_mount_tests.rs");
     include!("desk_team_mount_tests.rs");

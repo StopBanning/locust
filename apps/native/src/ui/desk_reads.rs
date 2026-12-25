@@ -413,7 +413,7 @@ fn read_local(store:&Store,workspace:Option<&Path>,made:bool,held:Option<DeskVal
 }
 
 pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
-    for &channel in LOCAL.iter().chain(HISTORY).chain(locust_core::desk_reads::CHANNELS) {
+    for &channel in LOCAL.iter().chain(HISTORY).chain(locust_core::desk_reads::CHANNELS).chain(locust_core::desk_compare::READ_CHANNELS) {
         let store=store.clone();let shared=shared.clone();
         handlers.insert(channel.to_owned(),Arc::new(move|_,args|in_scope(&shared,&store,|workspace,made,engine,held|{
             if HISTORY.contains(&channel){
@@ -424,6 +424,7 @@ pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,sha
                 return locust_core::desk_history::read(&store,path,engine,channel,args);
             }
             if LOCAL.contains(&channel) {return read_local(&store,workspace,made,held,channel,args);}
+            if locust_core::desk_compare::READ_CHANNELS.contains(&channel){return locust_core::desk_compare::read(&store,workspace,channel,args);}
             locust_core::desk_reads::read(&store,workspace,channel,args)
         },channel)));
     }
