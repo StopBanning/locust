@@ -21,7 +21,7 @@ fn a_reply_table_scales_with_prose_and_does_not_carry_an_outer_frame() {
         let first = all.iter().find(|e| e.role == "columnheader").unwrap();
         near(h.rect[0] - first.rect[0], px, "left padding");
         near(h.rect[1] - first.rect[1], py, "top padding");
-        let prose = token("text-prose", (size != "standard").then_some(size));
+        let prose = crate::look::reading_size::px(size);
         near(h.rect[3], (prose - 2.0) * token("leading-prose", None), "header line height");
         near(a.rect[3], h.rect[3], "body line height");
         assert_eq!(h.text_color, Some(color(value(TOKENS_CSS, "--lc-text-secondary"))));
@@ -109,7 +109,7 @@ fn a_reply_tables_header_is_weight_500_and_its_figures_are_one_width() {
     // Tabular figures: four ones take the room four eights do; the face's own figures don't, so the test can tell.
     assert!(drawn_width("1111", plain) < drawn_width("8888", plain) - 1.0, "the face's own figures differ");
     near(words(&rt, "1111").rect[2], words(&rt, "8888").rect[2], "tabular figures");
-    near(words(&rt, "1111").rect[2], drawn_width("1111", cell), "the ones at tabular width");
+    near(words(&rt, "1111").rect[2], rune::text::advance("1111", cell), "the ones at tabular width");
     // The header's weight: 500 against 600 moves a word's width by under a point, which the drawn window rounds away, so
     // the test reads the weight the reply's style hands the table, in both themes and at every reply size.
     for dark in [true, false] {

@@ -2725,7 +2725,8 @@ pub(super) mod tests {
                 mono.frame(0.0);
                 close(stamp.rect[2], mono.elements().into_iter().find(|e| e.key.as_deref() == Some("mono")).unwrap().rect[2], "byline mono advance");
                 let title_rule = ".lc-scoutcard__said {";
-                close(title.rect[3], l.t.px(&v(rule(title_rule, "font-size:"))) * rule(title_rule, "line-height:").parse::<f32>().unwrap(), "summary line");
+                assert_eq!(rule(title_rule, "font-size:"), "var(--lc-text-prose)");
+                close(title.rect[3], crate::look::reading_size::px("standard") * rule(title_rule, "line-height:").parse::<f32>().unwrap(), "summary line");
                 close(evidence.rect[0] - title.rect[0], px(rule(".lc-scoutcard__lines {", "padding-left:")), "list text inset");
                 close(chip.radius, px(rule(".lc-status {", "border-radius:")), "status pill radius");
                 fn ink_right<S: 'static>(runtime: &Runtime<S>, rect: [f32; 4], ink: Color) -> f32 {

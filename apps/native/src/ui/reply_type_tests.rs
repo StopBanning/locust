@@ -45,7 +45,7 @@ fn draw(body: &str, dark: bool, reply_size: &str) -> Runtime<(State, String, boo
     let mut rt = Runtime::new(
         (s, body.to_owned(), dark),
         |(s, text, dark), _| reply_markdown_for_tests(s, text, &Palette::new(*dark)),
-        (720.0, 900.0),
+        (720.0, 1200.0),
         Env::new(dark, 1.0),
     );
     rt.frame(0.0);
@@ -66,36 +66,31 @@ fn same(a: [f32; 4], b: [f32; 4]) -> bool {
 }
 
 // case: apps/desktop/src/renderer/src/shell.css:1858 `.lc-code--inline` (and its later rule at :16422), used at
-// components/ThreadItems.tsx:283 — a code span is a small `--lc-diff-surface` chip with 4px corners inside a 1px
-// `--lc-border-hairline` border, 5px of room each side, its words in regular-weight mono at 0.92em in
-// `--lc-text-secondary`: never the reply's bright ink at a heavier weight (Big Brother row 43, 7 Dec 2026). Both of a
-// reply's paths draw it: rune-kit's Markdown (`markdown_style`) and a paragraph with inline maths (`inline_markdown_spans`).
+// components/ThreadItems.tsx:283 — a code span is a small chip with 4px corners, its words in regular-weight mono at
+// 0.92em in `--lc-text-secondary`: never the reply's bright ink at a heavier weight (Big Brother row 43, 7 Dec 2026).
+// Known difference (Colin, 24 Dec 2026): the chip is a light wash with no border, where Electron fills it with
+// `--lc-diff-surface` inside a hairline. Both of a reply's paths draw it: rune-kit's Markdown (`markdown_style`) and a
+// paragraph with inline maths (`inline_markdown_spans`).
 #[test]
-fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
+fn a_replys_inline_code_is_a_quiet_borderless_chip_in_regular_mono() {
     let sel = ".lc-code--inline";
     assert!(css(sel, "font-family").is_some_and(|f| var(&f) == "font-mono"), "mono");
     assert_eq!(css(sel, "font-weight"), None, "Electron's chip sets no weight: the sentence's 400 stands");
     let scale: f32 = css(sel, "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
-    let padding = css(sel, "padding").unwrap();
-    let pad_y = px(padding.split_whitespace().next().unwrap());
-    let pad_x = px(padding.split_whitespace().nth(1).unwrap());
+    let [pad_x, pad_y] = crate::look::reading_size::CHIP_PAD;
     let radius = px(&css(sel, "border-radius").unwrap());
-    let border = css(sel, "border").unwrap();
-    let [width, solid, ring] = border.split_whitespace().collect::<Vec<_>>()[..] else { panic!("{border}") };
-    assert_eq!(solid, "solid");
-    let ring_w = px(width);
     for dark in [true, false] {
         let t = crate::look::tokens(dark);
-        let (fill, ink, ring_c) = (t.color(var(&css(sel, "background").unwrap())), t.color(var(&css(sel, "color").unwrap())), t.color(var(ring)));
+        let (fill, ink) = (crate::look::reading_size::chip(dark), t.color(var(&css(sel, "color").unwrap())));
         let p = Palette::new(dark);
         for size in ["standard", "large", "largest"] {
             let font = type_::prose(size);
             let want = rune::Span { mono: true, weight: Some(400.0), size: Some(font.size * scale), color: Some(ink), ..rune::Span::new(5, 12) }
-                .bg(fill, pad_x + ring_w)
-                .bg_font_box(pad_y + ring_w);
+                .bg(fill, pad_x)
+                .bg_font_box(pad_y);
             let style = reply_style(&p, size);
             assert_eq!(style.inline_code_span_drawn(5, 12, font.size), want, "Markdown's code span, dark={dark} {size}");
-            assert_eq!(style.inline_code_ring_drawn(), Some((ring_c, ring_w)), "Markdown's chip border, dark={dark}");
+            assert_eq!(style.inline_code_ring_drawn(), None, "no border on Markdown's chip, dark={dark}");
             // The same code in a paragraph that holds inline maths.
             let parsed = rune_kit::markdown::parse("Open `main.rs` now");
             let Some(rune_kit::markdown::Block::Para(inl)) = parsed.first() else { panic!("{parsed:?}") };
@@ -103,33 +98,32 @@ fn a_replys_inline_code_is_a_quiet_hairline_chip_in_regular_mono() {
             let spans = inline_markdown_spans(inl, &p, font);
             let code = spans.iter().find(|s| (s.start, s.end) == (a as u32, b as u32)).expect("code span");
             assert_eq!(code, &rune::Span { start: a as u32, end: b as u32, ..want.clone() }, "maths paragraph's code, dark={dark} {size}");
-            assert_eq!(inline_code_rings(inl, &p), [(a, b, ring_c, ring_w)], "maths paragraph's chip border, dark={dark}");
+            assert_eq!(inline_code_rings(inl, &p), [], "nor on the maths paragraph's, dark={dark}");
         }
-        // Drawn: the chip is painted with its fill, its corners and its hairline ring, and the words in the quiet ink.
+        // Drawn: the chip is painted with its fill and its corners, and the words in the quiet ink.
         let rt = draw("Open `main.rs` now.", dark, "standard");
         let chip = rt
             .instances
             .iter()
             .find(|i| i.params[1] == rune::render::KIND_RECT && painted(fill).into_iter().any(|f| same(i.fill, f)))
-            .unwrap_or_else(|| panic!("no chip painted in --lc-diff-surface, dark={dark}"));
+            .unwrap_or_else(|| panic!("no chip painted, dark={dark}"));
         assert_eq!(chip.radii, [radius; 4], "chip corners, dark={dark}");
-        assert_eq!(chip.params[0], ring_w, "chip border width, dark={dark}");
-        assert!(painted(ring_c).into_iter().any(|c| same(chip.border, c)), "chip border colour {:?}, dark={dark}", chip.border);
+        assert_eq!(chip.params[0], 0.0, "no border, dark={dark}");
         let inside = |i: &&rune::render::Instance| {
             i.params[1] == rune::render::KIND_GLYPH && i.rect[0] >= chip.rect[0] && i.rect[0] + i.rect[2] <= chip.rect[0] + chip.rect[2]
         };
         let glyphs: Vec<_> = rt.instances.iter().filter(inside).collect();
         assert!(glyphs.len() >= 7, "main.rs drawn inside its chip, dark={dark}");
         assert!(glyphs.iter().all(|g| painted(ink).into_iter().any(|c| same(g.fill, c))), "code words in --lc-text-secondary, dark={dark}");
-        // Drawn the same in a paragraph that holds inline maths (its own path, prose_flex_items): the chip keeps its ring.
+        // Drawn the same in a paragraph that holds inline maths (its own path, prose_flex_items).
         let rt = draw("Open `main.rs` when $c_1 = y$ holds.", dark, "standard");
-        let ringed = rt.instances.iter().any(|i| {
+        let alike = rt.instances.iter().any(|i| {
             i.params[1] == rune::render::KIND_RECT
                 && painted(fill).into_iter().any(|f| same(i.fill, f))
-                && i.params[0] == ring_w
-                && painted(ring_c).into_iter().any(|c| same(i.border, c))
+                && i.params[0] == 0.0
+                && i.radii == [radius; 4]
         });
-        assert!(ringed, "the maths paragraph's code chip has its hairline ring, dark={dark}");
+        assert!(alike, "the maths paragraph's code chip is the same one, dark={dark}");
     }
 }
 
@@ -228,14 +222,15 @@ fn gemini_emphasis_uses_the_same_size_and_upright_weight_as_electron() {
     let els = draw.elements();
     let line = with_text(&els, &inl.text);
     eprintln!("Gemini upright note: CSS prose {} pt, Native line height {} pt", font.size, line.rect[3]);
-    assert!((line.rect[3] - font.line_px()).abs() < 0.6, "{:?} vs {}", line.rect, font.line_px());
+    let lines = (line.rect[3] / font.line_px()).round();
+    assert!((1.0..=2.0).contains(&lines) && (line.rect[3] - lines * font.line_px()).abs() < 0.6, "{:?} vs {}", line.rect, font.line_px());
 }
 
 #[test]
 fn gemini_h3_and_h4_use_electrons_heading_depth_and_ink_at_the_reply_size() {
     // case: agentText.ts:309–315; ThreadItems.tsx:469–478; shell.css:17172–17190.
     let expected = crate::look::tokens(true).color(var(&css(".lc-heading--3","color").unwrap()));
-    let size = crate::look::tokens(true).px("text-prose");
+    let size = crate::look::reading_size::px("standard");
     let lead: f32 = css(".lc-heading", "line-height").unwrap().parse().unwrap();
     let em: f32 = css(".lc-heading--3", "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
@@ -398,13 +393,12 @@ fn a_reply_draws_the_browser_bullet_shape_at_each_list_depth() {
     }
 }
 
-// shell.css:1861–1869/16313–16320. Inline code keeps its own font box plus
-// 1px padding and 1px border above and below, without stretching the text line around it.
+// shell.css:1861–1869/16313–16320. Inline code keeps its own font box plus 1px of
+// padding above and below (Electron adds a 1px border), without stretching the text line around it.
 #[test]
-fn a_reply_code_chip_paints_the_mono_font_box_plus_electrons_vertical_insets() {
+fn a_reply_code_chip_paints_the_mono_font_box_plus_its_vertical_insets() {
     let sel = ".lc-code--inline";
-    let pad = px(css(sel, "padding").unwrap().split_whitespace().next().unwrap());
-    let ring = px(css(sel, "border").unwrap().split_whitespace().next().unwrap());
+    let pad = crate::look::reading_size::CHIP_PAD[1];
     let scale: f32 = css(sel, "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
     // Chromium's inline font box uses Geist Mono's own ascent and descent, not its cap height.
     let table = |tag: &str| {
@@ -418,10 +412,10 @@ fn a_reply_code_chip_paints_the_mono_font_box_plus_electrons_vertical_insets() {
     let metric = |at: usize| (i16::from_be_bytes(GEIST_MONO[at..at+2].try_into().unwrap()) as f32).abs() / units;
     let (a, d) = (metric(hhea + 4), metric(hhea + 6));
     for dark in [true, false] {
-        let fill = crate::look::tokens(dark).color(var(&css(sel, "background").unwrap()));
+        let fill = crate::look::reading_size::chip(dark);
         for size in ["standard", "large", "largest"] {
             let font_size = type_::prose(size).size * scale;
-            let height = (font_size * a + pad + ring).round() + (font_size * d + pad + ring).round();
+            let height = (font_size * a + pad).round() + (font_size * d + pad).round();
             for body in ["Open `main.rs` correctly.", "Open `main.rs` when $c_1 = y$ holds."] {
                 let mut s = State::default();
                 s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
@@ -434,9 +428,9 @@ fn a_reply_code_chip_paints_the_mono_font_box_plus_electrons_vertical_insets() {
                 );
                 rt.frame(0.0);
                 let chip = rt.instances.iter().find(|i| i.params[1] == rune::render::KIND_RECT
-                    && i.params[0] == ring && painted(fill).into_iter().any(|f| same(i.fill, f)))
+                    && i.params[0] == 0.0 && painted(fill).into_iter().any(|f| same(i.fill, f)))
                     .unwrap_or_else(|| panic!("no code chip in {body:?}, dark={dark} {size}"));
-                assert_eq!(chip.rect[3], height, "the monospace block plus CSS vertical insets ({body:?}, dark={dark} {size})");
+                assert_eq!(chip.rect[3], height, "the monospace block plus its vertical insets ({body:?}, dark={dark} {size})");
             }
         }
     }

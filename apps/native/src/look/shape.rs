@@ -315,6 +315,8 @@ pub(crate) const SKILLS_FROM_GITHUB_SECTION_LIST: f32 = 10.0;
 pub(crate) const SKILLS_FROM_GITHUB_SKILL_ROW_CHECK: f32 = 3.0;
 pub(crate) const SKILLS_FROM_GITHUB_SKILL_ROW_SURFACE: f32 = 7.0;
 pub(crate) const STEP_PICTURES_CARD_PICTURE: f32 = 4.0; // shell.css:23404
+/// A closed step line's preview inside its one-point frame, so the two curves run together.
+pub(crate) const STEP_PICTURES_SMALL_INNER: f32 = STEP_PICTURES_CARD_PICTURE - 1.0;
 pub(crate) const STEP_PICTURES_REPLY_LINK_STRIP_FRAME: f32 = 6.0;
 pub(crate) const TERMINAL_PANEL_VIEW_IN_TERMINAL_SCREEN: f32 = 0.0;
 pub(crate) const THREAD_VIEW_ATTACHMENT_CHIP: f32 = 4.0;

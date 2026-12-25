@@ -2,16 +2,6 @@
 //! isolated Markdown stand-in. Referee: Electron 3f8b2e0b2.
 use super::*;
 
-const CSS: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
-const TOKENS: &str = include_str!("../../../desktop/src/renderer/src/tokens.css");
-
-fn electron_line() -> f32 {
-    let token = TOKENS.split_once("--lc-text-prose: ").unwrap().1.split_once("px;").unwrap().0;
-    let rule = CSS.split_once(".lc-agentline p {").unwrap().1.split_once("\n}").unwrap().0;
-    let leading = rule.split_once("line-height: ").unwrap().1.split_once(';').unwrap().0;
-    token.parse::<f32>().unwrap() * leading.parse::<f32>().unwrap()
-}
-
 fn window(body: &str, dark: bool) -> Box<rune::Runtime<State>> {
     let mut s = State::default();
     crate::scenes::reply_code_scene(&mut s);
@@ -36,7 +26,7 @@ fn word(rt: &rune::Runtime<State>, wanted: &str) -> rune::ElementInfo {
 }
 
 fn near(actual: f32, expected: f32, what: &str) {
-    assert!((actual - expected).abs() <= 0.15, "{what}: {actual:.3}pt, Electron {expected:.3}pt");
+    assert!((actual - expected).abs() <= 0.15, "{what}: {actual:.3}pt, expected {expected:.3}pt");
 }
 
 fn vertical_gap(a: &rune::ElementInfo, b: &rune::ElementInfo) -> f32 {
@@ -56,7 +46,7 @@ fn adjacent_reply_paragraphs_keep_the_written_empty_lines() {
         let second = word(&rt, "Second paragraph.");
         let third = word(&rt, "Third paragraph.");
         let fourth = word(&rt, "Fourth paragraph.");
-        let line = electron_line();
+        let line = crate::look::reading_size::line("standard");
         near(first.rect[3], line, "a single prose line");
         near(vertical_gap(&first, &second), line, "one blank line");
         near(vertical_gap(&second, &third), 3.0 * line, "three written blanks including whitespace-only lines");
@@ -104,13 +94,13 @@ fn inline_math_stays_in_its_sentence_between_written_prose_gaps() {
         let image = elements.iter().find(|e| e.role == "image" && e.label.as_deref() == Some("c_1 = y")).expect("actual inline formula image");
         let sentence = elements.iter().find(|e| e.text.as_deref().is_some_and(|s| s.starts_with("Formula"))).expect("inline formula's preceding word");
         assert!(image.rect[0] >= sentence.rect[0] + sentence.rect[2] - 1.0);
-        assert!((image.rect[1] - sentence.rect[1]).abs() < electron_line());
+        assert!((image.rect[1] - sentence.rect[1]).abs() < crate::look::reading_size::line("standard"));
         (sentence.rect[1] - before.rect[1], after.rect[1] - sentence.rect[1])
     };
     let short = measure("Opening prose.\n\nFormula $c_1 = y$ follows.\n\nClosing prose.");
     let long = measure("Opening prose.\n \n\t\nFormula $c_1 = y$ follows.\n \n\t\n \nClosing prose.");
-    near(long.0 - short.0, electron_line(), "one extra blank before inline math");
-    near(long.1 - short.1, 2.0 * electron_line(), "two extra blanks after inline math");
+    near(long.0 - short.0, crate::look::reading_size::line("standard"), "one extra blank before inline math");
+    near(long.1 - short.1, 2.0 * crate::look::reading_size::line("standard"), "two extra blanks after inline math");
 }
 
 // SelectionAsk.tsx:29–42,62–65 reads the selection after a pointer release.
@@ -123,7 +113,7 @@ fn a_selection_crosses_the_written_prose_gap_without_losing_text() {
     rt.use_clipboard(&board);
     let a = word(&rt, "First selected paragraph.");
     let b = word(&rt, "Second selected paragraph.");
-    near(vertical_gap(&a, &b), 2.0 * electron_line(), "blank lines in the selectable reply");
+    near(vertical_gap(&a, &b), 2.0 * crate::look::reading_size::line("standard"), "blank lines in the selectable reply");
     let from = (a.rect[0] + 1.0, a.rect[1] + a.rect[3] / 2.0);
     let to = (b.rect[0] + b.rect[2] - 1.0, b.rect[1] + b.rect[3] / 2.0);
     rt.pointer_down(from.0, from.1);

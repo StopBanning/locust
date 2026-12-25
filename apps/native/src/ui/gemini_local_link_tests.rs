@@ -152,15 +152,12 @@ fn inline_code_keeps_the_list_markers_and_wrapped_lines_on_normal_leading() {
         .max_by_key(|i| i.path.len()).unwrap();
     let no_code = painted_lines(&rt, find("Trade-offs (Sure):").rect);
     assert!(no_code.len() >= 2, "the control actually wraps: {no_code:?}");
-    // Known difference (Colin, 23 Dec): a reply's list is set at the paragraph's size, not the body's 13.5, so its line
-    // is the paragraph's own (`.lc-agentline p`: --lc-text-prose on 1.7).
+    // Known differences (Colin, 23 and 24 Dec): a reply's list is set at the paragraph's size, not the body's 13.5, so
+    // its line is the paragraph's own (`look::reading_size`).
     // Mixed faces can move the subpixel ascent/descent: compare actual glyph bands and
-    // require every item's average line height within half a point of the CSS strut.
+    // require every item's average line height within half a point of that line.
     let t = crate::look::tokens(true);
-    let rule = CSS.split_once("\n.lc-agentline p {").unwrap().1.split_once('}').unwrap().0;
-    assert!(rule.contains("font-size: var(--lc-text-prose)"), "{rule}");
-    let leading: f32 = rule.split_once("line-height: ").unwrap().1.split(';').next().unwrap().trim().parse().unwrap();
-    let ideal = t.px("text-prose") * leading;
+    let ideal = crate::look::reading_size::line("standard");
     assert!((find("Sure:").rect[0] - find("Free key").rect[0] - t.px("space-5")).abs() < 0.05,
         "the Sure and Trade-offs bullets are indented from their parent, as shell.css:19224–19227");
     assert!(find("Free key").rect[1] < find("Sure:").rect[1] && find("Sure:").rect[1] < find("Trade-offs (Sure):").rect[1]);
@@ -196,10 +193,7 @@ fn an_inline_code_chip_keeps_its_horizontal_room_without_raising_the_line() {
     let mut ink = glyphs(&rt, el.rect);
     ink.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
     let [left, code, right] = ink.as_slice() else { panic!("expected only X, a and X in the paragraph") };
-    let css = CSS.split("\n.lc-code--inline {").skip(1).filter_map(|part| part.split('}').next()).find_map(|part| {
-        let padding = part.split(';').find_map(|line| line.trim().strip_prefix("padding:"))?.trim();
-        padding.split_whitespace().nth(1)?.strip_suffix("px")?.parse::<f32>().ok()
-    }).unwrap();
+    let pad = crate::look::reading_size::CHIP_PAD[0];
     let gap_l = code.rect[0] - left.rect[0] - left.rect[2];
     let gap_r = right.rect[0] - code.rect[0] - code.rect[2];
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
@@ -212,11 +206,10 @@ fn an_inline_code_chip_keeps_its_horizontal_room_without_raising_the_line() {
     let mut bare: Vec<_> = raw.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).collect();
     bare.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
     let [a, b, c] = bare.as_slice() else { panic!("probe paints X, a and X") };
-    let border = type_::INLINE_CODE_BORDER;
-    let want_l = b.rect[0] - a.rect[0] - a.rect[2] + css + border;
-    let want_r = c.rect[0] - b.rect[0] - b.rect[2] + css + border;
+    let want_l = b.rect[0] - a.rect[0] - a.rect[2] + pad;
+    let want_r = c.rect[0] - b.rect[0] - b.rect[2] + pad;
     assert!((gap_l - want_l).abs() <= 1.0 && (gap_r - want_r).abs() <= 1.0,
-        "the CSS's padding keeps neighboring prose out of the chip: {gap_l}/{gap_r} vs {want_l}/{want_r}");
+        "the chip's padding keeps neighboring prose out of the chip: {gap_l}/{gap_r} vs {want_l}/{want_r}");
     assert!((el.rect[3] - type_::prose("standard").line_px()).abs() < 0.05, "chip does not raise the paragraph's ordinary line");
 }
 

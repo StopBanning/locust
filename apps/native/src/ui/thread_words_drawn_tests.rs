@@ -157,7 +157,7 @@ fn the_actual_steps_row_refits_its_whole_words_after_the_fixed_marks_and_on_resi
             .filter(|w| w == "+1" || w == "−1").collect();
         assert_eq!(count_text, ["+1", "−1"], "counts are separate from the fitting sentence");
 
-        let ty = crate::look::controls::Look::new(dark).ty.control;
+        let ty = super::step_line_font(&crate::look::controls::Look::new(dark));
         let widths = forms.map(|f| rune::text::measure(f, &[], ty, None).0);
         let mut fitted = 0;
         for viewport in (175u16..=710).step_by(9).rev() {

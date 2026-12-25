@@ -1832,7 +1832,7 @@ fn home_intro(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     }
     // Read the resulting .lc-empty p cascade (shell.css:5776–5781,6427–6435):
     // its 13px muted pretty-wrap wins, while the centered 66ch measure and 1.7 leading remain.
-    let style = type_::BODY.lh(type_::BODY.size * type_::PROSE_LEADING);
+    let style = type_::BODY.lh(type_::BODY.size * type_::INTRO_LEADING);
     let range = words.len().saturating_sub(FREE.len())..words.len();
     let mut caption = text(words).font(style).color(l.c("text-muted")).pretty_lines()
         .max_w(rune::text::advance("0", style) * 66.0).shrink().align(Align::Center).key("home-intro");

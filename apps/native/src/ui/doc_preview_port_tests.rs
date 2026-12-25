@@ -337,7 +337,8 @@ fn a_long_document_is_cut_at_340_padded_12_16_6_and_the_foot_says_the_rest_is_in
 #[test]
 fn a_new_documents_page_reads_in_the_prose_face_at_the_prose_size() {
     assert_eq!(css(".lc-docpreview__page", "font-family"), "var(--lc-font-prose)");
-    let prose = length(&css(".lc-docpreview__page", "font-size"));
+    assert_eq!(css(".lc-docpreview__page", "font-size"), "var(--lc-text-prose)");
+    let prose = crate::look::reading_size::px("standard");
     let patch = "--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1,1 @@\n+Warm and plain.";
     for smoothing in SMOOTHINGS {
         let rt = fold(written("C:/work/notes.md", patch), true, smoothing);

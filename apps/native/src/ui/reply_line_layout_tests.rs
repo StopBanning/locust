@@ -6,7 +6,7 @@ fn one_per_line_prose_stays_one_per_line_inside_a_reply() {
     assert_eq!(value(css, "white-space"), "pre-line");
     let rt = window("README.md\nstatus.ts\n\nThen write a summary.");
     let names = words(&rt, "README.md\nstatus.ts");
-    near(names.rect[3], 2.0 * token("text-prose", None) * 1.7, "two lines of file names");
+    near(names.rect[3], 2.0 * crate::look::reading_size::line("standard"), "two lines of file names");
     assert!(words(&rt, "Then write a summary.").rect[1] > names.rect[1] + names.rect[3]);
 }
 

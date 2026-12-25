@@ -412,7 +412,7 @@ fn stopped_fold_and_its_outcome_leave_the_css_room_before_the_turn_foot() {
         .split(';').next().unwrap().trim().trim_end_matches("px").parse::<f32>().unwrap();
     let padding = CSS.split_once("\n.lc-steps__line {").unwrap().1
         .split_once("padding: ").unwrap().1.split_once("px ").unwrap().0.parse::<f32>().unwrap();
-    let line = token("text-control") * token("leading-prose");
+    let line = crate::look::reading_size::line("standard"); // the step line is a paragraph's height
     let near = |actual: f32, expected: f32, label| {
         assert!((actual - expected).abs() < 0.1, "{label}: {actual} vs CSS {expected}")
     };
