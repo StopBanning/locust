@@ -7951,6 +7951,9 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     // would only reach the exact local fake inside this isolated process.
     let (dirs,store,rt)=window_without_browser_bridge("ask");
     let mut rt=Box::new(rt);
+    // first_records reads a directory, not a missing-directory sentinel.
+    // Here it must exist before the initial, deliberately refused Send.
+    std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
     let _hook=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
     crate::prepare_window_engine(false);
     rt.state.engine=None;
@@ -7997,7 +8000,7 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     rt.state.team.request(team,move |team|{
         crate::join_engine_with(true,false,||{
             held.recv_timeout(Duration::from_secs(30)).expect("release the synthetic join");
-            Ok(Arc::new(Joined))
+            Ok(Arc::new(Joined) as Arc<dyn EngineApi>)
         }).unwrap();
         let _=joined.send(());
         held_roster.recv_timeout(Duration::from_secs(30)).expect("release the roster after the owner chose");
