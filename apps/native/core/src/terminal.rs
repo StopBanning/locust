@@ -2,7 +2,6 @@
 use crate::runtime::process;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -12,6 +11,15 @@ use std::{
 
 #[path = "terminal_frames.rs"]
 mod terminal_frames;
+#[path = "terminal_protocol.rs"]
+mod terminal_protocol;
+pub use terminal_protocol::{LiveParser, TerminalColors};
+use terminal_protocol::{InputPipe, Responses};
+#[cfg(test)]
+use terminal_protocol::{test_protocol, MAX_PENDING_INPUT};
+#[cfg(test)]
+#[path = "terminal_protocol_tests.rs"]
+mod terminal_protocol_tests;
 
 pub fn shell() -> PathBuf {
     std::env::var_os("SHELL")
@@ -21,9 +29,10 @@ pub fn shell() -> PathBuf {
 }
 pub struct Terminal {
     pub folder: PathBuf,
-    pub screen: Arc<Mutex<vt100::Parser>>,
+    pub screen: Arc<Mutex<LiveParser>>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: InputPipe,
+    colors: Arc<Mutex<TerminalColors>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     eof: Arc<AtomicBool>,
     pub exit: Option<u32>,
@@ -31,11 +40,18 @@ pub struct Terminal {
 }
 impl Terminal {
     pub fn open(folder: &Path, file: &Path, args: &[&str]) -> Result<Self, String> {
-        Self::open_unless(check_policy().err(), folder, file, args)
+        Self::open_with_colors(folder,file,args,TerminalColors::default())
+    }
+    pub fn open_with_colors(folder:&Path,file:&Path,args:&[&str],colors:TerminalColors)->Result<Self,String>{
+        Self::open_colored_unless(check_policy().err(),folder,file,args,colors)
     }
     /// Opens a shell unless `refused` says why not: the refusal, or a folder that is not one, comes before anything is
     /// spawned (Electron's terminal host refuses a direct request the same way).
+    #[cfg(test)]
     pub(crate) fn open_unless(refused: Option<String>, folder: &Path, file: &Path, args: &[&str]) -> Result<Self, String> {
+        Self::open_colored_unless(refused,folder,file,args,TerminalColors::default())
+    }
+    fn open_colored_unless(refused: Option<String>, folder: &Path, file: &Path, args: &[&str], colors: TerminalColors) -> Result<Self, String> {
         if let Some(refused) = refused {
             return Err(refused);
         }
@@ -54,11 +70,16 @@ impl Terminal {
         cmd.env("TERM", "xterm-256color");
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
-        let screen = Arc::new(Mutex::new(parser(24, 80)));
+        let writer=InputPipe::start(writer);
+        let responses=Responses::new(writer.clone(),colors);
+        let colors=responses.colors();
+        let screen=Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(nz(24),nz(80),10_000,responses)));
         let drawn = screen.clone();
         let eof = Arc::new(AtomicBool::new(false));
         let ended = eof.clone();
+        let ending_writer=writer.clone();
         drive_frames(reader, drawn, |parser, bytes| parser.process(bytes), move || {
+            ending_writer.close();
             ended.store(true, Ordering::Release);
         });
         Ok(Self {
@@ -66,18 +87,19 @@ impl Terminal {
             screen,
             master: pair.master,
             writer,
+            colors,
             child,
             eof,
             exit: None,
             size: (80, 24),
         })
     }
+    pub fn set_colors(&self, colors: TerminalColors) {
+        *crate::invariants::lock(&self.colors)=colors;
+    }
     pub fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
         if !self.live() { return Ok(()); }
-        self.writer
-            .write_all(bytes)
-            .and_then(|_| self.writer.flush())
-            .map_err(|e| e.to_string())
+        self.writer.input(bytes)
     }
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
         if !self.live() { return Ok(()); }
@@ -115,6 +137,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
+        self.writer.close();
         if self.exit.is_none() {
             if let Some(pid) = self.child.process_id() {
                 #[cfg(unix)]

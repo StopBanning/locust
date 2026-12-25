@@ -72,7 +72,7 @@ fn shell(script: &str) -> (terminal::Terminal, std::path::PathBuf) {
     (t, dir)
 }
 
-fn wait_for(screen: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, words: &str) {
+fn wait_for(screen: &std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>, words: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !crate::invariants::lock(screen).screen().contents().contains(words) {
         assert!(std::time::Instant::now() < deadline, "never saw {words:?}");

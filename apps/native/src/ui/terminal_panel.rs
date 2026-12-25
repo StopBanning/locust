@@ -27,6 +27,7 @@ pub(super) struct Panel {
     pub commands: Vec<Entry>,
     command_log_cap: std::cell::Cell<Option<f32>>,
     pub preview: Option<vt100::Parser>,
+    colors: std::cell::Cell<terminal::TerminalColors>,
     pub catchup: Latest<Result<usize, String>>,
     /// The turn the last catch-up was asked from, and whether the window had focus at the last poll (App.tsx 0.391:
     /// asked when a conversation is shown, and again on focus; Electron has no button that asks).
@@ -53,7 +54,7 @@ pub(super) struct Panel {
 pub(super) struct Tab {
     term: Option<terminal::Terminal>,
     pub folder: std::path::PathBuf,
-    pub screen: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+    pub screen: std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>,
     pub exit: Option<u32>,
 }
 impl From<terminal::Terminal> for Tab {
@@ -73,7 +74,7 @@ impl Tab {
         Ok(())
     }
 }
-type ScreenId = std::sync::Arc<std::sync::Mutex<vt100::Parser>>;
+type ScreenId = std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>;
 struct ClosingTab { screen: ScreenId, job: Latest<()> }
 struct ResumeJob { mission: String, offer: Option<TerminalOffer>, job: Latest<Result<(), String>> }
 struct CommandJob {
@@ -295,6 +296,7 @@ fn add_shell(s: &mut State, id: Option<&str>) {
     s.terminal.error = None;
     let context = terminal_context(s);
     let store = s.data.clone();
+    let colors=s.terminal.colors.get();
     #[cfg(test)]
     let test_open = s.terminal.test_open.clone();
     let job = s.review_job.sibling();
@@ -307,7 +309,7 @@ fn add_shell(s: &mut State, id: Option<&str>) {
             let args: Vec<&str> = shell.args.iter().map(String::as_str).collect();
             let path = resolve_folder(store, &context)
                 .ok_or_else(|| "Choose a project folder first. Your terminals are unchanged.".to_owned())?;
-            permit.spawn(|| terminal::Terminal::open(&path, &shell.file, &args)
+            permit.spawn(|| terminal::Terminal::open_with_colors(&path, &shell.file, &args, colors)
                 .map(|term| (term, shell.name)))
         })).unwrap_or_else(|_| Err(OPEN_FAILED.into()));
         (answer, permit)
@@ -322,6 +324,7 @@ fn poll_open(s: &mut State) -> bool {
     s.terminal.open_job = None;
     match answer {
         Ok((term, shell)) => {
+            term.set_colors(s.terminal.colors.get());
             s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
             s.terminal.tabs.push(term.into());
             s.terminal.meta.push(TabMeta { shell, exit_written: false });
@@ -801,6 +804,19 @@ pub(super) fn exit_line(code: u32) -> String {
 /// colours are black = `--lc-bg-app`, red, green, yellow = amber, blue, magenta = violet, cyan = blue, white =
 /// `--lc-text-secondary`, and the bright eight the same accents, with bright black = `--lc-text-muted` and bright
 /// white = `--lc-text-primary`.
+// Use exactly the foreground, ground, and cursor applied by grid below
+// (TerminalPanel.tsx:12–20,115,160), including a changed System appearance.
+// A tiny color receipt, not a screen/parser lock; hidden tabs follow too.
+pub(super) fn observe_theme(s:&State,p:&Palette) {
+    let l=crate::look::controls::Look::of(p);
+    let rgb=|color:Color| [color.r,color.g,color.b].map(|v|(rune::color::srgb_encode(v).clamp(0.,1.)*255.).round() as u8);
+    let foreground=rgb(l.c("text-primary"));
+    let colors=terminal::TerminalColors{foreground,background:rgb(l.c("bg-chrome")),cursor:foreground};
+    if s.terminal.colors.replace(colors)!=colors {
+        for tab in &s.terminal.tabs {if let Some(term)=&tab.term{term.set_colors(colors);}}
+    }
+}
+
 pub(super) fn ansi_base(l: &crate::look::controls::Look, n: u8) -> Color {
     const NAMES: [&str; 16] = [
         "bg-app", "red", "green", "amber", "blue", "violet", "blue", "text-secondary",
@@ -864,8 +880,7 @@ pub(super) fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
         s.terminal.error = Some("The browser could not be opened. Your shell is unchanged.".into());
     }
 }
-fn grid(parser: &vt100::Parser, l: &crate::look::controls::Look, selection: Option<(usize, usize)>) -> El {
-    let screen = parser.screen();
+fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Option<(usize, usize)>) -> El {
     let (rows, cols) = screen.size();
     let (cell_w, cell_h) = cell_size();
     // xterm's theme (TerminalPanel.tsx:15-16): primary ink on the chrome ground, primary selection ink on the selected
@@ -1195,10 +1210,10 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         // The screen Arc is the tab's stable identity even when an earlier
         // tab is removed and its list index changes.
         body = body.focus_on_change(format!("terminal:{:p}", std::sync::Arc::as_ptr(&t.screen)));
-        body = body.child(grid(&crate::invariants::lock(&t.screen), &l, s.terminal.selection));
+        body = body.child(grid(crate::invariants::lock(&t.screen).screen(), &l, s.terminal.selection));
         panel = panel.child(body);
     } else if let Some(parser) = &s.terminal.preview {
-        panel = panel.child(body.child(grid(parser, &l, None)));
+        panel = panel.child(body.child(grid(parser.screen(), &l, None)));
     } else {
         let empty = if opening { "Opening terminal…" } else { "Open a terminal with +. New tabs use the conversation’s folder." };
         panel = panel.child(message(empty.into(), false));

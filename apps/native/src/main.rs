@@ -4357,6 +4357,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return look::gallery::view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
     let p = window_glass::page_palette(s, s.appearance.unwrap_or_else(|| cx.system_dark()));
+    terminal_panel::observe_theme(s,&p);
     // SplashApp.tsx:66–79 mounts only BootScreen; shell.css:19876–19888
     // centers its own bezel on transparent ground, outside the workroom.
     if pages::is(s, pages::Page::Boot) {
