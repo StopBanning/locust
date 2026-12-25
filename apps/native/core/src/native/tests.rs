@@ -4964,7 +4964,7 @@ fn job222_panel_owner_uses_the_recorded_route_and_never_guesses_a_missing_accoun
 fn a_draft_of_a_big_change_is_asked_for_and_a_message_that_long_is_not() {
     let t = Temp::new();
     let store = t.store();
-    let _hook = hooks::install(store.clone(), fake("success"));
+    let _hook = hooks::install(store.clone(), fake("panel-large-change"));
     let long = "+ a changed line\n".repeat(2_600);
     assert!(long.len() > crate::commit_draft::MAX_DRAFT_DIFF_CHARS);
     assert_eq!(run_once(&codex(&t), &t.0, &long).unwrap(), "Hello world");
@@ -5127,7 +5127,7 @@ fn job223_a_persons_send_cannot_gain_the_panel_prompt_limit_by_naming_a_panel() 
 fn job223_the_large_panel_prompt_is_recorded_whole_but_not_by_the_ordinary_writer() {
     let t=Temp::new();
     let store=t.store();
-    let _hook=hooks::install(store.clone(),fake("success"));
+    let _hook=hooks::install(store.clone(),fake("panel-large-record"));
     let prompt="fixture change\n".repeat(3_000);
     let metadata=json!({"startedBy":{"kind":"commit-draft"},"panelSlot":true,"mode":"ask","sandbox":"read-only"});
     assert!(LedgerWriter::create_runtime_with(&store,"m_forged",&prompt,"fixture","fixture","codex",&[],None,&metadata).is_err());

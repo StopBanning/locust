@@ -44,6 +44,14 @@ PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Syntheti
 # This scenario deliberately differs from the comparison's opening prompt.
 if scenario == 'compare-retry':
     PROMPT = 'Explain worktrees'
+# Generated panel requests carry the complete diff. The fixture must
+# validate these exact synthetic words, not accept arbitrary input.
+if scenario == 'panel-large-change':
+    PROMPT = '+ a changed line\n' * 2600
+    base = 'success'
+elif scenario == 'panel-large-record':
+    PROMPT = 'fixture change\n' * 3000
+    base = 'success'
 def send(v):
     print(json.dumps(dict(jsonrpc='2.0', **v)), flush=True)
 def notify(method, **params):
