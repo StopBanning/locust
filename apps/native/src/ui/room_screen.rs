@@ -1865,7 +1865,10 @@ fn view_post(
     }
     meta_parts.push(post_headline(&statuses));
 
-    let mut face_strip = row().w_full().gap(6.0).center_y();
+    // `.lc-posthead__index` is flex:none (shell.css:4542–4548): reserve
+    // the faces' actual seats, not the whole row. Otherwise a truncating
+    // counts label receives zero width even on the ordinary two-face post.
+    let mut face_strip = row().shrink_weight(0.0).gap(6.0).center_y();
     for st in &statuses {
         let a11y = match st.state {
             MemberPostState::NotAsked => format!("{}, not asked", st.name),

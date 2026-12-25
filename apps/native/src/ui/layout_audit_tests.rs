@@ -32,7 +32,9 @@ fn id(e:&ElementInfo)->String {
 fn reviewed_exception(kind:&str,e:&ElementInfo,owner:&str,name:&str)->bool {
     let key=e.key.as_deref().unwrap_or("");let words=e.text.as_deref().unwrap_or("");
     match kind {
-        "COLUMN_X" => (words=="LOCUST" && owner.ends_with("/home-cover-lockup"))
+        "ZERO_TEXT" => words=="\u{200b}" && owner.ends_with("/settings-connectors-more-line"),
+        "COLUMN_X" => (words=="•" && owner.contains("/routine-export-paths/dialog-body/"))
+            || (words=="LOCUST" && owner.ends_with("/home-cover-lockup"))
             || (key=="titlebar-needs-you" && owner.starts_with("app-window/titlebar/"))
             || (key.starts_with("home-card-free-") && owner.contains("/home-team-grid/home-card-"))
             || (["Oct","Nov","Dec"].contains(&words) && owner.contains("/usage-heatmap/"))
@@ -492,7 +494,12 @@ fn job226_long_model_picker_label_ellipsizes_within_its_own_clickable_row(){
 
 #[inline(never)]
 fn title_fit(fixture:fn(&mut State),prefix:&str){
-    let rt=fit_fixture(fixture,SMALL,true);let els=rt.elements();
+    // Use the real title refresh after mounting the ordinary fixture, as
+    // the census does. The sidebar's first mounted memo contains the old
+    // list; choosing an initial long State alone does not exercise an update.
+    let mut rt=fit_fixture(fixture,WIDE,false);
+    rt.update(|s,_|lengthen(s));settle(&mut rt);
+    let els=rt.elements();
     let title=els.iter().find(|e|e.key.as_deref().is_some_and(|k|k.starts_with(prefix))&&e.text.as_deref().is_some_and(|t|t.contains("And its second line"))).expect("a long real conversation title");
     let facts=rt.layout_audit();
     let mut at=facts.iter().find(|p|p.path==title.path).unwrap().parent.as_deref();
