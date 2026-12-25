@@ -3415,6 +3415,7 @@ impl DeskBatchGate {
 #[test]
 fn job220_desk_frame_fast_reads_land_while_history_waits_and_mutations_keep_order() {
     use crate::desk_host::{DeskHandler, DeskValue};
+    // The queued action is an ordered one: a Stop goes past the line on purpose (desk_host.rs URGENT).
     let (entered, next) = mpsc::channel();
     let history = DeskBatchGate::default();
     let first = DeskBatchGate::default();
@@ -3435,14 +3436,14 @@ fn job220_desk_frame_fast_reads_land_while_history_waits_and_mutations_keep_orde
         hold.wait(); log.lock().unwrap().push("finished first"); Ok(DeskValue::Json(json!(true)))
     }));
     let log = order.clone();
-    h.insert("codex-mission:cancel".into(), Arc::new(move |_, _| {
+    h.insert("folder:switch".into(), Arc::new(move |_, _| {
         log.lock().unwrap().push("second"); Ok(DeskValue::Json(json!(true)))
     }));
     let f = DeskBatchFixture::new(h);
     let mut b = f.browser();
     b.take();
     b.send(vec![desk_batch_call("slow", "mission-history:list"),
-        desk_batch_call("first", "appearance:set"), desk_batch_call("second", "codex-mission:cancel"),
+        desk_batch_call("first", "appearance:set"), desk_batch_call("second", "folder:switch"),
         desk_batch_call("fast", "appearance:get")]);
     let mut seen = (0..3).map(|_| next.recv_timeout(Duration::from_secs(30)).unwrap()).collect::<Vec<_>>();
     seen.sort_unstable();
@@ -3489,6 +3490,7 @@ fn job220_desk_frame_reuses_four_bounded_read_workers() {
 #[test]
 fn job220_desk_replaced_browser_drops_old_read_and_queued_action() {
     use crate::desk_host::{DeskHandler, DeskValue};
+    // The queued action is an ordered one: a Stop goes past the line on purpose (desk_host.rs URGENT).
     let gate = DeskBatchGate::default();
     let barrier = DeskBatchGate::default();
     let (tx, rx) = mpsc::channel();
@@ -3503,7 +3505,7 @@ fn job220_desk_replaced_browser_drops_old_read_and_queued_action() {
     }));
     let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = n.clone();
-    h.insert("codex-mission:cancel".into(), Arc::new(move |_, _| {
+    h.insert("folder:switch".into(), Arc::new(move |_, _| {
         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Ok(DeskValue::Json(json!(true)))
     }));
     let hold = barrier.clone(); let entered = tx.clone();
@@ -3514,13 +3516,13 @@ fn job220_desk_replaced_browser_drops_old_read_and_queued_action() {
     let mut old = f.browser(); old.take();
     let mut new = f.browser();
     old.send(vec![desk_batch_call("oldread","mission-history:list"), desk_batch_call("oldfirst","appearance:set"),
-        desk_batch_call("oldsecond","codex-mission:cancel")]);
+        desk_batch_call("oldsecond","folder:switch")]);
     let mut seen = vec![rx.recv_timeout(Duration::from_secs(30)).unwrap(), rx.recv_timeout(Duration::from_secs(30)).unwrap()];
     seen.sort_unstable(); assert_eq!(seen, ["first","read"]);
     new.take();
     assert_eq!(old.receive(|v| v["kind"]=="taken")["by"], "browser");
     gate.release();
-    new.send(vec![desk_batch_call("newaction","codex-mission:cancel")]);
+    new.send(vec![desk_batch_call("newaction","folder:switch")]);
     assert_eq!(new.reply("newaction")["ok"], true);
     new.send((0..4).map(|i| desk_batch_call(&format!("barrier{i}"),"appearance:get")).collect());
     // Every read worker has moved onto the barrier: the previous history reply has completed.

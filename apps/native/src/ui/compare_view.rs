@@ -2989,8 +2989,8 @@ pub(super) fn start_benchmark_rerun(s:&mut State,times:usize){
     s.compare.recover_when_joined=false;
     let Some(id)=s.compare.active_id.clone() else{return};
     let id=s.compare.compares.iter().find(|c|c.compare_id==id).and_then(|c|c.rerun_of.clone()).unwrap_or(id);
-    let Some(store)=s.data.clone() else{return};
     let Some(folder)=active_folder(s) else{s.compare.benchmark_problem=Some((id,"No conversation folder.".into()));return;};
+    let Some(store)=s.data.clone() else{return};
     let Some(owner)=ensure_reruns(s) else{return};
     s.compare.benchmark_problem=None;
     s.compare.rerun_start.request((store,folder,id,times,owner),|(store,folder,id,times,owner)|{

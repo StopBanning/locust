@@ -623,14 +623,15 @@ mod tests {
         let a=temp.path().join("a");
         let b=temp.path().join("b");
         put(store.root(),crate::folders::FOLDERS_FILE,json!({"schemaVersion":1,"folders":[
-            {"id":workspace_id(Some(&a)),"path":a,"lastUsedAt":"2026-01-01T00:00:00Z","ignored":"private"},
+            {"id":workspace_id(Some(&a)),"path":a,"lastUsedAt":"2026-01-01T00:00:00Z","ignored":"do not send"},
             {"id":workspace_id(Some(&b)),"path":b,"lastUsedAt":"2026-01-02T00:00:00Z"}
         ]}));
         let answer=request(&store,Some(&a),"folder:list",&[]);
         assert_eq!(answer["currentId"],workspace_id(Some(&a)));
         assert_eq!(answer["folders"][0]["name"],"b");
         assert_eq!(answer["folders"][1]["name"],"a");
-        assert!(!answer.to_string().contains("private"));
+        // Not a word a Mac's own temporary path holds (/private/var/...).
+        assert!(!answer.to_string().contains("do not send"));
     }
 
     #[test]

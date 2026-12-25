@@ -4,7 +4,7 @@
 //! (`decide_approval`, `answer_approval`), the engine wire the window drives (`engine_process.rs`, `engine_api.rs`),
 //! and the window's own presses (`src/ui`, `src/quick.rs`). A new caller (a relay path, a block parser) fails here and
 //! has to say why it may. The phone on the home Wi-Fi (`phone_calls.rs`) and the opted-in editor's own turn
-//! (`door.rs`, only `Editors::answer`) say why below; Electron's chat-app callers
+//! (`door.rs`, only `Editors::answer`) and the browser the person paired (`desk_actions.rs`) say why below; Electron's chat-app callers
 //! are a networked feature native does not have.
 
 use std::path::{Path, PathBuf};
@@ -59,7 +59,9 @@ fn only_the_channel_the_windows_funnels_and_a_persons_press_answer_an_approval()
         // (Electron's phoneCalls.decide); a page or a teammate's words never reach it (PHONE-NOTES.md).
         // door.rs: an editor's session answering its own current turn's card, once, only while the person has turned on
         // "Let editors answer cards for their own turns" (locust-cli-sessions.ts `answer`); held below to that one place.
-        matches!(rel.as_str(), "core/src/approval.rs" | "core/src/native.rs" | "core/src/engine_process.rs" | "core/src/engine_api.rs" | "src/quick.rs" | "core/src/phone_calls.rs" | "core/src/door.rs")
+        // desk_actions.rs: the person's own press in a browser they paired, over the sealed link; Electron's desk sends it
+        // to the same handler as the window's (desk-calls.ts:276), Allow once or Deny, never Always; held below.
+        matches!(rel.as_str(), "core/src/approval.rs" | "core/src/native.rs" | "core/src/engine_process.rs" | "core/src/engine_api.rs" | "src/quick.rs" | "core/src/phone_calls.rs" | "core/src/door.rs" | "core/src/desk_actions.rs")
             || rel.starts_with("src/ui/")
     };
     let callers: Vec<String> = all
@@ -80,6 +82,16 @@ fn only_the_channel_the_windows_funnels_and_a_persons_press_answer_an_approval()
         .map(|(at, _)| lines[..=at].iter().rev().find_map(|l| l.trim_start().strip_prefix("fn ").and_then(|f| f.split('(').next())).unwrap_or(""))
         .collect();
     assert_eq!(in_door, vec!["answer"], "in door.rs only an editor's session answers its own card");
+
+    // In desk_actions.rs, one place, and "always" is turned away before it: a browser never makes a standing grant.
+    let desk = &all.iter().find(|(p, _)| p.ends_with("core/src/desk_actions.rs")).unwrap().1;
+    assert_eq!(desk.matches(".decide(").count(), 1, "one road from a paired browser");
+    let its = &desk[desk.find("\nfn decide(engine").expect("the browser's answer")..];
+    let refused = its.find(r#"if request["decision"] == "approve-always" { return Err("#).expect("always is refused");
+    assert!(refused < its.find("engine.answer(").unwrap() && refused < its.find("engine.decide(").expect("in that function"));
+    // Only the desk's own registration hands it a call, and that table is reached through desk_host's pairing.
+    let hands: Vec<_> = all.iter().filter(|(_, text)| text.contains("desk_actions::answer(")).map(|(p, _)| p.file_name().unwrap().to_owned()).collect();
+    assert_eq!(hands, ["desk_reads.rs"]);
 
     // In native.rs, the window's two funnels and nothing else.
     let native = &all.iter().find(|(p, _)| p.ends_with("core/src/native.rs")).unwrap().1;

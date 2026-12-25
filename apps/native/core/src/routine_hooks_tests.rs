@@ -846,7 +846,7 @@ fn a_relay_that_refuses_a_link_is_not_a_failed_sync_and_the_editor_says_the_link
 fn the_routines_panel_syncs_its_links_through_the_sync_that_notes_a_failure() {
     // Both of the window's syncs Electron's `syncHooks` stands for: after a save or a removal, and the routines' tick.
     let panel = include_str!("../../src/ui/routines_panel.rs");
-    assert!(panel.contains("hooks.sync_or_note(&log_root);"));
+    assert!(panel.contains("hooks.sync_or_note(store.root())"));
     assert!(panel.contains("host.hooks().sync_or_note(host.store().root());"));
     assert!(!panel.contains("hooks.sync();") && !panel.contains("hooks().sync();"), "a sync whose failure is dropped");
 }

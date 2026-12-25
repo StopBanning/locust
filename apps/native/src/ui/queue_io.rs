@@ -812,6 +812,8 @@ mod job201_recovery_tests {
         // A second, unrelated receipt is left on the shelf (no live host).
         let other = s.queue_rows.pop().unwrap();
         composer::queue_store::write_dispatch(&disk.1, &s.queue_rows, &[other]).unwrap();
+        // This window sent it, so the list it last saw on disk no longer has it either.
+        s.queue_io.observed = s.queue_rows.clone();
         s.queue_io.returning.push(TrackedStart {attempt:17,ids:vec!["other".into()]});
         press_queue_send(&mut s,&mut Tx::default(),"run_one","one",false);
         ready.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -871,6 +873,8 @@ mod job201_recovery_tests {
             // this success. It has no relationship to this send's attempt.
             let other = s.queue_rows.pop().unwrap();
             composer::queue_store::write_dispatch(&disk.1, &s.queue_rows, &[other]).unwrap();
+            // This window sent it, so the list it last saw on disk no longer has it either.
+            s.queue_io.observed = s.queue_rows.clone();
             let (entered, started) = mpsc::channel();
             let (release, waiting) = mpsc::channel();
             let waiting = std::sync::Mutex::new(waiting);
