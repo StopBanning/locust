@@ -184,6 +184,7 @@ fn settings_keeps_the_native_storage_report_and_its_date() {
     };
     let mut s = p.state();
     reload(&mut s);
+    crate::backup_section::finish_privacy_test_work(&mut s);
     assert_eq!(s.settings_panel.privacy.storage, Some(Ok(expected)));
 }
 
@@ -196,6 +197,7 @@ fn settings_keeps_a_storage_error_not_an_empty_report() {
     fs::write(&p.history, b"not a directory").unwrap();
     let mut s = p.state();
     reload(&mut s);
+    crate::backup_section::finish_privacy_test_work(&mut s);
     assert_eq!(s.settings_panel.privacy.storage, Some(Err("The local mission history could not be measured.".into())));
 }
 
