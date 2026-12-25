@@ -199,9 +199,18 @@ fn job222_browser_mcp_reads_only_the_existing_door_and_claude_status(){
     assert_eq!(job219_read_value(&relay,&browser,"door"),json!({"enabled":true,"ownMode":true,"editorSeen":true,
         "claudeCommand":"fixture setup","codexConfig":"fixture config","openclawCommand":"fixture openclaw"}));
     assert_eq!(job219_read_value(&relay,&browser,"claude"),json!({"kind":"not-added"}));
+    desk_frame(&relay,&browser,2,json!([
+        job219_request("valid-state-bad-door","locust-mcp:get",json!({"enable":true})),
+        job219_request("valid-state-bad-claude","locust-mcp:claude-app",json!({"enable":true}))]));
+    pump_until(&mut rt,"arguments refuse while state valid",|_|["valid-state-bad-door","valid-state-bad-claude"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
+    for id in ["valid-state-bad-door","valid-state-bad-claude"] {assert_eq!(job219_desk_answer(&relay,&browser,id).unwrap()["ok"],false);}
+    std::fs::write(&marks,json!({"changedAt":"invalid"}).to_string()).unwrap();
+    desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"malformed-marks","channel":"locust-mcp:claude-app","args":"[]"}]));
+    pump_until(&mut rt,"malformed marks",|_|job219_desk_answer(&relay,&browser,"malformed-marks").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"malformed-marks").unwrap()["ok"],false);
     available.store(false,Ordering::Release);
     std::fs::write(&marks,"bad").unwrap();
-    desk_frame(&relay,&browser,2,json!([
+    desk_frame(&relay,&browser,4,json!([
         {"kind":"call","id":"unknown-door","channel":"locust-mcp:get","args":"[]"},
         {"kind":"call","id":"unknown-claude","channel":"locust-mcp:claude-app","args":"[]"},
         job219_request("bad-door","locust-mcp:get",json!({"enable":true})),

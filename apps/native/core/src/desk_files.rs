@@ -481,6 +481,7 @@ mod tests{
         assert_eq!(request(&outbound)["message"],DOWNLOAD_OUTSIDE);
         std::fs::create_dir_all(f.store.root()).unwrap();let private=f.store.root().join("private.bin");std::fs::write(&private,"private").unwrap();
         assert_eq!(request(&private)["message"],DOWNLOAD_OUTSIDE);
+        assert_eq!(answer(&f.store,Some(&f.root),"workspace:download",&[DeskValue::Json(json!(private))]).unwrap().to_json_lossy()["message"],DOWNLOAD_OUTSIDE);
         assert_eq!(request(&f.folder)["message"],DOWNLOAD_FAILED);
         assert_eq!(request(&f.folder.join("gone"))["message"],DOWNLOAD_FAILED);
         assert_eq!(f.ask("workspace:download",vec![]).unwrap()["message"],"There is no file to save.");
@@ -506,6 +507,7 @@ mod tests{
 "]{assert_eq!(ask(bad,"AQID")["ok"],false);}
         for bad in ["", "bad!", "AQI", "AQI==="]{assert_eq!(ask("bad.bin",bad)["ok"],false);}
         assert_eq!(paste(&f.store,None,&args("good","AQID")).unwrap().to_json_lossy()["ok"],false);
+        assert_eq!(paste(&f.store,Some(f.store.root()),&args("good","AQID")).unwrap().to_json_lossy()["ok"],false);
         let big="A".repeat(crate::attachments::MAX_PASTED_BYTES.div_ceil(3)*4+4);
         assert_eq!(ask("big",&big)["message"],"That is too large to paste. Attach it with the + button instead.");
         let forged=DeskValue::Json(json!({"name":"bad","bytes":{"$bytes":"AQID"},"folder":f.root}));

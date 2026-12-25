@@ -714,4 +714,10 @@ fn job222_discovery_log_records_real_probe_starts_and_late_finishes_in_order(){
     for _ in 0..512{log.reasked("cursor");}
     assert!(log.replay().is_none(),"an overbound log is unknown, not an empty fake sweep");
     log.start();assert_eq!(log.replay().unwrap().len(),1);
+    let mut sample=pending_found("cursor","Cursor");sample.installed=true;sample.checking=false;
+    sample.status=Probe::AuthRequired;sample.version=Some("sk-fixtureabcdefghijklmnop".into()); // made-up public-guard: allow
+    log.started("cursor","Cursor","cursor-agent");log.finished("cursor",&sample);log.finish(&[sample]);
+    let rows=log.replay().unwrap();assert_eq!(rows[2]["outcome"],"needs-signin");
+    assert!(!rows[2]["version"].as_str().unwrap().contains("sk-fixture")); // made-up public-guard: allow
+    assert_eq!(rows[3]["needsYou"],1);
 }
