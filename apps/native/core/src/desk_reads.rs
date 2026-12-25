@@ -13,7 +13,8 @@ pub const CHANNELS: &[&str] = &[
     "workspace-settings:read", "teammates:list", "groups:list", "rooms:list",
     "folder:list", "routines:list", "memory:list", "runtime:commands", "compare:list",
     "teammate:tune-lesson-list", "teammate:skills-list", "conversation:references",
-    "mission:storage", "panel-runs:list", "own-commands:list",
+    "mission:storage", "panel-runs:list", "own-commands:list", "own-commands:expand",
+    "ownModels:list", "diagnostics:report",
 ];
 
 const UNREADABLE: &str = "The saved record could not be read.";
@@ -338,15 +339,9 @@ fn skills(store: &Store) -> Result<Value,String> {
 /// main/index.ts:5449–5462; main/own-command-ipc.ts:18–53;
 /// main/terminal-folder.ts:5–27. A browser can name the conversation or
 /// teammate, never the command directory. No worktree lookup is launched.
-fn own_commands_list(store: &Store, workspace: Option<&Path>, args: &[DeskValue]) -> Result<Value, String> {
+fn command_folder(store: &Store, workspace: Option<&Path>, input: &Value) -> Result<Option<std::path::PathBuf>, String> {
     const BAD: &str = "The command request was refused.";
-    let empty = json!({});
-    let input = match args {
-        [] | [DeskValue::Undefined] | [DeskValue::Json(Value::Null)] => &empty,
-        [DeskValue::Json(v)] if v.is_object() => v,
-        _ => return Err(BAD.into()),
-    };
-    let obj = input.as_object().expect("command context");
+    let obj = input.as_object().ok_or(BAD)?;
     if obj.keys().any(|key| !matches!(key.as_str(),"missionId"|"teammateId")) { return Err(BAD.into()); }
     let id = |key: &str| -> Result<Option<&str>,String> {
         match obj.get(key) {
@@ -388,6 +383,18 @@ fn own_commands_list(store: &Store, workspace: Option<&Path>, args: &[DeskValue]
         if !chosen.is_absolute() || !chosen.is_dir() { return Err("That folder could not be read.".into()); }
         *chosen=chosen.canonicalize().map_err(|_| "That folder could not be read.")?;
     }
+    Ok(folder)
+}
+
+fn own_commands_list(store: &Store, workspace: Option<&Path>, args: &[DeskValue]) -> Result<Value, String> {
+    const BAD: &str = "The command request was refused.";
+    let empty = json!({});
+    let input = match args {
+        [] | [DeskValue::Undefined] | [DeskValue::Json(Value::Null)] => &empty,
+        [DeskValue::Json(v)] if v.is_object() => v,
+        _ => return Err(BAD.into()),
+    };
+    let folder = command_folder(store,workspace,input)?;
     let commands = crate::own_commands::commands_checked(store.electron(),folder.as_deref())?
         .into_iter().map(|command| {
             let mut public=json!({"name":command.name,"source":command.source.as_str()});
@@ -397,6 +404,53 @@ fn own_commands_list(store: &Store, workspace: Option<&Path>, args: &[DeskValue]
             public
         }).collect::<Vec<_>>();
     Ok(json!({"ok":true,"commands":commands}))
+}
+
+/// own-command-ipc.ts:54–62, own-command-host.ts:176–191. A read
+/// channel must never run a shell. The executable form still belongs to
+/// the computer, even if the computer has previously allowed that folder.
+fn own_command_expand(store: &Store, workspace: Option<&Path>, args: &[DeskValue]) -> Result<Value,String> {
+    const BAD: &str = "The command request was refused.";
+    let [DeskValue::Json(input)]=args else {return Err(BAD.into())};
+    let mut context=input.as_object().ok_or(BAD)?.clone();
+    let name=context.remove("name").and_then(|v|v.as_str().map(str::to_owned)).ok_or(BAD)?;
+    let source=match context.remove("source").as_ref().and_then(Value::as_str) {
+        Some("global")=>crate::own_commands::Source::Global,
+        Some("project")=>crate::own_commands::Source::Project,
+        _=>return Err(BAD.into()),
+    };
+    let arguments=context.remove("arguments").and_then(|v|v.as_str().map(str::to_owned)).ok_or(BAD)?;
+    let folder=command_folder(store,workspace,&Value::Object(context))?;
+    let commands=crate::own_commands::commands_checked(store.electron(),folder.as_deref())?;
+    let command=commands.iter().find(|one|one.source==source&&one.name.eq_ignore_ascii_case(&name))
+        .ok_or(crate::own_commands::NOT_IN_FOLDER)?;
+    let (blocks,text)=crate::own_commands::prepare_own_command(&command.body,&arguments)?;
+    if !blocks.is_empty() {
+        return Err(crate::desk::WINDOW_ONLY_SAYS.into());
+    }
+    let mut answer=json!({"ok":true,"text":crate::secrets::redact_secrets(&text)});
+    if let Some(mode)=command.mode {answer["mode"]=json!(mode);}
+    if let Some(teammate)=&command.teammate {answer["teammate"]=json!(teammate);}
+    Ok(answer)
+}
+
+/// main/index.ts:3744–3750. Read exactly the public model list, not the
+/// sealed key or the endpoint's credentials. No secret store is constructed.
+fn own_models(store:&Store)->Result<Value,String>{
+    let raw=own_json(store,crate::own_models::FILE)?.unwrap_or_else(||json!({"schemaVersion":1,"models":[]}));
+    let models=crate::own_models::desk_public_list(&raw)?;
+    Ok(json!({"models":models}))
+}
+
+/// main/index.ts:6566–6572: only the log's path and file size. Never
+/// read its contents, follow a link, or pretend a failed stat is absence.
+fn diagnostics(store:&Store)->Result<Value,String>{
+    let path=crate::diagnostic_log::log_path(store.root());
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file()=>Ok(json!({"path":path,"exists":true,"byteTotal":meta.len()})),
+        Err(error) if error.kind()==ErrorKind::NotFound=>Ok(json!({"path":path,"exists":false,"byteTotal":0})),
+        _=>Err(UNREADABLE.into()),
+    }
 }
 
 fn panel_runs(store: &Store) -> Result<Value,String> {
@@ -445,7 +499,11 @@ pub fn read(store: &Store, workspace: Option<&Path>, channel:&str,args:&[DeskVal
         }
         "own-commands:list" => own_commands_list(store,workspace,args)
             .unwrap_or_else(|message|json!({"ok":false,"message":message})),
+        "own-commands:expand" => own_command_expand(store,workspace,args)
+            .unwrap_or_else(|message|json!({"ok":false,"message":message})),
         _ if !no_args => return Err(REFUSED.into()),
+        "ownModels:list" => wrap(own_models(store),"OWN_MODELS_UNAVAILABLE","Your own models could not be read."),
+        "diagnostics:report" => diagnostics(store)?,
         "workspace-settings:read" => workspace_settings(store,workspace)?,
         "teammates:list" => wrap(teammates(store),"TEAMMATES_UNAVAILABLE","The local teammate roster could not be read."),
         "groups:list" => wrap(groups(store),"GROUPS_UNAVAILABLE","Groups could not be read."),
@@ -736,6 +794,61 @@ mod tests {
         std::fs::write(outside.join("commands/outside.md"),"private").unwrap();
         std::os::unix::fs::symlink(&outside,folder.join(".locust")).unwrap();
         assert_eq!(request(&store,Some(&folder),"own-commands:list",&[])["ok"],false);
+    }
+
+    #[test]
+    fn job221_desk_plain_commands_use_the_checked_folder_and_never_run_bang_lines() {
+        let (temp,store)=fixture();
+        let folder=temp.path().join("project");std::fs::create_dir_all(crate::own_commands::project_dir(&folder)).unwrap();
+        let root=crate::own_commands::project_dir(&folder);
+        std::fs::write(root.join("brief.md"),"Read $ARGUMENTS").unwrap();
+        std::fs::write(root.join("shell.md"),"Read !`echo hi`").unwrap();
+        let input=|name:&str|json!({"name":name,"source":"project","arguments":"fixture"});
+        let expand=|v:Value|request(&store,Some(&folder),"own-commands:expand",&[DeskValue::Json(v)]);
+        assert_eq!(expand(input("brief")),json!({"ok":true,"text":"Read fixture"}));
+        assert_eq!(expand(input("shell")),json!({"ok":false,"message":crate::desk::WINDOW_ONLY_SAYS}));
+        let mut forged=input("brief");forged["folder"]=json!(folder);
+        assert_eq!(expand(forged)["ok"],false);
+        std::fs::write(store.root().join("teammates.json"),"broken").unwrap();
+        assert_eq!(expand(input("brief"))["ok"],false);
+    }
+
+    #[test]
+    fn job221_desk_model_list_distinguishes_unknown_and_never_returns_sealed_key_or_address_credentials() {
+        let (_temp,store)=fixture();
+        let filename=crate::own_models::FILE;
+        let mut row=json!({"ownId":"01234567","name":"Fixture","baseUrl":"https://example.invalid/v1",
+            "model":"model","key":"opaque-fixture","createdAt":"2026-01-01T00:00:00Z","chatOnly":true});
+        let read=||request(&store,None,"ownModels:list",&[]);
+        assert_eq!(read(),json!({"ok":true,"data":{"models":[]}}));
+        put(store.root(),filename,json!({"schemaVersion":1,"models":[row.clone()]}));
+        let answer=read();
+        assert_eq!(answer["data"]["models"][0],json!({"ownId":"01234567","name":"Fixture","baseUrl":"https://example.invalid/v1",
+            "model":"model","hasKey":true,"chatOnly":true,"createdAt":"2026-01-01T00:00:00Z"}));
+        assert!(!answer.to_string().contains("opaque-fixture"));
+        for address in ["https://user:pass@example.invalid/v1","https://user@example.invalid/v1",
+            "https://example.invalid/v1?key=opaque","https://example.invalid/v1#opaque",
+            "https://example.invalid/sk-fixtureabcdefghijklmnop"] { // made up; public-guard: allow
+            row["baseUrl"]=json!(address);put(store.root(),filename,json!({"schemaVersion":1,"models":[row.clone()]}));
+            assert_eq!(read()["ok"],false);
+        }
+        put(store.root(),filename,json!({"schemaVersion":1,"models":[{"ownId":"broken"}]}));
+        assert_eq!(read()["ok"],false);
+        std::fs::write(store.root().join(filename),"bad json").unwrap();
+        assert_eq!(read()["ok"],false);
+    }
+
+    #[test]
+    fn job221_desk_diagnostics_only_stats_the_known_log_and_never_fakes_absence() {
+        let (_temp,store)=fixture();
+        let log=crate::diagnostic_log::log_path(store.root());
+        let report=||read(&store,None,"diagnostics:report",&[]);
+        assert_eq!(report().unwrap().to_json_lossy(),json!({"path":log,"exists":false,"byteTotal":0}));
+        std::fs::write(&log,"fixture log").unwrap();
+        assert_eq!(report().unwrap().to_json_lossy(),json!({"path":log,"exists":true,"byteTotal":11}));
+        std::fs::remove_file(&log).unwrap();std::fs::create_dir(&log).unwrap();
+        assert!(report().is_err());
+        assert!(read(&store,None,"diagnostics:report",&[DeskValue::Json(json!("outside"))]).is_err());
     }
 
 }

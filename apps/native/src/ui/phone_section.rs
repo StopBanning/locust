@@ -3995,6 +3995,7 @@ mod tests {
     include!("desk_conversations_mount_tests.rs");
     include!("desk_team_mount_tests.rs");
     include!("desk_local_extras_mount_tests.rs");
+    include!("desk_small_reads_mount_tests.rs");
     include!("desk_routines_mount_tests.rs");
     include!("desk_live_mount_tests.rs");
 

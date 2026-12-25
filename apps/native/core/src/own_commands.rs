@@ -283,7 +283,7 @@ fn bang_pattern() -> regex::Regex {
 
 /// Electron own-commands.ts:194–230. The file supplies the executable pieces, not its arguments.
 /// Keep output positions as separate pieces, so neither prompt text nor an output can impersonate one.
-fn prepare_own_command(body: &str, args: &str) -> Result<(Vec<(String, String)>, String), &'static str> {
+pub(crate) fn prepare_own_command(body: &str, args: &str) -> Result<(Vec<(String, String)>, String), &'static str> {
     let args = args.replace('\0', "");
     let template = Placeholders::new(body, &args);
     let words_only = crate::invariants::regex(r"^[\p{L}\p{N}\p{M} ._/\\:=+,@-]*$");
