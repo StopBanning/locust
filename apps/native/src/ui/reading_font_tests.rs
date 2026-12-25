@@ -32,7 +32,7 @@ fn mount(s: State) -> Box<rune::Runtime<State>> {
 
 fn press(rt: &mut rune::Runtime<State>, key: &str) {
     let (x,y) = rt.find(key).unwrap_or_else(|| panic!("missing visible font control {key}"));
-    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(rt);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
 }
 
 fn by_key(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
@@ -62,7 +62,7 @@ fn transcript(s:&mut State) {
     crate::scenes::ledger_scene(s,false,false);
     let items=vec![
         ledger::Item::User("Reader fixture user".into()),
-        ledger::Item::Assistant{item_id:"reader-words".into(),text:"## Reader fixture heading\n\nReader fixture answer.\n\n**Bold fixture** and *Italic fixture* with `code fixture`.".into(),r#final:true},
+        ledger::Item::Assistant{item_id:"reader-words".into(),text:"## Reader fixture heading\n\nReader fixture answer.\n\n#### Reader fixture deep heading\n\n**Bold fixture** and *Italic fixture* with `code fixture`.".into(),r#final:true},
         ledger::Item::Plan{id:"reader-plan".into(),steps:vec![ledger::PlanStep{text:"Reader fixture plan step".into(),state:"done".into()}],finished:true,stopped:false,proposed:false},
     ];
     let pane=s.ledger.as_mut().unwrap();pane.items=items.clone();pane.snapshot.items=items;
@@ -81,9 +81,15 @@ fn job225_real_font_radios_change_the_open_conversation_and_release_preview_face
     let mut rt=mount(s);
     let base_bytes=crate::look::BASE_FONTS.iter().map(|b|b.len()).sum::<usize>();
     assert_eq!(rt.embedded_font_sources(),(5,base_bytes),"startup must not parse Paper or any selectable extra face");
+    let epoch = rune::text::font_epoch();
+    for _ in 0..8 { rt.frame(0.016); }
+    assert_eq!(rune::text::font_epoch(), epoch, "an unchanged reading list never invalidates measurements");
     rt.update(|s,_|appearance(s));settle(&mut rt);
     let preview_bytes=base_bytes+crate::look::extra_faces("figtree","geist",true).iter().map(|f|f.bytes.len()).sum::<usize>();
     assert_eq!(rt.embedded_font_sources(),(14,preview_bytes),"the visible previews each require their actual face");
+    let preview_epoch = rune::text::font_epoch();
+    for _ in 0..8 { rt.frame(0.016); }
+    assert_eq!(rune::text::font_epoch(), preview_epoch, "an idle open picker does not rebuild its fonts");
     assert!(by_key(&rt,"settings-line-reply-font").rect[1] < by_key(&rt,"settings-line-code-font").rect[1]);
     for (id,label) in [("figtree","Figtree"),("geist","Geist"),("inter","Inter"),("atkinson","Atkinson Hyperlegible Next"),("system","System")] {
         let e=by_key(&rt,&format!("settings-reply-font-{id}"));
@@ -103,7 +109,7 @@ fn job225_real_font_radios_change_the_open_conversation_and_release_preview_face
         assert_eq!(rt.prose_font_family(),crate::look::reply_face(reply));
         rt.key(rune::Key::Escape.into());settle(&mut rt);
         assert!(crate::pages::is(&rt.state,crate::pages::Page::Conversation),"Escape leaves the preview");
-        reading_words(&rt,&["Reader fixture user","Reader fixture heading","Reader fixture answer."],"thread");
+        reading_words(&rt,&["Reader fixture user","Reader fixture heading","Reader fixture deep heading","Reader fixture answer."],"thread");
         let extra=crate::look::extra_faces(reply,"geist",false);
         assert_eq!(rt.embedded_font_sources(),(5+extra.len(),base_bytes+extra.iter().map(|f|f.bytes.len()).sum::<usize>()),"unpicked preview faces released for {reply}");
         rt.update(|s,_|appearance(s));settle(&mut rt);
@@ -134,7 +140,7 @@ fn with_reader(s:&mut State) {s.settings_panel.settings.reply_font="atkinson".in
 fn thread_reading(){
     let mut s=State::default();transcript(&mut s);with_reader(&mut s);
     let rt=mount(s);
-    reading_words(&rt,&["Reader fixture user","Reader fixture heading","Reader fixture answer.","Reader fixture plan step"],"thread/plan");
+    reading_words(&rt,&["Reader fixture user","Reader fixture heading","Reader fixture deep heading","Reader fixture answer.","Reader fixture plan step"],"thread/plan");
 }
 #[inline(never)]
 fn beside_reading(){
