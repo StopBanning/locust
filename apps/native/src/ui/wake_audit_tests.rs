@@ -135,6 +135,7 @@ pub(super) fn audit_mounted(name:&str,rt:&mut Runtime<State>) {
     // leave the fixture's actual open cards, active mission, and menus.
     // Anchor the ambient cover's existing 45s rest rule in the past so the
     // quiet part represents a settled person, not the first second of Home.
+    rt.set_system_reduced_motion(false);rt.settle_all();frame(rt,FRAME);
     let rested_at=rt.clock-60.0;
     rt.update(|s,_| {
         let sample=s.recent.iter_mut().find(|r|r.id=="sample-2"&&r.teammate=="Argon"&&r.state=="running");
@@ -146,7 +147,7 @@ pub(super) fn audit_mounted(name:&str,rt:&mut Runtime<State>) {
         s.cover=None;
         crate::cover_watch::observe(s,rested_at,rune::last_input());
     });
-    rt.set_system_reduced_motion(false);rt.settle_all();
+    rt.settle_all();
     for _ in 0..4{frame(rt,FRAME);}
     let idle=walk_minute(rt,name,"idle");
     // No recurring visual requests are accepted just because the fixture
