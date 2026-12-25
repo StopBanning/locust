@@ -558,7 +558,7 @@ pub struct ScoutHostDeps {
     change_waker:Mutex<Option<Arc<dyn Fn()+std::marker::Send+Sync>>>,
     pending_notifications: Mutex<Vec<ScoutCard>>,
     #[cfg(any(test,feature="test-hooks"))]
-    held_hook: Mutex<Option<Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+Send+Sync>>>,
+    held_hook: Mutex<Option<Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+std::marker::Send+Sync>>>,
 }
 
 impl ScoutHostDeps {
@@ -632,7 +632,7 @@ impl ScoutHostDeps {
     }
 
     #[cfg(any(test,feature="test-hooks"))]
-    pub fn set_held_hook(&self,hook:Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+Send+Sync>){
+    pub fn set_held_hook(&self,hook:Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+std::marker::Send+Sync>){
         *self.held_hook.lock().unwrap_or_else(|e|e.into_inner())=Some(hook);
     }
 
