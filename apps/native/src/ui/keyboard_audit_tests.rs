@@ -462,3 +462,31 @@ fn job227_model_picker_search_has_its_own_accessible_name(){
     press_key(&mut rt,Key::Text("x".into()));
     assert!(rt.state.model_query.text.ends_with('x'));
 }
+
+// DecisionCard.tsx:53–54,91,113–119. The group is a programmatic stop,
+// not a Tab stop. The actual two option buttons remain in Tab order;
+// do not choose either (choosing would send a reply).
+#[test]
+fn job228_decision_group_is_not_a_tab_stop_but_each_choice_has_its_own_seat() {
+    let mut rt = window(crate::scenes::thread_decision_scene);
+    let one = tab_to(&mut rt, "decision-option-1");
+    assert_eq!(one.label.as_deref(), Some("Keep notes.md"));
+    press_key(&mut rt, Key::Tab);
+    let two = focused(&rt).expect("the next decision option");
+    assert_eq!(two.key.as_deref(), Some("decision-option-2"));
+    assert_eq!(two.label.as_deref(), Some("Keep NOTES.txt"));
+    assert!(two.focus_visible);
+}
+
+#[test]
+fn job228_a_model_row_has_a_named_tab_seat_and_space_selects_only_that_route() {
+    let mut rt = window(crate::scenes::models_scene);
+    let current = tab_to(&mut rt, "model-codex-gpt-6.1-sol");
+    assert_eq!(current.label.as_deref(), Some("GPT-6.1 Sol, in use"));
+    let candidate = tab_to(&mut rt, "model-codex-gpt-6-astra");
+    assert_eq!(candidate.label.as_deref(), Some("GPT-6 Astra"));
+    press_key(&mut rt, Key::Text(" ".into()));
+    assert!(rt.find("model-picker").is_none());
+    assert_eq!(rt.state.picks.get("codec").unwrap().model, "gpt-6-astra");
+    assert!(rt.state.flight.is_none());
+}
