@@ -5080,7 +5080,8 @@ mod carry_tests {
             assert!(written_by_its_version(27,&metadata));
             for (key,value) in [("panelSlot",json!(false)),("mode",json!("accept-edits")),
                 ("sandbox",json!("workspace-write")),("continuesFrom",json!({"missionId":"m_prior"})),
-                ("startedBy",json!({"kind":kind,"unrelated":"not a panel field"}))] {
+                ("startedBy",json!({"kind":kind,"unrelated":"not a panel field"})),
+                ("startedBy",json!({"kind":"fixture-not-panel"}))] {
                 let mut invalid=metadata.clone();
                 invalid[key]=value;
                 assert_eq!(validate_metadata_fields(&invalid),Err("Mission starter is invalid"),"{invalid}");
