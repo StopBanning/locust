@@ -152,6 +152,7 @@ pub mod desk_project;
 pub mod desk_team;
 pub mod desk_team_extra;
 pub mod desk_local_extras;
+pub mod desk_compare;
 #[cfg(test)]
 mod desk_access_tests;
 #[cfg(test)]
