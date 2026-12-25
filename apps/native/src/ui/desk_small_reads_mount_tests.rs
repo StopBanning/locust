@@ -325,6 +325,29 @@ fn job223_d_browser_context_uses_only_the_held_finished_mission_and_never_an_anc
         s.runtime_commands.ring_open=false;mirror_desk(s);});
     desk_frame(&relay,&browser,7,json!([frame("closed-ring",json!(["m_tip"]))]));
     job223_d_wait_for_held_read(&relay,&browser,"closed-ring");assert_eq!(job219_read_value(&relay,&browser,"closed-ring"),none);
+    rt.update(|s,_|{
+        crate::runtime_commands_ui::held_context_fixture(s,"m_anchor","m_tip",report.clone());
+        let mut live=locust_core::engine_api::PresentationReads::default();live.running=vec!["m_anchor".into()];
+        s.engine_presentation=Some(Arc::new(live));mirror_desk(s);
+    });
+    desk_frame(&relay,&browser,8,json!([frame("live-anchor",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"live-anchor");assert_eq!(job219_read_value(&relay,&browser,"live-anchor"),none);
+    rt.update(|s,_|{
+        s.engine_presentation=Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+        s.ledger.as_mut().unwrap().header.runtime=Some("codex".into());mirror_desk(s);
+    });
+    desk_frame(&relay,&browser,9,json!([frame("other-runtime",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"other-runtime");assert_eq!(job219_read_value(&relay,&browser,"other-runtime"),none);
+    rt.update(|s,_|{
+        s.ledger.as_mut().unwrap().header.runtime=Some("claude".into());
+        crate::pages::show(s,crate::pages::Page::Home);
+        crate::runtime_commands_ui::held_context_fixture(s,"m_anchor","m_tip",report.clone());
+        // Keep the previously shown pane in this synthetic fixture, so
+        // the page condition is independently tested.
+        mirror_desk(s);
+    });
+    desk_frame(&relay,&browser,10,json!([frame("home",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"home");assert_eq!(job219_read_value(&relay,&browser,"home"),none);
 }
 
 // index.ts:9599–9605,6843–6846. Here the browser may read what this
@@ -403,4 +426,23 @@ fn job223_d_browser_update_and_github_versions_are_held_receipts_not_new_checks(
     rt.update(|s,_|{s.github.versions=None;mirror_desk(s);});
     send(5,&["not-known"],json!([call("not-known","locust:github-cli-versions",json!([]))]));
     assert_eq!(job219_desk_answer(&relay,&browser,"not-known").unwrap()["ok"],false);
+    let unsupported=|why|updates::create_update_service(UpdateServiceOptions{
+        updater:Box::new(NoFeedUpdater::default()) as Box<dyn UpdaterLike>,
+        current_version:"0.1.0".into(),supported:false,held_back:Some(why),check_only:false,package_url:None,
+        live_mission_count:Arc::new(||0),request_quit:Arc::new(|_|panic!("no quit")),on_state_change:None,every_build:false,
+    });
+    rt.update(|s,_|{
+        let service=unsupported(updates::HeldBack::NoFeed);
+        s.settings_panel.update=service.state();s.settings_panel.update_service=Some(service);
+        s.github.versions=Some(locust_core::github_account::CliVersions::default());mirror_desk(s);
+    });
+    send(6,&["unsupported","known-empty-gh"],json!([call("unsupported","app:update-check",json!([])),call("known-empty-gh","locust:github-cli-versions",json!([]))]));
+    assert_eq!(job219_read_value(&relay,&browser,"unsupported"),json!({"ok":true,"data":{"phase":"unsupported","currentVersion":"0.1.0","everyBuild":false}}));
+    assert_eq!(job219_read_value(&relay,&browser,"known-empty-gh"),json!({}));
+    rt.update(|s,_|{
+        let service=unsupported(updates::HeldBack::Copy);
+        s.settings_panel.update=service.state();s.settings_panel.update_service=Some(service);mirror_desk(s);
+    });
+    send(7,&["copy"],json!([call("copy","app:update-check",json!([]))]));
+    assert_eq!(job219_read_value(&relay,&browser,"copy")["data"]["heldBack"],"copy");
 }
