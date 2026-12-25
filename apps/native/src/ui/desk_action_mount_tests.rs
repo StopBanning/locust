@@ -8,6 +8,8 @@ enum BrowserAction {
     Follow(String,String,String,std::path::PathBuf),
     Stop(String),
     Decide(String, locust_core::approval::Decision),
+    Undo(String),
+    Resume(String,String,String,Option<String>,std::path::PathBuf),
 }
 
 struct BrowserEngine {
@@ -90,6 +92,14 @@ impl locust_core::engine_api::EngineApi for BrowserEngine {
     fn shut_down(&self) {}
     fn wait_for_shutdown(&self) {}
     fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+    fn undo_recorded_turn(&self,run:&str)->Result<serde_json::Value,String>{
+        self.calls.lock().unwrap().push(BrowserAction::Undo(run.into()));
+        Ok(serde_json::json!({"kind":"undone","at":"2026-01-01T00:00:00Z","restored":["note.txt"],"leftAlone":[]}))
+    }
+    fn resume_recorded(&self,r:locust_core::native::ResumeRequest)->Result<serde_json::Value,String>{
+        self.calls.lock().unwrap().push(BrowserAction::Resume(r.mission,r.runtime,r.mode,r.effort,r.folder));
+        Ok(serde_json::json!({"ok":false,"error":{"code":"HANDOFF_REFUSED","message":"Fixture refused Resume"}}))
+    }
 }
 
 fn job219_browser_action_window(store: locust_core::store::Store, relay: &FakeRelay,
@@ -268,4 +278,42 @@ fn job220_desk_actions_mounted_followup_uses_the_threads_recorded_project() {
     desk_frame(&relay,&browser,3,json!([request]));
     pump_until(&mut rt,"duplicate follow-up refused",|_|told_desk(&relay,&browser,0).iter().flat_map(|f|f["items"].as_array().into_iter().flatten()).any(|v|v["kind"]=="res"&&v["id"]=="follow"&&v["refused"]==true));
     assert_eq!(*engine.calls.lock().unwrap(),vec![BrowserAction::Follow("m_earlier".into(),"t_fixture".into(),"Follow up".into(),previous)]);
+}
+
+
+#[test]
+fn job222_desk_mounted_undo_state_undo_and_typed_resume_reach_their_registered_roads(){
+    use serde_json::json;
+    let(root,store)=temp_store("desk-recovery");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();
+    let project=project.canonicalize().unwrap();
+    let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_recovery","Question","model","fixture","codex",&[],None,
+        &json!({"workspaceId":locust_core::people::workspace_id(&project),"cwd":project,"mode":"accept-edits","sandbox":"workspace-write"})).unwrap();
+    std::fs::write(project.join("note.txt"),"before").unwrap();
+    let checkpoint=locust_core::checkpoints::Turn::begin(&store,&project);
+    std::fs::write(project.join("note.txt"),"after").unwrap();
+    writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+    checkpoint.finish(&store,"m_recovery").unwrap();
+    let relay=FakeRelay::new();let engine=BrowserEngine::new(store.clone());
+    let mut rt=job219_browser_action_window(store,&relay,engine.clone(),&project);
+    let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([
+        job219_request("state","turn-undo:state",json!(["run_m_recovery","m_recovery"])),
+        job219_request("untaken","turn-undo:undo",json!("run_m_recovery"))
+    ]));
+    pump_until(&mut rt,"Undo state and inactive press",|_|["state","untaken"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
+    assert_eq!(job219_read_value(&relay,&browser,"state"),json!({"run_m_recovery":{"kind":"ready","files":1,"notKept":[]},"m_recovery":{"kind":"none"}}));
+    assert_eq!(job219_desk_answer(&relay,&browser,"untaken").unwrap()["refused"],true);
+    assert!(engine.calls.lock().unwrap().is_empty());
+    desk_frame(&relay,&browser,2,json!([{"kind":"take","id":"take-recovery"}]));
+    pump_until(&mut rt,"active browser",|s|s.elsewhere_cover.covered&&job219_desk_answer(&relay,&browser,"take-recovery").is_some());
+    desk_frame(&relay,&browser,3,json!([
+        job219_request("undo","turn-undo:undo",json!("run_m_recovery")),
+        job219_request("resume","mission:resume",json!({"missionId":"m_recovery","runtime":"codex","mode":"plan","effort":"high","folder":"/wrong"}))
+    ]));
+    pump_until(&mut rt,"typed recovery replies",|_|["undo","resume"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
+    assert_eq!(job219_read_value(&relay,&browser,"undo")["at"],"2026-01-01T00:00:00Z");
+    assert_eq!(job219_read_value(&relay,&browser,"resume")["error"]["message"],"Fixture refused Resume");
+    assert_eq!(*engine.calls.lock().unwrap(),[BrowserAction::Undo("run_m_recovery".into()),
+        BrowserAction::Resume("m_recovery".into(),"codex".into(),"plan".into(),Some("high".into()),project)]);
 }
