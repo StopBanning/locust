@@ -430,6 +430,7 @@ fn a_benchmark_run_that_started_but_could_not_be_written_down_is_named() {
     for fail_at in [1,4]{
         let (_kept, kept_store, mut kept) = window(false);
         kept.state.browser.initialized=true;
+        assert!(ensure_reruns(&mut kept.state).is_some(),"the mounted profile owns its receipt lane");
         let store=kept.state.data.clone().unwrap();
         let engine=Arc::new(FakeEngine::default());
         *engine.4.lock().unwrap()=Some(ReceiptFault{store:store.clone(),fail_at,saved:Mutex::new(None)});
