@@ -389,7 +389,12 @@ sys.stdin.read()
         });
         settle(&mut rt);
         click(&mut rt,"resume-from-checkpoint");
-        pump(&mut rt,"the chosen agent's turn",|s|s.flight.is_none() && s.ledger.as_ref().is_some_and(|p|!p.snapshot.running && !p.snapshot.tip.is_empty() && p.snapshot.tip!=cut_short));
+        pump(&mut rt,"the chosen agent's turn",|s| {
+            if let Some(reason)=s.turn_undo.resume_attempt.as_ref().and_then(|a|a.refusal.get()) {
+                panic!("the chosen route was refused: {reason}");
+            }
+            s.flight.is_none() && s.ledger.as_ref().is_some_and(|p|!p.snapshot.running && !p.snapshot.tip.is_empty() && p.snapshot.tip!=cut_short)
+        });
         let next=rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
         let metadata=first_record(&store,&next)["metadata"].clone();
         assert_eq!(metadata["runtime"],"claude");
