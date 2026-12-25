@@ -167,3 +167,35 @@ fn a_removed_owner_leaves_the_beside_thread_under_conversation_without_a_face() 
     assert!(inside.iter().any(|e| e.key.as_deref() == Some("beside-title") && e.text.as_deref() == Some("Count from 1 to 150.")));
     assert!(!inside.iter().any(|e| e.key.as_deref() == Some("beside-face")), "a removed owner has no face");
 }
+
+/// Two actual threads are longer than their viewports. Moving either
+/// scroller cannot displace a drawn line of the other conversation.
+#[test]
+fn beside_and_middle_keep_independent_scroll_positions(){
+    let own_turn=|who:&str|vec![ledger::Item::User(format!("{who} question.")),
+        ledger::Item::Assistant{item_id:format!("{who}_answer"),text:(0..70).map(|n|format!("{who} paragraph {n}.\n\n")).collect::<String>(),r#final:true}];
+    let mut rt=window_with_beside("mission_wren",|s|{
+        let items=own_turn("Middle");
+        let owner=s.teammates[0].clone();
+        s.ledger=Some(LedgerPane{header:owner,conversation:Conversation{conversation_id:Some("mission_wren".into()),turns:vec![]},
+            items:items.clone(),dir:Default::default(),worker:None,snapshot:ledger::Snapshot{tip:"mission_wren".into(),items,..Default::default()},
+            cold_tip:None,due:0.,loading:false,after_tip:None,after_tip_deadline:0.,backoff:0.});
+        s.beside.as_mut().unwrap().items=own_turn("Beside");
+    });
+    rt.settle_all();rt.frame(0.016);
+    fn y(rt:&rune::Runtime<State>,words:&str)->f32{
+        rt.elements().iter().find(|e|!e.exiting&&e.text.as_deref()==Some(words))
+            .unwrap_or_else(||panic!("missing drawn line {words}")).rect[1]
+    }
+    let middle_before=y(&rt,"Middle paragraph 69.");
+    let side_before=y(&rt,"Beside paragraph 69.");
+    let (x,y0)=rt.find("beside-scroll/mission_sable").expect("beside scroller");
+    rt.wheel(x,y0,350.);rt.settle_all();rt.frame(0.016);
+    let side_after=y(&rt,"Beside paragraph 69.");
+    assert!(side_after>side_before+50.,"the side reader moved upward in its own transcript");
+    assert!((y(&rt,"Middle paragraph 69.")-middle_before).abs()<1.);
+    let (x,y0)=rt.find("messages").expect("middle scroller");
+    rt.wheel(x,y0,350.);rt.settle_all();rt.frame(0.016);
+    assert!(y(&rt,"Middle paragraph 69.")>middle_before+50.);
+    assert!((y(&rt,"Beside paragraph 69.")-side_after).abs()<1.);
+}
