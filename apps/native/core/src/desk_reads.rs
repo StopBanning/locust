@@ -826,7 +826,7 @@ mod tests {
         assert_eq!(answer["data"]["models"][0],json!({"ownId":"01234567","name":"Fixture","baseUrl":"https://example.invalid/v1",
             "model":"model","hasKey":true,"chatOnly":true,"createdAt":"2026-01-01T00:00:00Z"}));
         assert!(!answer.to_string().contains("opaque-fixture"));
-        for address in ["https://user:pass@example.invalid/v1","https://user@example.invalid/v1",
+        for address in ["https://user:pass@example.invalid/v1","https://:pass@example.invalid/v1","https://user@example.invalid/v1",
             "https://example.invalid/v1?key=opaque","https://example.invalid/v1#opaque",
             "https://example.invalid/sk-fixtureabcdefghijklmnop"] { // made up; public-guard: allow
             row["baseUrl"]=json!(address);put(store.root(),filename,json!({"schemaVersion":1,"models":[row.clone()]}));
