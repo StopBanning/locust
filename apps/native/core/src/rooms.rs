@@ -852,7 +852,7 @@ pub fn on_run_ended(store: &Store, mission_id: &str) {
 
 #[cfg(test)]
 #[path = "rooms_run_end_tests.rs"]
-mod rooms_run_end_tests;
+pub(crate) mod rooms_run_end_tests;
 
 #[cfg(test)]
 mod review_tests {

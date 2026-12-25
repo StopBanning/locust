@@ -363,9 +363,9 @@ fn job222_restart_recovers_only_an_unambiguous_exact_marked_receipt(){
     assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0],held);
 }
 
-struct Job222RoomEngine {
-    store:Store,
-    calls:std::sync::Mutex<Vec<String>>,
+pub(crate) struct Job222RoomEngine {
+    pub(crate) store:Store,
+    pub(crate) calls:std::sync::Mutex<Vec<String>>,
 }
 impl EngineApi for Job222RoomEngine {
     fn send(&self,job:SendJob,origin:Origin)->Result<crate::engine::Started,String>{
@@ -395,7 +395,7 @@ impl EngineApi for Job222RoomEngine {
     fn wait_for_shutdown(&self){}
     fn room_notices(&self)->Vec<crate::room_tasks::RoomNotice>{vec![]}
 }
-fn job222_roster(store:&Store){
+pub(crate) fn job222_roster(store:&Store){
     let rows=["tm_wren","tm_booty","tm_unclear"].into_iter().map(|id|json!({
         "teammateId":id,"name":id,"hue":"lime","role":"Code & Migrations","createdAt":"2026-01-01T00:00:00Z",
         "route":{"runtime":"codex","model":"account-default","mode":"ask"}

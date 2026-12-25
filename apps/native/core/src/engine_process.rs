@@ -1960,3 +1960,64 @@ mod chat_owner_tests {
         worker.join().unwrap();
     }
 }
+
+#[cfg(test)]
+mod job222_room_owner_wire_tests{
+    use super::*;
+    #[test]
+    fn job222_room_post_wire_lost_reply_is_not_retried(){
+        use std::io::{BufRead,Write};
+        use crate::rooms::rooms_run_end_tests::{Job222RoomEngine,job222_roster};
+        const CHILD:&str="LOCUST_TEST_JOB222_ROOM_OWNER_WIRE";
+        const NAME:&str="engine_process::job222_room_owner_wire_tests::job222_room_post_wire_lost_reply_is_not_retried";
+        if let Some(root)=std::env::var_os(CHILD){
+            let root=std::path::PathBuf::from(root);
+            let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+            let _hooks=native::hooks::install(store.clone(),None);
+            job222_roster(&store);
+            let room=crate::room_store::create(&store,"Room",&["tm_unclear".into()]).unwrap();
+            let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address=listener.local_addr().unwrap();
+            let owner=Job222RoomEngine{store:store.clone(),calls:Default::default()};
+            let room_id=room.room_id.clone();
+            let worker=std::thread::spawn(move||{
+                // First request: real server dispatch, but its answer never
+                // arrives. The second request is an explicit new user action,
+                // with a wrong profile. It must not enter the owner.
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                assert_eq!(request["op"],"room-post");
+                let reply=answer(&owner,&request);
+                assert_eq!(reply["ok"]["kind"],"posted");
+                assert_eq!(reply["ok"]["room"],room_id);
+                drop(socket);
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                let reply=answer(&owner,&request);
+                writeln!(socket,"{reply}").unwrap();
+                owner.calls.into_inner().unwrap()
+            });
+            let client=Client::chat_loopback(address);
+            assert_eq!(client.room_post(&store,&room.room_id,"One question",None).unwrap_err(),crate::rooms::POST_UNCONFIRMED);
+            let wrong=crate::store::Store::new(root.join("wrong-native"),root.join("wrong-electron")).unwrap();
+            assert_eq!(client.room_post(&wrong,&room.room_id,"Second",None).unwrap_err(),"The room profile changed. Open Locust there again.");
+            assert_eq!(worker.join().unwrap(),vec!["tm_unclear".to_owned()]);
+            let posts=crate::room_store::get(&store,&room.room_id).unwrap().unwrap().posts;
+            assert_eq!(posts.len(),1);
+            assert_eq!(posts[0].starting,["tm_unclear"]);
+            return;
+        }
+        let root=std::env::temp_dir().join(format!("locust-room-wire-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+        for name in ["native","electron","wrong-native","wrong-electron"]{std::fs::create_dir_all(root.join(name)).unwrap();}
+        let mut child=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",NAME,"--test-threads=1","--nocapture"]).env(CHILD,&root).spawn().unwrap();
+        let expiry=std::time::Instant::now()+Duration::from_secs(30);
+        loop{
+            if let Some(status)=child.try_wait().unwrap(){let _=std::fs::remove_dir_all(&root);assert!(status.success());break;}
+            if std::time::Instant::now()>=expiry{let _=child.kill();let _=child.wait();let _=std::fs::remove_dir_all(&root);panic!("room owner wire witness did not finish");}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
