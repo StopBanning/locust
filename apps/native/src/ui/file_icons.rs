@@ -7,14 +7,14 @@ const SIZE: f32 = 14.0;
 /// drawn before its icons are ready is drawn again once they land, not only when something else redraws.
 type WeakWaker = Weak<dyn Fn() + Send + Sync>;
 static WAKERS: Mutex<Vec<WeakWaker>> = Mutex::new(Vec::new());
+fn live_wakers() -> Vec<rune::Waker> {
+    let mut saved = WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    saved.retain(|wake| wake.strong_count() > 0);
+    saved.iter().filter_map(Weak::upgrade).collect()
+}
 static CACHE: LazyLock<ImageCache> = LazyLock::new(|| {
     ImageCache::new(Arc::new(|| {
-        let wakes: Vec<_> = {
-            let mut saved = WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            saved.retain(|wake| wake.strong_count() > 0);
-            saved.iter().filter_map(Weak::upgrade).collect()
-        };
-        for wake in wakes { wake(); }
+        for wake in live_wakers() { wake(); }
     }))
 });
 
@@ -215,4 +215,15 @@ fn job225_file_icon_setup_keeps_only_distinct_live_windows() {
     let saved = WAKERS.lock().unwrap();
     assert!(!saved.iter().any(|w| w.ptr_eq(&old)));
     assert!(saved.iter().any(|w| w.ptr_eq(&live)));
+}
+
+#[cfg(test)]
+#[test]
+fn job225_an_icon_answer_prunes_a_closed_window_without_new_setup() {
+    let wake: rune::Waker = Arc::new(|| {});
+    let old = Arc::downgrade(&wake);
+    wake_on_ready(wake.clone());
+    drop(wake);
+    let _ = live_wakers();
+    assert!(!WAKERS.lock().unwrap().iter().any(|w| w.ptr_eq(&old)));
 }
