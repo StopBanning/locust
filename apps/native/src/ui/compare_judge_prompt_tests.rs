@@ -174,6 +174,9 @@ impl EngineApi for FakeEngine {
     fn stop(&self, _: &str) -> Result<String, String> { Err("no live run".into()) }
     fn owns(&self, _: &str) -> bool { false }
     fn running(&self) -> Vec<String> { vec![] }
+    fn running_missions_now(&self)->Result<Vec<String>,String>{
+        if self.4.lock().unwrap().is_some(){Ok(vec![])}else{Err("Fixture has no exact live list".into())}
+    }
     fn waiting(&self) -> Vec<Request> { vec![] }
     fn decide(&self, _: &str, _: Decision, _: Option<String>) -> Result<(), String> { Err("no approval".into()) }
     fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { Err("no question".into()) }
