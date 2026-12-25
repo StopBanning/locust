@@ -20,7 +20,7 @@ const NOT_ACTIVE: &str = "That Codex mission is no longer active.";
 fn refused(code: &str, message: &str) -> Value {
     json!({"ok":false,"error":{"code":code,"message":message}})
 }
-fn unknown(error: &str) -> bool {
+pub(crate) fn unknown(error: &str) -> bool {
     error.starts_with("Locust's engine did not answer:")
         || error.starts_with("The request could not reach Locust's engine:")
         || error == "Locust's engine gave an answer that could not be read."

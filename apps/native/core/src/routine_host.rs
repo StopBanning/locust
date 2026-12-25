@@ -35,6 +35,8 @@ pub struct LiveHost {
     skew_ms: Arc<AtomicI64>,
     /// Checkpoint records already read, per project folder; the first look is a baseline.
     turns_seen: Mutex<HashMap<PathBuf, HashSet<String>>>,
+    #[cfg(test)]
+    send_fixture: Option<Arc<dyn Fn(Send, Origin) -> Result<crate::engine::Started, String> + std::marker::Send + Sync>>,
 }
 
 /// A turn's record, read from its ledger.
@@ -74,7 +76,15 @@ impl LiveHost {
             updates: Mutex::default(),
             skew_ms,
             turns_seen: Mutex::default(),
+            #[cfg(test)]
+            send_fixture: None,
         }
+    }
+
+    fn send_on_engine(&self, job: Send, origin: Origin) -> Result<crate::engine::Started, String> {
+        #[cfg(test)]
+        if let Some(send) = &self.send_fixture { return send(job, origin); }
+        crate::engine_api::api().send(job, origin)
     }
 
     pub fn hooks(&self) -> &Arc<RoutineHooks> {
@@ -182,9 +192,10 @@ impl Host for LiveHost {
         self.teammate(teammate).map(|t| Peer { teammate_id: t.id, name: t.name })
     }
 
-    /// A step's turn, through the engine. `send` answers Err only before the agent's process is started -- the
-    /// process is spawned on the turn's own thread, and a failure there is written in the turn's ledger -- so an Err
-    /// proves nothing ran: a preflight refusal in Electron's terms.
+    /// A step's turn through the same engine as a manual Send. A definite
+    /// local preflight refusal proves nothing ran, but losing the shared
+    /// engine's reply does not. The latter keeps the dispatch intent for
+    /// review, as routine-runner.ts keeps an unanswered start.
     fn start(&self, request: StartRequest) -> Result<Begun, StartError> {
         let Some(mut teammate) = self.teammate(&request.peer.teammate_id) else {
             return Err(StartError::Refused { code: "POLICY_REFUSED".into(), message: "That teammate no longer exists.".into() });
@@ -201,7 +212,7 @@ impl Host for LiveHost {
             runtime: Some(request.runtime),
             ..Default::default()
         };
-        match crate::engine_api::api().send(job, origin) {
+        match self.send_on_engine(job, origin) {
             Ok(started) => {
                 // A follow-up's own id: the conversation's newest turn now.
                 let mission = match follow_up {
@@ -214,6 +225,7 @@ impl Host for LiveHost {
                 }
                 Ok(Begun { run_id: format!("run_{mission}"), mission_id: mission })
             }
+            Err(message) if crate::desk_actions::unknown(&message) => Err(StartError::Threw(message)),
             Err(message) => Err(StartError::Refused { code: refusal_code(&message).into(), message }),
         }
     }
@@ -380,6 +392,60 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    // A browser's lost action reply is protected by DeskHost's call-id
+    // gate; the *engine's* lost start reply must also preserve the real
+    // runner's durable dispatch, including a new call id on a later press.
+    #[test]
+    fn job220_d3_routine_host_keeps_an_uncertain_engine_start_and_will_not_replay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (root, store) = fixture();
+        let saved = crate::routines::save_with_receipt(&store,json!({"name":"Uncertain","teammateId":"codec","steps":["Read"]})).unwrap();
+        let id = saved["routineId"].as_str().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let mut host = LiveHost::new(store.clone(),Utc::now());
+        host.send_fixture = Some(Arc::new(move |_,origin| {
+            assert_eq!(origin.started_by.as_ref().unwrap()["kind"],"routine");
+            count.fetch_add(1,Ordering::SeqCst);
+            Err("Locust's engine did not answer: fixture lost the start receipt".into())
+        }));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        assert!(runner.run(id,None).unwrap_err().contains("did not answer"));
+        let pending = crate::routines::progress::get(&store,id).unwrap().unwrap();
+        assert_eq!(pending["execution"]["status"],"dispatching","the uncertain start keeps its durable intent");
+        // A new Run must not make a second engine call. Reconciliation
+        // turns the uncertain dispatch into review, never another start.
+        let next = runner.run(id,None).unwrap().unwrap_err();
+        assert!(next.contains("waiting for review"),"{next}");
+        let held = crate::routines::progress::get(&store,id).unwrap().unwrap();
+        assert_eq!(held["execution"]["status"],"held");
+        assert_eq!(held["execution"]["attemptId"],pending["execution"]["attemptId"]);
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job220_d3_routine_host_clears_a_definite_preflight_refusal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (root, store) = fixture();
+        let saved = crate::routines::save_with_receipt(&store,json!({"name":"Definite","teammateId":"codec","steps":["Read"]})).unwrap();
+        let id = saved["routineId"].as_str().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let mut host = LiveHost::new(store.clone(),Utc::now());
+        host.send_fixture = Some(Arc::new(move |_,_| {
+            count.fetch_add(1,Ordering::SeqCst);
+            Err("That teammate no longer exists.".into())
+        }));
+        let runner = RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), Arc::new(host));
+        for _ in 0..2 {
+            assert_eq!(runner.run(id,None).unwrap().unwrap_err(),"That teammate no longer exists.");
+            assert!(crate::routines::progress::get(&store,id).unwrap().unwrap().get("execution").is_none());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst),2);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The live host over the native engine and the fake Codex: two steps run as one conversation, recorded as the
