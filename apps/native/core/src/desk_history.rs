@@ -27,7 +27,7 @@ fn invalid() -> io::Error { io::Error::other("Unreadable mission ledger") }
 
 /// Native's copy wins over Electron's read-only copy (native::find_ledger).
 /// Symlinks are not mission files; no string sent by the browser is a path.
-fn paths(store: &Store) -> io::Result<HashMap<String, PathBuf>> {
+fn paths(store: &Store) -> io::Result<(HashMap<String, PathBuf>, HashSet<String>)> {
     let mut found = HashMap::new();
     let native = store.root().join("mission-ledger");
     store.ledger_dir()?;
@@ -50,9 +50,9 @@ fn paths(store: &Store) -> io::Result<HashMap<String, PathBuf>> {
     }
     // These runs' answers belong to their panels; the browser has the
     // same hidden receipt as the native sidebar before a ledger is visible.
-    let native_hidden = crate::panel_runs::PanelRuns::of_electron(store.root());
-    for id in native_hidden.list_checked()? { found.remove(&id); }
-    Ok(found)
+    let native_hidden: HashSet<_> = crate::panel_runs::PanelRuns::of_electron(store.root()).list_checked()?.into_iter().collect();
+    for id in &native_hidden { found.remove(id); }
+    Ok((found,native_hidden))
 }
 
 fn field_map(source: &Value, keys: &[&str]) -> Map<String, Value> {
@@ -276,9 +276,9 @@ struct Projected {
     issues: usize,
 }
 
-enum Loaded { Row(Projected), Unreadable(usize) }
+enum Loaded { Row(Projected), Unreadable(usize), Hidden }
 impl Loaded {
-    fn row(self) -> io::Result<Projected> { match self { Self::Row(row) => Ok(row), Self::Unreadable(_) => Err(invalid()) } }
+    fn row(self) -> io::Result<Projected> { match self { Self::Row(row) => Ok(row), Self::Unreadable(_) | Self::Hidden => Err(invalid()) } }
 }
 
 fn projected(path: &Path, id: &str, messages: &HashMap<String, crate::workroom::Message>, full: bool) -> io::Result<Loaded> {
@@ -289,6 +289,9 @@ fn projected(path: &Path, id: &str, messages: &HashMap<String, crate::workroom::
     let mut records = recovered.records.into_iter();
     let header = records.next().ok_or_else(invalid)?;
     let m = &header["metadata"];
+    // The atomic first record is a second durable proof. If the small
+    // panel index is lost, never offer the internal diff prompt as chat.
+    if crate::panel_runs::is_hidden(m["startedBy"]["kind"].as_str()) { return Ok(Loaded::Hidden); }
     // The local file name and this record's own identity must agree.
     if m["missionId"].as_str() != Some(id)
         || !m["runId"].as_str().is_some_and(ledger::safe_id)
@@ -402,7 +405,7 @@ fn known(args: &[DeskValue]) -> Option<&Map<String, Value>> {
 
 fn list(store: &Store, workspace: &Path, presentation: &PresentationReads, args: &[DeskValue]) -> io::Result<DeskValue> {
     let live = presentation.live_mission_ids.as_ref().ok_or_else(invalid)?;
-    let paths = paths(store)?;
+    let (paths,mut hidden) = paths(store)?;
     let peers = messages(store);
     let mut files = Vec::with_capacity(paths.len());
     for (id, path) in &paths {
@@ -412,13 +415,14 @@ fn list(store: &Store, workspace: &Path, presentation: &PresentationReads, args:
     }
     // The ledger's listing cap applies to files before reading.
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    let total = files.len();
+    let mut total = files.len();
     let mut rows = Vec::new();
     let (mut issues, mut unreadable) = (0usize, 0usize);
     for (_, id, path) in files.into_iter().take(LISTED_MISSIONS) {
         match projected(path, id, &peers, false)? {
             Loaded::Row(row) => { issues += row.issues; rows.push(row.mission); }
             Loaded::Unreadable(count) => { unreadable += 1; issues += count; }
+            Loaded::Hidden => { hidden.insert(id.clone()); total=total.saturating_sub(1); }
         }
     }
     // An unreadable profile is not the same answer as an empty one.
@@ -461,7 +465,7 @@ fn list(store: &Store, workspace: &Path, presentation: &PresentationReads, args:
         }
     }
     let mut seen_live = HashSet::new();
-    let live: Vec<_> = live.iter().filter(|id| seen_live.insert(*id)).collect();
+    let live: Vec<_> = live.iter().filter(|id| !hidden.contains(*id) && seen_live.insert(*id)).collect();
     let mut data = json!({"missions":rows,
         "currentWorkspaceId":crate::people::workspace_id(workspace),"issueCount":issues,"unreadableCount":unreadable,
         "limitedRuntimes":crate::limits::limited_runtimes_from(&recent_readings),
@@ -474,7 +478,7 @@ fn list(store: &Store, workspace: &Path, presentation: &PresentationReads, args:
 fn one(store: &Store, args: &[DeskValue]) -> io::Result<DeskValue> {
     let Some(DeskValue::Json(Value::String(id))) = args.first() else { return Err(invalid()); };
     if !ledger::safe_id(id) { return Err(invalid()); }
-    let paths = paths(store)?;
+    let (paths,_) = paths(store)?;
     let path = paths.get(id).ok_or_else(invalid)?;
     let mut mission = projected(path, id, &messages(store), true)?.row()?.mission;
     mission["digest"] = json!(digest(&mission.to_string()));

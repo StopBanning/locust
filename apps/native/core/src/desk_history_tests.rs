@@ -59,6 +59,23 @@ fn message(writer: &mut LedgerWriter, item: &str, text: &str, final_: bool, oper
         "evidence":{"runtimeEventType":"fixture","redacted":true}}), None).unwrap();
 }
 
+#[test]
+fn job222_missing_panel_index_cannot_reveal_internal_prompt_to_browser_history(){
+    let f=Fixture::new();
+    let project=crate::people::workspace_id(&f.workspace);
+    drop(f.writer("m_hidden",&json!({"workspaceId":project,"mode":"ask","startedBy":{"kind":"commit-draft"},"panelSlot":true}),None));
+    drop(f.writer("m_visible",&json!({"workspaceId":project,"mode":"ask"}),None));
+    assert!(!f.store.root().join("panel-runs.json").exists());
+    let p=PresentationReads{live_mission_ids:Some(vec!["m_hidden".into(),"m_visible".into()]),..Default::default()};
+    let page=f.page(&p,&[]);
+    assert_eq!(page["ok"],true,"{page}");
+    let ids:Vec<_>=page["data"]["missions"].as_array().unwrap().iter().map(|row|row["missionId"].as_str().unwrap()).collect();
+    assert_eq!(ids,["m_visible"]);
+    assert_eq!(page["data"]["liveMissionIds"],json!(["m_visible"]));
+    assert_eq!(f.one("m_hidden")["ok"],false);
+    assert_eq!(f.one("m_visible")["ok"],true);
+}
+
 // mission-history.ts:267–375,844–863: public fields only.
 #[test]
 fn job219_desk_history_projects_the_record_without_private_header_or_peer_fields() {
