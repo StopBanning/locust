@@ -464,6 +464,23 @@ impl Drop for LookingGuard<'_> {
     }
 }
 
+// scout.ts:986–998: say this in the durable reservation before the child.
+const POST_UNCONFIRMED: &str = "Posting has not been confirmed. Check GitHub before posting again.";
+
+fn recover_unanswered_posts(kept:&mut Kept) {
+    // This receipt is read from disk on a new owner, not the live card
+    // while its post is still out. The durable attempted bit remains:
+    // neither a panic nor a close between sending and recording can
+    // turn the comment back into a retryable draft.
+    for card in &mut kept.cards {
+        if let Some(post)=card.fact.post.as_mut()
+            && post.attempted==Some(true) && post.posted_url.is_none() && post.failed.is_none()
+        {
+            post.failed=Some(POST_UNCONFIRMED.into());
+        }
+    }
+}
+
 impl Scout {
     pub fn new(deps: Arc<dyn ScoutDeps>) -> Arc<Self> {
         let scheduler = RealScheduler::new();
@@ -497,7 +514,8 @@ impl Scout {
         let files = self.deps.files();
         let now = self.deps.now();
         let sched = &self.scheduler;
-        let loaded = load_kept_with(&files, now, |p| fs::read_to_string(p), |d| sched.retry_sleep(d));
+        let mut loaded = load_kept_with(&files, now, |p| fs::read_to_string(p), |d| sched.retry_sleep(d));
+        recover_unanswered_posts(&mut loaded.kept);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = &st.kept {
             return existing.clone();
@@ -1861,9 +1879,12 @@ impl Scout {
     /// a damaged receipt as a fresh Scout. Seed the exact checked bytes
     /// when this is its first read; keep in-memory work already admitted.
     pub fn state_checked(&self)->Result<ScoutState,String>{
-        let checked=self.checked_kept()?;
+        let mut checked=self.checked_kept()?;
         let mut state=self.state.lock().unwrap_or_else(|e|e.into_inner());
-        if state.kept.is_none(){state.kept=Some(checked);state.save_to_disk=true;}
+        if state.kept.is_none(){
+            recover_unanswered_posts(&mut checked);
+            state.kept=Some(checked);state.save_to_disk=true;
+        }
         Ok(state.kept.as_ref().expect("checked Scout receipt").state(self.deps.now()))
     }
 
@@ -2506,7 +2527,15 @@ impl Scout {
     // window thread waits: these checked operations return a plain refusal
     // while an accepted action is still working (the caller may press again).
     fn checked_fix_action(&self)->Result<std::sync::MutexGuard<'_,()>,String>{
-        self.fix_actions.try_lock().map_err(|_|"Scout is already working on a card. Try again.".into())
+        match self.fix_actions.try_lock() {
+            Ok(guard)=>Ok(guard),
+            // The worker is gone, not busy. Every checked action reads
+            // its own card again; the prior action's outcome stays unknown.
+            Err(std::sync::TryLockError::Poisoned(error))=>{
+                let guard=error.into_inner();self.fix_actions.clear_poison();Ok(guard)
+            }
+            Err(std::sync::TryLockError::WouldBlock)=>Err("Scout is already working on a card. Try again.".into()),
+        }
     }
 
     pub fn apply_fix_checked(&self,card_id:&str,folder:&std::path::Path)->Result<ScoutState,String>{
@@ -2887,7 +2916,7 @@ impl Scout {
                 }
                 target = Some((post.repository.clone(), post.number, post.message.clone()));
                 post.attempted = Some(true);
-                post.failed = None;
+                post.failed = Some(POST_UNCONFIRMED.into());
                 Ok(next)
             },
             true,
@@ -2895,7 +2924,9 @@ impl Scout {
         let (repository, number, message) = target.ok_or_else(|| {
             "That card has nothing to post.".to_owned()
         })?;
-        let posted = self.deps.post_comment(&repository, number, &message);
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+            self.deps.post_comment(&repository,number,&message)))
+            .unwrap_or_else(|_|Err(POST_UNCONFIRMED.into()));
         let state = self.mutate(|latest| {
             let mut next = latest.clone();
             if let Some(card) = next.cards.iter_mut().find(|c| c.card_id == card_id)

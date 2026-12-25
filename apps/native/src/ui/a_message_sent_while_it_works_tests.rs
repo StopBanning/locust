@@ -298,3 +298,17 @@ fn a_press_on_the_box_while_it_works_types_only_where_the_field_takes_words() {
     assert!(!typing(&rt), "one message already waits");
     assert_eq!(rt.state.draft.focus, 2, "the cursor stays where it was");
 }
+
+#[test]
+fn job224_old_steer_button_cannot_take_the_replacement_queue_words(){
+    let (_scene,s)=scene(true,Some("Old words."));
+    let mut rt=Box::new(window(s));
+    let (x,y)=rt.find("queued-steer-now").expect("Send now on the old row");
+    rt.pointer_down(x,y);
+    rt.update(|s,_|s.queue_rows=vec![queued_row("new","New words.",vec![])]);
+    // The data answer arrived before the next frame replaces this closure.
+    rt.pointer_up(x,y);
+    rt.frame(0.016); // execute the actual queued Press
+    assert_eq!(rt.state.queue_rows,vec![queued_row("new","New words.",vec![])]);
+    assert!(!rt.state.steering.is_pending());
+}

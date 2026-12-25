@@ -27,7 +27,7 @@ pub(super) struct Panel {
 fn live_runs_and_names(store: Option<locust_core::store::Store>, roster: Vec<(String, String)>)
     -> Result<(usize, Vec<String>), String>
 {
-    let running = locust_core::engine_api::api().running_now()?;
+    let running = locust_core::engine_api::api().quit_running_now()?;
     let mut names = Vec::new();
     for mission in &running {
         let owner = store.as_ref().and_then(|store| locust_core::people::owner_of(store, mission));

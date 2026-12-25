@@ -35,6 +35,7 @@ use locust_core::native::{self, Origin, SlotOrigin};
 use locust_core::routine_copy::BringIn;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -317,6 +318,8 @@ pub(super) struct CompareState {
     draft_compare_id: Option<String>,
     // Keep the same shared operation through the answer to the point draft.
     draft_operation: Option<locust_core::compare::CompareOperation>,
+    draft_wait: Option<DraftWait>,
+    draft_resolution: Option<Admission<DraftResolution>>,
     // CompareView.tsx:721–733,797: a refused draft belongs to its own judge box.
     draft_problem: Option<(String, String)>,
     pub(super) reruns: Option<Arc<CompareReruns>>,
@@ -989,6 +992,7 @@ pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     s.compare.kept_read_job.set_waker(waker.clone());
     if let Some(admission) = &s.compare.judge_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.draft_admission { admission.job.set_waker(waker.clone()); }
+    if let Some(admission) = &s.compare.draft_resolution { admission.job.set_waker(waker.clone()); }
     if let Some((_, admission)) = &s.compare.retry_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.add_admission { admission.job.set_waker(waker.clone()); }
     if let Some((_, admission)) = &s.compare.tune_admission { admission.job.set_waker(waker.clone()); }
@@ -1927,6 +1931,27 @@ struct DraftReceipt {
     operation:locust_core::compare::CompareOperation,
 }
 
+/// Electron main/index.ts:8440–8444 permits four minutes from the
+/// admitted draft, then stops that exact run.
+const DRAFT_WAIT:std::time::Duration=std::time::Duration::from_secs(240);
+const DRAFT_TOO_LONG:&str="It took too long to draft them. Write the points yourself, or pick another model.";
+const DRAFT_UNREADABLE:&str="The recorded points could not be read. Write them yourself, or pick another model.";
+const DRAFT_STOP_UNKNOWN:&str="Locust could not confirm whether the draft stopped. It will not start another one while this is unknown.";
+struct DraftWait{
+    scope:(PathBuf,PathBuf),
+    deadline:Instant,
+    wake_asked:bool,
+    seen_live:bool,
+    checked_absence:bool,
+    stop_sent:bool,
+}
+struct DraftResolution{
+    operation:Option<locust_core::compare::CompareOperation>,
+    answer:Option<Result<Vec<String>,String>>,
+    uncertain:bool,
+}
+
+
 pub(super) fn draft_points(s: &mut State) {
     if s.compare.drafting || s.compare.draft_admission.is_some() { return }
     let Some(store) = s.data.clone() else { return };
@@ -2000,7 +2025,9 @@ fn admit_draft_guarded(store:&crate::store::Store,id:&str,tm:locust_core::engine
         },
     ))?;
     let compare = cmp_store.add_point_draft(&cmp.compare_id, &started.conversation_id).ok();
-    if compare.is_some(){operation.finish_send("draft")?;}
+    // The marker belongs to the whole rubric wait, not only its initial
+    // Started receipt. Closing this window must leave another owner a
+    // durable way to refuse a Keep or another ask while it is running.
     Ok(DraftReceipt { compare, mission_id: started.conversation_id, operation })
 }
 
@@ -2026,8 +2053,90 @@ fn land_column_admission(s: &mut State, held: Admission<ColumnReceipt>, fallback
     }
 }
 
+fn finish_draft_in_window(s:&mut State,answer:Result<Vec<String>,String>){
+    if let Some(compare_id)=s.compare.draft_compare_id.take(){
+        match answer{
+            Ok(points)=>{
+                let edit=s.compare.criteria.entry(compare_id).or_default();
+                if edit.text.trim().is_empty(){edit.replace_text(points.join("\n"));}
+            },
+            Err(why)=>s.compare.draft_problem=Some((compare_id,why)),
+        }
+    }
+    if s.compare.problem.as_deref()==Some(DRAFT_STOP_UNKNOWN){s.compare.problem=None;}
+    s.compare.drafting=false;s.compare.draft_mission_id=None;s.compare.draft_operation=None;s.compare.draft_wait=None;
+}
+fn reset_draft_on_profile_change(s:&mut State)->bool{
+    let wrong=s.compare.draft_wait.as_ref().is_some_and(|wait|
+        s.data.as_ref().is_none_or(|store|wait.scope.0!=store.root()||wait.scope.1!=store.electron()));
+    if !wrong{return false;}
+    // Dropping the window's lock leaves its durable draft marker. Its
+    // old worker, if any, must not deliver words to a new profile.
+    s.compare.draft_resolution=None;s.compare.draft_wait=None;s.compare.draft_operation=None;
+    s.compare.drafting=false;s.compare.draft_compare_id=None;s.compare.draft_mission_id=None;
+    true
+}
+fn resolve_draft(s:&mut State,terminal:Option<Result<Vec<String>,String>>,timed_out:bool){
+    if s.compare.draft_resolution.is_some(){return;}
+    let Some(mut operation)=s.compare.draft_operation.take() else{
+        if let Some(answer)=terminal{finish_draft_in_window(s,answer);}
+        return;
+    };
+    let (Some(store),Some(id),Some(mission))=(s.data.clone(),s.compare.draft_compare_id.clone(),s.compare.draft_mission_id.clone())else{
+        return;
+    };
+    let engine=locust_core::engine_api::api();
+    let past_deadline=s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent);
+    let job=s.compare.file_work.sibling().own_workers();
+    let here=store.clone();
+    job.request((),move|()|{
+        let mut answer=terminal;
+        if answer.is_none(){
+            if timed_out{let _=engine.stop_mission(&mission);}
+            match engine.running_missions_now(){
+                Ok(ids) if !ids.contains(&mission)=>{
+                    answer=Some(Err(if past_deadline{DRAFT_TOO_LONG}else{DRAFT_UNREADABLE}.into()));
+                },
+                Ok(_)=>return Ok(DraftResolution{operation:Some(operation),answer:None,uncertain:false}),
+                Err(_)=>return Ok(DraftResolution{operation:Some(operation),answer:None,uncertain:true}),
+            }
+        }
+        // fsync the journal on the worker, not the paint thread. If it
+        // refuses, the durable marker still exists for a later recovery.
+        if let Err(why)=operation.finish_send("draft"){answer=Some(Err(why));}
+        Ok(DraftResolution{operation:None,answer,uncertain:false})
+    });
+    s.compare.draft_resolution=Some(Admission{store:here,compare_id:id,job});
+}
+
+/// A single requested wake for the draft's own deadline. Never a timer
+/// while there is no rubric draft, and no repeating wake after it expires.
+pub(super) fn wake_draft_deadline(s:&mut State,tx:&mut Tx){
+    if let Some(wait)=s.compare.draft_wait.as_mut() && !wait.wake_asked{
+        wait.wake_asked=true;
+        tx.wake_after(wait.deadline.saturating_duration_since(Instant::now()));
+    }
+}
+
 fn poll_admissions(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = reset_draft_on_profile_change(s);
+    if s.compare.draft_resolution.as_ref().is_some_and(|held|!held.job.is_pending()){
+        let held=s.compare.draft_resolution.take().unwrap();
+        if held.same_store(s){
+            match held.job.take(){
+                Some(Ok(receipt))=>{
+                    s.compare.draft_operation=receipt.operation;
+                    if let Some(answer)=receipt.answer{finish_draft_in_window(s,answer);}
+                    else if receipt.uncertain && s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent){
+                        s.compare.problem=Some(DRAFT_STOP_UNKNOWN.into());
+                    }
+                },
+                Some(Err(why))=>finish_draft_in_window(s,Err(why)),
+                None=>finish_draft_in_window(s,Err(locust_core::compare::UNKNOWN_COMPARISON.into())),
+            }
+        }
+        changed=true;
+    }
     if s.compare.tune_note_save.as_ref().is_some_and(|held| !held.job.is_pending()) {
         let held = s.compare.tune_note_save.take().unwrap();
         let answer = held.job.take();
@@ -2103,6 +2212,10 @@ fn poll_admissions(s: &mut State) -> bool {
                 if let Some(compare) = receipt.compare { merge_admission(s, compare); }
                 s.compare.draft_mission_id = Some(receipt.mission_id);
                 s.compare.draft_operation=Some(receipt.operation);
+                s.compare.draft_wait=Some(DraftWait{
+                    scope:(held.store.root().to_owned(),held.store.electron().to_owned()),
+                    deadline:Instant::now()+DRAFT_WAIT,wake_asked:false,seen_live:false,checked_absence:false,stop_sent:false,
+                });
             }
             answer => {
                 s.compare.drafting = false;
@@ -3100,27 +3213,27 @@ pub(super) fn poll(s: &mut State) -> bool {
     s.compare.ledger_reader.poll(Some(&store), ids);
     let load_mission = |s: &State, id: &str| s.compare.ledger_reader.get(id).cloned();
 
-    if let Some(draft_id) = s.compare.draft_mission_id.clone()
-        && let Some(snap) = load_mission(s, &draft_id)
-        && !snap.running
-    {
-        let text = snapshot_final_text(&snap);
-        let pts = drafted_points(&text);
-        if let Some(compare_id) = s.compare.draft_compare_id.take() {
-            if pts.is_empty() {
-                // Electron main/index.ts:8450 returns this to JudgeAsk, not to the top bar.
-                s.compare.draft_problem = Some((compare_id, "It wrote no points. Write them yourself, or pick another model.".into()));
-            } else {
-                let edit = s.compare.criteria.entry(compare_id).or_default();
-                if edit.text.trim().is_empty() {
-                    edit.replace_text(pts.join("\n"));
-                }
+    if let Some(draft_id)=s.compare.draft_mission_id.clone(){
+        let real_admission=s.compare.draft_wait.is_some();
+        let terminal=load_mission(s,&draft_id).filter(|snap|!snap.running&&(!real_admission||snap.run_end.is_some())).map(|snap|{
+            let pts=drafted_points(&snapshot_final_text(&snap));
+            if pts.is_empty(){Err("It wrote no points. Write them yourself, or pick another model.".into())}else{Ok(pts)}
+        });
+        if terminal.is_some(){
+            if s.compare.draft_resolution.is_none(){resolve_draft(s,terminal,false);changed=true;}
+        }else if let Some(wait)=s.compare.draft_wait.as_mut(){
+            let known=s.engine_presentation_known.then(||s.engine_presentation.as_ref()).flatten()
+                .and_then(|reads|reads.live_mission_ids.as_ref()).map(|ids|ids.contains(&draft_id));
+            if known==Some(true){wait.seen_live=true;wait.checked_absence=false;}
+            if known.is_none(){wait.checked_absence=false;}
+            let expired=Instant::now()>=wait.deadline&&!wait.stop_sent;
+            let absent=known==Some(false)&&(wait.seen_live||wait.stop_sent)&&!wait.checked_absence;
+            if s.compare.draft_resolution.is_none()&&(expired||absent){
+                if expired{wait.stop_sent=true;}
+                wait.checked_absence=true;
+                resolve_draft(s,None,expired);changed=true;
             }
         }
-        s.compare.drafting = false;
-        s.compare.draft_mission_id = None;
-        s.compare.draft_operation=None;
-        changed = true;
     }
     if let Some(comb_mid) = s.compare.tune_combine_mission_id.clone()
         && let Some(snap) = load_mission(s, &comb_mid)
@@ -4961,6 +5074,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     draft = draft.role("status")
                         .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
                         .child(text(format!("{name} is drafting the points from your question…")).font(type_::LABEL).color(l.c("text-muted")));
+                    if s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent){
+                        let busy=s.compare.draft_resolution.is_some();
+                        let mut check=crate::look::controls::button(&l,"Check the draft",crate::look::controls::Tone::Neutral,busy)
+                            .key("compare-check-draft").help("Ask the engine whether this draft has ended. Nothing is started again.");
+                        if !busy{check=check.on_press(|s:&mut State|resolve_draft(s,None,false));}
+                        draft=draft.child(check);
+                    }
                 } else {
                     let mut link = compare_note_link(&l, "compare-draft-points", "Draft the points", !s.compare.drafting);
                     if !s.compare.drafting {

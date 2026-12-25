@@ -885,12 +885,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
             if queue_on_screen_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
                 let look = crate::look::controls::Look::of(p);
+                let steer_key=key.clone();let steer_id=queued_id.clone();
                 let send_now = el()
                     .key("queued-steer-now")
                     .padding(6.0)
                     .child(text(composer::SEND_NOW_LABEL).font(type_::LABEL).color(p.text))
-                    .on_press(|s: &mut State| {
-                        steer_queued_now(s);
+                    .on_press(move |s: &mut State| {
+                        if queue_front(s).is_some_and(|held|held.key==steer_key&&held.id==steer_id){steer_queued_now(s);}
                     });
                 actions = actions.child(super::hover::tip(
                     s,
@@ -926,12 +927,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         }),
                 );
             }
+            let edit_key=key.clone();let edit_id=queued_id.clone();
             actions = actions
                 .child(
                     el().padding(6.0)
                         .child(text(composer::EDIT_LABEL).font(type_::LABEL).color(p.text))
-                        .on_press(|s: &mut State| {
-                            unqueue(s, true);
+                        .on_press(move |s: &mut State| {
+                            if queue_front(s).is_some_and(|held| held.key==edit_key&&held.id==edit_id){unqueue(s, true);}
                         }),
                 )
                 .child(

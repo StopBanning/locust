@@ -1181,3 +1181,52 @@ fn job223_checked_scout_copy_refuses_a_second_apply_before_the_first_write(){
     assert_eq!(fixes.apply_in(&id,&project).unwrap(),FixApplyResult::Brought(vec!["answer.txt".into()]));
     assert_eq!(fs::read_to_string(project.join("answer.txt")).unwrap(),"new");
 }
+
+// The exact checked browser Apply road is called with a ready copy. A
+// worker unwind must not turn the per-window action gate into "busy" for
+// every other card until restart. No automatic retry or discard of A.
+#[test]
+fn job224_a_a_panicked_checked_apply_does_not_lease_every_other_scout_card() {
+    let(top,deps,scout)=scout_harness();
+    let first=new_fix_id();let second=new_fix_id();
+    let seed=serde_json::json!({"settings":{"on":false},"cards":[
+        {"cardId":"card-a","at":"2026-10-23T11:00:00Z","key":"check:fixture:a","urgency":"now","said":"A","fix":{"state":"ready","fixId":first,"name":"Fixture","files":["a.txt"],"missionId":"m_a"}},
+        {"cardId":"card-b","at":"2026-10-23T11:00:00Z","key":"check:fixture:b","urgency":"now","said":"B","fix":{"state":"ready","fixId":second,"name":"Fixture","files":["b.txt"],"missionId":"m_b"}}
+    ]});
+    fs::write(&deps.file,seed.to_string()).unwrap();
+    *deps.fix_ctrl.apply_hook.lock().unwrap()=Some(Box::new(||panic!("fixture apply answer lost")));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||scout.apply_fix_checked("card-a",top.path()))).is_err());
+    let state=scout.state_checked().unwrap();
+    assert!(matches!(state.cards.iter().find(|c|c.card_id=="card-a").unwrap().fix,Some(ScoutFix::Ready{..})));
+    assert!(deps.fix_ctrl.discarded.lock().unwrap().is_empty());
+    let skipped=scout.skip_fix_checked("card-b").expect("an unrelated card must not stay busy after the unwind");
+    assert!(skipped.cards.iter().find(|c|c.card_id=="card-b").unwrap().fix.is_none());
+    assert!(matches!(skipped.cards.iter().find(|c|c.card_id=="card-a").unwrap().fix,Some(ScoutFix::Ready{..})));
+    assert_eq!(*deps.fix_ctrl.discarded.lock().unwrap(),[second]);
+}
+
+// The actual checked copy manager also has its own gate. A panic before
+// touching one copy cannot permanently lock another ready copy.
+#[test]
+fn job224_a_a_panicked_copy_worker_releases_the_checked_copy_gate() {
+    let top=TempDir::new();let folder=top.path().join("work");fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("answer.txt"),"old").unwrap();
+    let root=top.path().join("copies");
+    let copies=crate::routine_copy::RoutineCopies::new(&root);
+    let first=new_fix_id();let first_copy=copies.make(&first,&folder).unwrap();
+    let second=new_fix_id();let second_copy=copies.make(&second,&folder).unwrap();
+    fs::write(first_copy.join("answer.txt"),"first").unwrap();
+    fs::write(second_copy.join("answer.txt"),"second").unwrap();
+    let deps=TestFixDeps::new(root,FakeScheduler::new(0),Arc::new(|_,_|panic!("no agent starts")));
+    let fixes=ScoutFixes::new(deps.clone());
+    *deps.root_hook.lock().unwrap()=Some(Box::new(||panic!("fixture copy preparation failed")));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||fixes.apply_in(&first,&folder))).is_err());
+    assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"old");
+    assert!(first_copy.is_dir());
+    assert_eq!(fixes.apply_in(&second,&folder).unwrap(),FixApplyResult::Brought(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"second");
+    assert!(first_copy.is_dir(),"the unknown first copy was neither retried nor discarded");
+    // Even an explicit retry must go through the existing content check.
+    assert_eq!(fixes.apply_in(&first,&folder).unwrap(),FixApplyResult::YourChanges(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"second");
+}

@@ -165,6 +165,7 @@ fn job221_browser_compare_start_add_ask_retry_judge_and_draft_share_admissions()
     assert_eq!(engine.sends.lock().unwrap().len(),9);
     let saved=locust_core::compare::CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap();
     assert_eq!(saved.point_drafts.len(),1);
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok(),"a completed browser draft no longer owns the comparison");
 }
 
 #[test]

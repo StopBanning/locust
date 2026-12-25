@@ -3743,6 +3743,77 @@ fn quitting_asks_about_a_turn_started_outside_the_window() {
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
+/// An outside send has reached the real admission road, but its account
+/// setup has not yet registered a run. No window flight represents it.
+#[test]
+fn job224_quit_asks_when_an_outside_admission_has_not_reached_the_running_list(){
+    let (dirs,store,rt)=window_without_browser_bridge("ask");
+    let mut rt=Box::new(rt);
+    let _hook=native::hooks::install(store, fake("m1-app-server.py","interrupt"));
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    *native::hooks::ON_ACCOUNT_START.lock().unwrap()=Some(Box::new(move ||{
+        let _=entered.send(());
+        let _=held.recv_timeout(std::time::Duration::from_secs(30));
+    }));
+    let (registered,registration_seen)=std::sync::mpsc::channel();
+    let (release_registered,held_registered)=std::sync::mpsc::channel();
+    *native::hooks::ON_REGISTERED_START.lock().unwrap()=Some(Box::new(move |id|{
+        let _=registered.send(id.to_owned());
+        let _=held_registered.recv_timeout(std::time::Duration::from_secs(30));
+    }));
+    let tm=teammate(&dirs.0,"ask");
+    let send=std::thread::spawn(move ||locust_core::engine_api::api().send(
+        native::Send{teammate:tm,conversation:None,prompt:"Outside fixture".into(),model:None,effort:None},
+        native::Origin::default()));
+    seen.recv_timeout(std::time::Duration::from_secs(30)).expect("the real admission is held before registration");
+    assert!(locust_core::engine_api::api().running().is_empty());
+    assert!(rt.state.flight.is_none());
+    rt.on_key=Some(crate::on_key);
+    let quit=rune::KeyEvent{key:rune::Key::Command('q'),mods:rune::Mods{cmd:true,..Default::default()}};
+    rt.key(quit.clone());
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    settle(&mut rt);
+    let asked=rt.find("quit-guard-cancel").is_some();
+    let detail=rt.state.quit_guard.detail.clone();
+    let not_quitting=!rt.state.quit_guard.quit_requested;
+    release.send(()).unwrap();
+    let mission=registration_seen.recv_timeout(std::time::Duration::from_secs(30)).expect("the same start registered and its owner was saved");
+    // The synthetic runtime can finish before a new frame on a busy
+    // computer. Hold the real registered admission instead of racing it.
+    // On a red base or fault, release and join even if an assertion fails.
+    let checked=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        assert!(asked&&not_quitting,"the window must ask, instead of quitting while the outside admission is unknown");
+        assert!(detail.contains("could not check whether a teammate is still working"),"{detail}");
+        click(&mut rt,"quit-guard-cancel");
+        assert!(!rt.state.quit_guard.open,"Cancel dismissed the first, unknown question");
+        assert!(rt.find("quit-guard-cancel").is_none(),"the first question is out of the live tree");
+        assert!(!rt.state.quit_guard.quit_requested);
+        let named=locust_core::engine_api::api().quit_running_now().expect("the owner now knows the admitted run");
+        assert!(named.contains(&mission),"the same outside run is still registered: {named:?}");
+        rt.key(quit);
+        let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while !rt.state.quit_guard.open{
+            rt.frame(0.05);
+            rt.update_if(crate::quit_guard_dialog::poll_close);
+            assert!(std::time::Instant::now()<until,"the second real Cmd+Q did not open its fresh question");
+            std::thread::yield_now();
+        }
+        settle(&mut rt);
+        assert_eq!(rt.state.quit_guard.message,"Codec is still working.");
+        assert!(rt.find("quit-guard-cancel").is_some());
+        assert!(!rt.state.quit_guard.quit_requested);
+    }));
+    release_registered.send(()).unwrap();
+    let started=send.join().unwrap().expect("the same one outside admission completes");
+    assert_eq!(started.conversation_id,mission,"the held registration was the same Started receipt");
+    if let Err(panic)=checked{std::panic::resume_unwind(panic);}
+    // As in the other outside-turn quit witness, the mounted window
+    // tears down its own resources; the native fixture guard drains its
+    // outside turn if it has not already finished.
+    on_quit(&mut rt.state,&mut Tx::default());
+}
+
 /// ConnectorHealth (W8): Settings › Connectors lists what the person's Claude Code reaches, each state in words with
 /// what to do, and Copy report says so. The reader is the test's own: no Claude Code runs.
 #[test]

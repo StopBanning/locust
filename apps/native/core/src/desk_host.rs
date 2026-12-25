@@ -301,11 +301,13 @@ const IO_READ: &[&str] = &[
     "worktrees:review", "worktrees:turn-diff", "worktrees:land-preview",
     "compare:changes", "compare:in-place",
     "skill-library:preview", "session-import:list", "pets:thumbnail",
-    "workspace:files", "workspace:text", "workspace:image", "pdf:pages",
+    "workspace:files", "workspace:text", "workspace:image", "pdf:pages", "reply:diagram",
     "teammate:setup", "teammates:spend", "usage:read", "connectors:list",
     "locust-mcp:get", "locust-mcp:claude-app", "agent-accounts:call", "turn-undo:state",
     "scout:log", "scout:away-status",
     "cloud-computer:folder", "cloud-computer:list", "cloud-turn:list", "cloud-turn:patch",
+    "cloud:where", "cloud:folders", "cloud:list", "cloud:refresh", "cloud:diff",
+    "claude-cloud:check", "claude-cloud:environment", "claude-cloud:list",
 ];
 const IO_READ_WORKERS: usize = 2;
 
@@ -1098,6 +1100,33 @@ impl Drop for DeskHost {
 
 impl CallContext {
     fn run(&self, call: PreparedCall) {
+        let device=call.device.clone();
+        let id=call.id.clone();
+        let epoch=call.epoch.clone();
+        let access=call.access;
+        let answered=std::cell::Cell::new(false);
+        // A worker can unwind outside the handler itself (e.g. resolving
+        // its sender). Do not leave a still-current admitted press waiting
+        // forever. A mutating callback may already have done its work:
+        // retain admission and say unknown, never invite a replay.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.run_checked(call,&answered))).is_err()
+        {
+            let mut st=crate::invariants::lock(&self.state);
+            if !answered.get() && DeskHost::current(&st,&device,&epoch)
+                && (access!=DeskAccess::Act || st.active.as_deref()==Some(device.as_str()))
+            {
+                let message=if access==DeskAccess::Act {
+                    "The request could not be confirmed. Check Locust on your computer before trying again."
+                } else { "Locust on your computer could not do that." };
+                DeskHost::enqueue(&mut st,&device,DeskTell::ResErr{id,message:message.into(),refused:false});
+            }
+            // No user/provider callbacks run under this lock. Recover the
+            // worker queue even if a result projection itself unwound.
+            self.state.clear_poison();
+        }
+    }
+
+    fn run_checked(&self, call: PreparedCall, answered:&std::cell::Cell<bool>) {
         {
             let st = self.state.lock().unwrap();
             if !DeskHost::current(&st, &call.device, &call.epoch)
@@ -1115,8 +1144,7 @@ impl CallContext {
             { return; }
         }
         let result = if same_window {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (call.handler)(&call.event, &call.args)))
-                .unwrap_or_else(|_| Err(String::new()))
+            (call.handler)(&call.event,&call.args)
         } else { Err("Locust’s window on your computer is closed. Open Locust there again.".into()) };
         let mut st = self.state.lock().unwrap();
         if !DeskHost::current(&st, &call.device, &call.epoch) { return; }
@@ -1140,6 +1168,7 @@ impl CallContext {
             Err(err) => DeskTell::ResErr { id: call.id, message: error_words(&err), refused: false },
         };
         DeskHost::enqueue(&mut st, &call.device, item);
+        answered.set(true);
         // The renderer recovers its run in this response. Events covered by
         // it were retired at the cut, and only the later ones come after it.
         for update in after {DeskHost::enqueue_live(&mut st,&call.device,update);}

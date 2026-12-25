@@ -123,7 +123,7 @@ fn stopped_queue_waits_for_explicit_send_and_is_removed_before_dispatch() {
     assert!(s.sending.is_pending() == false);
     assert_eq!(s.queue_rows.len(), 1);
     s.draft.replace_text("Unrelated draft");
-    s.queue_send_now = queue_key_now(&s);
+    s.queue_send_now = queue_front(&s).map(|row|(row.key,row.id));
     drain_queue_after_turn(&mut s, &mut Tx::default());
     assert_eq!(s.draft.text, "Unrelated draft");
     assert!(s.queue_rows.is_empty());

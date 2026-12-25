@@ -1049,6 +1049,20 @@ impl CompareOperation {
             let state=admission.as_ref().and_then(|gate|gate.states.get(&marker)).cloned();
             let never_entered=matches!(state,Some(AdmissionState::Permitted|AdmissionState::Refused));
             let exact=exact_sent_mission(store,&marker,never_entered);
+            // A rubric draft is a read-only run, but its whole wait owns
+            // the comparison. If a window closes mid-draft, the durable
+            // marker must not allow another window to Keep or ask while
+            // the owner is still running that exact mission.
+            if key=="draft"{
+                let known=match (&state,&exact){
+                    (Some(AdmissionState::Started(mission)),_)=>Some(mission.as_str()),
+                    (_,Ok(Some((mission,_))))=>Some(mission.as_str()),
+                    _=>None,
+                };
+                if let Some(mission)=known{
+                    if draft_mission_live(mission)?{return Err(OPERATION_BUSY.into());}
+                }
+            }
             if measurement.is_some() {
                 // A judge's aggregate result cannot be inferred: an
                 // admitted but unrecorded run is not authority to delete
@@ -1114,6 +1128,17 @@ impl CompareOperation {
         if self.pending.is_empty(){Ok(settled)}else{Err(UNKNOWN_COMPARISON.into())}
     }
 }
+fn draft_mission_live(mission:&str)->Result<bool,String>{
+    #[cfg(test)]
+    if let Some(answer)=DRAFT_LIVE_FOR_TEST.with(|hook|hook.borrow().as_ref().map(|f|f(mission))){
+        return answer.map_err(|_|UNKNOWN_COMPARISON.into());
+    }
+    crate::engine_api::api().running_missions_now().map(|ids|ids.iter().any(|id|id==mission))
+        .map_err(|_|UNKNOWN_COMPARISON.into())
+}
+#[cfg(test)]
+thread_local!{static DRAFT_LIVE_FOR_TEST:std::cell::RefCell<Option<Box<dyn Fn(&str)->Result<bool,String>>>>=std::cell::RefCell::new(None);}
+
 fn exact_sent_mission(store:&Store,marker:&str,never_entered:bool)->Result<Option<(String,bool)>,String>{
     let mut found=None;
     let dir=store.ledger_dir().map_err(|_|UNKNOWN_COMPARISON)?;

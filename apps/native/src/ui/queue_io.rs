@@ -276,13 +276,14 @@ pub(crate) fn desk_append(s:&mut State, workspace:std::path::PathBuf, value:serd
 fn write(s: &mut State, rows: Rows, intent: Intent) {
     let Some(store) = s.data.clone() else { return; };
     let originals = match &intent {
-        Intent::Send { originals, .. } | Intent::Steer { originals, .. } => Some(originals.clone()),
+        Intent::Send { originals, .. } | Intent::Steer { originals, .. } | Intent::Remove { edit:true,originals,.. } => Some(originals.clone()),
         _ => None,
     };
     let desk=match &intent {
         Intent::DeskAppend{workspace,before,..}=>Some((workspace.clone(),before.clone())),
         _=>None,
     };
+    let editing=matches!(&intent,Intent::Remove{edit:true,..});
     let before = s.queue_io.observed.clone();
     let returning = s.queue_io.pending_owned.clone();
     let refused: Vec<String> = match &intent {
@@ -294,7 +295,7 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
     let desk_gate=s.queue_io.desk_gate.clone();
     #[cfg(test)]
     let hook = s.queue_io.write_hook.clone();
-    s.queue_io.answer.request((store, rows, originals,desk,before,returning,refused), move |(store, rows, originals,desk,before,returning,refused)| {
+    s.queue_io.answer.request((store, rows, originals,desk,before,returning,refused,editing), move |(store, rows, originals,desk,before,returning,refused,editing)| {
         if let Some((workspace,before))=desk{
             let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
                 #[cfg(test)]
@@ -321,7 +322,7 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
             let reply = reply.and_then(|()| write(&store, &rows));
             return Answer::Written(rows, reply, lease);
         }
-        match composer::queue_store::write_observed_with_refusal(&store, &before, &rows, originals.as_deref(), &returning, &refused, true) {
+        match composer::queue_store::write_observed_kind(&store, &before, &rows, originals.as_deref(), &returning, &refused, true,editing) {
             Ok(saved) => Answer::Written(saved, Ok(()), lease),
             Err(why) => Answer::Written(rows, Err(why), None),
         }
@@ -366,7 +367,7 @@ pub(super) fn send_row(s: &mut State, key: String, mut row: composer::QueuedRow,
     let originals = s.queue_rows.iter().filter(|r| {
         if r.key == key && remaining > 0 { remaining -= 1; true } else { false }
     }).cloned().collect();
-    s.queue_send_now = None;
+    if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
     if forced { row.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
     let draft = DraftAtPress::capture(s);
     write(s, rest, Intent::Send { row, originals, draft });
@@ -410,7 +411,7 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                 }
                 match result {
                     Ok(()) => {
-                        if let Intent::Send { originals, .. } | Intent::Steer { originals, .. } = &intent {
+                        if let Intent::Send { originals, .. } | Intent::Steer { originals, .. } | Intent::Remove {edit:true,originals,..} = &intent {
                             let ids: Vec<_> = originals.iter().map(|r|r.id.clone()).collect();
                             s.queue_io.pending_owned.extend(ids.iter().cloned());
                             if let Some(lease) = lease { s.queue_io.dispatch_leases.push((ids,lease)); }
@@ -428,7 +429,7 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                         s.queue_error = Some(format!("This queue change was not saved. Your queued messages are still here; try again. ({message})"));
                         if let Intent::Rekey { from, to, .. } = &intent {
                             composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, true, None);
-                            if s.queue_send_now.as_ref() == Some(to) { s.queue_send_now = None; }
+                            if s.queue_send_now.as_ref().is_some_and(|(key,_)|key==to) { s.queue_send_now = None; }
                         }
                         if let Intent::Steer { originals, .. } = &intent {
                             for row in &mut s.queue_rows {
@@ -531,7 +532,7 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         return;
     }
     match intent {
-        Intent::Add { draft: Some((draft, typed, running, send_now)), .. } if draft.matches(s) => {
+        Intent::Add { row,draft: Some((draft, typed, running, send_now)) } if draft.matches(s) => {
             crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &s.attached));
             crate::page_points_ui::sent(s);
             s.draft.clear();
@@ -539,23 +540,29 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
             s.tagged.clear();
             s.off_the_queue = false;
             // A checkbox or button held across persistence must not stop a different live turn.
-            if running && queue_on_screen_running(s) && send_now {
-                s.queue_send_now = queue_key_now(s);
+            let same_front=queue_front(s).is_some_and(|front|front.key==row.key&&front.id==row.id);
+            if same_front&&running && queue_on_screen_running(s) && send_now {
+                s.queue_send_now = Some((row.key,row.id));
                 stop(s);
-            } else if running && queue_on_screen_running(s) {
+            } else if same_front&&running && queue_on_screen_running(s) {
                 steer_queued_now(s);
             }
         }
-        Intent::Remove { row, edit, draft, .. } if draft.matches(s) => {
+        Intent::Remove { row, edit, draft, originals } if draft.matches(s) => {
+            if s.queue_send_now.as_ref().is_some_and(|(key,id)|originals.iter().any(|r|&r.key==key&&&r.id==id)){s.queue_send_now=None;}
             if edit {
                 s.draft.replace_text(row.text);
                 s.attached = row.attachments;
+                finish_known_refusal(s,originals.into_iter().map(|original|original.id).collect());
             }
             s.off_the_queue = edit;
         }
         // The box moved, was typed in or changed routes while the removal was being saved. Electron's Edit always
         // hands the words back (App.tsx); here they go back where they were queued.
-        Intent::Remove { edit: true, originals, .. } => put_back(s, originals),
+        Intent::Remove { edit, originals, .. } => {
+            if s.queue_send_now.as_ref().is_some_and(|(key,id)|originals.iter().any(|r|&r.key==key&&&r.id==id)){s.queue_send_now=None;}
+            if edit{put_back(s,originals);}
+        },
         Intent::Steer { mission, text, originals } => {
             super::start_steering(s,mission,text,originals);
         }

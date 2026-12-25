@@ -52,7 +52,20 @@ fn settle(rt: &mut Runtime<State>) {
     for _ in 0..14 { rt.frame(0.05); }
 }
 
-fn window(tune: bool) -> (Dirs, locust_core::compare::CompareStore, Runtime<State>) {
+// A terminal ledger now starts one durable resolution worker. The
+// rendered points/refusal are published only after that worker writes its
+// final journal receipt. A completed ledger read alone is not completion.
+fn await_draft_result(s:&mut State){
+    await_display_ledgers(s);
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while s.compare.drafting{
+        assert!(std::time::Instant::now()<until,"the draft's final receipt did not arrive");
+        poll(s);std::thread::yield_now();
+    }
+}
+
+
+fn window_state(tune: bool) -> (Dirs, locust_core::compare::CompareStore, State) {
     let dir = Dirs(std::env::temp_dir().join(format!("locust-compare-rubric-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
     std::fs::create_dir_all(dir.0.join("electron/mission-ledger")).unwrap();
     let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
@@ -67,9 +80,17 @@ fn window(tune: bool) -> (Dirs, locust_core::compare::CompareStore, Runtime<Stat
     }]);
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(add_compare(&compare_store, &mut s, tune));
-    let mut rt = Runtime::new(s, crate::view, (1450., 1500.), Env::new(true, 1.));
-    settle(&mut rt);
-    (dir, compare_store, rt)
+    (dir,compare_store,s)
+}
+fn window(tune:bool)->(Dirs,locust_core::compare::CompareStore,Runtime<State>){
+    let(dir,store,s)=window_state(tune);
+    let mut rt=Runtime::new(s,crate::view,(1450.,1500.),Env::new(true,1.));
+    settle(&mut rt);(dir,store,rt)
+}
+fn boxed_window(tune:bool)->(Dirs,locust_core::compare::CompareStore,Box<Runtime<State>>){
+    let(dir,store,s)=window_state(tune);
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1450.,1500.),Env::new(true,1.)));
+    settle(&mut rt);(dir,store,rt)
 }
 
 fn words(rt: &Runtime<State>) -> String {
@@ -103,7 +124,8 @@ fn compare_judge_explains_blind_models_without_the_setup_note() {
 
 // Records the app's actual judge requests. A fake engine here means no tools, account or network is used.
 #[derive(Default)]
-struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>, std::sync::atomic::AtomicBool, Mutex<Option<ReceiptFault>>);
+struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>, std::sync::atomic::AtomicBool, Mutex<Option<ReceiptFault>>,
+    Mutex<Option<Result<Vec<String>,String>>>,Mutex<Vec<String>>,Mutex<Option<crate::store::Store>>);
 struct ReceiptFault {
     store:crate::store::Store,
     fail_at:usize,
@@ -169,12 +191,29 @@ impl EngineApi for FakeEngine {
             let calls=self.0.lock().unwrap();let (job,origin)=&calls[count-1];
             return fault.answer(count,job,origin);
         }
+        if let Some(store)=self.7.lock().unwrap().as_ref(){
+            use serde_json::json;
+            let calls=self.0.lock().unwrap();let (job,origin)=&calls[count-1];
+            let marker=origin.window_send_id.as_deref().unwrap();
+            let mission=format!("fixture_judge_{count}");
+            return locust_core::compare::test_marked_admission(store,marker,||{
+                locust_core::ledger_write::LedgerWriter::create_runtime_with(store,&mission,&job.prompt,"model","fixture","codex",&[],None,
+                    &json!({"windowSendId":marker})).unwrap();
+                std::fs::remove_file(store.ledger_dir().unwrap().join(format!("{mission}.jsonl"))).unwrap();
+                Ok(locust_core::engine::Started{conversation_id:mission.clone(),mode:"ask".into(),turn:Some(mission)})
+            });
+        }
         Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{count}"), mode: "ask".into(), turn: None })
     }
     fn stop(&self, _: &str) -> Result<String, String> { Err("no live run".into()) }
     fn owns(&self, _: &str) -> bool { false }
     fn running(&self) -> Vec<String> { vec![] }
+    fn stop_mission(&self,id:&str)->Result<String,String>{
+        if self.7.lock().unwrap().is_some(){self.6.lock().unwrap().push(id.to_owned());Ok("Stop requested".into())}
+        else{Err("This engine does not know the exact mission stop operation.".into())}
+    }
     fn running_missions_now(&self)->Result<Vec<String>,String>{
+        if let Some(known)=self.5.lock().unwrap().as_ref(){return known.clone();}
         if self.4.lock().unwrap().is_some(){Ok(vec![])}else{Err("Fixture has no exact live list".into())}
     }
     fn waiting(&self) -> Vec<Request> { vec![] }
@@ -288,7 +327,7 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     rt.update(|s, _| {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(id.clone());
-        await_display_ledgers(s);
+        await_draft_result(s);
     });
     assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some(points));
     assert_eq!(rt.state.compare.criteria.get(&other).map(|e| e.text.as_str()), Some("Explains the cause."), "drafted points belong to the comparison that asked");
@@ -553,7 +592,7 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
             json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
         ];
         std::fs::write(ledger_dir.join(format!("{draft}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        rt.update(|s, _| { await_display_ledgers(s); });
+        rt.update(|s, _| { await_draft_result(s); });
         settle(rt);
     };
     press(&mut rt, "compare-draft-points");
@@ -1148,4 +1187,92 @@ fn job211_combine_both_edits_does_not_hold_the_window() {
 #[test]
 fn job211_note_what_this_tune_showed_does_not_hold_the_window() {
     held_tune_side("job211_note_what_this_tune_showed_does_not_hold_the_window", false);
+}
+
+#[test]
+fn job224_mounted_draft_deadline_stops_once_holds_on_unknown_and_reopens_after_owner_confirms(){
+    const CHILD:&str="LOCUST_JOB224_DRAFT_DEADLINE";
+    if std::env::var_os(CHILD).is_none(){
+        let test=concat!(module_path!(),"::job224_mounted_draft_deadline_stops_once_holds_on_unknown_and_reopens_after_owner_confirms");
+        let out=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",test.split_once("::").unwrap().1,"--nocapture","--test-threads=1"]).env(CHILD,"1").output().unwrap();
+        assert!(out.status.success()&&String::from_utf8_lossy(&out.stdout).contains("1 passed"),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));return;
+    }
+    let engine=Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir,_store,mut rt)=boxed_window(false);
+    rt.state.browser.initialized=true;
+    let store=rt.state.data.clone().unwrap();
+    *engine.7.lock().unwrap()=Some(store.clone());
+    *engine.5.lock().unwrap()=Some(Err("The fixture owner did not answer.".into()));
+    let id=rt.state.compare.active_id.clone().unwrap();
+    press(&mut rt,"compare-draft-points");
+    rt.update(|s,_|await_admissions(s));
+    settle(&mut rt);
+    assert_eq!(rt.state.compare.draft_mission_id.as_deref(),Some("fixture_judge_1"));
+    assert!(rt.state.compare.drafting);
+    assert!(matches!(locust_core::compare::begin_operation(&store,&id),Err(why) if why==locust_core::compare::OPERATION_BUSY));
+    let journal=store.root().join("compare-operations").join(format!("{id}.lock"));
+    assert!(std::fs::read_to_string(journal).unwrap().contains("begin draft compare_send_v2_"),"closing a window must leave a durable draft reservation");
+    // A quiet creation record has snapshot.running=false because its mtime
+    // is old, but it is not a terminal event. The owner can still run it.
+    let marker=engine.0.lock().unwrap()[0].1.window_send_id.clone().unwrap();
+    locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"fixture_judge_1","Draft","model","fixture","codex",&[],None,
+        &serde_json::json!({"windowSendId":marker})).unwrap();
+    let file=store.ledger_dir().unwrap().join("fixture_judge_1.jsonl");
+    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(
+        std::time::SystemTime::now()-locust_core::ledger::ACTIVE_WINDOW-std::time::Duration::from_secs(60)).unwrap();
+    rt.update(|s,_|{
+        let mut known=locust_core::engine_api::PresentationReads::default();
+        known.live_mission_ids=Some(vec!["fixture_judge_1".into()]);
+        s.engine_presentation=Some(Arc::new(known));s.engine_presentation_known=true;
+    });
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    loop{
+        rt.update(|s,_|{poll(s);});
+        if rt.state.compare.ledger_reader.get("fixture_judge_1").is_some_and(|snap|!snap.running&&snap.run_end.is_none()){break;}
+        assert!(std::time::Instant::now()<until,"quiet but unended draft did not land");
+        std::thread::yield_now();
+    }
+    assert!(rt.state.compare.drafting&&rt.state.compare.draft_resolution.is_none(),"a quiet record is not a terminal draft");
+    std::fs::remove_file(file).unwrap();
+    // Move this draft's own deadline, never sleep for 240 seconds.
+    rt.update(|s,tx|{
+        let wait=s.compare.draft_wait.as_mut().unwrap();wait.deadline=std::time::Instant::now();wake_draft_deadline(s,tx);poll(s);
+    });
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.draft_resolution.is_some(){
+        assert!(std::time::Instant::now()<until,"draft stop probe did not return");
+        rt.update(|s,_|{poll(s);});std::thread::yield_now();
+    }
+    assert_eq!(&*engine.6.lock().unwrap(),&["fixture_judge_1"]);
+    assert!(rt.state.compare.drafting,"unknown owner is not an ended draft");
+    assert!(matches!(locust_core::compare::begin_operation(&store,&id),Err(why) if why==locust_core::compare::OPERATION_BUSY));
+    settle(&mut rt);press(&mut rt,"compare-check-draft");
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.draft_resolution.is_some(){
+        assert!(std::time::Instant::now()<until,"explicit draft check did not return");
+        rt.update(|s,_|{poll(s);});std::thread::yield_now();
+    }
+    assert!(rt.state.compare.drafting);
+    assert_eq!(&*engine.6.lock().unwrap(),&["fixture_judge_1"],"the check never sends Stop again");
+    // The next engine presentation reports a recovered known absence;
+    // the exact fresh owner read, not the missing ledger, releases it.
+    *engine.5.lock().unwrap()=Some(Ok(vec![]));
+    rt.update(|s,_|{
+        s.engine_presentation_known=false;poll(s);
+        let mut known=locust_core::engine_api::PresentationReads::default();known.live_mission_ids=Some(vec![]);
+        s.engine_presentation=Some(Arc::new(known));s.engine_presentation_known=true;poll(s);
+    });
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.drafting{
+        assert!(std::time::Instant::now()<until,"draft did not reopen on owner-confirmed absence");
+        rt.update(|s,_|{poll(s);});std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
+    assert_eq!(&*engine.6.lock().unwrap(),&["fixture_judge_1"]);
+    assert_eq!(engine.0.lock().unwrap().len(),1,"an unknown or timed-out draft is never asked again automatically");
+    assert!(rt.find("compare-draft-points").is_some());
+    assert!(words(&rt).contains(DRAFT_TOO_LONG)||words(&rt).contains(DRAFT_UNREADABLE));
 }

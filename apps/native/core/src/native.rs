@@ -156,8 +156,10 @@ pub mod hooks {
     #[cfg(test)]
     pub(crate) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Held by the account admission witness after environment selection, before a run is registered.
-    #[cfg(test)]
-    pub(crate) static ON_ACCOUNT_START: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    pub static ON_ACCOUNT_START: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Held after registration and durable ownership, before launching a
+    /// fixture runtime: the pending outside Send now has its exact address.
+    pub static ON_REGISTERED_START: Mutex<Option<Box<dyn FnOnce(&str) + std::marker::Send>>> = Mutex::new(None);
     /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
     #[cfg(test)]
     pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
@@ -200,8 +202,9 @@ pub mod hooks {
         #[cfg(test)]
         {
             *crate::invariants::lock(&AFTER_COMMAND) = None;
-            *crate::invariants::lock(&ON_ACCOUNT_START) = None;
         }
+        *crate::invariants::lock(&ON_ACCOUNT_START) = None;
+        *crate::invariants::lock(&ON_REGISTERED_START) = None;
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
         *crate::invariants::lock(&SETS_ITSELF_UP) = None;
@@ -233,6 +236,8 @@ pub mod hooks {
             *crate::invariants::lock(&READINESS) = None;
             *crate::invariants::lock(&ON_AFTER_DISK) = None;
             *crate::invariants::lock(&BEFORE_CARRY_ON) = None;
+            *crate::invariants::lock(&ON_ACCOUNT_START) = None;
+            *crate::invariants::lock(&ON_REGISTERED_START) = None;
         }
     }
     /// An empty saved-rules store for a test that asks for approval and expects a card. It holds LOCK as `install` does,
@@ -1807,6 +1812,10 @@ fn register_turn(id: &str, anchor: &str, teammate: &Teammate, folder: &Path,
     runtime_name: &str, effective_account: Option<&str>, side_slot: Option<&str>,
     compare_slot: Option<&str>, flag: &Arc<AtomicBool>, handoff: Option<&live_handoff::Reservation>, cloud: bool) -> Result<Registered, String> {
     with_running(|m| {
+        // Shutdown sets CLOSING before taking this same run-register
+        // lock to capture its stop/checkpoint set. A slow admission may
+        // not register a new turn behind that final receipt.
+        if CLOSING.load(Ordering::SeqCst){return Err(SHUTTING_DOWN.into());}
         if let Some(slot) = side_slot {
             if m.contains_key(slot) {
                 return Err("A side question is already running in this conversation.".to_owned());
@@ -1902,6 +1911,37 @@ fn process_alive(pid: u32) -> bool {
         let _ = pid;
         true
     }
+}
+
+/// Starts doing admission work before their run has an address. This is
+/// distinct from the account gate (which cloud starts do not enter).
+/// Update and read it under RUNNING's lock so a quit look cannot see a gap
+/// between the pending start and the admitted turn.
+static STARTING_TURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct StartingTurn;
+impl StartingTurn {
+    fn begin()->Result<Self,String>{
+        with_running(|_|{
+            if CLOSING.load(Ordering::SeqCst){return Err(SHUTTING_DOWN.into());}
+            STARTING_TURNS.fetch_add(1,Ordering::SeqCst);
+            Ok(Self)
+        })
+    }
+}
+impl Drop for StartingTurn{
+    fn drop(&mut self){with_running(|_|{STARTING_TURNS.fetch_sub(1,Ordering::SeqCst);});}
+}
+pub const QUIT_ADMISSION_UNKNOWN:&str="Locust could not check whether every teammate is still working.";
+pub(crate) fn running_for_quit()->Result<Vec<String>,String>{
+    with_running(|m|{
+        // A named registered turn is already enough to ask. But a missing
+        // run address while another process's Send is in admission is not
+        // a known idle answer.
+        if m.is_empty() && STARTING_TURNS.load(Ordering::SeqCst)>0{
+            return Err(QUIT_ADMISSION_UNKNOWN.into());
+        }
+        Ok(m.keys().cloned().collect())
+    })
 }
 
 pub fn running_ids() -> Vec<String> {
@@ -3603,6 +3643,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     } else if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
     }
+    // The authoritative quit read must see admission even while the
+    // account gate, folders or runtime preparation have not answered.
+    let _starting_turn=StartingTurn::begin()?;
     // A cloud-computer turn uses the account signed in there, not this
     // computer's account admission or profile folder.
     let account_starting = (!cloud).then(StartingAccount::begin);
@@ -3872,7 +3915,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     }
     let account_lease = account_use_lease(&store, runtime_name, effective_account.as_deref())?;
     let launch_env = account_launch_env(&store, runtime_name, effective_account.as_deref())?;
-    #[cfg(test)]
+    #[cfg(any(test,feature="test-hooks"))]
     {
         let hook = crate::invariants::lock(&hooks::ON_ACCOUNT_START).take();
         if let Some(hook) = hook { hook(); }
@@ -4699,6 +4742,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         {
             eprintln!("The route this turn started on was not remembered: {error}");
         }
+    }
+    #[cfg(any(test,feature="test-hooks"))]
+    {
+        let hook=crate::invariants::lock(&hooks::ON_REGISTERED_START).take();
+        if let Some(hook)=hook{hook(&id);}
     }
     // The conversation keeps these references for its next turns (bind), with the folder this turn stood in.
     let attached_ids: Vec<String> = attached.iter().map(|i| i.id.clone()).collect();
@@ -6371,6 +6419,10 @@ mod auto_compact_launch_tests;
 #[cfg(test)]
 #[path = "carry_reply_129_core_tests.rs"]
 mod carry_reply_129_core_tests;
+
+#[cfg(test)]
+#[path = "native/quit_admission_tests.rs"]
+mod quit_admission_tests;
 
 #[cfg(test)]
 #[path = "native/desk_stop_tests.rs"]

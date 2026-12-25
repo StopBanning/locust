@@ -16,18 +16,24 @@ fn px(selector: &str, name: &str) -> f32 {
         .parse().unwrap()
 }
 
-fn drawn(build: fn(&mut State)) -> (State, Vec<rune::ElementInfo>) {
-    let mut s = State::default();
+/// A scene's state, built in a frame of its own: a debug build keeps every whole `State` a function names on its stack.
+#[inline(never)]
+fn built(build: fn(&mut State)) -> Box<State> {
+    let mut s = Box::new(State::default());
     build(&mut s);
-    let kept = {
-        let mut k = State::default();
-        build(&mut k);
-        k
-    };
-    let mut rt = rune::Runtime::new(s, |s, cx| crate::view(s, cx), (1215.0, 800.0), rune::Env::new(true, 1.0));
+    s
+}
+
+#[inline(never)]
+fn window(build: fn(&mut State)) -> Box<rune::Runtime<State>> {
+    Box::new(rune::Runtime::new(*built(build), |s, cx| crate::view(s, cx), (1215.0, 800.0), rune::Env::new(true, 1.0)))
+}
+
+fn drawn(build: fn(&mut State)) -> (Box<State>, Vec<rune::ElementInfo>) {
+    let mut rt = window(build);
     rt.frame(0.0);
     rt.frame(0.016);
-    (kept, rt.elements().into_iter().filter(|e| !e.exiting).collect())
+    (built(build), rt.elements().into_iter().filter(|e| !e.exiting).collect())
 }
 
 fn keyed<'a>(all: &'a [rune::ElementInfo], key: &str) -> Option<&'a rune::ElementInfo> {

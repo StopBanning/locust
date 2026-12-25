@@ -668,6 +668,22 @@ pub(super) fn register_cloud_reads(handlers:&mut HashMap<String,DeskHandler>,sto
     }
 }
 
+/// The maker products use the existing window-owned factories and the
+/// one Claude read ledger; the desk worker builds only the asked-for owner.
+pub(super) fn register_maker_cloud(s:&State,handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
+    let codex=s.cloud.codex.make.clone();
+    let claude=s.cloud.make.clone();
+    let reads=s.cloud.reads.clone();
+    for &channel in locust_core::desk_maker_cloud::CHANNELS{
+        let (store,shared,codex,claude,reads)=(store.clone(),shared.clone(),codex.clone(),claude.clone(),reads.clone());
+        handlers.insert(channel.into(),Arc::new(move|_,args|{
+            in_scope(&shared,&store,|folder,made,_,_|locust_core::desk_maker_cloud::answer(&store,folder,made,channel,args,
+                ||crate::cloud_tasks::build_service(&store,&codex),
+                ||match &claude{Some(make)=>make(&store,reads.clone()),None=>locust_core::claude_cloud::on_this_computer(&store,reads.clone())}),channel)
+        }));
+    }
+}
+
 pub(super) fn register_projects(handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
     let project=Arc::new(locust_core::desk_project::ProjectHandlers::default());
     for &channel in locust_core::desk_project::CHANNELS{
