@@ -4202,6 +4202,45 @@ mod tests {
     }
 
     #[test]
+    fn job220_a1_unknown_engine_never_publishes_an_empty_running_list() {
+        use serde_json::json;
+        let (root, store) = temp_store("desk-unknown-engine");
+        let project = root.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let relay = FakeRelay::new();
+        let mut rt = Box::new(headless_phone_window(store, &relay));
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        let browser = pair_desk_browser(&mut rt, &relay);
+        let query = |q, id: &str| {
+            desk_frame(&relay, &browser, q, json!([{"kind":"call","id":id,"channel":"mission-history:list","args":"[]"}]));
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            while job219_desk_answer(&relay, &browser, id).is_none() {
+                assert!(std::time::Instant::now() < end, "the paired history response arrives");
+                std::thread::yield_now();
+            }
+            job219_read_value(&relay, &browser, id)
+        };
+        rt.update(|s, _| {
+            s.home.folder_path = Some(project.to_string_lossy().into_owned());
+            s.engine_presentation = Some(Arc::new(locust_core::engine_api::PresentationReads {
+                live_mission_ids: Some(vec![]), ..Default::default()
+            }));
+            s.engine_presentation_poll = true;
+            s.engine_presentation_known = true;
+            mirror_desk(s);
+        });
+        assert_eq!(query(1, "known-empty")["ok"], true, "the empty project is a readable history");
+        rt.update(|s, _| {
+            s.engine_presentation_known = false; // the last known receipt still exists
+            mirror_desk(s);
+        });
+        let unknown = query(2, "unknown-engine");
+        assert_eq!(unknown["ok"], false, "unknown live state is not an empty running list");
+        assert_eq!(unknown["error"]["code"], "HISTORY_UNAVAILABLE");
+    }
+
+    #[test]
     fn job220_a1_loaned_background_receipt_cannot_follow_the_window_to_another_folder() {
         use serde_json::json;
         let (root, store) = temp_store("desk-cache-scope");
