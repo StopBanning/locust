@@ -54,6 +54,55 @@ fn removing_a_teammate_clears_its_own_sign_ins() {
     assert!(!crate::invariants::lock(&s.browser.host).namespace.is_empty(), "the host knows which data folder's store to clear");
 }
 
+/// Its conversations stop being its own at once, before the next look at the records on disk.
+#[test]
+fn removing_a_teammate_lets_go_of_only_its_own_conversations() {
+    let (_t, mut s) = state("owners");
+    let owned = |rows: &[(&str, &str)]| rows.iter().map(|(run, mate)| ((*run).to_owned(), (*mate).to_owned())).collect::<std::collections::HashMap<_, _>>();
+    s.mission_owners = owned(&[("m_1", "tm_codec"), ("m_2", "tm_wren"), ("m_3", "tm_codec")]);
+    remove(&mut s, "tm_codec");
+    assert_eq!(s.mission_owners, owned(&[("m_2", "tm_wren")]));
+}
+
+/// The removal's own reading of the team is older than a change that landed while it ran: only the removed one goes.
+#[test]
+fn a_removal_never_puts_an_older_team_over_a_newer_one() {
+    let (_t, mut s) = state("newer");
+    request_remove(&mut s, "tm_codec");
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while s.people_panel.remove_action.as_ref().unwrap().job.is_pending() {
+        assert!(std::time::Instant::now() < until, "the removal never answered");
+        std::thread::yield_now();
+    }
+    let mut newer = s.people_panel.team.clone();
+    newer["teammates"][0]["name"] = json!("Wren the Second");
+    let members = native::parse_roster(&newer.to_string()).unwrap();
+    crate::apply_team_loaded(&mut s, members, newer);
+    s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
+    wait_for_remove_test(&mut s);
+    assert_eq!(s.teammates.iter().map(|mate| mate.name.as_str()).collect::<Vec<_>>(), ["Wren the Second"]);
+    assert_eq!(s.people_panel.team["teammates"][0]["name"], "Wren the Second");
+}
+
+/// A refused removal says why where it was asked: on the Team page, else in the status line under the sidebar's menu.
+#[test]
+fn a_refused_removal_says_why_where_it_was_asked_and_nowhere_else() {
+    for page in [crate::pages::Page::Team, crate::pages::Page::Home] {
+        let (_t, mut s) = state("refused");
+        crate::pages::show(&mut s, page);
+        std::fs::write(s.data.as_ref().unwrap().root().join("teammates.json"), "{ cut short").unwrap();
+        s.status = "Ready".into();
+        request_remove(&mut s, "tm_codec");
+        wait_for_remove_test(&mut s);
+        let why = people::team(s.data.as_ref().unwrap()).unwrap_err();
+        let on_team = page == crate::pages::Page::Team;
+        assert_eq!(s.people_panel.error, if on_team { why.as_str() } else { "" });
+        assert_eq!(s.status, if on_team { "Ready" } else { why.as_str() });
+        assert!(on_team || s.status_tone == StatusTone::Amber);
+        assert!(team_has(&s, "tm_codec"), "a refused removal takes nobody off the roster");
+    }
+}
+
 #[test]
 fn switching_own_sign_ins_off_clears_them_and_on_does_not() {
     let (_t, mut s) = state("switch");

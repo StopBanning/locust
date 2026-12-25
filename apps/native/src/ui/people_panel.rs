@@ -5652,6 +5652,48 @@ mod teammate_redraw_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A lesson's Remove takes its row away at the press, before the list is read again.
+    #[test]
+    fn a_removed_lesson_leaves_the_form_before_the_lessons_are_read_again() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let root = std::env::temp_dir().join(format!("removed-lesson-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let team = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","role":"Coding"}]});
+        store.save_json("teammates.json", &team).unwrap();
+        let keys = ["reviewing patches", "writing tests"].map(|when| {
+            let lesson = locust_core::tune_lesson_store::add(&store, locust_core::tune_lesson_store::NewTuneLesson {
+                teammate_id: "tm_wren", compare_id: "cmp_wren",
+                lesson: &locust_core::tune::TuneLessonDraft {
+                    when: when.into(), r#do: "check the callers".into(), because: "a prior tune".into(),
+                    confidence: locust_core::tune::TuneLessonConfidence::Low,
+                },
+            }).unwrap();
+            format!("team-lesson-remove-{}", lesson.lesson_id)
+        });
+        let mut rt = Box::new(form(true, |s| {
+            s.data = Some(store.clone());
+            s.people_panel.team = team;
+            crate::pages::show(s, crate::pages::Page::Team);
+            edit(s, Some("tm_wren"));
+        }));
+        land_lessons(&mut rt);
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        rt.update(|s, _| s.people_panel.lesson_gate = Some(Arc::new(move || {
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        })));
+        click(&mut rt, &keys[0]);
+        rt.frame(0.05);
+        let shown = |rt: &Runtime<State>, key: &str| rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key));
+        assert!(rt.state.people_panel.lesson_job.is_pending(), "the new read is still held");
+        assert!(!shown(&rt, &keys[0]) && shown(&rt, &keys[1]), "only the removed lesson's row goes");
+        drop(release);
+        rt.state.people_panel.lesson_gate = None;
+        land_lessons(&mut rt);
+        assert!(!shown(&rt, &keys[0]) && shown(&rt, &keys[1]));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // App.tsx:11744 and NewTeammateDialog.tsx:1010–1016 consume held lesson
     // data. A delayed or unreadable update never replaces a known list.
     #[test]

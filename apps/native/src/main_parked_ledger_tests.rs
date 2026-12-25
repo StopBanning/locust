@@ -704,6 +704,9 @@ fn job217_reopening_a_parked_conversation_keeps_typing_while_its_stamp_check_wai
     // changed_on_disk would have set Loading instead of showing the known run.
     record(&ledger_folder(&dirs), "m_a2", Some("m_a"), true);
     backdate(&ledger_folder(&dirs), 100);
+    // The conversation being left was checked a moment ago. The one reopened is checked at once, not when that one's
+    // second is up.
+    s.ledger_disk_check_at = 2.0;
     let mut rt = Box::new(rune::Runtime::with_text(s, crate::view,
         (1219.0, 800.0), rune::Env::new(true,1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES)));

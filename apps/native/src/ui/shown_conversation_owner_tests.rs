@@ -372,3 +372,50 @@ fn job217_recent_open_waits_for_the_existing_unknown_owner_answer_before_sending
     let button=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("send")).unwrap();
     assert!(button.focusable,"a known route can be used again");
 }
+
+/// A turn already running in the opened conversation belongs to that owner too: its busy mark, Stop and next message
+/// follow the teammate, not the placeholder the thread was opened under. Another conversation's turn is left alone.
+#[test]
+fn a_late_owner_takes_over_only_the_opened_conversations_own_running_turn() {
+    if !recent_owner_child("a_late_owner_takes_over_only_the_opened_conversations_own_running_turn") { return; }
+    for (running, taken) in [("mission_late", true), ("mission_other", false)] {
+        let (_profile, _hook, mut s) = window(serde_json::json!({"mission_late": "tm_booty"}));
+        list_owner_row(&mut s, "mission_late");
+        let summary = s.ledger_summaries.get("mission_late").unwrap().clone();
+        let header = recent_header(&s, &summary, None);
+        assert_eq!(header.id, LEDGER_TARGET);
+        begin_ledger(&mut s, "mission_late".into(), summary.title.clone(), header.clone(), None, &mut Tx::default());
+        s.pending_open_owner = Some(("mission_late".into(), false));
+        s.flight = Some(Flight { teammate_id: LEDGER_TARGET.into(), conversation_id: Some(running.into()), header: Some(header),
+            after_tip: None, message: None });
+        land_pending_open_owner(&mut s);
+        let flight = s.flight.as_ref().unwrap();
+        let owner = if taken { "tm_booty" } else { LEDGER_TARGET };
+        assert_eq!((flight.teammate_id.as_str(), flight.header.as_ref().unwrap().id.as_str()), (owner, owner), "{running}");
+        assert_eq!(s.ledger.as_ref().unwrap().header.id, "tm_booty");
+    }
+}
+
+/// The thread was opened with no owner, so with no folder: an owner who works in one has it read again from there, and an
+/// owner with none leaves the finished read as it is.
+#[test]
+fn a_late_owner_has_the_thread_read_again_only_when_that_changes_its_folder() {
+    if !recent_owner_child("a_late_owner_has_the_thread_read_again_only_when_that_changes_its_folder") { return; }
+    for in_folder in [true, false] {
+        let (profile, _hook, mut s) = window(serde_json::json!({"mission_late": "tm_booty"}));
+        if in_folder { s.teammates[1].folder = Some(profile.0.to_string_lossy().into_owned()); }
+        list_owner_row(&mut s, "mission_late");
+        let summary = s.ledger_summaries.get("mission_late").unwrap().clone();
+        let header = recent_header(&s, &summary, None);
+        assert_eq!(header.folder, None);
+        begin_ledger(&mut s, "mission_late".into(), summary.title.clone(), header, None, &mut Tx::default());
+        let pane = s.ledger.as_mut().unwrap();
+        pane.loading = false;
+        pane.due = 100.0;
+        s.pending_open_owner = Some(("mission_late".into(), false));
+        land_pending_open_owner(&mut s);
+        let pane = s.ledger.as_ref().unwrap();
+        assert_eq!(pane.header.id, "tm_booty");
+        assert_eq!((pane.loading, pane.due), if in_folder { (true, 0.0) } else { (false, 100.0) }, "in a folder: {in_folder}");
+    }
+}

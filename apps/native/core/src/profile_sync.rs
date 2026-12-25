@@ -1112,10 +1112,10 @@ impl SyncSchedule {
     }
 
     /// A window schedules one wake at the real quiet deadline rather than
-    /// polling a profile that is unchanged or switched off.
+    /// polling a profile that is unchanged or switched off. There is none while a push runs or once stopped: `tick`
+    /// takes it to start one, `stop` clears it, and `touched` sets none in either.
     pub fn deadline(&self) -> Option<u64> {
-        let st = self.inner.lock().unwrap();
-        if st.stopped || st.running { None } else { st.deadline }
+        self.inner.lock().unwrap().deadline
     }
 
     pub fn finished(&self, now_ms: u64) {

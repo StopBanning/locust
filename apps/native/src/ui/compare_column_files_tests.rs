@@ -411,6 +411,51 @@ fn job217_a_first_comparison_picture_uses_the_columns_copy_and_checks_a_late_kee
         } else {
             assert!(rt.find("viewer-picture:chart.png").is_some());
             assert_eq!(crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).unwrap().size(), Some([17,8]));
+            // The teammate writes the picture again: the column shows the new one, not the one it first read.
+            ::image::RgbaImage::from_pixel(9, 5, ::image::Rgba([20, 200, 90, 255])).save(f.worktree.join(name)).unwrap();
+            let mut now = 2.0;
+            loop {
+                rt.update_if(|s,_| crate::step_pictures::poll_changed(s, now));
+                rt.frame(0.016);
+                now += 1.0;
+                let shown = crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).and_then(|picture| picture.size());
+                if shown == Some([9,5]) { break; }
+                assert!(std::time::Instant::now() < until, "the rewritten picture never replaced the first: {shown:?}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
+    }
+}
+
+/// A comparison with no copies works in the folder its turn recorded. A column drawn before that record changed, or before
+/// it was lost, opens nothing: neither the old folder nor another one is a guess worth making.
+#[test]
+fn a_column_without_a_copy_opens_only_the_folder_its_turn_still_records() {
+    let (f, mut rt) = window();
+    let s = &mut rt.state;
+    let compare = f.store.create(CreateCompareInput {
+        teammate_id: None, prompt: "Explain the file".into(),
+        routes: vec![CompareRoute::new("codex", "model-one"), CompareRoute::new("codex", "model-two")],
+        changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+    }).unwrap().compare_id;
+    f.store.add_turn(&compare, CompareSlotId::A, "asked").unwrap();
+    s.compare.compares.push(f.store.get(&compare).unwrap().unwrap());
+    s.compare.active_id = Some(compare.clone());
+    let recorded = |cwd: Option<&Path>| ledger::Snapshot {
+        tip: "asked".into(),
+        turn_metas: vec![ledger::Metadata { mission_id: "asked".into(), cwd: cwd.map(|p| p.to_string_lossy().into_owned()), ..Default::default() }],
+        ..Default::default()
+    };
+    let here = f.folder.join("conversation");
+    s.compare.snapshots.insert("asked".into(), recorded(Some(&here)));
+    let c = s.compare.compares.iter().find(|c| c.compare_id == compare).unwrap();
+    let slot = c.slots.iter().find(|slot| slot.slot == CompareSlotId::A).unwrap();
+    let column = ColumnFiles::drawn(s, c, slot, "asked", &s.compare.snapshots["asked"]);
+    assert_eq!(column.current_folder(s), Some(here.canonicalize().unwrap()));
+    assert_eq!(column.file_for_copy(s, "same.txt"), Ok(here.canonicalize().unwrap().join("same.txt")));
+    for changed in [Some(f.worktree.as_path()), None] {
+        s.compare.snapshots.insert("asked".into(), recorded(changed));
+        assert_eq!(column.current_folder(s), None, "{changed:?}");
+        assert_eq!(column.file_for_copy(s, "same.txt"), Err(None));
     }
 }
