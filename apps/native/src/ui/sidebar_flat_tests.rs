@@ -573,8 +573,15 @@ fn job207_conversation_menu(rt: &mut Runtime<State>) {
 fn job207_conversation_rename_keys_save_or_abandon_the_durable_title() {
     let (_dir, store, mut rt, _) = job207_naming_window();
     for (key, words) in [(Key::Escape,"Not kept"), (Key::Enter,"Kept title")] {
+        let before = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("recent-m_one")).unwrap().rect;
         job207_conversation_menu(&mut rt);
         press(&mut rt,"row-menu-item-rename");
+        let els = rt.elements();
+        let after = els.iter().find(|e| e.key.as_deref()==Some("recent-m_one")).unwrap().rect;
+        let field = els.iter().find(|e| e.key.as_deref()==Some("rename-draft")).unwrap().rect;
+        assert!((before[1]-after[1]).abs()<0.6 && (before[3]-after[3]).abs()<0.6);
+        assert!((field[3]-28.0).abs()<0.6 && field[1]>=after[1] && field[1]+field[3]<=after[1]+after[3]+0.6);
+        assert!(rt.find("rename-save").is_none(), "no second editor below the list");
         job207_fill_name(&mut rt,"rename-draft",words);
         job207_name_key(&mut rt,key.clone());
         assert!(rt.find("rename-draft").is_none(), "editor closed");
@@ -591,6 +598,9 @@ fn job207_project_rename_keys_save_or_abandon_the_durable_name() {
     for (key, words, expect) in [(Key::Escape,"Not kept","Old project"), (Key::Enter,"Kept project","Kept project")] {
         press(&mut rt,&format!("group-menu-{gid}"));
         press(&mut rt,&format!("group-rename-{gid}"));
+        let input=rt.elements().into_iter().find(|e| e.key.as_deref()==Some(&format!("group-rename-input-{gid}"))).unwrap();
+        assert!((input.rect[3]-26.0).abs()<0.6);
+        assert!(rt.find(&format!("group-rename-save-{gid}")).is_none());
         job207_fill_name(&mut rt,&format!("group-rename-input-{gid}"),words);
         job207_name_key(&mut rt,key);
         assert!(rt.find(&format!("group-rename-input-{gid}")).is_none(), "editor closed");

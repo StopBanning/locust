@@ -712,6 +712,12 @@ pub(super) fn conversation_row_title(title:&str)->std::borrow::Cow<'_,str> {
 
 fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
+    if let Some(id) = s.rename_id.as_deref().filter(|id| conversation_keys(item).iter().any(|key| key == id)) {
+        // Sidebar.tsx:878–910; shell.css:20248–20255. The field replaces this row, not the foot of the list.
+        return row().key(format!("recent-{}", item.mission_id)).w_full().h(CONVERSATION_ROW_HEIGHT).center_y()
+            .child(inline_name(s, p, id, "rename-draft".into(), "Name this conversation")
+                .h(28.0).ml(l.t.px("space-3")).mr(32.0).px(l.t.px("space-3")));
+    }
     let compare = undecided_comparison(s, item);
     let blind = compare.is_some_and(|compare| compare.blind);
     let picked = compare.map_or(picked, |compare| s.compare.active_id.as_deref() == Some(&compare.compare_id));
@@ -1817,6 +1823,17 @@ fn name_keys(input: El, id: &str) -> El {
     })
 }
 
+// Both inline edits commit on blur, just as their actual Enter does. Escape clears the
+// id first, so the blur cannot save an abandoned name.
+fn inline_name(s: &State, p: &Palette, id: &str, key: String, label: &str) -> El {
+    let on_blur = id.to_owned();
+    name_keys(text_input(&s.rename_draft, type_::BODY)
+        .key(key).label(label.to_owned()).grow(1.0).shrink().min_w(0.0)
+        .single_line().color(p.text).placeholder(label.to_owned(), p.muted)
+        .fill(p.field).on_edit(|s: &mut State| &mut s.rename_draft), id)
+        .on_focus_change(move |s: &mut State, focused, _| { if !focused { save_name(s, &on_blur); } })
+}
+
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
     let p = &crate::window_glass::sidebar_palette(s, p.dark);
@@ -2027,45 +2044,11 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 let renaming_here = s.rename_id.as_deref() == Some(rename_key.as_str());
                 let folded = s.folded_groups.contains(&gid);
                 if renaming_here {
-                    let save_id = rename_key.clone();
-                    let cancel_id = rename_key.clone();
-                    recent = recent.child(
-                        col()
-                            .w_full()
-                            .px(10.0)
-                            .pt(12.0)
-                            .pb(4.0)
-                            .gap(6.0)
-                            .child(
-                                name_keys(text_input(&s.rename_draft, type_::BODY)
-                                    .key(format!("group-rename-input-{gid}"))
-                                    .label("Project name")
-                                    .w_full()
-                                    .single_line()
-                                    .color(p.text)
-                                    .placeholder("Project name", p.muted)
-                                    .padding(6.0)
-                                    .fill(p.field)
-                                    .on_edit(|s: &mut State| &mut s.rename_draft), &rename_key),
-                            )
-                            .child(
-                                row()
-                                    .gap(8.0)
-                                    .child(
-                                        text("Save")
-                                            .key(format!("group-rename-save-{gid}"))
-                                            .font(type_::LABEL)
-                                            .color(p.secondary)
-                                            .on_press(move |s: &mut State| save_name(s, &save_id)),
-                                    )
-                                    .child(
-                                        text("Cancel")
-                                            .font(type_::LABEL)
-                                            .color(p.muted)
-                                            .on_press(move |s: &mut State| cancel_name(s, &cancel_id)),
-                                    ),
-                            ),
-                    );
+                    // Sidebar.tsx:703–728; shell.css:20751–20757.
+                    recent = recent.child(row().key(format!("group-header-{gid}")).w_full().center_y()
+                        .py(l.t.px("space-2")).px(l.t.px("space-3"))
+                        .child(inline_name(s, p, &rename_key, format!("group-rename-input-{gid}"), "Project name")
+                            .h(26.0).px(l.t.px("space-3"))));
                 } else {
                     let fold_gid = gid.clone();
                     let menu_gid = gid.clone();
@@ -2259,7 +2242,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         recent = notes.child(recent);
     }
 
-    if let Some(id) = s.rename_id.as_ref().filter(|id| !id.starts_with("@rename-group:")) {
+    if let Some(id) = s.rename_id.as_ref().filter(|id| id.starts_with("@new-project:")) {
         let id = id.clone();
         recent = recent.child(
             col()
