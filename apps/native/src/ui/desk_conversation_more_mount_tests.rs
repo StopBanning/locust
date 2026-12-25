@@ -131,7 +131,7 @@ fn job221_c_tags_and_side_questions_keep_the_recorded_scope_and_unknown_is_not_r
     pump_until(&mut rt,"lost",|_|job219_desk_answer(&relay,&browser,"lost").is_some());
     assert_eq!(job219_desk_answer(&relay,&browser,"lost").unwrap()["ok"],false);
     desk_frame(&relay,&browser,6,json!([lost]));
-    rt.update(|s,_|poll_desk(s));
+    rt.update(|s,_|{poll_desk(s);});
     assert_eq!(engine.calls.lock().unwrap().len(),3);
     let unknown_tag=job219_request("unknown-tag","teammates:tag",json!({"message":"May have gone","teammateIds":["t_target","t_source"]}));
     desk_frame(&relay,&browser,7,json!([unknown_tag]));
