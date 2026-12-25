@@ -949,4 +949,35 @@ mod job223_lanes {
         checked.send(()).unwrap();
         rig.answer("checked");
     }
+    #[test]
+    fn job223_a1_a_held_pr_watch_keeps_its_order_but_not_the_ordinary_actions() {
+        let (entered,heard)=mpsc::channel();
+        let (on,watch)=held("watch",entered.clone());
+        let (off,unwatch)=held("unwatch",entered);
+        let watch_handler:DeskHandler=Arc::new(move|event,args|{
+            match args.get(1) {
+                Some(DeskValue::Json(Value::Bool(true)))=>watch(event,args),
+                _=>unwatch(event,args),
+            }
+        });
+        let rig=Rig::new(HashMap::from([
+            ("folder:pull-request-watch".into(),watch_handler),
+            ("appearance:set".into(),immediate()),
+            ("codex-mission:cancel".into(),immediate()),
+        ]));
+        let url="https://github.com/fixture/project/pull/1"; // public-guard: allow
+        rig.frame(vec![json!({"kind":"take","id":"take"}),Rig::call("watch","folder:pull-request-watch",json!([url,true]))]);
+        assert_eq!(heard.recv_timeout(WAIT),Ok("watch"));
+        rig.frame(vec![Rig::call("unwatch","folder:pull-request-watch",json!([url,false]))]);
+        rig.frame(vec![Rig::call("ordinary","appearance:set",json!(["dark"]))]);
+        rig.answer("ordinary");
+        rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+        rig.answer("stop");
+        assert!(heard.try_recv().is_err(),"the second watch change cannot cross the first");
+        on.send(()).unwrap();
+        assert_eq!(heard.recv_timeout(WAIT),Ok("unwatch"));
+        off.send(()).unwrap();
+        rig.answer("unwatch");
+    }
+
 }

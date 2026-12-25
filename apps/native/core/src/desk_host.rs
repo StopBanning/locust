@@ -279,14 +279,16 @@ const READ_WORKERS: usize = 4;
 const CALL_QUEUE: usize = 200;
 /// Asked of a run that is already going, so they never wait behind other actions.
 const URGENT: &[&str] = &["codex-mission:cancel", "mission-approval:decide", "background:stop", "own-commands:stop", "compare:rerun-stop"];
-/// Explicit comparison IDs own a checked comparison operation. These
-/// can wait for copies, starts, stops, checks or model output; the same
+/// Explicit comparison IDs own a checked comparison operation. A PR
+/// watch owns its explicit checked URL and the window rechecks the scope.
+/// These can wait for copies, starts, stops, checks or model output; the same
 /// comparison keeps its accepted order, while another comparison need
 /// not wait for that model's draft. A fresh compare:start has no recorded
 /// id/project binding yet, and stays on the ordinary ordered lane.
 const COMPARE_WORK: &[&str] = &[
     "compare:draft-points", "compare:judge", "compare:ask", "compare:keep",
     "compare:retry", "compare:add-model", "compare:rerun", "compare:rerun-checked",
+    "folder:pull-request-watch",
 ];
 const COMPARE_WORKERS: usize = 2;
 
@@ -328,6 +330,9 @@ fn takes_time(channel: &str) -> bool {
 }
 
 fn comparison_key(channel: &str, args: &[DeskValue]) -> String {
+    // This one window owns one PR watch list; preserve watch/unwatch order
+    // across its explicit checked URLs and never alias a comparison key.
+    if channel=="folder:pull-request-watch" {return "pr-watch".to_owned();}
     let id = match (channel, args.first()) {
         ("compare:ask" | "compare:keep" | "compare:retry" | "compare:rerun" | "compare:rerun-checked", Some(DeskValue::Json(Value::String(id)))) => Some(id.as_str()),
         (_, Some(DeskValue::Json(value))) => value["compareId"].as_str(),
