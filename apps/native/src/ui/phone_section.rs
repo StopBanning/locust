@@ -3955,9 +3955,11 @@ mod tests {
             assert!(job219_desk_answer(&relay,&browser,"held").is_none());
             release.send(()).unwrap();held.join().unwrap();
         });
+        pump_until(&mut rt,"old scope refusal",|_|job219_desk_answer(&relay,&browser,"held").is_some());
         let answer=job219_desk_answer(&relay,&browser,"held").expect("refused old read");
         assert_eq!(answer["ok"],false,"{answer}");assert!(answer["message"].as_str().unwrap().contains("folder or profile changed"));
         desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"new","channel":"app:info","args":"[]"}]));
+        pump_until(&mut rt,"new scope answer",|_|job219_desk_answer(&relay,&browser,"new").is_some());
         assert_eq!(job219_read_value(&relay,&browser,"new")["workspacePath"],first.to_string_lossy().as_ref());
     }
 
@@ -3972,23 +3974,28 @@ mod tests {
         queue_store::write_queue(&store,&[row.clone()]).unwrap();
         store.save_json(locust_core::keep_awake::BACKGROUND_FILE,&json!({"keepRunning":true})).unwrap();
         desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"queue","channel":"queued-messages:read","args":"[]"},{"kind":"call","id":"switch","channel":"keep-running:get","args":"[]"}]));
+        pump_until(&mut rt,"queue and switch replies",|_|job219_desk_answer(&relay,&browser,"switch").is_some());
         assert_eq!(job219_read_value(&relay,&browser,"queue"),json!({"ok":true,"rows":[{"id":"one","key":"m_fixture","text":"Queued words"}]}));
         assert_eq!(job219_read_value(&relay,&browser,"switch"),json!({"keepRunning":true}));
         let mut held=row.clone();held.held=Some(QUEUE_UNCERTAIN_NOTE.into());
         queue_store::write_queue(&store,&[held]).unwrap();
         desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"held","channel":"queued-messages:read","args":"[]"}]));
+        pump_until(&mut rt,"held queue refusal",|_|job219_desk_answer(&relay,&browser,"held").is_some());
         assert_eq!(job219_read_value(&relay,&browser,"held")["ok"],false);
         let mut cloud=row.clone();cloud.cloud_runtime=Some("codex".into());cloud.cloud_after=Some("m_fixture".into());
         queue_store::write_queue(&store,&[cloud]).unwrap();
         desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"cloud","channel":"queued-messages:read","args":"[]"}]));
+        pump_until(&mut rt,"cloud queue refusal",|_|job219_desk_answer(&relay,&browser,"cloud").is_some());
         assert_eq!(job219_read_value(&relay,&browser,"cloud")["ok"],false);
         let mut waits=row.clone();waits.wait_for=Some("m_other".into());
         queue_store::write_queue(&store,&[waits]).unwrap();
         desk_frame(&relay,&browser,4,json!([{"kind":"call","id":"waits","channel":"queued-messages:read","args":"[]"}]));
+        pump_until(&mut rt,"addressed queue refusal",|_|job219_desk_answer(&relay,&browser,"waits").is_some());
         assert_eq!(job219_read_value(&relay,&browser,"waits")["ok"],false);
         queue_store::write_queue(&store,&[row.clone()]).unwrap();queue_store::write_dispatch(&store,&[],&[row]).unwrap();
         std::fs::write(store.root().join(locust_core::keep_awake::BACKGROUND_FILE),"{broken").unwrap();
         desk_frame(&relay,&browser,5,json!([{"kind":"call","id":"dispatching","channel":"queued-messages:read","args":"[]"},{"kind":"call","id":"broken","channel":"keep-running:get","args":"[]"}]));
+        pump_until(&mut rt,"dispatch and switch refusals",|_|job219_desk_answer(&relay,&browser,"broken").is_some());
         assert_eq!(job219_desk_answer(&relay,&browser,"dispatching").unwrap()["ok"],false);
         assert_eq!(job219_desk_answer(&relay,&browser,"broken").unwrap()["ok"],false);
         assert!(job219_desk_answer(&relay,&browser,"dispatching").unwrap()["message"].as_str().unwrap().contains("not confirmed"));
@@ -4002,10 +4009,12 @@ mod tests {
         click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
         let browser=pair_desk_browser(&mut rt,&relay);rt.update(|s,_|{poll_desk(s);});
         desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"old","channel":"teammates:list","args":"[]"}]));
+        pump_until(&mut rt,"old profile answer",|_|job219_desk_answer(&relay,&browser,"old").is_some());
         assert_eq!(job219_read_value(&relay,&browser,"old")["ok"],true);
         // The captured old link still exists during profile replacement.
         rt.update(|s,_|{s.data=Some(new_store);poll_desk(s);});
         desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"after","channel":"teammates:list","args":"[]"}]));
+        pump_until(&mut rt,"old profile refusal",|_|job219_desk_answer(&relay,&browser,"after").is_some());
         let answer=job219_desk_answer(&relay,&browser,"after").expect("old profile refusal");
         assert_eq!(answer["ok"],false,"{answer}");assert!(answer["message"].as_str().unwrap().contains("profile changed"));
     }
