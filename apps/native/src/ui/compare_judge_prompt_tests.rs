@@ -1199,6 +1199,30 @@ fn job224_mounted_draft_deadline_stops_once_holds_on_unknown_and_reopens_after_o
     assert_eq!(rt.state.compare.draft_mission_id.as_deref(),Some("fixture_judge_1"));
     assert!(rt.state.compare.drafting);
     assert!(matches!(locust_core::compare::begin_operation(&store,&id),Err(why) if why==locust_core::compare::OPERATION_BUSY));
+    let journal=store.root().join("compare-operations").join(format!("{id}.lock"));
+    assert!(std::fs::read_to_string(journal).unwrap().contains("begin draft compare_send_v2_"),"closing a window must leave a durable draft reservation");
+    // A quiet creation record has snapshot.running=false because its mtime
+    // is old, but it is not a terminal event. The owner can still run it.
+    let marker=engine.0.lock().unwrap()[0].1.window_send_id.clone().unwrap();
+    locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"fixture_judge_1","Draft","model","fixture","codex",&[],None,
+        &serde_json::json!({"windowSendId":marker})).unwrap();
+    let file=store.ledger_dir().unwrap().join("fixture_judge_1.jsonl");
+    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(
+        std::time::SystemTime::now()-locust_core::ledger::ACTIVE_WINDOW-std::time::Duration::from_secs(60)).unwrap();
+    rt.update(|s,_|{
+        let mut known=locust_core::engine_api::PresentationReads::default();
+        known.live_mission_ids=Some(vec!["fixture_judge_1".into()]);
+        s.engine_presentation=Some(Arc::new(known));s.engine_presentation_known=true;
+    });
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    loop{
+        rt.update(|s,_|{poll(s);});
+        if rt.state.compare.ledger_reader.get("fixture_judge_1").is_some_and(|snap|!snap.running&&snap.run_end.is_none()){break;}
+        assert!(std::time::Instant::now()<until,"quiet but unended draft did not land");
+        std::thread::yield_now();
+    }
+    assert!(rt.state.compare.drafting&&rt.state.compare.draft_resolution.is_none(),"a quiet record is not a terminal draft");
+    std::fs::remove_file(file).unwrap();
     // Move this draft's own deadline, never sleep for 240 seconds.
     rt.update(|s,tx|{
         let wait=s.compare.draft_wait.as_mut().unwrap();wait.deadline=std::time::Instant::now();wake_draft_deadline(s,tx);poll(s);
