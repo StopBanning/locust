@@ -1859,25 +1859,40 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                                     .wrap_anywhere(),
                             );
                     }
-                    let mut controls = row().w_full().justify_end().gap(8.0);
+                    // ThreadItems.tsx:447–451 / shell.css:16263–16308: the
+                    // language label lives in a top-right corner of the code
+                    // card, not on a strip above it. Keep Native's extra
+                    // actions next to that label and reserve their actual
+                    // measured width outside the code's horizontal viewport.
+                    let l = crate::look::controls::Look::of(p);
+                    let gap = 8.0;
+                    let badge_width = frame.language
+                        .map(|lang| rune::text::measure(&lang.to_uppercase(), &[], type_::REPLY_CODE_BADGE, None).0 + 14.0)
+                        .unwrap_or(0.0);
+                    // Match the badge's own top/right seat (the CSS's 6/8
+                    // inside its 1px border; Rune Kit render.rs:438).
+                    let right = 9.0 + if frame.language.is_some() { badge_width + gap } else { 0.0 };
+                    let said = copy_label(feedback.as_ref(), frame.source, Instant::now());
+                    let copy_width = 24.0 + if said == "Copy" { 0.0 } else {
+                        rune::text::measure(said, &[], type_::BODY, None).0 + 2.0 * l.t.px("space-1")
+                    };
+                    let mut controls = row().key(format!("reply-code-actions-{index}"))
+                        .pin(None, Some(7.0), Some(right), None).gap(gap).center_y();
+                    let mut width = copy_width;
                     if let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, index, p) {
+                        width += rune::text::measure(crate::reply_page_ui::OPEN_THE_PAGE, &[], type_::LABEL, None).0 + gap;
                         controls = controls.child(open_page);
                     }
-                    // ThreadItems.tsx:462-466: a block named by a path is drawn as any named block is, the path its
-                    // label in the corner and nothing more (Colin's ask 41, 6 Dec).
-                    col()
-                        .w_full()
-                        .gap(4.0)
-                        .child(controls.child(copy_button(
-                            feedback.as_ref(),
-                            frame.source.to_owned(),
-                            p,
-                        ).key(format!("reply-code-copy-{}",index))
-                            .label(copy_accessible_name(
-                                copy_label(feedback.as_ref(), frame.source, Instant::now()),
-                                &format!("code block {}",index+1),
-                            ))))
-                        .child(card)
+                    let code = frame.source.to_owned();
+                    let copy_from_key = code.clone();
+                    let copy = copy_button_after_reading_label(said, code, p)
+                        .key(format!("reply-code-copy-{index}"))
+                        .label(copy_accessible_name(said, &format!("code block {}",index+1)))
+                        .on_key(crate::sidebar::enter_on_conversation_button(move |_,tx|request_copy(tx,copy_from_key.clone())));
+                    // The inner scroll seat runs through the remaining
+                    // card width; every code glyph is still scrollable, but
+                    // none can paint beneath a corner control.
+                    card.pr(right + width + gap).child(controls.child(copy))
                 }
             })
             .render(&style)

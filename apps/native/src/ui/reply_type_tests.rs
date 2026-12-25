@@ -468,3 +468,79 @@ fn job229_code_actions_keep_one_number_through_formula_and_runtime_gap() {
         assert_eq!(clipboard.text().as_deref().map(str::trim),Some(*body),"each actual button copies only its own code");
     }
 }
+
+// ThreadItems.tsx:447–451 / shell.css:16263–16308 places the language
+// badge on the card's own top-right edge. Native's extra copy/page actions
+// live beside it and never cost a separate row or hide a code glyph.
+#[inline(never)]
+fn code_corner(width:f32,dark:bool) {
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let s=State::default();
+    let body=format!("\x60\x60\x60rust\nlet long = \"{} ending_here\";\n\x60\x60\x60\n\n\x60\x60\x60\nNo language\n\x60\x60\x60\n\n\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>\n\x60\x60\x60",
+        "x".repeat(180));
+    let mut rt=Box::new(Runtime::with_text((s,body,false,dark),|(s,body,live,dark),_|
+        reply_markdown(s,body,*live,false,true,true,&Palette::new(*dark)),
+        (width,800.0),Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.set_tab_visits_controls(true);rt.window_focus(true);
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let at=|rt:&Runtime<(State,String,bool,bool)>,key:&str|rt.elements().into_iter()
+        .find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"));
+    let frame_for=|rt:&Runtime<(State,String,bool,bool)>,path:&str|rt.elements().into_iter()
+        .find(|e|!e.exiting&&e.role=="code"&&path.starts_with(&(e.path.clone()+"/"))).expect("action is INSIDE its code card");
+    let scroll_for=|rt:&Runtime<(State,String,bool,bool)>,path:&str|rt.elements().into_iter()
+        .find(|e|!e.exiting&&e.key.as_deref()==Some("scroll")&&e.path.starts_with(&(path.to_owned()+"/"))).expect("the card's own horizontal scroll");
+    for i in 0..3 {
+        let actions=at(&rt,&format!("reply-code-actions-{i}"));
+        let card=frame_for(&rt,&actions.path);
+        let scroll=scroll_for(&rt,&card.path);
+        let copy=at(&rt,&format!("reply-code-copy-{i}"));
+        assert!((actions.rect[1]-card.rect[1]-7.0).abs()<0.3,"controls sit on the first row, not a strip above");
+        assert!(actions.rect[0]>=card.rect[0]&&actions.rect[0]+actions.rect[2]<=card.rect[0]+card.rect[2]+0.5);
+        assert!(actions.rect[1]+actions.rect[3]<=card.rect[1]+card.rect[3]+0.5);
+        assert!(scroll.rect[2]>25.0,"narrow code still has a readable horizontal viewport");
+        assert!(scroll.rect[0]+scroll.rect[2]<=actions.rect[0]+0.5,"code viewport never paints under controls: {:?} vs {:?}",scroll.rect,actions.rect);
+        assert!(rt.layout_audit().iter().any(|a|a.path==copy.path&&a.centre_hits),"Copy can be pressed at its drawn centre");
+        let badge=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("language")&&e.path.starts_with(&(card.path.clone()+"/")));
+        if i==1 { assert!(badge.is_none());assert!((card.rect[0]+card.rect[2]-actions.rect[0]-actions.rect[2]-9.0).abs()<0.5); }
+        else {
+            let badge=badge.expect("code's language is still drawn");
+            assert!(actions.rect[0]+actions.rect[2]<=badge.rect[0]+0.5,"the actions stand LEFT of the language");
+            assert!((card.rect[0]+card.rect[2]-badge.rect[0]-badge.rect[2]-9.0).abs()<0.5,"the label keeps its seat");
+        }
+    }
+    let actions=at(&rt,"reply-code-actions-0");
+    let card=frame_for(&rt,&actions.path);
+    let scroll=scroll_for(&rt,&card.path);
+    let long=rt.elements().into_iter().find(|e|e.text.as_deref().is_some_and(|t|t.starts_with("let long"))).unwrap();
+    let before=long.rect;
+    // Run a real horizontal gesture on the code's own viewport and make
+    // sure the code moves under that viewport, not the pinned controls.
+    rt.wheel_xy(scroll.rect[0]+scroll.rect[2]/2.0,scroll.rect[1]+scroll.rect[3]/2.0,900.0,0.0);
+    for _ in 0..16 {rt.frame(0.02);}
+    let after=rt.elements().into_iter().find(|e|e.path==long.path).unwrap().rect;
+    assert!(after[0]<before[0]-100.0,"the long line can actually scroll to later code");
+    assert_eq!(at(&rt,"reply-code-actions-0").rect,actions.rect);
+    // Native keeps the actions even for a complete page until its inline
+    // page view is available. Tab order is the document order, with the
+    // page before its own copy.
+    let mut order=Vec::new();
+    for _ in 0..40 {
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+        if let Some(key)=rt.elements().into_iter().find(|e|e.focused).and_then(|e|e.key) {
+            if key.starts_with("reply-code-copy-")||key.starts_with("reply-page-") {order.push(key);}
+        }
+        if order.len()==4 {break;}
+    }
+    assert_eq!(order,["reply-code-copy-0","reply-code-copy-1","reply-page-2","reply-code-copy-2"]);
+    // A new, still-arriving page remains code and never offers Open page.
+    rt.update(|(_,body,live,_),_|{*body="\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>".into();*live=true;});
+    rt.settle_all();rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    assert!(rt.find("reply-page-0").is_none());
+    let actions=at(&rt,"reply-code-actions-0");
+    let card=frame_for(&rt,&actions.path);
+    assert!(actions.rect[1]>=card.rect[1]&&actions.rect[1]+actions.rect[3]<=card.rect[1]+card.rect[3]+0.5);
+}
+#[test]
+fn job229_code_actions_are_in_the_card_corner_and_leave_code_scrollable() {
+    for width in [260.0,720.0] { for dark in [true,false] {code_corner(width,dark);} }
+}

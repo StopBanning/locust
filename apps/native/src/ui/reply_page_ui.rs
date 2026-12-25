@@ -15,12 +15,15 @@ pub(super) fn control(source: &str, language: Option<&str>, open: bool, index: u
         return None;
     }
     let html = source.to_owned();
+    let open = move |s: &mut State, _: &mut Tx| open_page(s, &html);
     Some(
         el().key(format!("reply-page-{index}"))
             .role("button")
             .label(OPEN_THE_PAGE)
+            .focusable(true)
             .child(text(OPEN_THE_PAGE).font(type_::LABEL).color(p.green))
-            .on_press(move |s: &mut State| open_page(s, &html)),
+            .on_press_tx(open.clone())
+            .on_key(crate::sidebar::enter_on_conversation_button(open)),
     )
 }
 
