@@ -343,3 +343,28 @@ fn job227_home_cover_stops_its_cadence_when_a_real_scroll_clips_it(){
     let (_,back)=frame(&mut rt,0.1);
     assert!(source_count(&back,"home_panel.rs")>0,"same cover visible again resumes");
 }
+
+#[test]
+fn job227_working_roster_faces_hold_their_actual_pose_and_ask_no_wake_behind_a_modal(){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut s=State::default();s.demo=true;s.browser.initialized=true;s.layout_pref="wide".into();
+    crate::apply_team(&mut s,["audit-working-one","audit-working-two"].into_iter().map(|id|Teammate{
+        id:id.into(),name:id.into(),role:String::new(),runtime:Some("codex".into()),model:None,account:None,busy:true,runs_in:"ask".into(),folder:None,
+    }).collect());
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,800.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.poll=Some(poll_fixture);rt.on_key=Some(crate::on_key);rt.window_focus(true);
+    rt.settle_all();for _ in 0..6 {frame(&mut rt,FRAME);}
+    let poses=|rt:&Runtime<State>|["roster-audit-working-one","roster-audit-working-two"].map(|key|{
+        assert!(rt.presented(&format!("bot-{key}")).is_some());
+        format!("{:?}",rt.state.bot_stage.drawn_pose(key).expect("actual mounted face"))
+    });
+    let before=poses(&rt);let (_,moving)=frame(&mut rt,0.1);
+    assert!(source_count(&moving,"bot_stage.rs")>0,"actual working face asks its cadence");
+    assert_ne!(poses(&rt),before);
+    keyboard_modal(&mut rt);
+    let held=poses(&rt);let (_,covered)=frame(&mut rt,0.1);
+    assert_eq!(source_count(&covered,"bot_stage.rs"),0,"covered face stage asks nothing");
+    assert_eq!(poses(&rt),held,"actual held rigs do not advance while the foreground redraws");
+    let (x,y)=rt.find("keyboard-close").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let (_,back)=frame(&mut rt,0.1);assert!(source_count(&back,"bot_stage.rs")>0);
+}
