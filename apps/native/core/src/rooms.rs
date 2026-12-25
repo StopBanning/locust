@@ -4,7 +4,7 @@
 
 use crate::approval::Mode;
 use crate::engine::Teammate;
-use crate::engine_api::api;
+use crate::engine_api::{EngineApi, InProcess};
 use crate::native::{self, Origin, Send as SendJob};
 use crate::room_history::{
     RoomHistory, RoomHistoryAnswer, RoomHistoryPost, RoomHistoryRecipient,
@@ -30,6 +30,34 @@ const GONE_TO_NAME: &str = "a teammate no longer on the team";
 pub struct RoomPostOutcome {
     pub post: RoomPost,
     pub refusal_message: Option<String>,
+    /// Exact members refused during this post, not a later roster guess.
+    pub refusals: Vec<(String,String,String)>,
+}
+
+pub const POST_UNCONFIRMED:&str="Locust could not confirm whether the room post was made. Check the room before trying again.";
+pub const POST_UNSUPPORTED:&str="This engine does not know the room-post operation.";
+impl RoomPostOutcome {
+    /// Electron main/index.ts:8975–8977: the post as it now stands, and
+    /// each definite refusal with its member's own name.
+    pub fn public_json(&self)->Value{
+        json!({"post":room_store::post_to_json(&self.post),"refused":self.refusals.iter().map(|(id,name,message)|
+            json!({"teammateId":id,"name":name,"message":message})).collect::<Vec<_>>()})
+    }
+    pub(crate) fn owner_json(&self)->Value{
+        let mut data=self.public_json();
+        if !self.post.starting.is_empty(){data["post"]["starting"]=json!(self.post.starting);}
+        if let Some(words)=&self.refusal_message{data["refusalMessage"]=json!(words);}
+        data
+    }
+    pub(crate) fn from_owner_json(value:&Value)->Option<Self>{
+        let post=room_store::parsed_post(&value["post"])?;
+        let refusals=value["refused"].as_array()?.iter().map(|row|{
+            let id=row["teammateId"].as_str().filter(|id|crate::ledger::safe_id(id))?;
+            Some((id.to_owned(),row["name"].as_str()?.to_owned(),row["message"].as_str()?.to_owned()))
+        }).collect::<Option<Vec<_>>>()?;
+        let refusal_message=value.get("refusalMessage").and_then(Value::as_str).map(str::to_owned);
+        Some(Self{post,refusal_message,refusals})
+    }
 }
 
 fn task_state_from_str(s: &str) -> TaskBoardState {
@@ -186,6 +214,13 @@ pub fn start_room_member(
     teammate_id: &str,
     post: &RoomPost,
 ) -> (StartMemberOutcome, String) {
+    // All callers here are the turn owner. The window's initial post
+    // now reaches this owner over its changing engine request.
+    start_room_member_with(&InProcess,store,room,teammate_id,post)
+}
+
+fn start_room_member_with(engine:&dyn EngineApi,store:&Store,room:&PublicRoom,
+    teammate_id:&str,post:&RoomPost)->(StartMemberOutcome,String){
     // A team that cannot be read cannot say who this member is this time: asked again later, not refused for good.
     let Ok(roster_full) = roster_entries(store) else {
         return (StartMemberOutcome::Busy, teammate_id.to_owned());
@@ -305,7 +340,7 @@ pub fn start_room_member(
         picked_files: Vec::new(),
         as_runtime_command: false,
     };
-    match api().send(job, origin) {
+    match engine.send(job, origin) {
         Ok(started) => (
             StartMemberOutcome::Started {
                 mission_id: started.conversation_id,
@@ -349,7 +384,12 @@ pub fn post_to_room(
     text: &str,
     to: Option<&[String]>,
 ) -> Result<RoomPostOutcome, String> {
-    post_and_start(store, room_id, text, to, start_room_member)
+    post_to_room_with(&InProcess,store,room_id,text,to)
+}
+
+pub(crate) fn post_to_room_with(engine:&dyn EngineApi,store:&Store,room_id:&str,text:&str,to:Option<&[String]>)
+    ->Result<RoomPostOutcome,String>{
+    post_and_start(store,room_id,text,to,|store,room,who,post|start_room_member_with(engine,store,room,who,post))
 }
 
 /// `post_to_room` over any way of starting a member, so a test can end a run while its start is still being recorded.
@@ -386,6 +426,7 @@ fn post_and_start(
     )?;
 
     let mut refused_parts: Vec<(String, String)> = Vec::new();
+    let mut refusals=Vec::new();
     for teammate_id in asked {
         // A run can end inside the host send. Its drain leaves a wake
         // on this claim if the current member is still being tried.
@@ -400,9 +441,10 @@ fn post_and_start(
                 match &outcome {
                     StartMemberOutcome::NoSlot | StartMemberOutcome::Busy | StartMemberOutcome::Unknown => {}
                     StartMemberOutcome::Refused { message } => {
-                        let _ =
-                            room_store::refuse_queued(store, room_id, &added.post_id, &teammate_id, message);
-                        refused_parts.push((name, message.clone()));
+                        if room_store::refuse_queued(store, room_id, &added.post_id, &teammate_id, message).is_ok(){
+                            refusals.push((teammate_id.clone(),name.clone(),message.clone()));
+                            refused_parts.push((name, message.clone()));
+                        }
                     }
                     StartMemberOutcome::Started { mission_id } => {
                         let _ = room_store::start_queued(
@@ -433,17 +475,55 @@ fn post_and_start(
                 }
                 Ok(Some(outcome))
             },
-            |ended| crate::room_tasks::finish_room_end(&NativeRoomHost { store }, ended),
-        )?;
+            |ended| crate::room_tasks::finish_room_end(&NativeRoomHost { store, engine:&InProcess }, ended),
+        ).map_err(|_|POST_UNCONFIRMED.to_owned())?;
     }
-    let final_post = room_store::get(store, room_id)?
+    // The person's words were already saved. A final read error is not a
+    // refusal to post and cannot justify sending the same words again.
+    let final_post = room_store::get(store, room_id).map_err(|_|POST_UNCONFIRMED.to_owned())?
         .and_then(|r| r.posts.into_iter().find(|p| p.post_id == added.post_id))
-        .unwrap_or(added);
+        .ok_or(POST_UNCONFIRMED)?;
     let refusal_message = format_refusal_notice(&refused_parts);
     Ok(RoomPostOutcome {
         post: final_post,
         refusal_message,
+        refusals,
     })
+}
+
+/// Browser's Electron-shaped local post handler. The caller supplies only
+/// the checked desktop scope, never a folder from browser arguments.
+pub fn desk_post(store:&Store,workspace:Option<&std::path::Path>,engine:&dyn EngineApi,
+    args:&[crate::desk_host::DeskValue])->(Result<crate::desk_host::DeskValue,String>,bool){
+    use crate::desk_host::DeskValue;
+    let refused=|words:&str|(Ok(DeskValue::Json(json!({"ok":false,"error":{"code":"ROOM_REJECTED","message":words}}))),false);
+    if !workspace.filter(|p|p.is_absolute()).and_then(|p|p.canonicalize().ok())
+        .is_some_and(|p|p.is_dir()&&!crate::desk_actions::installation(&p)){
+        return refused("Choose the folder your teammates work in first. Locust was opened from its own install folder, and no teammate should work in there.");
+    }
+    let [DeskValue::Json(request)]=args else{return refused("Write something to post.")};
+    let Some(room)=request["roomId"].as_str().filter(|id|crate::ledger::safe_id(id)) else{return refused("Write something to post.")};
+    let Some(text)=request["text"].as_str().filter(|text|room_store::valid_post_text(text)) else{return refused("Write something to post.")};
+    let to=match request.get("to"){
+        None|Some(Value::Null)=>None,
+        Some(Value::Array(rows))=>match rows.iter().map(|id|id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect::<Option<Vec<_>>>(){
+            Some(ids)=>Some(ids),None=>return refused("Nobody you named is in this room any more, so nothing was posted."),
+        },
+        _=>return refused("Nobody you named is in this room any more, so nothing was posted."),
+    };
+    match engine.room_post(store,room,text,to.as_deref()){
+        Ok(outcome)=>(Ok(DeskValue::Json(json!({"ok":true,"data":outcome.public_json()}))),true),
+        Err(why) if why==POST_UNCONFIRMED=>(Err(why),true),
+        Err(why)=>refused(&crate::secrets::redact_secrets(&why)),
+    }
+}
+
+/// Test seam: the fake EngineApi supplies the actual send receipts, not a
+/// substitute posting implementation. The same production owner path runs.
+#[cfg(any(test,feature="test-hooks"))]
+pub fn post_to_room_for_test(engine:&dyn EngineApi,store:&Store,room:&str,text:&str,to:Option<&[String]>)
+    ->Result<RoomPostOutcome,String>{
+    post_to_room_with(engine,store,room,text,to)
 }
 
 pub fn format_refusal_notice(refused: &[(String, String)]) -> Option<String> {
@@ -487,6 +567,7 @@ pub fn format_refusal_notice(refused: &[(String, String)]) -> Option<String> {
 
 struct NativeRoomHost<'a> {
     store: &'a Store,
+    engine: &'a dyn EngineApi,
 }
 
 impl RoomTasksHost for NativeRoomHost<'_> {
@@ -516,7 +597,8 @@ impl RoomTasksHost for NativeRoomHost<'_> {
         if let Some(recovered) = startup_receipt(self.store, room, post, teammate_id) {
             return recovered;
         }
-        attempt_member(self.store,room,teammate_id,post,start_room_member).0
+        attempt_member(self.store,room,teammate_id,post,|store,room,member,post|
+            start_room_member_with(self.engine,store,room,member,post)).0
     }
     fn mark_start_queued(
         &self,
@@ -650,10 +732,10 @@ fn recovered_receipt(receipts: &RoomReceipts, room: &PublicRoom, post: &RoomPost
 /// on this room and post, with one unambiguous mission, clears it.
 fn exact_marked_receipt(receipts:&RoomReceipts,room:&PublicRoom,post:&RoomPost,member:&str)->Option<String>{
     let known=receipts.get(&(room.room_id.clone(),post.post_id.clone()))?;
-    let mut exact=known.iter().filter(|(mission,owner,marked)|*marked&&owner.as_deref()==Some(member)
-        && !post.missions.values().any(|id|id==mission)).map(|(mission,_,_)|mission);
+    let mut exact=known.iter().filter(|(_,owner,marked)|*marked&&owner.as_deref()==Some(member))
+        .map(|(mission,_,_)|mission);
     let mission=exact.next()?.clone();
-    if exact.any(|other|other!=&mission){return None;}
+    if exact.any(|other|other!=&mission)||post.missions.values().any(|id|id==&mission){return None;}
     Some(mission)
 }
 
@@ -749,20 +831,22 @@ pub(crate) fn resume_after_restart(store: &Store) {
         }
     }
     drop(recovering);
-    on_slot_released(store);
+    // We already scanned this startup's reservations above. The ordinary
+    // slot wake has nothing to re-read from history on this same recovery.
+    room_tasks::on_slot_released(&NativeRoomHost {store,engine:&InProcess});
 }
 
 /// A side's slot is shared by rooms; its reply is not.
 pub fn on_slot_released(store: &Store) {
     reconcile_starting(store);
-    let host = NativeRoomHost { store };
+    let host = NativeRoomHost { store, engine:&InProcess };
     room_tasks::on_slot_released(&host);
 }
 
 /// Called from `native.rs` when any non-side run finishes (`roomTasks.onRunEnded`).
 pub fn on_run_ended(store: &Store, mission_id: &str) {
     reconcile_starting(store);
-    let host = NativeRoomHost { store };
+    let host = NativeRoomHost { store, engine:&InProcess };
     room_tasks::on_run_ended(&host, mission_id);
 }
 

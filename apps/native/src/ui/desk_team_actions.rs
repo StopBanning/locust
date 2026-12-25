@@ -5,7 +5,7 @@ use locust_core::{desk_host::{DeskHandler,DeskValue},store::Store};
 use serde_json::{json,Value};
 use std::{collections::HashMap,path::PathBuf,sync::{Arc,Mutex}};
 
-pub(super) const CHANNELS:&[&str]=&["teammates:remove","scout:notes","scout:edit-post"];
+pub(super) const CHANNELS:&[&str]=&["teammates:remove","scout:notes","scout:edit-post","rooms:post"];
 #[derive(Clone,PartialEq,Eq)]
 struct Profile{root:PathBuf,electron:PathBuf}
 impl Profile {fn of(store:&Store)->Self {Self{root:store.root().to_owned(),electron:store.electron().to_owned()}}}
@@ -14,6 +14,7 @@ struct Removed{scope:Profile,id:String,own:bool}
 pub(super) struct Changes {
     removed:Mutex<Vec<Removed>>,
     removal:Mutex<()>,
+    room_posts:Mutex<Vec<Profile>>,
     scout:Mutex<Option<(Profile,std::sync::Weak<locust_core::scout::host::ScoutHost>)>>,
 }
 pub(super) type Shared=Arc<Changes>;
@@ -33,7 +34,7 @@ pub(super) fn publish(s:&State,changes:&Shared){
 
 pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,
     desk:crate::desk_reads::Shared,changes:Shared,wake:Option<Waker>){
-    for &channel in &CHANNELS[1..] {
+    for &channel in CHANNELS.iter().filter(|channel|channel.starts_with("scout:")) {
         let store=store.clone();let desk=desk.clone();let changes=changes.clone();let wake=wake.clone();
         handlers.insert(channel.to_owned(),Arc::new(move|_,args|{
             crate::desk_reads::in_scope(&desk,&store,|_,_,_,_|Ok(()),channel)?;
@@ -49,6 +50,24 @@ pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,
             };
             if let Some(wake)=&wake{wake();}
             Ok(DeskValue::Json(state.to_json()))
+        }));
+    }
+    {
+        let store=store.clone();let desk=desk.clone();let changes=changes.clone();let wake=wake.clone();
+        handlers.insert("rooms:post".into(),Arc::new(move|_,args|{
+            let workspace=crate::desk_reads::in_scope(&desk,&store,|folder,_,_,_|Ok(folder.map(std::path::Path::to_owned)),"rooms:post")?;
+            #[cfg(test)]
+            let stand_in=desk.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone();
+            #[cfg(test)]
+            let engine:&dyn locust_core::engine_api::EngineApi=match &stand_in{Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api()};
+            #[cfg(not(test))]
+            let engine=locust_core::engine_api::api();
+            let (answer,refresh)=locust_core::rooms::desk_post(&store,workspace.as_deref(),engine,args);
+            if refresh{
+                changes.room_posts.lock().unwrap_or_else(|e|e.into_inner()).push(Profile::of(&store));
+                if let Some(wake)=&wake{wake();}
+            }
+            answer
         }));
     }
     handlers.insert(CHANNELS[0].into(),Arc::new(move|_,args|{
@@ -70,6 +89,13 @@ pub(super) fn poll(s:&mut State,changes:&Shared)->bool {
     let removed=std::mem::take(&mut *changes.removed.lock().unwrap_or_else(|e|e.into_inner()));
     let Some(scope)=s.data.as_ref().map(Profile::of) else{return false};
     let mut changed=false;
+    let mut room_posts=changes.room_posts.lock().unwrap_or_else(|e|e.into_inner());
+    room_posts.retain(|profile|profile==&scope);
+    if !room_posts.is_empty() && !s.rooms.action_job.is_pending() && !s.rooms.change_job.is_pending(){
+        room_posts.clear();drop(room_posts);
+        s.rooms.load_job.cancel();
+        crate::room_screen::refresh(s);changed=true;
+    } else {drop(room_posts);}
     for receipt in removed.into_iter().filter(|r|r.scope==scope) {
         crate::people_panel::apply_desk_removal(s,&receipt.id,receipt.own);
         changed=true;

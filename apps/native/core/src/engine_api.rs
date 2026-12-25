@@ -115,6 +115,12 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// Start or continue a turn. Returns once its ledger exists; the window follows the ledger file.
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String>;
+    /// The room post and all of its member admissions belong to this
+    /// engine's owner, never to a second process-local queue drain.
+    fn room_post(&self,_store:&crate::store::Store,_room:&str,_text:&str,_to:Option<&[String]>)
+        ->Result<crate::rooms::RoomPostOutcome,String>{
+        Err(crate::rooms::POST_UNSUPPORTED.into())
+    }
     /// Switch a live mission by its exact writer and preserve its conversation.
     fn handoff(&self, _request: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
         Err("This engine cannot hand off a live mission.".into())
@@ -327,6 +333,10 @@ impl EngineApi for InProcess {
     }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         native::send_from(job, origin)
+    }
+    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>)
+        ->Result<crate::rooms::RoomPostOutcome,String>{
+        crate::rooms::post_to_room_with(self,store,room,text,to)
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         native::stop(conversation)

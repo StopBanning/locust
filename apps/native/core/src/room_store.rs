@@ -240,7 +240,7 @@ fn parsed_task(value: &Value) -> Option<RoomTask> {
     })
 }
 
-fn parsed_post(value: &Value) -> Option<RoomPost> {
+pub(crate) fn parsed_post(value: &Value) -> Option<RoomPost> {
     let obj = value.as_object()?;
     let post_id = obj.get("postId")?.as_str()?;
     let text = obj.get("text")?.as_str()?;

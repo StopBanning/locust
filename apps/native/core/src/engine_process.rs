@@ -499,6 +499,25 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
             Ok(json!({"conversationId": started.conversation_id, "missionId": started.turn, "mode": started.mode}))
         }
+        "room-post" => {
+            // The internal window sends its profile identity; it is never
+            // permission to open a supplied store. The owner uses its own.
+            let store=native::store().ok_or("Locust's room profile could not be read.")?;
+            if request["root"].as_str()!=store.root().to_str() || request["electron"].as_str()!=store.electron().to_str(){
+                return Ok(json!({"kind":"refused","message":"The room profile changed. Open Locust there again."}));
+            }
+            let room=needed(request,"room")?;let text=needed(request,"text")?;
+            let to=match request.get("to"){
+                None|Some(Value::Null)=>None,
+                Some(Value::Array(rows))=>Some(rows.iter().map(|id| id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect::<Option<Vec<_>>>().ok_or("The room recipients could not be read.")?),
+                _=>return Err("The room recipients could not be read.".into()),
+            };
+            Ok(match engine.room_post(&store,&room,&text,to.as_deref()){
+                Ok(answer)=>json!({"kind":"posted","room":room,"data":answer.owner_json()}),
+                Err(why) if why==crate::rooms::POST_UNCONFIRMED=>json!({"kind":"unknown"}),
+                Err(why)=>json!({"kind":"refused","message":crate::secrets::redact_secrets(&why)}),
+            })
+        }
         "cloud-send" => {
             if request["kind"] != "cloud-computer" {
                 Err("The engine does not know that cloud kind.".into())
@@ -1604,6 +1623,24 @@ impl EngineApi for Client {
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })
+    }
+    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>)
+        ->Result<crate::rooms::RoomPostOutcome,String>{
+        // One changing connection with no retry. Even a broken response
+        // may follow a committed post. Only an explicit refusal is known.
+        let result=self.changing(self.call(json!({"op":"room-post","root":store.root(),
+            "electron":store.electron(),"room":room,"text":text,"to":to})));
+        let receipt=match result{
+            Ok(receipt)=>receipt,
+            Err(why) if why=="The engine does not know the request room-post."=>return Err(crate::rooms::POST_UNSUPPORTED.into()),
+            Err(_)=>return Err(crate::rooms::POST_UNCONFIRMED.into()),
+        };
+        match receipt["kind"].as_str(){
+            Some("posted") if receipt["room"]==room && receipt["data"]["post"]["text"]==text =>
+                crate::rooms::RoomPostOutcome::from_owner_json(&receipt["data"]).ok_or_else(||crate::rooms::POST_UNCONFIRMED.into()),
+            Some("refused")=>Err(receipt["message"].as_str().unwrap_or(crate::rooms::POST_UNCONFIRMED).to_owned()),
+            _=>Err(crate::rooms::POST_UNCONFIRMED.into()),
+        }
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         Ok(self.changing(self.call(json!({"op": "stop", "conversation": conversation})))?.as_str().unwrap_or_default().to_owned())

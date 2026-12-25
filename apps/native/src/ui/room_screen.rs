@@ -795,6 +795,9 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 if is_post && let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() {
                     s.rooms.draft.replace_text(words);
                 }
+                // The post may already be in the record. Keep the words
+                // and the explicit uncertainty, never auto-send them.
+                if is_post && e==rooms::POST_UNCONFIRMED {need_refresh=true;}
                 if matches!(s.rooms.active, RoomView::New | RoomView::List) {
                     s.rooms.create_error = Some(e);
                 } else {
@@ -950,8 +953,8 @@ pub(super) fn submit_post(s: &mut State) {
     s.rooms.draft.replace_text("");
     s.rooms.sending = Some(text.clone());
     s.rooms.action_job.request((), move |()| {
-        let outcome = rooms::post_to_room(&store, &room_id, &text, to.as_deref())?;
-        let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
+        let outcome = locust_core::engine_api::api().room_post(&store,&room_id,&text,to.as_deref())?;
+        let snapshot = load_snapshot_for(&store,&live_ids,&peer_links).map_err(|_|rooms::POST_UNCONFIRMED.to_owned())?;
         Ok(RoomActionOutcome::Posted { outcome, snapshot })
     });
 }
