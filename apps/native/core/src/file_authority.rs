@@ -119,6 +119,10 @@ impl CheckedRead {
         Ok(bytes)
     }
 }
+#[cfg(test)]
+thread_local!{
+    static BEFORE_OPEN:std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {std::cell::RefCell::new(None)};
+}
 pub fn checked_read(requested: &str, roots: &[PathBuf], named: impl FnOnce(&Path)->bool) -> Result<CheckedRead,ReadRefusal> {
     if !local_path(requested) {return Err(ReadRefusal::Outside);}
     let RevealDecision::Ok{path,named}=decide_teammate_file(requested,roots,named) else{return Err(ReadRefusal::Outside);};
@@ -134,6 +138,8 @@ pub fn checked_read(requested: &str, roots: &[PathBuf], named: impl FnOnce(&Path
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
+    #[cfg(test)]
+    BEFORE_OPEN.with(|slot|if let Some(hook)=slot.borrow_mut().take(){hook();});
     let file=options.open(&real).map_err(|_|ReadRefusal::Missing)?;
     let measured=file.metadata().map_err(|_|ReadRefusal::Missing)?;
     if !measured.is_file(){return Err(ReadRefusal::NotFile);}
@@ -165,4 +171,23 @@ fn opened_here(file:&fs::File,real:&Path,roots:&[PathBuf])->io::Result<bool> {
     }
     #[cfg(not(any(target_os="linux",target_os="macos")))]
     {let _=(file,real,roots);Ok(false)}
+}
+
+
+#[cfg(all(test,any(target_os="linux",target_os="macos")))]
+#[test]
+fn job221_desk_checked_descriptor_rejects_parent_swap_between_check_and_open(){
+    let root=std::env::temp_dir().join(format!("locust-file-swap-{}",crate::invariants::unique_nanos()));
+    let project=root.join("project");let outside=root.join("outside");
+    std::fs::create_dir_all(project.join("docs")).unwrap();std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(project.join("docs/file.txt"),"project").unwrap();std::fs::write(outside.join("file.txt"),"not for browser").unwrap();
+    let root=root.canonicalize().unwrap();let project=root.join("project");let outside=root.join("outside");
+    let wanted=project.join("docs/file.txt");
+    let dir=project.join("docs");let old=project.join("old");
+    BEFORE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        std::fs::rename(&dir,&old).unwrap();std::os::unix::fs::symlink(&outside,&dir).unwrap();
+    })));
+    let result=checked_read(&wanted.to_string_lossy(),&[project],|_|false).and_then(|f|f.bytes(1024));
+    assert_eq!(result,Err(ReadRefusal::LinkedOut));
+    let _=std::fs::remove_dir_all(root);
 }
