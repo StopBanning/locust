@@ -2350,6 +2350,29 @@ fn route_switch(store: &Store, tip: &str, reply: &str, left_out_by_you: &[String
 }
 
 fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], source_folder: Option<&Path>, write: bool) -> Result<RouteSwitch, String> {
+    let earlier = earlier_turns(&prior.metadata);
+    route_switch_from_earlier(store, tip, prior, reply, left_out_by_you, source_folder, write, &earlier)
+}
+
+/// The browser has already read a whole, checked chain from its own
+/// profile. Compose the same preview as Send without consulting a second
+/// process's current folder or writing any attachments/checkpoints.
+pub(crate) fn desk_handoff_preview(store:&Store,tip:&str,prior:TurnRecords,runtime:&str,reply:&str,leave:&[String],earlier:&[crate::carry_on::EarlierTurn])->Value {
+    let from=prior.metadata["runtime"].as_str().unwrap_or_default().to_owned();
+    if from==runtime{return json!({"kind":"same"});}
+    match route_switch_from_earlier(store,tip,prior,Some(reply),leave,None,false,earlier){
+        Ok(sw)=>{
+            let mut out=json!({"kind":"switch","fromRuntime":from,"kept":sw.kept,"omitted":sw.omitted,
+                "unsettledCount":sw.checkpoint["unsettledActions"].as_array().map_or(0,Vec::len),
+                "taskByFile":sw.task_by_file,"taskClipped":sw.task_clipped});
+            if let Some(leave)=sw.link.get("leftOutByYou"){out["leftOutByYou"]=leave.clone();}
+            out
+        }
+        Err(message)=>json!({"kind":"refused","message":message}),
+    }
+}
+
+fn route_switch_from_earlier(store: &Store, tip: &str, prior: TurnRecords, reply: Option<&str>, left_out_by_you: &[String], source_folder: Option<&Path>, write: bool, earlier:&[crate::carry_on::EarlierTurn]) -> Result<RouteSwitch, String> {
     let epoch = prior.checkpoints as u64 + 1;
     let checkpoint = crate::carry_on::reconcile(&prior.metadata, &prior.events, prior.incomplete, "route-switch", epoch, &crate::ledger_write::now());
     if checkpoint["resumeSafety"] == "unsafe" {
@@ -2374,7 +2397,7 @@ fn route_switch_from(store: &Store, tip: &str, prior: TurnRecords, reply: Option
         &checkpoint,
         crate::carry_on::display_name(from),
         reply,
-        &earlier_turns(&prior.metadata),
+        earlier,
         crate::carry_on::how_turn_ended(&prior.events),
         left_out_by_you,
         task_file.as_deref(),

@@ -12,7 +12,11 @@ use std::path::{Path, PathBuf};
 pub const START: &str = "codex-mission:start";
 pub const STOP: &str = "codex-mission:cancel";
 pub const DECIDE: &str = "mission-approval:decide";
-pub const CHANNELS: &[&str] = &[START, STOP, DECIDE];
+#[path = "desk_conversation_more.rs"]
+mod more;
+
+pub const CHANNELS: &[&str] = &[START, STOP, DECIDE,
+    "teammates:tag", "mission:hand-off", "mission:handoff-preview", "side:ask"];
 const NO_WORKSPACE: &str = "Choose the folder your teammates work in first. Locust was opened from its own install folder, and no teammate should work in there.";
 const UNKNOWN_START: &str = "Send not confirmed. Check the conversation before sending again.";
 const NOT_ACTIVE: &str = "That Codex mission is no longer active.";
@@ -35,6 +39,9 @@ fn unknown_start() -> String { UNKNOWN_START.into() }
 /// the window's State / native Send structure as its call arguments.
 pub fn answer(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi,
     channel: &str, args: &[DeskValue]) -> Result<DeskValue, String> {
+    if more::CHANNELS.contains(&channel) {
+        return more::answer(store, chosen, engine, channel, args);
+    }
     let request = match args {
         [DeskValue::Json(v)] if v.is_object() => v,
         _ => return match channel {
@@ -123,6 +130,9 @@ const CLOUD_SEND: &str = "Send to your cloud computer from Locust on your comput
 const DESKTOP_SEND: &str = "This kind of message must be sent from Locust on your computer.";
 
 pub(crate) fn recorded(store: &Store, id: &str) -> Result<Value, String> {
+    Ok(recorded_ledger(store,id)?.1.records[0]["metadata"].clone())
+}
+fn recorded_ledger(store: &Store, id: &str) -> Result<(PathBuf,crate::ledger::Recovered), String> {
     use std::io::ErrorKind;
     if !crate::ledger::safe_id(id) { return Err(BAD_CONVERSATION.into()); }
     // Native wins; only a missing file may fall back. No browser path, no
@@ -138,9 +148,9 @@ pub(crate) fn recorded(store: &Store, id: &str) -> Result<Value, String> {
         }
         let read = crate::ledger::read_ledger(&path).map_err(|_| BAD_CONVERSATION)?;
         if read.unreadable || !read.issues.is_empty() { return Err(BAD_CONVERSATION.into()); }
-        let metadata = read.records.first().and_then(|r| r.get("metadata")).filter(|m| m["missionId"] == id)
+        read.records.first().and_then(|r| r.get("metadata")).filter(|m| m["missionId"] == id)
             .ok_or(BAD_CONVERSATION)?;
-        return Ok(metadata.clone());
+        return Ok((path,read));
     }
     Err(BAD_CONVERSATION.into())
 }

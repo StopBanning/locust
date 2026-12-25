@@ -452,6 +452,10 @@ pub(super) fn register_actions(handlers:&mut HashMap<String,DeskHandler>,store:S
     for &channel in locust_core::desk_actions::CHANNELS{
         let store=store.clone();let shared=shared.clone();
         handlers.insert(channel.to_owned(),Arc::new(move|_,args|{
+            if channel=="mission:handoff-preview" {
+                return in_scope(&shared,&store,|workspace,_,_,_| locust_core::desk_actions::answer(
+                    &store,workspace,locust_core::engine_api::api(),channel,args),channel);
+            }
             let scope=owned(&shared.lock().unwrap_or_else(|e|e.into_inner()),&store)?;
             #[cfg(test)]
             let stand_in={shared.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone()};
