@@ -536,12 +536,14 @@ mod job225_tests {
         workspace_settings::save_appearance(&store,AppearancePrefs::default()).unwrap();
         let mut rt=window(store.clone(),SettingsPageId::Appearance);
         rt.state.appearance=Some(true);rt.state.settings_panel.liquid_offered=true;redraw(&mut rt);
+        for _ in 0..24{rt.frame(0.016);} // The newly offered Look row has finished entering.
         let (seen,release)=gate(&mut rt.state);
         press(&mut rt,"settings-theme-light");assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
         assert_eq!(rt.state.appearance,Some(false),"the pressed theme is immediate");
         // A first write refuses; later Look is a separate field. It may
         // not persist the first unconfirmed Theme.
         press(&mut rt,"settings-look-liquid");
+        assert_eq!(rt.state.settings_panel.look,LookChoice::Liquid,"the real Look press queued the second choice");
         let file=store.root().join("appearance.json");
         std::fs::remove_file(&file).unwrap();std::fs::create_dir(&file).unwrap();
         release.send(()).unwrap();
@@ -595,9 +597,11 @@ mod job225_tests {
         let mut rt=window(store,SettingsPageId::Workspace);
         rt.state.home.folder_path=Some(path);
         redraw(&mut rt);
+        for _ in 0..24{rt.frame(0.016);} // The newly mounted editor must be hittable.
         rt.update(|s,_|reload(s));answered(&rt.state);
         let (x,y)=rt.find("settings-check-command").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);
-        rt.frame(0.0);rt.paste("npm test");rt.frame(0.0);
+        rt.frame(0.016);rt.paste("npm test");rt.frame(0.016);
+        assert_eq!(rt.state.settings_panel.check_command.text,"npm test","the real editor accepts typing BEFORE the old receipt");
         // Two other settings owners already landed a newer choice.
         rt.state.settings_panel.stay_awake=true;
         rt.state.settings_panel.settings.reply_size="large".into();

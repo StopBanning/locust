@@ -1120,6 +1120,7 @@ mod job225_storage_tests {
         let first = Store::new(root.join("one"), root.join("electron")).unwrap();
         let other = Store::new(root.join("two"), root.join("electron")).unwrap();
         std::fs::create_dir_all(first.ledger_dir().unwrap()).unwrap();
+        std::fs::create_dir_all(other.root()).unwrap();
         std::fs::write(other.ledger_dir().unwrap(), "not a directory").unwrap();
         let (active, release, gate) = held();
         let mut s = State { data: Some(first.clone()), ..Default::default() };
