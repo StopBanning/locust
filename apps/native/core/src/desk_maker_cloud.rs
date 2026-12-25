@@ -127,3 +127,71 @@ pub fn answer<'a>(store:&Store,workspace:Option<&Path>,made:bool,channel:&str,ar
         _=>return Err(REFUSED.into()),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cloud_task_service,cloud_tasks::Ran,claude_cloud::{self,ClaudeLaunch,CloudPlatform,GitRan,PseudoTerminalResult}};
+    use std::{path::PathBuf,sync::atomic::{AtomicU64,Ordering}};
+    struct Root(PathBuf);
+    impl Drop for Root{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    fn fixture()->(Root,Store,PathBuf){
+        static N:AtomicU64=AtomicU64::new(0);
+        let path=std::env::temp_dir().join(format!("locust-maker-stale-{}-{}",std::process::id(),N.fetch_add(1,Ordering::Relaxed)));
+        std::fs::create_dir_all(path.join("electron")).unwrap();
+        std::fs::create_dir_all(path.join("project")).unwrap();
+        let project=path.join("project").canonicalize().unwrap();
+        let store=Store::new(path.join("native"),path.join("electron")).unwrap();
+        (Root(path),store,project)
+    }
+    #[test]
+    fn job224_b_maker_refresh_diff_and_check_discard_a_changed_record(){
+        let(_root,store,project)=fixture();
+        let task=|prompt:&str|json!({"taskId":"task_fixture","url":"https://fixture.invalid/task","runtime":"codex","repo":"fixture/project",
+            "prompt":prompt,"folder":project,"createdAt":"2026-01-01T00:00:00Z","status":{"state":"pending"}});
+        let old=task("Old");let newer=task("New");
+        let args=[value(json!("task_fixture"))];
+        for (channel,status) in [("cloud:refresh","[READY] A result"),("cloud:refresh","unrecognized status"),("cloud:diff","diff --git a/f b/f")] {
+            std::fs::write(cloud_task_service::store_path_of(&store),json!([old]).to_string()).unwrap();
+            let read=answer(&store,Some(&project),false,channel,&args,
+                ||CloudTaskService::from_runners(cloud_task_service::store_path_of(&store),|_,_|{
+                    // The maker response only belongs to the older saved row.
+                    // Simulate an external edit in the command's deterministic hook.
+                    std::fs::write(cloud_task_service::store_path_of(&store),json!([newer]).to_string()).unwrap();
+                    Ok(Ran::ok(status))
+                },|_,_|panic!("the task already has a repository")),
+                ||panic!("no Claude owner for a Codex task"));
+            assert!(read.is_err(),"changed task returned a stale result: {channel}");
+            let saved:Value=serde_json::from_str(&std::fs::read_to_string(cloud_task_service::store_path_of(&store)).unwrap()).unwrap();
+            assert_eq!(saved,json!([newer]));
+        }
+        let session=|prompt:&str|json!({"sessions":[{"id":"cc_a","folder":project,"prompt":prompt,
+            "startedAt":"2026-01-01T00:00:00Z","sessionId":"session_abcdefgh1234"}]});
+        std::fs::write(claude_cloud::store_path_of(&store),session("Old").to_string()).unwrap();
+        let read=answer(&store,Some(&project),false,"claude-cloud:check",&[value(json!("cc_a"))],
+            ||panic!("no Codex for Claude"),||{
+                let git=project.join(".git").to_string_lossy().into_owned();
+                ClaudeCloud::new(claude_cloud::store_path_of(&store),CloudPlatform::Darwin,||Some(ClaudeLaunch{
+                    discovered_path:"fixture".into(),executable_path:"fixture".into(),prefix_args:vec![],env:None}))
+                    .with_git(move|_,_,_|GitRan{code:0,stdout:git.clone(),stderr:String::new()})
+                    .with_terminal(|_|{
+                        std::fs::write(claude_cloud::store_path_of(&store),session("New").to_string()).unwrap();
+                        PseudoTerminalResult::Err
+                    })
+            });
+        assert!(read.is_err(),"changed Claude session returned an older reading");
+    }
+
+    #[test]
+    fn job224_b_invalid_maker_calls_do_not_construct_either_owner(){
+        let(_root,store,project)=fixture();
+        for (ch,args) in [("cloud:refresh",vec![value(json!("../task_fixture"))]),("claude-cloud:check",vec![value(json!(""))]),
+            ("cloud:diff",vec![value(json!("task_fixture")),value(json!("extra"))]),("cloud:where",vec![value(json!("extra"))])]{
+            let _=answer(&store,Some(&project),false,ch,&args,||panic!("invalid call reached Codex"),||panic!("invalid call reached Claude"));
+        }
+        let missing=project.join("missing");
+        for (folder,made) in [(None,false),(Some(project.as_path()),true),(Some(Path::new("relative")),false),(Some(missing.as_path()),false)]{
+            assert!(answer(&store,folder,made,"cloud:list",&[],||panic!("no project reached Codex"),||panic!("no project reached Claude")).is_err());
+        }
+    }
+}
