@@ -136,19 +136,30 @@ fn document_json(d:crate::office::OfficeDocument)->Value{
     }).collect::<Vec<_>>()})
 }
 
-/// Reuse an attachment reading already prepared by the window. Never
-/// accept arbitrary paths in its receipt. A freshly requested PDF needs a
-/// safe cache writer (the existing reader reopens/writes by pathname).
+/// Reuse a verified attachment reading, or create a new cache without
+/// reopening the source path or deleting/replacing existing outputs.
 fn pdf_pages(a:&Authority<'_>,folder:&Path,file:CheckedRead)->Value{
+    pdf_pages_with(a,folder,file,crate::pdf::read_pdf_bytes)
+}
+fn pdf_pages_with(a:&Authority<'_>,folder:&Path,file:CheckedRead,read:impl FnOnce(&[u8])->Result<crate::pdf::PdfReading,String>)->Value{
     use sha2::{Digest,Sha256};
     let failed=||no("Locust could not read that PDF.");
     let name=match file.path.file_name().and_then(|s|s.to_str()){Some(n)=>n.to_owned(),None=>return failed()};
-    let bytes=match file.bytes(crate::pdf::MAX_PDF_BYTES){Ok(b)=>b,Err(e)=>return image_error(e,true)};
+    let (_source,bytes)=match file.locked_bytes(crate::pdf::MAX_PDF_BYTES){Ok(b)=>b,Err(e)=>return image_error(e,true)};
+    if bytes.is_empty(){return failed();}
     let digest=format!("{:x}",Sha256::digest(&bytes));
     let dir=format!("{}/{name}-pages",crate::attachments::ATTACHMENT_DIR);
     let record=folder.join(&dir).join("locust-reading.json");
     let roots=[folder.to_owned()];
-    let Ok(receipt)=a.checked(&record.to_string_lossy(),&roots,false).and_then(|f|f.bytes(256*1024))else{return failed();};
+    let receipt=match a.checked(&record.to_string_lossy(),&roots,false).and_then(|f|f.bytes(256*1024)){
+        Ok(bytes)=>bytes,
+        Err(ReadRefusal::Missing)=>{
+            // A genuinely new cache is written by the anchored writer.
+            // Existing/stale/incomplete output is not ours to replace.
+            return fresh_pdf(folder,&name,&digest,&bytes,read).unwrap_or_else(|_|failed());
+        },
+        Err(_)=>return failed(),
+    };
     let Ok(v)=serde_json::from_slice::<Value>(&receipt)else{return failed();};
     if v["digest"]!=digest{return failed();}
     let r=&v["readable"];
@@ -274,6 +285,75 @@ mod tests{
         std::fs::write(&record,v.to_string()).unwrap();std::fs::write(&pdf,"changed").unwrap();
         assert_eq!(f.ask("pdf:pages",vec![json!(pdf)]).unwrap()["ok"],false);
     }
+    fn fake_pdf(a:&Authority<'_>,folder:&Path,source:&Path,read:impl FnOnce(&[u8])->Result<crate::pdf::PdfReading,String>)->Value{
+        let file=a.checked(&source.to_string_lossy(),&[folder.to_owned()],false).unwrap();
+        pdf_pages_with(a,folder,file,read)
+    }
+    fn one_page()->crate::pdf::PdfReading{
+        crate::pdf::PdfReading{pages:1,text:vec!["read words".into()],pictures:vec![b"fake PNG".to_vec()]}
+    }
+    #[test]
+    fn job221_desk_fresh_pdf_uses_checked_bytes_and_only_publishes_complete_new_cache(){
+        let f=Fixture::new();let source=f.folder.join("report.pdf");
+        std::fs::write(&source,"fake PDF bytes").unwrap();
+        let a=Authority::read(&f.store,Some(&f.folder)).unwrap();
+        let v=fake_pdf(&a,&f.folder,&source,|bytes|{
+            assert_eq!(bytes,b"fake PDF bytes");
+            // The desktop reader holds this same OS-file lock. A second
+            // reading cannot start while this one is writing its receipt.
+            let another=std::fs::File::open(&source).unwrap();
+            assert!(another.try_lock().is_err());
+            Ok(one_page())
+        });
+        let page=".locust/attachments/report.pdf-pages/page-01.png";
+        let text=".locust/attachments/report.pdf.txt";
+        assert_eq!(v,json!({"ok":true,"pages":1,"pictures":[page],"text":text}));
+        assert_eq!(f.ask("workspace:image",vec![json!(page)]).unwrap()["dataUrl"],"data:image/png;base64,ZmFrZSBQTkc=");
+        assert!(std::fs::read_to_string(f.folder.join(text)).unwrap().contains("read words"));
+        assert_eq!(fake_pdf(&a,&f.folder,&source,|_|panic!("complete cache must not render twice")),v);
+        std::fs::write(&source,"changed source").unwrap();
+        assert_eq!(fake_pdf(&a,&f.folder,&source,|_|panic!("stale cache must not be replaced"))["ok"],false);
+        assert_eq!(std::fs::read(f.folder.join(page)).unwrap(),b"fake PNG");
+    }
+    #[test]
+    fn job221_desk_fresh_pdf_does_not_follow_output_links_or_overwrite_foreign_files(){
+        for part in [".locust",".locust/attachments",".locust/attachments/report.pdf-pages",".locust/attachments/report.pdf.txt"]{
+            let f=Fixture::new();let source=f.folder.join("report.pdf");
+            std::fs::write(&source,"fake PDF").unwrap();
+            let outside=f.root.join("outside");std::fs::create_dir(&outside).unwrap();
+            let target=if part.ends_with(".txt"){let file=outside.join("old.txt");std::fs::write(&file,"foreign words").unwrap();file}else{outside.clone()};
+            let link=f.folder.join(part);std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&target,&link).unwrap();
+            let a=Authority::read(&f.store,Some(&f.folder)).unwrap();
+            assert_eq!(fake_pdf(&a,&f.folder,&source,|_|Ok(one_page()))["ok"],false,"{part}");
+            if target.is_file(){assert_eq!(std::fs::read_to_string(target).unwrap(),"foreign words");}
+            else{assert_eq!(std::fs::read_dir(&outside).unwrap().count(),0);}
+        }
+        for part in [".locust/attachments/report.pdf-pages/page-99.png",".locust/attachments/report.pdf.txt"]{
+            let f=Fixture::new();let source=f.folder.join("report.pdf");std::fs::write(&source,"fake PDF").unwrap();
+            let foreign=f.folder.join(part);std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();std::fs::write(&foreign,"foreign").unwrap();
+            let a=Authority::read(&f.store,Some(&f.folder)).unwrap();
+            assert_eq!(fake_pdf(&a,&f.folder,&source,|_|Ok(one_page()))["ok"],false,"{part}");
+            assert_eq!(std::fs::read_to_string(foreign).unwrap(),"foreign");
+            assert!(!f.folder.join(".locust/attachments/report.pdf-pages/locust-reading.json").exists());
+        }
+    }
+    #[test]
+    fn job221_desk_fresh_pdf_refuses_a_replaced_project_and_failed_reader_creates_no_cache(){
+        let f=Fixture::new();let source=f.folder.join("report.pdf");std::fs::write(&source,"fake PDF").unwrap();
+        let a=Authority::read(&f.store,Some(&f.folder)).unwrap();
+        assert_eq!(fake_pdf(&a,&f.folder,&source,|_|Err("parse failed".into()))["ok"],false);
+        assert!(!f.folder.join(".locust").exists());
+        let outside=f.root.join("outside");std::fs::create_dir_all(&outside).unwrap();
+        let old=f.root.join("old-project");
+        assert_eq!(fake_pdf(&a,&f.folder,&source,|bytes|{
+            assert_eq!(bytes,b"fake PDF");
+            std::fs::rename(&f.folder,&old).unwrap();std::os::unix::fs::symlink(&outside,&f.folder).unwrap();
+            Ok(one_page())
+        })["ok"],false);
+        assert_eq!(std::fs::read_dir(outside).unwrap().count(),0);
+        assert!(!old.join(".locust").exists());
+    }
     #[test]
     fn job221_desk_folder_diff_does_not_run_a_repository_textconv_driver(){
         let f=Fixture::new();
@@ -308,4 +388,97 @@ mod tests{
         assert!(!v["text"].as_str().unwrap().contains("NEVER EXPORTED"));
         assert_eq!(crate::desk_project::ProjectHandlers::default().answer(&f.store,Some(&f.folder),&crate::engine_api::InProcess,"folder:diff",&[DeskValue::Json(json!("--all"))]).unwrap().to_json_lossy(),json!({"kind":"none","why":"not-a-repository"}));
     }
+}
+
+/// Create only a new attachment reading, never overwrite or remove one.
+/// macOS and Linux can anchor these writes to directory descriptors and
+/// verify their identities before opening an output. No browser-selected
+/// path is used as a component.
+#[cfg(any(target_os="macos",target_os="linux"))]
+fn fresh_pdf(folder:&Path,name:&str,digest:&str,bytes:&[u8],
+    read:impl FnOnce(&[u8])->Result<crate::pdf::PdfReading,String>)->Result<Value,String>{
+    use std::{ffi::CString,fs::{File,OpenOptions},io::{self,Write},os::{fd::{AsRawFd,FromRawFd},unix::fs::OpenOptionsExt}};
+    fn c(name:&str)->io::Result<CString>{
+        if name.is_empty()||name=="."||name==".."||name.contains('/')||name.contains('\\') {
+            return Err(io::Error::other("Invalid cache component"));
+        }
+        CString::new(name).map_err(io::Error::other)
+    }
+    struct Directory { file:File, path:PathBuf, root:PathBuf }
+    impl Directory {
+        fn here(&self)->io::Result<()>{
+            if !file_authority::opened_here(&self.file,&self.path,std::slice::from_ref(&self.root))? {
+                return Err(io::Error::other("The cache directory moved"));
+            }
+            Ok(())
+        }
+        fn child(&self,name:&str,exclusive:bool)->io::Result<Self>{
+            self.here()?;
+            let component=c(name)?;
+            // mkdirat never follows a final symlink: a preexisting entry
+            // must then pass O_NOFOLLOW|O_DIRECTORY on its opened fd.
+            let made=unsafe{libc::mkdirat(self.file.as_raw_fd(),component.as_ptr(),0o700)};
+            if made!=0 {
+                let error=io::Error::last_os_error();
+                if exclusive||error.kind()!=io::ErrorKind::AlreadyExists{return Err(error);}
+            }
+            let fd=unsafe{libc::openat(self.file.as_raw_fd(),component.as_ptr(),libc::O_RDONLY|libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC)};
+            if fd<0{return Err(io::Error::last_os_error());}
+            let file=unsafe{File::from_raw_fd(fd)};
+            let child=Self{file,path:self.path.join(name),root:self.root.clone()};
+            child.here()?;
+            Ok(child)
+        }
+        fn new_file(&self,name:&str,bytes:&[u8])->io::Result<()>{
+            self.here()?;
+            let component=c(name)?;
+            let fd=unsafe{libc::openat(self.file.as_raw_fd(),component.as_ptr(),libc::O_WRONLY|libc::O_CREAT|libc::O_EXCL|libc::O_NOFOLLOW|libc::O_CLOEXEC,0o600)};
+            if fd<0{return Err(io::Error::last_os_error());}
+            let mut file=unsafe{File::from_raw_fd(fd)};
+            if !file_authority::opened_here(&file,&self.path.join(name),std::slice::from_ref(&self.root))? {
+                return Err(io::Error::other("The cache file moved"));
+            }
+            file.write_all(bytes)?;
+            file.sync_all()
+        }
+    }
+    let folder=folder.to_owned();
+    let write=(||->io::Result<Value>{
+        // Read the source bytes given by the checked descriptor. Rendering
+        // does not touch the project, so a failed parser creates nothing.
+        let reading=read(bytes).map_err(io::Error::other)?;
+        if reading.pictures.len()>crate::pdf::MAX_PICTURES||reading.pictures.len()>reading.pages{return Err(io::Error::other("Invalid page count"));}
+        let file=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&folder)?;
+        let root=Directory{file,path:folder.clone(),root:folder.clone()};root.here()?;
+        let base=root.child(".locust",false)?.child("attachments",false)?;
+        let page_dir=format!("{name}-pages");
+        let pages=base.child(&page_dir,true)?;
+        let mut pictures=Vec::new();
+        for (i,png) in reading.pictures.iter().enumerate(){
+            if png.len() as u64>crate::image_files::MAX_PREVIEW_BYTES{return Err(io::Error::other("Too large to preview"));}
+            let picture=crate::pdf::picture_name(i+1);
+            pages.new_file(&picture,png)?;
+            pictures.push(format!("{}/{page_dir}/{picture}",crate::attachments::ATTACHMENT_DIR));
+        }
+        let text=if reading.text.iter().any(|t|!t.trim().is_empty()){
+            let text_name=format!("{name}.txt");
+            let text=crate::pdf::reading_text(name,&reading);
+            base.new_file(&text_name,text.as_bytes())?;
+            Some(format!("{}/{text_name}",crate::attachments::ATTACHMENT_DIR))
+        }else{None};
+        // Receipt last. A failure leaves no claim to a complete reading,
+        // and subsequent attempts refuse the incomplete cache rather
+        // than guessing which of its files belong to the browser.
+        let receipt=json!({"digest":digest,"readable":{"pages":reading.pages,"pictures":pictures,"text":text}});
+        pages.new_file("locust-reading.json",receipt.to_string().as_bytes())?;
+        let mut answer=json!({"ok":true,"pages":reading.pages,"pictures":pictures});
+        if let Some(text)=text{answer["text"]=json!(text);}
+        Ok(answer)
+    })();
+    write.map_err(|_|"Locust could not read that PDF.".into())
+}
+#[cfg(not(any(target_os="macos",target_os="linux")))]
+fn fresh_pdf(_folder:&Path,_name:&str,_digest:&str,_bytes:&[u8],
+    _read:impl FnOnce(&[u8])->Result<crate::pdf::PdfReading,String>)->Result<Value,String>{
+    Err("Locust could not read that PDF.".into())
 }

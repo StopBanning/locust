@@ -111,6 +111,17 @@ pub fn local_path(path: &str) -> bool {
 pub enum ReadRefusal { Outside, LinkedOut, Missing, NotFile, TooLarge(u64) }
 pub struct CheckedRead { pub path: PathBuf, file: fs::File, pub len: u64 }
 impl CheckedRead {
+    /// A PDF reading shares the window's source-file lock, without
+    /// reopening the pathname. Keep the descriptor alive until its new
+    /// cache receipt has been committed.
+    pub fn locked_bytes(mut self, limit:u64)->Result<(Self,Vec<u8>),ReadRefusal>{
+        if self.len>limit{return Err(ReadRefusal::TooLarge(self.len));}
+        self.file.try_lock().map_err(|_|ReadRefusal::Missing)?;
+        let mut bytes=Vec::new();
+        (&mut self.file).take(limit+1).read_to_end(&mut bytes).map_err(|_|ReadRefusal::Missing)?;
+        if bytes.len() as u64>limit{return Err(ReadRefusal::TooLarge(bytes.len() as u64));}
+        Ok((self,bytes))
+    }
     pub fn bytes(self, limit: u64) -> Result<Vec<u8>,ReadRefusal> {
         if self.len>limit {return Err(ReadRefusal::TooLarge(self.len));}
         let mut bytes=Vec::new();
@@ -151,7 +162,7 @@ pub fn checked_read(requested: &str, roots: &[PathBuf], named: impl FnOnce(&Path
 // path alone. This also prevents a parent-directory symlink swap between
 // canonicalize and open. Unsupported platforms fail closed rather than
 // claiming a browser-safe byte read without a descriptor location check.
-fn opened_here(file:&fs::File,real:&Path,roots:&[PathBuf])->io::Result<bool> {
+pub(crate) fn opened_here(file:&fs::File,real:&Path,roots:&[PathBuf])->io::Result<bool> {
     #[cfg(any(target_os="linux",target_os="macos"))] {
         use std::os::{fd::AsRawFd,unix::fs::MetadataExt};
         #[cfg(target_os="linux")]
