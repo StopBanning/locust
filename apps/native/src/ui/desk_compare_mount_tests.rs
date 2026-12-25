@@ -849,3 +849,34 @@ fn job223_browser_rerun_never_retries_an_unproved_failed_column_or_treats_missin
         assert!(locust_core::compare_copies::compare_root(&store).join(locust_core::compare::compare_tree_id(&child,CompareSlotId::A)).is_dir());
     }
 }
+
+#[test]
+fn job226_browser_ask_skips_refused_and_never_admitted_columns() {
+    use serde_json::json;
+    use locust_core::compare::{CompareStore,CompareSlotId,CompareRoute};
+    let (root,store)=temp_store("desk-compare-eligible");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();
+    let folder=folder.canonicalize().unwrap();
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(false));
+    assert_eq!(start["ok"],true,"{start}");
+    let id=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    let comparisons=CompareStore::from_store(&store).unwrap();
+    comparisons.refuse(&id,CompareSlotId::A,"The fixture refused this column.").unwrap();
+    let before=comparisons.add_column(&id,CompareRoute::new("codex","c")).unwrap();
+    assert_eq!(before.slots.len(),3);
+    assert!(before.slots[0].refused.is_some()&&!before.slots[0].mission_ids.is_empty());
+    assert!(before.slots[2].mission_ids.is_empty()&&before.slots[2].refused.is_none());
+    let ask=compare_call(&mut rt,&relay,&browser,3,"compare:ask",json!([id,"Only admitted answers"]));
+    assert_eq!(ask["ok"],true,"{ask}");
+    let calls=engine.sends.lock().unwrap();
+    assert_eq!(calls.len(),3,"one further send, only to the eligible column");
+    assert_eq!(calls[2].prior.as_deref(),before.slots[1].mission_ids.last().map(String::as_str));
+    assert_eq!(calls[2].prompt,"Only admitted answers");
+    let after=comparisons.get(&id).unwrap().unwrap();
+    assert_eq!(after.slots[0].mission_ids,before.slots[0].mission_ids);
+    assert_eq!(after.slots[0].refused,before.slots[0].refused);
+    assert_eq!(after.slots[1].mission_ids.len(),2);
+    assert!(after.slots[2].mission_ids.is_empty());
+}

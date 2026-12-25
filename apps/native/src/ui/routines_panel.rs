@@ -4091,6 +4091,56 @@ mod automation_audit_tests {
         job220_settle(rt);
     }
 
+    #[test]
+    fn job226_routine_save_with_a_lost_worker_answer_speaks_and_releases_editor() {
+        use std::sync::{Arc, Mutex, mpsc};
+        // A panic while disposing the unused read hook is outside the
+        // write's own catch and makes Latest finish without a receipt.
+        // No production code or worker semantics are altered.
+        struct LostReply;
+        impl Drop for LostReply { fn drop(&mut self) { panic!("fixture lost the routine worker's answer"); } }
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("lost-routine-answer-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{"teammateId":"codec","name":"Codec","role":"Code","hue":"lime","createdAt":"2026-09-05T05:00:00Z","folder":root,"route":{"runtime":"codex","model":"account-default","mode":"ask"}}]})).unwrap();
+        store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[]})).unwrap();
+        s.routines.file = crate::routines::list(&store).unwrap();
+        s.data = Some(store.clone());
+        edit(&mut s, json!({"name":"Fixture draft","teammateId":"codec","steps":["Read the fixture"]}));
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        rt.state.routines.write_gate = Some(Arc::new(move || {
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        let lost = LostReply;
+        rt.state.routines.write_read_gate = Some(Arc::new(move || { let _ = &lost; }));
+        job220_press(&mut rt, "routine-save");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        job220_settle(&mut rt);
+        assert!(!element(&rt, "routine-save").focusable);
+        // The writer will refuse, so the post-write read hook is never
+        // called. The last owner is dropped on the worker after that refusal.
+        rt.state.routines.write_read_gate = None;
+        let path = store.root().join("routines.json"); // existing profile file
+        std::fs::write(&path, b"not a routine list").unwrap();
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now()+Duration::from_secs(30);
+        while rt.state.routines.write_job.is_pending() {
+            assert!(std::time::Instant::now()<deadline,"the fixture worker never finished");
+            std::thread::yield_now();
+        }
+        rt.update(|s,_|{poll(s);});
+        job220_settle(&mut rt);
+        assert_eq!(element(&rt,"routine-editor-error").text.as_deref(),Some("That routine change could not be confirmed. Check the list before trying again."));
+        assert_eq!(rt.state.routines.fields[0].text,"Fixture draft");
+        assert!(element(&rt,"routine-save").focusable,"the editor is released after the unanswered write");
+        assert_eq!(std::fs::read(&path).unwrap(),b"not a routine list");
+        let _=std::fs::remove_dir_all(root);
+    }
+
     // RoutineDialog.tsx:221,755–763; App.tsx:6973–7000. A Save waits
     // only on its worker, disables its own action, and cannot close a later editor.
     #[test]

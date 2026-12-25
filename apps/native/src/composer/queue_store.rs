@@ -631,6 +631,35 @@ mod tests {
     }
 
     #[test]
+    fn job226_busy_receipt_returns_the_reserved_words_waiting_not_uncertain() {
+        let root=std::env::temp_dir().join(format!("queue-busy-receipt-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([
+            {"id":"busy","key":"m_one","text":"Wait for my turn"},
+            {"id":"later","key":"m_one","text":"Later words"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        let owner=store.hold_queue_dispatch("m_one").unwrap();
+        let remaining=write_observed(&store,&rows,&rows[1..],Some(&rows[..1]),&[],true).unwrap();
+        assert!(read_for_desk(&store).is_err());
+        // The real Busy receipt's backoff and observed transaction are the
+        // same as composer_wiring::requeue_detached and persist_observed.
+        let retry=crate::composer::queue::retried_after_busy(&rows[0],"m_one",1_000);
+        let mut returning=vec![retry];returning.extend(remaining.clone());
+        let saved=write_observed(&store,&remaining,&returning,None,&["busy".into()],true).unwrap();
+        assert_eq!(saved[0].retry_at,Some(1_500));
+        assert_eq!(saved[0].tries,Some(1));
+        assert!(saved[0].held.is_none(),"an explicit Busy receipt is not an unconfirmed send");
+        drop(owner);
+        let disk=read_for_desk(&store).unwrap();
+        assert_eq!(disk.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["busy","later"]);
+        assert_eq!(disk[0].text,"Wait for my turn");
+        assert!(disk[0].held.is_none(),"no false uncertainty survives reopening");
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn job226_a_reserved_visible_queue_row_cannot_be_edited_by_a_stale_window() {
         let root=std::env::temp_dir().join(format!("queue-reserved-visible-{}",new_queue_id()));
         std::fs::create_dir_all(root.join("electron")).unwrap();
