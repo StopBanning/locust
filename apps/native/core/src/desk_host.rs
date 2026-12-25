@@ -300,7 +300,8 @@ const IO_READ: &[&str] = &[
     "compare:changes", "compare:in-place",
     "skill-library:preview", "session-import:list", "pets:thumbnail",
     "workspace:files", "workspace:text", "workspace:image", "pdf:pages",
-    "teammate:setup", "teammates:spend", "usage:read",
+    "teammate:setup", "teammates:spend", "usage:read", "connectors:list",
+    "locust-mcp:get", "locust-mcp:claude-app", "agent-accounts:call", "turn-undo:state",
 ];
 const IO_READ_WORKERS: usize = 2;
 
@@ -312,7 +313,7 @@ const ORDERED_WAIT: &[&str] = &[
     "codex-mission:start", "mission:hand-off", "mission:resume", "mission:carry-on",
     "compare:start", "folder:commit", "worktrees:land", "worktrees:resolve",
     "routines:create", "routines:update", "routines:remove", "routines:run",
-    "routines:settle", "routine:recovery", "rooms:post", "teammates:tag",
+    "routines:settle", "routine:recovery", "rooms:post", "teammates:tag", "side:ask",
     "teammates:remove", "mission:delete", "mission:restore", "turn-undo:undo",
     "queued-messages:write", "workspace:paste", "workspace:download", "folder:switch",
 ];

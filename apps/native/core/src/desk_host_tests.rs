@@ -793,6 +793,89 @@ mod job223_lanes {
         rig.answer("send");
     }
 
+    #[test]
+    fn job223_a1_the_actual_connector_reader_cannot_fill_the_ordinary_read_pool() {
+        use crate::connector_reader::{Reader,Read,READ_TIMEOUT};
+        let (entered,heard)=mpsc::channel();
+        let (release,wait)=mpsc::channel();
+        let wait=Mutex::new(wait);
+        let reader=Reader::new(Box::new(move|limit|{
+            assert_eq!(limit,READ_TIMEOUT);
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(WAIT+WAIT).ok()?;
+            Some(Read::Text("No MCP servers configured.".into()))
+        }),Box::new(||100));
+        let handler:DeskHandler=Arc::new(move|_,_|Ok(DeskValue::Json(reader.desk_list())));
+        let rig=Rig::new(HashMap::from([
+            ("connectors:list".into(),handler),
+            ("appearance:get".into(),immediate()),
+            ("codex-mission:cancel".into(),immediate()),
+        ]));
+        let mut asks=vec![json!({"kind":"take","id":"take"})];
+        for n in 0..4 {asks.push(Rig::call(&format!("connector-{n}"),"connectors:list",json!([])));}
+        rig.frame(asks);
+        heard.recv_timeout(WAIT).expect("the real connector reader calls its held CLI port");
+        rig.frame(vec![Rig::call("appearance","appearance:get",json!([]))]);
+        rig.answer("appearance");
+        rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+        rig.answer("stop");
+        release.send(()).unwrap();
+        // The real Reader serializes the port and all deferred callbacks
+        // use its same successful receipt.
+        let mut ids=std::collections::HashSet::new();
+        let deadline=Instant::now()+WAIT;
+        while ids.len()<4 {
+            for item in rig.heard.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("all connector answers return") {
+                if let DeskTell::ResOk{id,value}=item && id.starts_with("connector-") {
+                    assert_eq!(serde_json::from_str::<Value>(&value).unwrap()["ok"],true);
+                    assert!(ids.insert(id));
+                }
+            }
+        }
+        assert!(heard.try_recv().is_err(),"one actual connector CLI reading");
+    }
+
+    #[test]
+    fn job223_a1_local_ipc_and_large_undo_reads_do_not_fill_the_ordinary_pool() {
+        for (channel,args) in [
+            ("locust-mcp:get",json!([])),("locust-mcp:claude-app",json!([])),
+            ("agent-accounts:call",json!([{"kind":"list"}])),
+            ("turn-undo:state",json!([["run_fixture"]])),
+        ] {
+            let (entered,heard)=mpsc::channel();
+            let (release,handler)=held("local",entered);
+            let rig=Rig::new(HashMap::from([
+                (channel.into(),handler),("appearance:get".into(),immediate()),("codex-mission:cancel".into(),immediate()),
+            ]));
+            let mut asks=vec![json!({"kind":"take","id":"take"})];
+            for n in 0..4 {asks.push(Rig::call(&format!("local-{n}"),channel,args.clone()));}
+            rig.frame(asks);
+            assert_eq!(heard.recv_timeout(WAIT),Ok("local"));
+            assert_eq!(heard.recv_timeout(WAIT),Ok("local"));
+            rig.frame(vec![Rig::call("appearance","appearance:get",json!([]))]);
+            rig.answer("appearance");
+            rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+            rig.answer("stop");
+            for _ in 0..4 {release.send(()).unwrap();}
+        }
+    }
+
+    #[test]
+    fn job223_a1_a_bundled_side_question_does_not_hold_the_paired_reader() {
+        let (entered,heard)=mpsc::channel();
+        let (question,handler)=held("side",entered);
+        let rig=Rig::new(HashMap::from([
+            ("side:ask".into(),handler),("codex-mission:cancel".into(),immediate()),
+        ]));
+        rig.frame(vec![json!({"kind":"take","id":"take"}),
+            Rig::call("side","side:ask",json!(["m_fixture","Question",1]))]);
+        assert_eq!(heard.recv_timeout(WAIT),Ok("side"));
+        rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+        rig.answer("stop");
+        question.send(()).unwrap();
+        rig.answer("side");
+    }
+
     // Rerun confirmation targets the original comparison, not the new
     // measurement's id. Its Stop remains the exact urgent existing road.
     #[test]
