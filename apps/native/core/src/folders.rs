@@ -44,8 +44,13 @@ pub fn holds_nothing_yet(folder: &Path) -> bool {
 /// The window remembers its last answer on an unreadable folder. A failed
 /// walk establishes neither an empty folder nor a nonempty one.
 pub fn checked_holds_nothing_yet(folder: &Path) -> Option<bool> {
-    for entry in std::fs::read_dir(folder).ok()? {
-        if !entry.ok()?.file_name().to_string_lossy().starts_with('.') {
+    only_dot_files(std::fs::read_dir(folder).ok()?.map(|entry| entry.map(|e| e.file_name())))
+}
+
+/// An entry that cannot be read may be the one real file, so the walk that met it says nothing.
+fn only_dot_files(names: impl Iterator<Item = std::io::Result<std::ffi::OsString>>) -> Option<bool> {
+    for name in names {
+        if !name.ok()?.to_string_lossy().starts_with('.') {
             return Some(false);
         }
     }

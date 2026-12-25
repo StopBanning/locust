@@ -178,7 +178,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         PrivacyAnswer::Backup(state) => {
             let restart = matches!(&state, BackupUiState::Restarting);
             privacy.backup = state;
-            if restart { relaunch_for_restore(); }
+            if restart { relaunch_for_restore(s); }
         }
     }
     true
@@ -282,7 +282,13 @@ pub(crate) fn preview_restore(s: &mut State, folder: &std::path::Path) {
     });
 }
 
-fn relaunch_for_restore() {
+/// The same restart after a successful backup/relay restore receipt. The
+/// account's 600 ms presentation delay is owned by its window clock.
+pub(crate) fn relaunch_for_restore(_s: &State) {
+    #[cfg(test)]
+    if let Some(restart) = _s.settings_panel.account.test_deps.as_ref().and_then(|deps| deps.restart.as_ref()) {
+        restart();
+    }
     #[cfg(not(test))]
     if !crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         // The engine has the stores in memory: it writes every turn's ending and goes, so the restore is applied by the
@@ -295,6 +301,16 @@ fn relaunch_for_restore() {
         }
         std::process::exit(0);
     }
+}
+
+/// One restore request road for the backup picker and the account's pull.
+/// The caller supplies the fresh engine answer from its worker; unknown is
+/// never a zero live-run count (Electron index.ts:10884–10890).
+pub(crate) fn request_restore_for_relaunch(folder: &std::path::Path, profile: &std::path::Path,
+    live: Result<Vec<String>, String>, now: chrono::DateTime<Utc>) -> Result<(), String> {
+    live.map_err(|_| "Locust could not check for running turns, so nothing was restored. Try again.".to_owned())
+        .and_then(|runs| profile_backup::request_restore(folder, profile, env!("CARGO_PKG_VERSION"), runs.len(), now))
+        .map(|_| ())
 }
 
 pub(crate) fn confirm_restore(s: &mut State) {
@@ -313,8 +329,7 @@ pub(crate) fn confirm_restore(s: &mut State) {
     start(s, PrivacyWork::Restore, move || {
         #[cfg(not(test))]
         let live = engine_api::api().running_now();
-        let result = live.map_err(|_| "Locust could not check for running turns, so nothing was restored. Try again.".to_owned())
-            .and_then(|runs| profile_backup::request_restore(&folder, store.root(), env!("CARGO_PKG_VERSION"), runs.len(), Utc::now()));
+        let result = request_restore_for_relaunch(&folder, store.root(), live, Utc::now());
         PrivacyAnswer::Backup(match result {
             Ok(_) => BackupUiState::Restarting,
             Err(reason) => BackupUiState::Error(reason),

@@ -90,22 +90,27 @@ pub const SIDEBAR_FOOTER: TextStyle = TextStyle::new(13.0, 400.0);
 // Electron sets a reply and the person's message apart from the app's chrome; these are those rules. The face is the
 // one Rust ships: Electron's `--lc-font-prose` is Anthropic Sans, which is not bundled here (look/mod.rs).
 
-/// A reply's paragraphs, `.lc-agentline p` (shell.css): `line-height: 1.7`.
-pub const PROSE_LEADING: f32 = 1.7;
+/// A reply's paragraphs sit on a 1.4 line, as Claude's do (Colin, 24 Dec 2026: "it just doesn't really look as clean as
+/// Claude"; docs/KNOWN-DIFFERENCES.md). Electron's `.lc-agentline p` is on 1.7.
+pub const PROSE_LEADING: f32 = 1.4;
 
-/// `--lc-text-prose` (tokens.css): 15 px, and 17 and 19 under `data-replysize='large'` and `'largest'`, which are
-/// Settings' "Reply text size" (`reply_size`); anything else is the standard size.
+/// The line Home's first words keep: `.lc-empty p` (shell.css), `line-height: 1.7`.
+pub const INTRO_LEADING: f32 = 1.7;
+
+/// A reply's words: 16 px, and 18 and 20 for Settings' "Reply text size" (`reply_size`) at large and largest; anything
+/// else is the standard size. One over Electron's `--lc-text-prose` (tokens.css: 15, 17, 19): Figtree's small letters
+/// are short for their size, and at 16 they stand as tall as Claude's (measured beside it on Colin's screen).
 pub fn prose_px(reply_size: &str) -> f32 {
     match reply_size {
-        "large" => 17.0,
-        "largest" => 19.0,
-        _ => 15.0,
+        "large" => 18.0,
+        "largest" => 20.0,
+        _ => 16.0,
     }
 }
 
-/// A reply's paragraph at the standard size: 15 px at weight 400 on a 25.5 line. The window draws `prose(reply_size)`.
+/// A reply's paragraph at the standard size: 16 px at weight 400 on a 22.4 line. The window draws `prose(reply_size)`.
 #[cfg(test)]
-pub const PROSE: TextStyle = TextStyle::new(15.0, 400.0).lh(15.0 * PROSE_LEADING);
+pub const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(16.0 * PROSE_LEADING);
 
 /// A reply's paragraph at the person's reply size.
 pub fn prose(reply_size: &str) -> TextStyle {
@@ -113,14 +118,19 @@ pub fn prose(reply_size: &str) -> TextStyle {
     TextStyle::new(px, 400.0).lh(px * PROSE_LEADING)
 }
 
+/// A closed step line between a reply's paragraphs ("Ran 2 commands, read a file"): one under the reply's words, on a line
+/// of the same height, as Claude sets the two alike (Colin, 24 Dec 2026). Electron's `.lc-steps__line` is a control label.
+pub const STEP_LINE: TextStyle = TextStyle::new(15.0, 400.0).lh(16.0 * PROSE_LEADING);
+
 /// Reply tables inherit body leading, at two points under the chosen reply size.
 pub fn reply_table(reply_size: &str) -> TextStyle {
     let px = prose_px(reply_size) - 2.0;
     TextStyle::new(px, 400.0).lh(px * LEADING)
 }
 
-/// The person's own message, `.lc-bubble` (shell.css): `--lc-text-said` (14.5, 15 or 17 by reply size), on the body's
-/// inherited `--lc-leading-prose`, as the bubble writes no line height of its own.
+/// Words the person says or picks outside a conversation's own bubbles (a card's options, a call's captions, a terminal
+/// line): `--lc-text-said` (14.5, 15 or 17 by reply size) on the body's inherited `--lc-leading-prose`. A message's bubble
+/// is `prose`, the size of the reply under it.
 pub fn said(px: f32) -> TextStyle {
     TextStyle::new(px, 400.0).lh(px * LEADING)
 }
@@ -151,15 +161,11 @@ pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;
 /// Inline code's words keep the regular weight of the sentence they sit in: `.lc-code--inline` (shell.css:1858, :16422)
 /// sets no `font-weight`, and `body` is 400.
 pub const INLINE_CODE_WEIGHT: f32 = 400.0;
-/// Inline code's chip border: `border: 1px solid var(--lc-border-hairline)` (shell.css:1862; the later rule at :16422
-/// sets no border, so this one stands).
-pub const INLINE_CODE_BORDER: f32 = 1.0;
-/// Room between inline code's words and its chip's outer edge: `padding: 1px 5px` (shell.css:16423) plus the border, as
-/// Rune measures a chip's padding from its outer edge and CSS inside the border.
-pub const INLINE_CODE_PAD: f32 = 5.0 + INLINE_CODE_BORDER;
-/// Same CSS rule at pinned Electron shell.css:1861–1869,16313–16320: 1px vertical padding
-/// plus the border outside the mono font box. The paragraph still owns line height.
-pub const REPLY_INLINE_CODE_PAD_Y: f32 = 1.0 + INLINE_CODE_BORDER;
+/// Room between inline code's words and its chip's edge. The chip has no border (Colin, 24 Dec 2026; Electron's
+/// `.lc-code--inline` has a 1 px one and 5 inside it), so a comma or bracket sits close to the word it belongs to.
+pub const INLINE_CODE_PAD: f32 = 4.0;
+/// The same chip's room above and below the mono font box. The paragraph still owns line height.
+pub const REPLY_INLINE_CODE_PAD_Y: f32 = 1.0;
 
 /// Inherited body-sized text for cards and controls outside reply Markdown.
 pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_BASE_PX * LEADING);

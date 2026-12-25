@@ -267,3 +267,142 @@ fn job216_a_held_team_receipt_cannot_restore_a_rule_removed_after_its_read() {
     landed(&mut rt,&wake);
     assert!(rt.state.people_panel.rules.is_empty());
 }
+
+// Screens.tsx:820–826 and App.tsx:4657–4695: a memory refresh must not
+// strand a pending spending/roster read. The next opening keeps its last
+// actual spending answer while the new Team request is still held.
+#[test]
+fn job218_memory_notice_during_a_month_read_keeps_the_new_spending_answer() {
+    let (_dir, store) = scratch();
+    let mut team = saved_team("Fixture teammate");
+    team["missionOwners"] = json!({"m_month":"tm_one"});
+    team["teammates"][0]["monthlyLimitUsd"] = json!(10.0);
+    store.save_json("teammates.json", &team).unwrap();
+    store.save_json("memories.json", &memory("First memory")).unwrap();
+    let ledger_dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger_dir).unwrap();
+    let write_spend = |usd: f64| {
+        let at = chrono::Local::now().to_rfc3339();
+        let rows = [
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+                "missionId":"m_month","runtime":"codex","model":"fixture-model","createdAt":at,"prompt":"Fixture"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{
+                "sequence":1,"occurredAt":at,"type":"run.completed","payload":{"usage":{"usd":usd}}}}),
+        ];
+        std::fs::write(ledger_dir.join("m_month.jsonl"),
+            rows.iter().map(|row|format!("{row}\n")).collect::<String>()).unwrap();
+    };
+    write_spend(1.25);
+    let mut rt = fixture(&store, true);
+    command(&mut rt, '2');
+    rt.update(|s,_| wait_for_profile_test(s));
+    settle(&mut rt);
+    assert!(shown(&rt, "$1.25 of $10.00"), "the first month answer is drawn");
+    write_spend(2.75);
+    let (entered, release, wake, _) = held(&mut rt);
+    // Let the real periodic Team look reach the next month deadline without sleeping.
+    rt.update(|s,_| {
+        s.people_panel.month_read = Some(std::time::Instant::now() - Duration::from_secs(31));
+        poll(s);
+    });
+    entered.recv_timeout(Duration::from_secs(30)).expect("the month look reached its worker");
+    let (x,y) = rt.find("sidebar-home-button").or_else(|| rt.find("rail-home-button")).expect("the real Home button");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    settle(&mut rt);
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    store.save_json("memories.json", &memory("New memory from a run")).unwrap();
+    rt.update(|s,_| heard_memory_changed(s, &locust_core::people::MemoryChanged {
+        by:"Fixture teammate".into(), kept:vec!["New memory from a run".into()], ..Default::default()
+    }));
+    release.send(()).unwrap();
+    landed(&mut rt, &wake);
+    // Return while the new opening read is held: whether the earlier
+    // Memory answer displaced the month is visible on the real card now.
+    let (entered, release, wake, _) = held(&mut rt);
+    command(&mut rt, '2');
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    let new_spending = shown(&rt, "$2.75 of $10.00");
+    let old_spending = shown(&rt, "$1.25 of $10.00");
+    release.send(()).unwrap();
+    landed(&mut rt, &wake);
+    assert!(new_spending && !old_spending, "the pending month was lost behind the memory notice");
+}
+
+// Thread.tsx:1872–1878, InstructionsCard.tsx:27–50 and App.tsx:6622–6640:
+// the confirmed interview Save supplies the new teammate prop; an older
+// profile answer cannot undo it. The next mounted interview uses that prop.
+#[test]
+fn job218_interview_save_outdates_a_profile_read_already_held() {
+    const PRIOR: &str = "The earlier saved instructions.";
+    const NEW: &str = "The instructions just saved from this interview.";
+    let (_dir, store) = scratch();
+    let mut team = saved_team("Ada");
+    // This is an editable complete route, not just the roster-read fixture
+    // used by the surrounding tests: people.rs:699–703 requires a mode.
+    team["teammates"][0]["route"] = json!({"runtime":"codex","model":"account-default","mode":"ask"});
+    team["teammates"][0]["instructions"] = json!(PRIOR);
+    store.save_json("teammates.json",&team).unwrap();
+    store.save_json("memories.json",&memory("Fixture memory")).unwrap();
+    // Use the plain workroom fixture and viewport of the existing mounted
+    // InstructionsCard tests, not the Team reference scene and its overlays.
+    let mut state=State::default();
+    state.browser.initialized=true;
+    state.data=Some(store.clone());
+    state.people_panel.team=people::team(&store).unwrap();
+    state.teammates=vec![Teammate {
+        id:"tm_one".into(),name:"Ada".into(),role:"Research & Briefs".into(),runtime:None,
+        model:None,account:None,busy:false,runs_in:"ask".into(),folder:None,
+    }];
+    state.selected=0;
+    state.conversations.insert("tm_one".into(),Conversation {
+        turns:vec![("You".into(),"Interview me so you can write your own standing instructions.".into()),
+            ("Ada".into(),format!("Thanks.\n\n<locust-instructions>\n{NEW}\n</locust-instructions>"))],
+        ..Default::default()
+    });
+    crate::pages::show(&mut state,crate::pages::Page::Conversation);
+    crate::instructions_card::sync_state(&mut state);
+    let mut rt=Box::new(rune::Runtime::new(state,crate::view,(1280.0,1200.0),rune::Env::new(true,1.0)));
+    rt.on_key=Some(crate::on_key);
+    settle(&mut rt);
+    let (wait,release,wake,_) = held(&mut rt);
+    command(&mut rt,'2');
+    wait.recv_timeout(Duration::from_secs(30)).expect("the real Team key has already read the old instructions");
+    rt.update(|s,_| crate::pages::show(s,crate::pages::Page::Conversation));
+    settle(&mut rt);
+    assert!(shown(&rt,"They take the place of the instructions Ada has now."));
+    rt.update(|_,tx|tx.scroll_into_view("instructions-card-save"));
+    settle(&mut rt);
+    let button=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("instructions-card-save")).unwrap();
+    let [x,y,w,h]=button.visible;
+    assert!(w>1.0 && h>1.0,"the actual Save is reachable");
+    let (x,y)=(x+w/2.0,y+h/2.0);
+    let hit=rt.element_at(x,y).expect("the mounted Save hit target");
+    assert!(hit.path()==button.path || hit.path().starts_with(&format!("{}/",button.path)),
+        "the Save target is covered by {}",hit.path());
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    settle(&mut rt);
+    // Save itself writes synchronously. Verify the true receipt before
+    // checking its painted status, not a flag alone or a single old frame.
+    assert_eq!(people::team(&store).unwrap()["teammates"][0]["instructions"],NEW,
+        "real Save returned {:?}",rt.state.instructions_card.problem);
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while rt.find("instructions-card-saved").is_none() {
+        rt.frame(0.05);
+        assert!(std::time::Instant::now()<until,"the saved receipt must become a mounted diagnostic");
+        std::thread::yield_now();
+    }
+    release.send(()).unwrap();
+    landed(&mut rt,&wake);
+
+    // A second conversation, with the same proposed instructions, mounts
+    // from the roster receipt rather than the first card's local Saved bit.
+    rt.update(|s,_| {
+        s.conversations.get_mut("tm_one").unwrap().conversation_id=Some("interview-two".into());
+    });
+    settle(&mut rt);
+    assert!(rt.find("instructions-card-saved").is_some(),"the newer saved instructions still own the next interview's real card");
+    assert!(rt.find("instructions-card-save").is_none());
+    assert_eq!(people::team(&store).unwrap()["teammates"][0]["instructions"],NEW);
+}

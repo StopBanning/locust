@@ -28,6 +28,8 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# One caught fault can send its whole group back to be planted alone, so a big group is one machine's whole day.
+GROUP = 6
 WIDE = ("src/look/", "src/main.rs", "vendor/rune", "core/src/ledger.rs")
 RUN_LIMIT = 40 * 60
 
@@ -60,7 +62,7 @@ def groups_of(faults):
             alone.append([fault])
             continue
         for group in groups:
-            if group[0].package == fault.package and all(other.path != fault.path for other in group):
+            if len(group) < GROUP and group[0].package == fault.package and all(other.path != fault.path for other in group):
                 group.append(fault)
                 break
         else:

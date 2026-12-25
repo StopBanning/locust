@@ -34,3 +34,4 @@ thread-stopped	region:content/Run the test suite	moved	The step that was running
 *	behaviour:team-last-run-unknown	behaviour	A teammate who has runs but none of their records left reads Last run unknown; Electron says never beside the same count (KNOWN-DIFFERENCES, Team page)	Big Brother	2026-12-23
 *	behaviour:away-words-without-marks	behaviour	Home's line and the finished notification leave the reply's Markdown marks out; Electron shows them in both (KNOWN-DIFFERENCES, Home)	Big Brother	2026-12-23
 *	behaviour:quit-anyway-quits	behaviour	On a Mac, Quit anyway quits Locust; Electron closes the window and stays in the Dock (KNOWN-DIFFERENCES, quit question)	Big Brother, confirmed by Colin	2026-12-23
+*	behaviour:five-diagram-kinds-stay-code	behaviour	Architecture, packet, kanban, radar and treemap diagrams are not drawn: their text stays, with the reason under it; Electron's Mermaid draws them (KNOWN-DIFFERENCES, diagrams)	Big Brother	2026-12-24

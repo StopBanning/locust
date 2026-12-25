@@ -24,7 +24,8 @@ pub const DAILY_BUDGET: u32 = 5;
 pub const ESCALATE_MS: i64 = 4 * 60 * 60_000;
 const HELD_KEPT: usize = 50;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AlertKind {
     Approval,
     Question,
@@ -165,14 +166,15 @@ pub fn merged_alert(alerts: &[PhoneAlert]) -> PhoneAlert {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CardUrgency {
     Now,
     Soon,
     Later,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NewScoutCard {
     pub card_id: String,
     pub key: String,

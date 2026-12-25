@@ -499,3 +499,142 @@ fn job216_handed_file_proof_and_viewer_reveal_leave_the_window_alive() {
 fn said_in_action(rt: &rune::Runtime<State>, words: &str) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
 }
+
+// Thread.tsx:176–187 takes the answer for the pill that asked. An
+// earlier visit to the same conversation, or a changed selected folder
+// with the same conversation id, must not accept its old Copy receipt.
+#[derive(Clone, Copy)]
+enum ChangedCopyScope { PageVisit, SelectedFolder }
+
+fn a_copy_cannot_cross_its_scope_change(change: ChangedCopyScope) {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+    let root = std::env::temp_dir().join(format!("locust-copy-scope-{}", locust_core::invariants::unique_nanos()));
+    struct Clean(PathBuf);
+    impl Drop for Clean { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _clean = Clean(root.clone());
+    let work = root.join("first");
+    let other = root.join("second");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let work = work.canonicalize().unwrap();
+    let other = other.canonicalize().unwrap();
+    std::fs::write(work.join("report.md"), "the first folder's recorded report").unwrap();
+    std::fs::write(other.join("report.md"), "the new folder's recorded report").unwrap();
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+
+    let (began, began_rx) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let caller = std::thread::current().id();
+    TEST_FILE_ACTION.with(|slot| *slot.borrow_mut() = Some(Arc::new(move || {
+        let worker = std::thread::current().id();
+        began.send(worker).unwrap();
+        if worker != caller { held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap(); }
+    })));
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_FILE_ACTION.with(|slot| slot.borrow_mut().take()); }
+    }
+    let _reset = Reset;
+    let (wake, wakes) = mpsc::channel();
+    let mut rt = action_window(&store, &work, Path::new("report.md"), false, Arc::new(move || { let _ = wake.send(()); }));
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let click_copy = |rt: &mut rune::Runtime<State>| {
+        let (x, y) = rt.find("handed-file-copy-proof-0").expect("the mounted handed-file Copy control");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+    };
+    let drain_copy = |rt: &mut rune::Runtime<State>| {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update_if(|s, tx| crate::poll_data(s, 0.5, tx));
+            rt.frame(0.05);
+            if rt.state.handed_file_actions.is_empty() { break; }
+            wakes.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the actual Copy answer wakes its window");
+        }
+    };
+    // A read from the installed clipboard is an ordered barrier behind
+    // any Copy from the data poll, rather than six frames on a fast host.
+    let read_clipboard = |rt: &mut rune::Runtime<State>| {
+        let (send, read) = mpsc::channel();
+        rt.update(|_, tx| tx.read_clipboard(move |_: &mut State, content, _| {
+            send.send(content.text().to_owned()).unwrap();
+        }));
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.frame(0.05);
+            if let Ok(text) = read.try_recv() { break text; }
+            assert!(Instant::now() < until, "the local clipboard read did not answer");
+            std::thread::yield_now();
+        }
+    };
+    let address_before = CopyOrigin::current(&rt.state, "proof");
+    let visit_before = rt.state.page_visit;
+    assert_eq!(selected_conversation(&rt.state).and_then(|(t, _)| t.folder.as_deref()), work.to_str());
+    click_copy(&mut rt);
+    assert_ne!(began_rx.recv_timeout(Duration::from_secs(30)).expect("the actual Copy control asked for its file"), caller);
+    assert_eq!(rt.state.handed_file_actions.len(), 1);
+    assert!(clipboard.text().is_none(), "no words copied while the first read waits");
+
+    let expected = match change {
+        ChangedCopyScope::PageVisit => {
+            // The same conversation can be reopened during the outstanding
+            // read. Only its visit changed; its owner/id and folder remain.
+            rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+            rt.frame(0.05);
+            assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+            rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
+            rt.frame(0.05);
+            assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation));
+            assert_ne!(rt.state.page_visit, visit_before);
+            assert_eq!(selected_conversation(&rt.state).and_then(|(t, _)| t.folder.as_deref()), work.to_str());
+            "the first folder's recorded report"
+        }
+        ChangedCopyScope::SelectedFolder => {
+            // Land the roster through the same helper that the Team/profile
+            // editor uses after saving (people_panel.rs apply_team_loaded).
+            // It can update the folder of the selected teammate without
+            // changing this conversation or its page visit.
+            rt.update(|s, _| {
+                let mut roster = s.teammates.clone();
+                roster[s.selected].folder = Some(other.to_string_lossy().into_owned());
+                crate::apply_team_loaded(s, roster, serde_json::json!({"teammates": [], "settings": {}}));
+            });
+            rt.frame(0.05);
+            assert_eq!(rt.state.page_visit, visit_before);
+            assert_eq!(selected_conversation(&rt.state).and_then(|(t, _)| t.folder.as_deref()), other.to_str());
+            "the new folder's recorded report"
+        }
+    };
+    assert!(CopyOrigin::current(&rt.state, "proof") == address_before, "the independently checked conversation/viewer address did not change");
+    // These checks isolate visit and folder; neither uses the guard under
+    // test, and the behavioral verdict comes only after the real poll.
+    while wakes.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    drain_copy(&mut rt);
+    assert_eq!(read_clipboard(&mut rt), "", "a completed old Copy must not touch the new view's clipboard");
+    assert!(clipboard.text().is_none(), "the old words never entered the clipboard");
+    assert!(rt.state.copy_feedback.is_none(), "the old Copy gives no feedback to the new view");
+
+    // Real control again, after the change. This proves we actually have
+    // readable files and good current authority; the old copy was dropped
+    // specifically because of its changed scope, not a refusal on disk.
+    TEST_FILE_ACTION.with(|slot| slot.borrow_mut().take());
+    click_copy(&mut rt);
+    drain_copy(&mut rt);
+    assert_eq!(read_clipboard(&mut rt), expected, "a fresh Copy uses this view's own folder and receipt");
+}
+
+#[test]
+fn job218_a_copy_answer_from_an_older_visit_cannot_copy_after_reopening_the_same_conversation() {
+    a_copy_cannot_cross_its_scope_change(ChangedCopyScope::PageVisit);
+}
+
+#[test]
+fn job218_a_copy_answer_from_an_older_folder_cannot_copy_into_the_same_conversation() {
+    a_copy_cannot_cross_its_scope_change(ChangedCopyScope::SelectedFolder);
+}

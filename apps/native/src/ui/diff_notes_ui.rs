@@ -270,6 +270,9 @@ pub(super) fn tile(s: &State, p: &Palette) -> Option<El> {
 }
 
 /// The message with the waiting notes, and the notes let go: the next message carries them all.
+pub(super) fn preview_into(s:&State,message:String)->String {
+    diff_notes::with_diff_notes(&message,&s.diff_notes.waiting)
+}
 pub(super) fn take_into(s: &mut State, message: String) -> String {
     let notes = std::mem::take(&mut s.diff_notes.waiting);
     s.diff_notes.writing = None;

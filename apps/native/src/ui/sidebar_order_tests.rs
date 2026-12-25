@@ -336,3 +336,51 @@ fn a_list_read_before_a_move_cannot_undo_it() {
     wait(&s);
     assert!(!matches!(s.recents.take(), Some(Ok(old)) if old.rows.iter().any(|row| row.id == "m_moved")), "the read from before the move landed");
 }
+
+// Sidebar.tsx: the search's owner name must follow the roster's already
+// known assignment. A refused late owner read cannot bring back an old
+// searchable name merely because the list rows themselves were readable.
+#[test]
+fn job218_0c_a_refused_owner_read_cannot_hide_the_row_from_its_new_names_search() {
+    let mut s=state(vec![mate("tm_wren","Wren"),mate("tm_else","Else")],
+        vec![conv("m_owner_name","completed",None,"Else")]);
+    s.mission_owners.insert("m_owner_name".into(),"tm_else".into());
+    s.mission_owners_known=true;
+    let (wake,woke)=std::sync::mpsc::channel();
+    s.recents.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    s.recents.request_staged((entered,std::sync::Arc::new(std::sync::Mutex::new(held))),|(entered,held),first| {
+        // The worker can be asked for a first and a full answer. Hold the
+        // first; both return the refused owner's old row name.
+        if first {
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("release the held owner read");
+        }
+        Ok((RecentBatch {
+            rows:vec![conv("m_owner_name","completed",None,"Wren")],
+            summaries:HashMap::new(),workroom_messages:HashMap::new(),
+            mission_owners:HashMap::from([("m_owner_name".into(),"tm_wren".into())]),
+            relay_hop_cap:locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
+            local:false,total:None,damage:Default::default()
+        },false))
+    });
+    let mut rt=draw(s);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    let (x,y)=rt.find("sidebar-search").expect("the real conversation search");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.paste("Else");
+    rt.frame(0.05);
+    assert!(rt.find("conversation-open-m_owner_name").is_some(),"the known owner's search finds this conversation");
+    release.send(()).unwrap();
+    let limit=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx|crate::land_recent(s,tx,0.0));
+        rt.frame(0.05);
+        if !rt.state.recents.is_pending(){break;}
+        woke.recv_timeout(limit.saturating_duration_since(std::time::Instant::now())).expect("the refused owner read answers by wake");
+    }
+    rt.update_if(|s,tx|crate::land_recent(s,tx,0.0));
+    rt.frame(0.05);
+    for _ in 0..8 { rt.frame(0.05); }
+    assert!(rt.elements().iter().any(|row|!row.exiting && row.key.as_deref()==Some("conversation-open-m_owner_name")),"the refused read cannot hide this row when searching for its known owner");
+}

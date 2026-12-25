@@ -303,11 +303,12 @@ fn bursts_scale_long() {
             }
         }
         if let (Some(first), Some(last)) = (per_record.first(), per_record.last()) {
-            // The engine counts whole milliseconds: a release build reads the smallest burst in under one, which read
-            // as 0 and made any growth infinite (gate 28 Nov: "0.000 ms a record ... (infx)"). The smallest burst is
-            // taken to cost at least that one millisecond; a reader whose time grows with the square of the records
-            // still shows it, since the largest burst then costs hundreds of them.
-            let grew = last.1 / first.1.max(1.0 / first.0 as f64);
+            // The engine counts whole milliseconds and drops the rest: a smallest burst that read as 0 made any growth
+            // infinite (gate 28 Nov: "0.000 ms a record ... (infx)"), and one that read as 1 had cost nearly 2 (gate 25
+            // Dec: 1, 6, 16, 31, 65 ms for 256 to 3892 records, flat from 512 on, called 4.3x). So the smallest burst is
+            // taken at the most it can have cost, the millisecond after the one it reads as; a reader whose time grows
+            // with the square of the records still shows it, since the largest burst costs over 200 times the smallest.
+            let grew = last.1 / (first.1 + 1.0 / first.0 as f64);
             eprintln!("{who}: {:.3} ms a record at {} records, {:.3} at {} ({grew:.1}x)", first.1, first.0, last.1, last.0);
             if grew > 3.0 {
                 faults.push(format!(

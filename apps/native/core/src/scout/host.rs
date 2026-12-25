@@ -1183,6 +1183,24 @@ impl ScoutDeps for ScoutHostDeps {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(state.clone());
         self.state_seq.fetch_add(1, Ordering::Release);
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::ScoutState{
+            quiet:state.settings.quiet.map(|q|[q.from,q.to]),
+            cards:state.cards.iter().map(|c|c.card_id.clone()).collect(),
+        });
+    }
+
+    fn raised(&self,cards:&[ScoutCard]){
+        use crate::phone_alerts::{CardUrgency,NewScoutCard};
+        use super::types::ScoutUrgency;
+        let cards=cards.iter().map(|card|NewScoutCard{
+            card_id:card.card_id.clone(),key:card.fact.key.clone(),
+            urgency:match card.fact.urgency {ScoutUrgency::Now=>CardUrgency::Now,ScoutUrgency::Soon=>CardUrgency::Soon,ScoutUrgency::Later=>CardUrgency::Later}
+        }).collect();
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::ScoutRaised{cards});
+    }
+
+    fn held_alerts(&self,since_ms:i64)->Vec<super::log::ScoutHeldAlert>{
+        crate::engine_api::api().alert_held_since(since_ms)
     }
 
     fn notify(&self, card: &ScoutCard) {

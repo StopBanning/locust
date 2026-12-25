@@ -110,8 +110,10 @@ fn use_turns_the_found_folder_off_and_on_and_apply_waits_for_a_choice() {
 #[test]
 fn apply_folders_moves_the_folder_its_check_and_its_conversations_and_opens_it() {
     let mut t = setup(None);
+    let chosen = crate::named_project_send::folder_choices(&t.rt.state);
     press(&mut t.rt, "restore-folders-apply");
     assert!(t.rt.find("restore-folders").is_none(), "the card is put away");
+    assert_eq!(crate::named_project_send::folder_choices(&t.rt.state), chosen + 1, "a project choice: an older send's refusal cannot undo it");
     let store = t.rt.state.data.clone().unwrap();
     let old_id = locust_core::people::workspace_id(Path::new(OLD));
     assert_eq!(locust_core::folders::path_of(&store, &old_id).unwrap(), Some(path_text(&t.local)), "the conversations keep their id");
@@ -136,8 +138,10 @@ fn apply_folders_moves_the_folder_its_check_and_its_conversations_and_opens_it()
 #[test]
 fn apply_leaves_the_open_folder_alone_when_it_was_another_one() {
     let mut t = setup(Some("/Users/someone/elsewhere"));
+    let chosen = crate::named_project_send::folder_choices(&t.rt.state);
     press(&mut t.rt, "restore-folders-apply");
     assert_eq!(t.rt.state.home.folder_path.as_deref(), Some("/Users/someone/elsewhere"));
+    assert_eq!(crate::named_project_send::folder_choices(&t.rt.state), chosen, "nothing was chosen here");
 }
 
 #[test]

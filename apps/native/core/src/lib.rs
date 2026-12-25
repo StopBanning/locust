@@ -234,6 +234,7 @@ pub mod people;
 #[cfg(test)]
 mod teammate_store_tests;
 pub mod phone_alerts;
+pub mod phone_alert_owner;
 pub mod phone_anywhere;
 #[cfg(test)]
 mod phone_anywhere_tests;

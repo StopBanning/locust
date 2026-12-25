@@ -111,6 +111,9 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
     if o.as_runtime_command {
         obj["asRuntimeCommand"] = json!(true);
     }
+    if let Some(from) = &o.named_project_from {
+        obj["namedProjectFrom"] = json!(from.to_string_lossy());
+    }
     if let Some(issue) = &o.issue { obj["issue"] = issue.to_json(); }
     if let Some(id) = &o.window_send_id {
         obj["windowSendId"] = json!(id);
@@ -295,6 +298,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
     Ok(Origin {
         mode,
         folder: text(v, "folder").map(PathBuf::from),
+        named_project_from: text(v,"namedProjectFrom").map(PathBuf::from).filter(|p|p.is_absolute()),
         started_by: Some(v["startedBy"].clone()).filter(|b| !b.is_null()),
         window_send_id: text(v, "windowSendId").filter(|id| crate::ledger::safe_id(id)),
         issue: crate::github_issues::StartedIssue::from_json(&v["issue"]),
@@ -589,6 +593,25 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let (app, change) = crate::chat_host::wire::decode(request)?;
             engine.chat(app, change).map(crate::chat_host::wire::settings_json)
         }
+        "alert-event" => {
+            let event:crate::phone_alert_owner::Event=serde_json::from_value(request["event"].clone()).map_err(|_|"Unreadable alert event.")?;
+            engine.alert_event(event)?;
+            Ok(Value::Null)
+        }
+        "alert-held-since" => {
+            let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
+            Ok(json!(engine.alert_held_since(since).iter().map(|r|r.to_json()).collect::<Vec<_>>()))
+        }
+        "phone-alert-retire" => {
+            let token=needed(request,"receipt")?;
+            engine.phone_alert_retire(&token);
+            Ok(Value::Null)
+        }
+        "phone-alert-receipt" => {
+            let token=needed(request,"receipt")?;
+            let night=request["nightApprovals"].as_bool().ok_or("Unreadable night approvals.")?;
+            Ok(json!(engine.phone_alert_receipt(&token,night)?))
+        }
         "record-acp-capabilities" => {
             let runtime = needed(request, "runtime")?;
             let said = request["said"].as_array().filter(|said| said.len() == 6)
@@ -719,7 +742,7 @@ pub struct Server {
     #[cfg_attr(not(test), allow(dead_code))]
     accepted: Arc<std::sync::atomic::AtomicUsize>,
     // Held for the server's life: dropping it lets another engine start.
-    _lock: std::fs::File,
+    _lock: crate::shared_write::Locked,
     engine: Arc<dyn EngineApi>,
     chat_startup: Option<std::thread::JoinHandle<()>>,
 }
@@ -759,6 +782,7 @@ impl Server {
         if lock.try_lock().is_err() {
             return Err("Another Locust engine is already running.".into());
         }
+        let lock = crate::shared_write::Locked::new(lock);
         // A restore asked for at the last Restore and restart is applied here, holding the lock, before the engine reads
         // any store (profile-backup.ts: applied at the next start, before any store is read).
         let _ = crate::profile_backup::apply_pending_restore(dir, env!("CARGO_PKG_VERSION"), chrono::Local::now());
@@ -1687,6 +1711,21 @@ impl EngineApi for Client {
     fn chat_away(&self, away: bool) {
         self.inner.chat_away.store(if away { 2 } else { 1 }, Ordering::Relaxed);
     }
+    fn alert_event(&self,event:crate::phone_alert_owner::Event)->Result<(),String>{
+        self.call(json!({"op":"alert-event","event":event})).map(|_|())
+    }
+    fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{
+        self.call(json!({"op":"alert-held-since","since":since})).ok().map_or_else(Vec::new,|v|crate::phone_alert_owner::held_from(&v))
+    }
+    fn phone_alert_retire(&self,token:&str){
+        let _=self.call(json!({"op":"phone-alert-retire","receipt":token}));
+    }
+    fn phone_alert_receipt(&self,token:&str,night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{
+        // This consumes a queue, not a retryable read.
+        self.call(json!({"op":"phone-alert-receipt","receipt":token,"nightApprovals":night})).and_then(|v|
+            serde_json::from_value(v).map_err(|_|"Unreadable phone alert receipt.".into()))
+    }
+
     fn shut_down(&self) {
         // on_close and on_quit can both ask. They share the same one-shot
         // request and result, without restarting an engine that's gone away.

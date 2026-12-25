@@ -743,7 +743,68 @@ fn workspace_folder(electron: &Path) -> Option<PathBuf> {
 /// Opens a folder in the native app (Home's Choose folder, a project named in a message): its own `workspace.json`,
 /// in Electron's shape. Electron's is never written.
 pub fn set_open_folder(store: &Store, path: &Path) -> Result<(), String> {
-    store.save_json("workspace.json", &crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy()))
+    let mut gate = crate::shared_write::lock(store, "workspace.json")?;
+    write_open_folder(store,path,&mut gate).map(|_|())
+}
+/// The workspace JSON keeps Electron's exact shape. Its existing native
+/// shared lock file carries the revision of the chooser, under that lock.
+/// An atomic rewrite with identical path bytes is still a different choice.
+#[derive(Clone,PartialEq,Eq)]
+pub struct OpenFolderReceipt {
+    bytes:Vec<u8>,
+    revision:Option<String>,
+}
+fn write_open_folder(store:&Store,path:&Path,gate:&mut std::fs::File)->Result<OpenFolderReceipt,String>{
+    use std::io::{Seek,SeekFrom,Write};
+    let revision=uuid_v4().map_err(|e|e.to_string())?;
+    // Change the revision before changing the path. If its write fails,
+    // nothing moves; a failed path write invalidates old receipts safely.
+    gate.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    gate.write_all(revision.as_bytes()).map_err(|e|e.to_string())?;
+    gate.set_len(revision.len() as u64).map_err(|e|e.to_string())?;
+    gate.sync_all().map_err(|e|e.to_string())?;
+    let value=crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy());
+    store.save_json("workspace.json",&value)?;
+    Ok(OpenFolderReceipt{bytes:value.to_string().into_bytes(),revision:Some(revision)})
+}
+fn read_open_folder_receipt(store:&Store,gate:&mut std::fs::File)->Result<Option<OpenFolderReceipt>,String>{
+    use std::io::{Read,Seek,SeekFrom};
+    gate.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    let mut revision=String::new();
+    gate.take(64).read_to_string(&mut revision).map_err(|e|e.to_string())?;
+    // An empty file comes from a Native version before the revision. A
+    // damaged revision is not permission to treat an older choice as new.
+    let revision=if revision.is_empty(){None}else{
+        if revision.len()!=36 || !revision.bytes().enumerate().all(|(i,b)|
+            if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()}){
+            return Err("The folder choice could not be read.".into());
+        }
+        Some(revision)
+    };
+    let path=store.check(&store.root().join("workspace.json")).map_err(|e|e.to_string())?;
+    let file=match std::fs::File::open(path) {
+        Ok(file)=>file,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound && revision.is_none()=>return Ok(None),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Err("The remembered folder could not be read.".into()),
+        Err(e)=>return Err(e.to_string()),
+    };
+    let mut bytes=Vec::new();
+    file.take(64*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>64*1024 {return Err("The remembered folder could not be read.".into());}
+    Ok(Some(OpenFolderReceipt {bytes,revision}))
+}
+/// A named project's admission may outlive a different folder choice.
+/// Called from the named-folder worker, never from a draw.
+pub fn open_folder_receipt(store: &Store)->Result<Option<OpenFolderReceipt>,String>{
+    let mut gate=crate::shared_write::lock(store,"workspace.json")?;
+    read_open_folder_receipt(store,&mut gate)
+}
+/// Compare and write under the same mutation gate as the ordinary chooser,
+/// and return our own exact installed choice before releasing that gate.
+pub fn set_open_folder_if_receipt(store:&Store,before:&Option<OpenFolderReceipt>,path:&Path)->Result<Option<OpenFolderReceipt>,String>{
+    let mut gate=crate::shared_write::lock(store,"workspace.json")?;
+    if read_open_folder_receipt(store,&mut gate)?!=*before {return Ok(None);}
+    write_open_folder(store,path,&mut gate).map(Some)
 }
 
 /// Where a turn of this teammate runs, and the project it belongs to when that is the teammate's own copy: a teammate
@@ -2373,6 +2434,16 @@ impl Drop for Unsaid {
     }
 }
 
+/// index.ts:2733–2747: carry on is decided before attention and
+/// before the linked chats see the ending. Keep this ordering together
+/// with the gate that owns the exact ended mission.
+fn settle_end_before_chat(unsaid: Unsaid, carry: impl FnOnce()) {
+    let mission = unsaid.0.clone();
+    carry();
+    drop(unsaid);
+    crate::chat_host::on_run_ended(&mission);
+}
+
 /// main/index.ts's 'attention' step, after 'carry on': whether the window may tell of a turn that has left
 /// `running_ids` (its limit, its question, its finish). `None` while its ending has not yet said whether it carries on;
 /// `Some(false)` once it was carried on, so nothing says it stopped and is waiting (`carryOn.carried`); `Some(true)`
@@ -2704,6 +2775,8 @@ pub struct Origin {
     pub as_runtime_command: bool,
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
+    /// A fresh local message selected this named checkout from the shown project.
+    pub named_project_from: Option<PathBuf>,
     pub started_by: Option<Value>,
     /// The window's unique send marker, for its live start phase. The first
     /// send also writes it in its ledger so an early list refresh can match it.
@@ -4487,6 +4560,14 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     clock.admitted(&memory_id);
     clock.show(if reads_folder { crate::start_timing::Phase::ReadingFolder } else { crate::start_timing::Phase::StartingRuntime });
     let issue_store = origin.as_runtime_command.then(|| store.clone());
+    // index.ts:10292–10302: only a fresh local admission says where the
+    // message moved. The engine's own writer records it, never a second
+    // process appending to a live ledger.
+    let named_project_note = (!cloud && job.conversation.is_none() && origin.rewind.is_none()
+        && origin.slot.is_none() && origin.started_by.is_none() && origin.as_runtime_command)
+        .then(|| origin.named_project_from.as_ref().zip(origin.folder.as_ref())).flatten()
+        .map(|(from,to)|format!("Working in {}, the project your message names, instead of {}.",
+            crate::folders::folder_name(&to.to_string_lossy()), crate::folders::folder_name(&from.to_string_lossy())));
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
@@ -4496,6 +4577,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             // Dropped last of all, when the closure's whole ending is done.
             #[cfg(any(test, feature = "test-hooks"))]
             let _counted = counted;
+            if let Some(note)=named_project_note {
+                if let Err(error)=writer.append("adapter.diagnostic",json!({"level":"info","code":"host.named_project","message":note}),None){
+                    push_ledger_failure(&memory_id,&error.to_string());
+                }
+            }
             // The folder as it is before the run, read with git while the checkpoint below reads it, not after it
             // (O240); both are done before the runtime starts. Not for Cursor: its guard below writes the folder's
             // .cursor/cli.json first, and the folder is read after that, as it always was.
@@ -4836,7 +4922,6 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             // After the relay's and rooms' own endings, before Scout's (main/index.ts run-end steps).
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);
             crate::scout::host::on_run_ended(&memory_store, &memory_id);
-            crate::chat_host::on_run_ended(&memory_id);
             // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
             if !switching { crate::app_queue::on_run_ended(&memory_id); }
             #[cfg(any(test, feature = "test-hooks"))]
@@ -4846,11 +4931,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     hold(&memory_id);
                 }
             }
-            if person_sent && !switching && !panicked {
-                carry_on_without_asking(&memory_store, &memory_id);
-            }
-            // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
-            drop(unsaid);
+            settle_end_before_chat(unsaid, || {
+                if person_sent && !switching && !panicked {
+                    carry_on_without_asking(&memory_store, &memory_id);
+                }
+            });
             if let Some(checked_turn) = checked_turn {
                 if let Some(result) = check_result {
                     run_check_fix(

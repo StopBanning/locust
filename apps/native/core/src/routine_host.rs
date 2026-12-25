@@ -260,6 +260,16 @@ impl Host for LiveHost {
         self.updates.lock().unwrap_or_else(|e| e.into_inner()).push(update);
     }
 
+    fn asks_first(&self,name:Option<&str>,routine:&str,step:u64,mission:&str){
+        self.notify(Update::AskFirst{name:name.map(str::to_owned),routine:routine.to_owned(),step});
+        crate::engine_api::changed();
+        // Routine runner's worker, never the window. An uncertain alert
+        // is not an uncertain run admission and is never attempted again.
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::RoutineOk{
+            mission:mission.to_owned(),step,name:name.map(str::to_owned)});
+    }
+
+
     fn copies(&self) -> Option<&RoutineCopies> {
         Some(&self.copies)
     }
@@ -343,6 +353,30 @@ mod tests {
     }
     use crate::routines::progress::StoreRoutines;
     use std::sync::Arc;
+
+    // The runner's worker asks; a window at rest must wake to show the question. In a process of its own: the wake is
+    // the whole process's.
+    #[test]
+    fn a_step_that_asks_first_wakes_the_window_with_the_question_already_there() {
+        const CHILD: &str = "LOCUST_TEST_ROUTINE_ASKS_WAKES";
+        if std::env::var_os(CHILD).is_some() {
+            use std::sync::atomic::AtomicUsize;
+            let (root, store) = fixture();
+            let host = Arc::new(LiveHost::new(store, Utc::now()));
+            let (asked, seen) = (Arc::new(AtomicUsize::new(0)), host.clone());
+            let told = asked.clone();
+            crate::engine_api::wake_for_test(Arc::new(move || { told.fetch_add(seen.take_updates().len(), Ordering::SeqCst); }));
+            crate::routine_runner::Host::asks_first(&*host, Some("Codec"), "Door steps", 2, "mission_step");
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let _ = std::fs::remove_dir_all(root);
+            return;
+        }
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = format!("{module}::a_step_that_asks_first_wakes_the_window_with_the_question_already_there");
+        let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD, "1").output().unwrap();
+        assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    }
 
     fn fixture() -> (PathBuf, Store) {
         fixture_at(std::env::temp_dir().join(format!("locust-routine-host-{}", crate::native::uuid_v4().unwrap())))

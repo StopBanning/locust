@@ -41,6 +41,7 @@
 // No font family or size check: the Rust tree has no font field (left to the eye).
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -596,6 +597,15 @@ export function compareScene (tree, dom, scene) {
 
 export const REGISTER_COLUMNS = ['scene', 'element', 'difference', 'why', 'decided_by', 'date']
 export const REGISTER_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'parity', 'differences.tsv')
+/** Looks decided to differ, laid over the referee when it is drawn; a dump says which text of it it was drawn with. */
+export const DECIDED_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'parity', 'decided.css')
+export const decidedMark = (css) => createHash('sha256').update(css).digest('hex').slice(0, 16)
+/** An Electron dump is fit to compare: drawn from the referee, with this checkout's decided looks over it. */
+export function assertDump (dom, scene, decided = readFileSync(DECIDED_PATH, 'utf8')) {
+  if (dom.referee !== REFEREE) throw new Error(`${scene}: Electron dump drawn from ${dom.referee}, not the referee`)
+  // A checkout from before decided.css has none, and its dumps carry no mark.
+  if (dom.decided !== (decided ? decidedMark(decided) : undefined)) throw new Error(`${scene}: Electron dump drawn without this parity/decided.css: draw it again (electron-refs.mjs)`)
+}
 
 /**
  * apps/native/parity/differences.tsv: tab-separated, the header row first, `#` lines are comments. Each row approves

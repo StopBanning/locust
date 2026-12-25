@@ -318,3 +318,37 @@ fn job217_a_held_file_read_keeps_the_window_alive_and_only_the_original_view_get
         }
     }
 }
+
+/// Closing the viewer also gives up the file still being read: its answer never opens the viewer again.
+#[test]
+fn a_file_still_being_read_does_not_open_the_viewer_after_it_is_closed() {
+    use std::sync::mpsc;
+    let root = std::path::PathBuf::from("/work");
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    install_view(&mut s, FileTarget { path: "old.md".into(), start: 0, end: 0 }, Ok("Opened words".into()), Some(&root));
+    let (began, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    s.file_open_hold = Some(Box::new(move || {
+        began.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).expect("release the read");
+    }));
+    let next = FileTarget { path: "next.md".into(), start: 0, end: 0 };
+    let read = FileRead { target: next.clone(), folder: root.clone(), document: Err("Read too late.".into()) };
+    request_file(&mut s, next, Some(root), None, move || Some(read));
+    entered.recv_timeout(Duration::from_secs(30)).expect("the read began");
+    let mut rt = Box::new(rune::Runtime::new(s, |s, _| row().children(viewer_on(s, &Palette::new(true), "darwin", &[])),
+        (1100., 900.), rune::Env::new(true, 1.)));
+    for _ in 0..8 { rt.frame(0.05); }
+    press(&mut rt, "file-reader/close");
+    assert!(rt.state.file_view.is_none());
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.file_open.job.as_ref().unwrap().is_pending() {
+        assert!(std::time::Instant::now() < until, "the read never ended");
+        std::thread::yield_now();
+    }
+    rt.update_if(|s, _| poll_file_open(s));
+    assert!(rt.state.file_view.is_none(), "the closed viewer stays closed");
+}

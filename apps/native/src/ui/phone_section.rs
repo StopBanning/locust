@@ -82,6 +82,7 @@ pub(crate) struct PhoneAnywhereLink {
     pub(super) remote_mcp_change: Option<std::sync::mpsc::Receiver<locust_core::remote_mcp::RemoteMcpState>>,
     live: Option<PhoneAnywhere>,
     live_generation: u64,
+    alert_lane: PhoneAlertLane,
     read_again: bool,
     #[cfg(test)]
     wifi_host: Option<Arc<PhoneHost>>,
@@ -431,6 +432,7 @@ impl PhoneAnywhereLink {
     /// The live link, here and where the routine links reach it; the one it replaces is handed back.
     fn set_live(&mut self, next: Option<PhoneAnywhere>) -> Option<PhoneAnywhere> {
         self.live_generation = self.live_generation.wrapping_add(1);
+        self.alert_lane.epoch.fetch_add(1, Ordering::AcqRel);
         *self.shared.live.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
         std::mem::replace(&mut self.live, next)
     }
@@ -1342,12 +1344,112 @@ fn poll_at(s: &mut State, now: f64, mut tx: Option<&mut Tx>) -> bool {
         }
     }
     let phone_answer = reply.is_some_and(|reply| poll_phone_work(s, reply));
+    poll_phone_alerts(s);
     let covered = poll_desk(s);
     let phone_went_off = before.as_ref().is_some_and(|phone| phone.enabled)
         && s.phone_anywhere.as_ref().is_some_and(|phone| !phone.enabled);
     let away = poll_scout_away_at(s, phone_went_off, now, tx.as_deref_mut());
     let clocks = tx.is_some_and(|tx| poll_link_clocks(s, now, tx));
     s.phone_anywhere != before || phone_answer || covered || away || clocks
+}
+
+/// The existing presentation revision asks for an alert receipt only when
+/// the recipient, policy or alerts revision changed; no new polling clock.
+/// One link lease and one worker. A replaced link cannot receive a delayed
+/// receipt. The actual phone transport, including encryption and offline
+/// device checks, stays PhoneAnywhere::alert.
+#[derive(Default)]
+struct PhoneAlertLane {
+    epoch: Arc<AtomicU64>,
+    root: Option<std::path::PathBuf>,
+    lease: Option<Arc<locust_core::phone_alert_owner::Recipient>>,
+    retired: Vec<Arc<locust_core::phone_alert_owner::Recipient>>,
+    requested: Option<(u64,u64,bool,bool)>,
+    job: Option<rune::Latest<Option<Arc<locust_core::phone_alert_owner::Recipient>>>>,
+    #[cfg(test)]
+    test_receipt: Option<Arc<dyn Fn(&str,bool)->Result<Vec<locust_core::phone_alert_owner::Delivery>,String>+Send+Sync>>,
+    #[cfg(test)]
+    test_revision: Option<u64>,
+}
+
+fn poll_phone_alerts(s:&mut State){
+    use locust_core::phone_alert_owner::Recipient;
+    #[cfg(test)]
+    if s.phone_anywhere_link.alert_lane.test_receipt.is_none(){return;}
+    if s.engine!=Some(Kind::Native)||s.demo&&!cfg!(test) {return;}
+    let root=s.data.as_ref().map(|store|store.root().to_path_buf());
+    let presentation=crate::read_engine_presentation(s).map(|p|p.chat_changes);
+    #[cfg(test)]
+    let presentation=s.phone_anywhere_link.alert_lane.test_revision.or(presentation);
+    let Some(revision)=presentation else{return;};
+    let Some(settings)=s.phone_anywhere.as_ref() else{return;};
+    let live=s.phone_anywhere_link.shared.live().filter(|line|root.as_ref().is_some_and(|r|line.belongs_to_profile(r)));
+    let enabled=settings.enabled&&live.is_some();
+    let night=settings.night_approvals;
+    let lane=&mut s.phone_anywhere_link.alert_lane;
+    if lane.root!=root{
+        lane.epoch.fetch_add(1,Ordering::AcqRel);
+        lane.root=root.clone();
+        if let Some(lease)=lane.lease.take(){lane.retired.push(lease);}
+        lane.requested=None;
+    }
+    if let Some(job)=&lane.job{
+        if job.is_pending(){return;}
+        let answer=job.take().flatten();
+        lane.job=None;
+        if lane.requested.as_ref().is_some_and(|(epoch,_,_,_)|*epoch==lane.epoch.load(Ordering::Acquire)){
+            lane.lease=answer;
+        }else if let Some(lease)=answer {lane.retired.push(lease);}
+    }
+    let epoch=lane.epoch.load(Ordering::Acquire);
+    // A different live link needs its own lease receipt, even in the same
+    // profile. Off can retire the old receipt without delivering any alerts.
+    if enabled && lane.requested.as_ref().is_some_and(|(old,_,_,_)|*old!=epoch) {
+        if let Some(lease)=lane.lease.take(){lane.retired.push(lease);}
+    }
+    let request=(epoch,revision,enabled,night);
+    if lane.requested==Some(request){return;}
+    lane.requested=Some(request);
+    // An off link with no previously offered lease has no phone to alert.
+    if !enabled&&lane.lease.is_none()&&lane.retired.is_empty(){return;}
+    let Some(root)=root else{return;};
+    let before=lane.lease.take();
+    let retired=std::mem::take(&mut lane.retired);
+    let still=lane.epoch.clone();
+    let job=rune::Latest::default().own_workers();
+    if let Some(wake)=s.phone_anywhere_link.waker.clone(){job.set_waker(wake);}
+    #[cfg(test)]
+    let test=lane.test_receipt.clone();
+    job.request((),move|()|{
+        #[cfg(test)]
+        let retire=|_:&str|{};
+        #[cfg(not(test))]
+        let retire=|token:&str|locust_core::engine_api::api().phone_alert_retire(token);
+        for lease in retired{retire(lease.token());}
+        if !enabled{
+            if let Some(lease)=before {retire(lease.token());}
+            return None;
+        }
+        let lease=before.or_else(||Recipient::acquire(&root).ok().map(Arc::new))?;
+        if still.load(Ordering::Acquire)!=epoch{retire(lease.token());return None;}
+        // The engine consumes these once. If the response is unknown, do
+        // not request it again; a later revision may have *new* alerts.
+        #[cfg(test)]
+        let answer=test.as_ref().map_or_else(||Err("No test alert receipt.".into()),|read|read(lease.token(),enabled&&night));
+        #[cfg(not(test))]
+        let answer=locust_core::engine_api::api().phone_alert_receipt(lease.token(),enabled&&night);
+        if let Ok(deliveries)=answer{
+            if enabled&&let Some(live)=live {
+                for delivery in deliveries {
+                    if still.load(Ordering::Acquire)!=epoch {break;}
+                    if delivery.recipient==lease.token() {let _=live.alert(&delivery.alert());}
+                }
+            }
+        }
+        if still.load(Ordering::Acquire)!=epoch{retire(lease.token());return None;}
+        Some(lease)
+    });
+    lane.job=Some(job);
 }
 
 // A timer belongs to a mounted General page, not the background phone link.
@@ -1465,6 +1567,7 @@ fn set_mode(s: &mut State, mode: PhoneMode) {
         // owned clone stays in State until that *same* link answers, so a
         // lost reset keeps its token and reconnect path, never a new room.
         *s.phone_anywhere_link.shared.live.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        s.phone_anywhere_link.alert_lane.epoch.fetch_add(1,Ordering::AcqRel);
     }
     start_phone_job(s, true, move |cancelled| {
         let mut reply = PhoneWorkReply::default();
@@ -2633,6 +2736,7 @@ mod tests {
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         pair_open_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+        push_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     }
 
     impl locust_core::phone_anywhere::RelaySocket for FakeRelayLine {
@@ -2643,6 +2747,10 @@ mod tests {
             let id = val.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
             if matches!(kind, "pair-open" | "github-open" | "github-close" | "remove" | "reset") && id.is_some() {
                 let held = self.pair_open_hold.lock().unwrap().clone();
+                if let Some(held) = held { held(); }
+            }
+            if kind == "push" {
+                let held = self.push_hold.lock().unwrap().take();
                 if let Some(held) = held { held(); }
             }
             let reply = match kind {
@@ -2665,7 +2773,7 @@ mod tests {
                 "away-open" | "away-close" | "away-alerts" | "post" => {
                     id.map(|id| serde_json::json!({ "t": "done", "id": id }))
                 }
-                "pair-open" | "reset" | "github-close" | "remove" | "hook-open" | "hook-close" | "hook-collected"
+                "push" | "pair-open" | "reset" | "github-close" | "remove" | "hook-open" | "hook-close" | "hook-collected"
                 | "mcp-open" | "mcp-close" | "allow" | "pair-close" => {
                     id.map(|id| serde_json::json!({ "t": "done", "id": id }))
                 }
@@ -2714,6 +2822,7 @@ mod tests {
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         pair_open_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+        push_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
         /// No line can be made to it: this computer is off the network.
         out_of_reach: Arc<std::sync::atomic::AtomicBool>,
     }
@@ -2740,6 +2849,7 @@ mod tests {
                 notes: Arc::new(std::sync::Mutex::new(Vec::new())),
                 away_letters: Arc::new(std::sync::Mutex::new(Vec::new())),
                 pair_open_hold: Arc::new(Mutex::new(None)),
+                push_hold: Arc::new(Mutex::new(None)),
                 out_of_reach: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }
         }
@@ -2762,6 +2872,7 @@ mod tests {
             let away_letters = Arc::clone(&self.away_letters);
             let out_of_reach = Arc::clone(&self.out_of_reach);
             let pair_open_hold = self.pair_open_hold.clone();
+            let push_hold = self.push_hold.clone();
             Arc::new(move |_url: &str| {
                 if out_of_reach.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("offline".to_owned());
@@ -2777,6 +2888,7 @@ mod tests {
                     notes: Arc::clone(&notes),
                     away_letters: Arc::clone(&away_letters),
                     pair_open_hold: pair_open_hold.clone(),
+                    push_hold: push_hold.clone(),
                 }) as Arc<dyn locust_core::phone_anywhere::RelaySocket>)
             })
         }
@@ -2800,6 +2912,248 @@ mod tests {
         std::fs::create_dir_all(root.join("electron")).unwrap();
         let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
         (TempRoot(root), store)
+    }
+
+    // index.ts:10713 hands the already merged receipt to the live phone;
+    // this exercises the mounted worker and real encrypted push command.
+    #[test]
+    fn job218_a_phone_alert_receipt_wakes_and_sends_once_on_the_live_link() {
+        use locust_core::{phone_alert_owner::Delivery,phone_alerts::AlertKind,relay_crypto::{new_pc_keys,random_bytes,to_base64url,p256_generate_keypair,from_base64url},web_push::open_push};
+        use std::sync::mpsc;
+        let (_root,store)=temp_store("alert-receipt");
+        let relay=FakeRelay::new();
+        let pc=new_pc_keys();
+        let dev=new_pc_keys();
+        let receiver=p256_generate_keypair();
+        let auth=random_bytes(16);
+        let file=store.root().join(PHONE_ANYWHERE_FILE);
+        std::fs::write(file,serde_json::json!({"v":1,"relay":"https://relay.test","room":to_base64url(&random_bytes(16)),
+            "token":to_base64url(&random_bytes(32)),"key":{"d":to_base64url(&pc.private_key)},"publicKey":pc.public_key,
+            "devices":[{"name":"Fixture phone","id":locust_core::relay_crypto::device_id_of(&dev.public_key),"key":dev.public_key,"added":1,"seq":0,
+            "push":{"endpoint":"https://fcm.googleapis.com/fcm/send/fixture-alert","p256dh":to_base64url(&receiver.public_key),"auth":to_base64url(&auth)}}]}).to_string()).unwrap();
+        let (entered,heard)=mpsc::channel();
+        let (release,wait)=mpsc::channel();
+        let wait=Mutex::new(Some(wait));
+        let count=Arc::new(AtomicU64::new(0));
+        let calls=count.clone();
+        let here=std::thread::current().id();
+        let read=Arc::new(move|receipt:&str,_:bool|{
+            assert_ne!(std::thread::current().id(),here,"phone push request must leave the window");
+            calls.fetch_add(1,Ordering::SeqCst);
+            if let Some(wait)=wait.lock().unwrap().take(){
+                entered.send(()).unwrap();
+                wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+                Ok(vec![Delivery{recipient:receipt.to_owned(),kind:AlertKind::Approval,title:"Fixture needs your approval".into(),body:"The turn is paused until you answer.".into(),tag:"waiting".into()}])
+            }else{Err("The receipt was lost.".into())}
+        });
+        let connector=relay.connector();
+        let mut rt=Box::new(headless_window_pending(store,move|link|{
+            link.set_test_relay(connector,"https://relay.test",None);
+            link.alert_lane.test_receipt=Some(read);
+            link.alert_lane.test_revision=Some(1);
+        }));
+        pump_until(&mut rt,"saved phone and held alert",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.connected)&&s.phone_anywhere_link.alert_lane.job.is_some());
+        heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert!(rt.find("phone-switch").is_some(),"the real phone Settings still draws while the receipt waits");
+        for _ in 0..3{rt.update(|s,tx|{crate::poll(s,0.0,tx);});rt.frame(0.05);}
+        assert_eq!(count.load(Ordering::SeqCst),1);
+        assert_eq!(sent(&relay,"push"),0);
+        release.send(()).unwrap();
+        pump_until(&mut rt,"alert's actual push",|s|s.phone_anywhere_link.alert_lane.job.is_none());
+        let frames=relay.frames.lock().unwrap().iter().filter(|f|f["t"]=="push").cloned().collect::<Vec<_>>();
+        assert_eq!(frames.len(),1);
+        let sealed=from_base64url(frames[0]["body"].as_str().unwrap()).unwrap();
+        let decoded:serde_json::Value=serde_json::from_str(&open_push(&sealed,&receiver,&auth).unwrap()).unwrap();
+        assert_eq!(decoded,serde_json::json!({"title":"Fixture needs your approval","body":"The turn is paused until you answer.","tag":"waiting"}));
+        assert_eq!(frames[0]["urgency"],"high");
+        rt.update(|s,tx|{s.phone_anywhere_link.alert_lane.test_revision=Some(2);crate::poll(s,0.0,tx);});
+        pump_until(&mut rt,"unknown receipt lands",|s|s.phone_anywhere_link.alert_lane.job.is_none());
+        for _ in 0..5{rt.update(|s,tx|{crate::poll(s,0.0,tx);});rt.frame(0.05);}
+        assert_eq!(count.load(Ordering::SeqCst),2,"an unknown receipt does not retry itself");
+        assert_eq!(sent(&relay,"push"),1);
+    }
+
+    // A real saved phone has a valid offline device and Web Push keys. A
+    // second device (without push) can hold an unrelated local removal
+    // under the phone's serial gate without removing our alert target.
+    fn job219_alert_store(tag: &str) -> (TempRoot, locust_core::store::Store, String) {
+        use locust_core::relay_crypto::{
+            device_id_of, new_pc_keys, p256_generate_keypair, random_bytes, to_base64url,
+        };
+        let (root, store) = temp_store(tag);
+        let pc = new_pc_keys();
+        let dev = new_pc_keys();
+        let other = new_pc_keys();
+        let other_id = device_id_of(&other.public_key);
+        let receiver = p256_generate_keypair();
+        std::fs::write(
+            store.root().join(PHONE_ANYWHERE_FILE),
+            serde_json::json!({
+                "v": 1, "relay": "https://relay.test",
+                "room": to_base64url(&random_bytes(16)),
+                "token": to_base64url(&random_bytes(32)),
+                "key": {"d": to_base64url(&pc.private_key)},
+                "publicKey": pc.public_key,
+                "devices": [
+                    {"name": "Fixture phone", "id": device_id_of(&dev.public_key),
+                     "key": dev.public_key, "added": 1, "seq": 0,
+                     "push": {"endpoint": "https://fcm.googleapis.com/fcm/send/fixture-alert",
+                              "p256dh": to_base64url(&receiver.public_key),
+                              "auth": to_base64url(&random_bytes(16))}},
+                    {"name": "Another fixture", "id": other_id, "key": other.public_key,
+                     "added": 2, "seq": 0}
+                ]
+            }).to_string(),
+        ).unwrap();
+        (root, store, other_id)
+    }
+
+    fn job219_alert_delivery(receipt: &str, tag: &str) -> locust_core::phone_alert_owner::Delivery {
+        locust_core::phone_alert_owner::Delivery {
+            recipient: receipt.to_owned(),
+            kind: locust_core::phone_alerts::AlertKind::Approval,
+            title: "Fixture needs your approval".into(),
+            body: "The turn is paused until you answer.".into(),
+            tag: tag.into(),
+        }
+    }
+
+    // index.ts:10713 gives an alert to the *live* phone link. Hold the
+    // first link's engine response over set_live's handover, before its
+    // caller disposes the returned link. Both links use this same profile,
+    // so the profile gate alone cannot distinguish their receipts.
+    #[test]
+    fn job219_a_replacing_the_live_phone_retires_its_held_alert_receipt() {
+        use std::sync::mpsc;
+        let (_root, store, _) = job219_alert_store("replaced-alert");
+        let old_relay = FakeRelay::new();
+        let new_relay = FakeRelay::new();
+        let (entered, heard) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let wait = Mutex::new(Some(wait));
+        let receipts = Arc::new(Mutex::new(Vec::new()));
+        let reads = receipts.clone();
+        let read = Arc::new(move |receipt: &str, _: bool| {
+            reads.lock().unwrap().push(receipt.to_owned());
+            if let Some(wait) = wait.lock().unwrap().take() {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                Ok(vec![job219_alert_delivery(receipt, "old-link")])
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        let connector = old_relay.connector();
+        let mut rt = Box::new(headless_window_pending(store, move |link| {
+            link.set_test_relay(connector, "https://relay.test", None);
+            link.alert_lane.test_receipt = Some(read);
+            link.alert_lane.test_revision = Some(1);
+        }));
+        pump_until(&mut rt, "connected old phone and waiting receipt", |s| {
+            s.phone_anywhere.as_ref().is_some_and(|p| p.connected)
+                && s.phone_anywhere_link.alert_lane.job.is_some()
+        });
+        heard.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(sent(&old_relay, "push"), 0);
+
+        // This is the real handover, not a synthetic epoch change. Hold the
+        // returned link open so transport shutdown cannot mask a stale push.
+        let next_connector = new_relay.connector();
+        let mut old = None;
+        rt.update(|s, _| {
+            s.phone_anywhere_link.set_test_relay(next_connector, "https://relay.test", None);
+            let next = make_anywhere(s).expect("replacement phone host");
+            old = s.phone_anywhere_link.set_live(Some(next));
+        });
+        let old = old.expect("the previous link is returned to its caller");
+        assert!(old.connected(), "the previous link is still able to send");
+        assert!(rt.find("phone-switch").is_some(), "Settings stays mounted");
+        release.send(()).unwrap();
+        pump_until(&mut rt, "retired alert response and new lease", |s| {
+            s.phone_anywhere_link.alert_lane.job.is_none()
+        });
+        // On the mutant, set_live leaves the epoch unchanged. The old
+        // worker then pushes on its captured old transport, and the new
+        // link incorrectly inherits its lease.
+        let pushes = sent(&old_relay, "push") + sent(&new_relay, "push");
+        let calls = receipts.lock().unwrap().clone();
+        old.dispose();
+        assert_eq!(pushes, 0, "the old link's held receipt must not deliver after handover");
+        assert_eq!(calls.len(), 2, "the replacement asks for its own receipt");
+        assert_ne!(calls[0], calls[1], "the replacement has a fresh lease");
+    }
+
+    // A press of the real Your phone switch withdraws delivery authority
+    // immediately (PhoneSettings.tsx:108–114, main/index.ts:10715–10721).
+    // Hold one push over that press. An unrelated removal holds the
+    // serial gate, so turning off has not yet cleared the target's keys:
+    // only the epoch check between deliveries can suppress the second.
+    #[test]
+    fn job219_a_turning_off_between_phone_alerts_suppresses_the_second_delivery() {
+        let (_root, store, other_id) = job219_alert_store("off-between-alerts");
+        let relay = FakeRelay::new();
+        let reads = Arc::new(AtomicU64::new(0));
+        let count = reads.clone();
+        let read = Arc::new(move |receipt: &str, _: bool| {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(vec![
+                    job219_alert_delivery(receipt, "first"),
+                    job219_alert_delivery(receipt, "second"),
+                ])
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        let connector = relay.connector();
+        let mut rt = Box::new(headless_window_pending(store, move |link| {
+            link.set_test_relay(connector, "https://relay.test", None);
+        }));
+        pump_until(&mut rt, "ready live phone", |s| {
+            s.phone_anywhere.as_ref().is_some_and(|p| p.connected)
+                && !s.phone_anywhere_link.phone_busy()
+        });
+
+        // Do real transport work outside the window while retaining the
+        // serial gate. This models a browser's unrelated phone operation.
+        let (hold_remove, remove_enter, release_remove) = held_phone_call();
+        *relay.pair_open_hold.lock().unwrap() = Some(hold_remove);
+        let live = rt.state.phone_anywhere_link.live.clone().unwrap();
+        let remove = std::thread::spawn(move || {
+            live.remove(&other_id);
+        });
+        remove_enter.recv_timeout(Duration::from_secs(30)).expect("unrelated remove holds the serial gate");
+        // Only this particular remove is held, not the later off/reset.
+        *relay.pair_open_hold.lock().unwrap() = None;
+
+        let (hold_push, push_enter, release_push) = held_phone_call();
+        *relay.push_hold.lock().unwrap() = Some(hold_push);
+        rt.update(|s, tx| {
+            // Arm the receipt only when the genuine connection is ready.
+            s.phone_anywhere_link.alert_lane.test_receipt = Some(read);
+            s.phone_anywhere_link.alert_lane.test_revision = Some(1);
+            crate::poll(s, 0.0, tx);
+        });
+        push_enter.recv_timeout(Duration::from_secs(30)).expect("the first push reaches its transport");
+        assert_eq!(sent(&relay, "push"), 1);
+
+        press_key(&mut rt, "phone-switch");
+        assert!(rt.state.phone_anywhere_link.phone_busy(), "the real Off press starts its worker");
+        assert!(rt.state.phone_anywhere_link.shared.live().is_none(), "delivery authority was withdrawn");
+        assert_eq!(sent(&relay, "reset"), 0, "the reset cannot pass the held serial gate yet");
+        release_push.send(()).unwrap();
+        pump_until(&mut rt, "the alert's delivery loop has returned", |s| {
+            s.phone_anywhere_link.alert_lane.job.is_none()
+        });
+        let pushes = sent(&relay, "push");
+        release_remove.send(()).unwrap();
+        remove.join().unwrap();
+        pump_until(&mut rt, "the Off press completes", |s| {
+            !s.phone_anywhere_link.phone_busy()
+                && s.phone_anywhere.as_ref().is_some_and(|p| !p.enabled)
+        });
+        assert_eq!(sent(&relay, "reset"), 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(pushes, 1, "the off link must not send a second alert from its held receipt");
     }
 
     fn headless_phone_window(
@@ -4813,10 +5167,13 @@ mod tests {
         put_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         delete_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         copies_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        get_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         puts: AtomicU64,
         deletes: AtomicU64,
         copies: AtomicU64,
         manifest: Mutex<Option<Vec<u8>>>,
+        writes: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        incoming: Mutex<std::collections::HashMap<(String, String), Vec<u8>>>,
     }
     impl locust_core::profile_sync::SyncRemote for AccountRemote {
         fn put(&self, id: &str, bytes: &[u8]) -> Result<(), locust_core::profile_sync::SyncRefused> {
@@ -4826,12 +5183,19 @@ mod tests {
             }
             let gate = self.put_gate.lock().unwrap().take();
             if let Some(gate) = gate { gate(); }
+            self.writes.lock().unwrap().insert(id.to_owned(), bytes.to_vec());
             Ok(())
         }
-        fn get(&self, room: &str, _: &str) -> Result<Option<Vec<u8>>, locust_core::profile_sync::SyncRefused> {
-            Ok(self.asks.lock().unwrap().get(room).cloned())
+        fn get(&self, room: &str, id: &str) -> Result<Option<Vec<u8>>, locust_core::profile_sync::SyncRefused> {
+            let gate=self.get_gate.lock().unwrap().take();
+            if let Some(gate)=gate { gate(); }
+            Ok(self.incoming.lock().unwrap().get(&(room.to_owned(),id.to_owned())).cloned()
+                .or_else(||self.asks.lock().unwrap().get(room).cloned()))
         }
-        fn remove(&self, _: &str) -> Result<(), locust_core::profile_sync::SyncRefused> { Ok(()) }
+        fn remove(&self, id: &str) -> Result<(), locust_core::profile_sync::SyncRefused> {
+            self.writes.lock().unwrap().remove(id);
+            Ok(())
+        }
     }
     impl locust_core::profile_sync::SyncAccountRemote for AccountRemote {
         fn usage(&self) -> Result<locust_core::profile_sync::SyncUsage, locust_core::profile_sync::SyncRefused> {
@@ -4903,6 +5267,7 @@ mod tests {
             }),
             running,
             now,
+            restart: None,
         });
         let mut rt = Box::new(rune::Runtime::new(s, |s, _| {
             let p = Palette::new(true);
@@ -5165,7 +5530,7 @@ mod tests {
     }
 
     #[test]
-    fn job217_account_unknown_read_keeps_the_landed_card_and_restore_stays_explicitly_unavailable() {
+    fn job217_account_unknown_read_keeps_the_landed_card_and_other_profile_cannot_borrow_it() {
         let (_root, store) = temp_store("account-unknown");
         let relay = FakeRelay::new();
         let remote=Arc::new(AccountRemote::default());
@@ -5176,10 +5541,13 @@ mod tests {
         let mut rt=account_window(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone());
         account_sign_in(&mut rt,&relay);
         assert!(rt.state.settings_panel.account.status.elsewhere.is_some());
-        assert!(!account_element(&rt,"account-ask-button").focusable);
+        // YourAccountSettings.tsx:120–150: the mounted account now owns the
+        // shared restore road. Ask is available, but a blank code still
+        // cannot Bring; a press on that disabled control writes nothing.
+        assert!(account_element(&rt,"account-ask-button").focusable);
         assert!(!account_element(&rt,"account-bring-button").focusable);
-        assert!(rt.find("account-restore-unavailable").is_some());
-        press_key(&mut rt,"account-ask-button");
+        assert!(rt.find("account-restore-unavailable").is_none());
+        press_key(&mut rt,"account-bring-button");
         assert_eq!(remote.puts.load(Ordering::SeqCst),0);
         std::fs::write(store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE),"{not valid").unwrap();
         rt.update(|s,_|crate::your_account_section::read(s));
@@ -5280,6 +5648,326 @@ mod tests {
         account_pump(&mut rt,"on again receipt",|s|crate::your_account_section::test_idle(s)
             && s.settings_panel.account.status.sync==AccountSyncState::On);
         assert_eq!(secrets.seals.load(Ordering::SeqCst),1,"on again never creates another key");
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
+    // Electron YourAccountSettings.tsx:118–151; index.ts:10884–10890.
+    // The fake relay holds a real sealed profile from another authenticated
+    // computer. Only read/writes to fixture memory carry keys; no live relay.
+    fn restore_copy(remote: &AccountRemote) -> (String, [u8; 32], String) {
+        use locust_core::profile_sync::{new_profile_key, push_profile, recovery_code, sync_keys, PushOptions, SyncPushed};
+        let (_source, profile) = temp_store("account-copy-source");
+        profile.save_json("teammates.json",&serde_json::json!({"schemaVersion":1,
+            "teammates":[{"teammateId":"tm_new","name":"Other teammate","role":"Research & Briefs"}]})).unwrap();
+        let room="R".repeat(22);
+        let key=new_profile_key();
+        let keys=sync_keys(&key,42).unwrap();
+        let from=AccountRemote::default();
+        let pushed=push_profile(profile.root(),&PushOptions { keys:&keys,remote:&from,room:&room,
+            computer:"Other computer",app_version:env!("CARGO_PKG_VERSION"),now:chrono::Utc::now() });
+        assert!(matches!(pushed,SyncPushed::Ok{..}));
+        let written=from.writes.lock().unwrap();
+        let mut incoming=remote.incoming.lock().unwrap();
+        for (id,bytes) in written.iter() {
+            incoming.insert((room.clone(),id.clone()),bytes.clone());
+        }
+        remote.listed.lock().unwrap().push(locust_core::profile_sync::ListedCopy {
+            room:room.clone(),bytes:100,at:1_793_469_600_000,ids:written.keys().cloned().collect(),
+        });
+        (room,key,recovery_code(&key).unwrap())
+    }
+    fn restore_fixture(rt:&mut rune::Runtime<State>, restarts:Arc<AtomicU64>) {
+        rt.state.settings_panel.account.test_deps.as_mut().unwrap().restart=Some(Arc::new(move||{
+            restarts.fetch_add(1,Ordering::SeqCst);
+        }));
+    }
+    fn restore_tick(rt:&mut rune::Runtime<State>,at:f64) {
+        rt.update(|s,tx| { crate::your_account_section::poll(s,at,tx); });
+        rt.frame(0.016);
+    }
+    fn restore_idle(rt:&mut rune::Runtime<State>,at:f64) {
+        let end=std::time::Instant::now()+Duration::from_secs(30);
+        loop {
+            restore_tick(rt,at);
+            if crate::your_account_section::test_idle(&rt.state) { break; }
+            assert!(std::time::Instant::now()<end,"the real account worker answered");
+            std::thread::yield_now();
+        }
+    }
+    fn type_recovery(rt:&mut rune::Runtime<State>,code:&str) {
+        press_key(rt,"account-code-input");
+        rt.key(Key::Command('a').into());
+        rt.paste(code);
+        rt.frame(0.016);
+        assert!(rt.state.settings_panel.account.recovery_input.text==code,"the mounted input accepted the fixture code");
+    }
+    fn confirm_bring(rt:&mut rune::Runtime<State>) {
+        crate::your_account_section::test_arm_time(&mut rt.state,0);
+        press_key(rt,"account-bring-button");
+        crate::your_account_section::test_arm_time(&mut rt.state,500);
+        press_key(rt,"account-bring-button");
+    }
+
+    #[test]
+    fn job218_account_bring_refuses_live_unknown_and_failed_staging_then_restarts_once_after_600ms() {
+        let (_root,store)=temp_store("account-bring-restore");
+        store.save_json("teammates.json",&serde_json::json!({"schemaVersion":1,
+            "teammates":[{"teammateId":"tm_old","name":"Kept teammate","role":"Research & Briefs"}]})).unwrap();
+        let before=std::fs::read(store.root().join("teammates.json")).unwrap();
+        let relay=FakeRelay::new();
+        let remote=Arc::new(AccountRemote::default());
+        let (_room,key,code)=restore_copy(&remote);
+        let running=Arc::new(Mutex::new(Ok(vec!["m_fixture".to_owned()])));
+        let rolls=running.clone();
+        let run_gate=Arc::new(Mutex::new(None::<Box<dyn FnOnce()+Send>>));
+        let gate=run_gate.clone();
+        let wall=Arc::new(AtomicU64::new(1_800_000_000_000));
+        let now=wall.clone();
+        let mut rt=account_window_with_clock(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone(),
+            Some(Arc::new(move||chrono::DateTime::from_timestamp_millis(now.load(Ordering::SeqCst) as i64).unwrap())),
+            Arc::new(move||{
+                let held=gate.lock().unwrap().take();
+                if let Some(held)=held { held(); }
+                rolls.lock().unwrap().clone()
+            }));
+        let restarts=Arc::new(AtomicU64::new(0));
+        restore_fixture(&mut rt,restarts.clone());
+        account_sign_in(&mut rt,&relay);
+        let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
+        assert!(!account_element(&rt,"account-bring-button").focusable);
+        assert!(account_element(&rt,"account-ask-button").focusable);
+        let oversized="X".repeat(201);
+        type_recovery(&mut rt,&oversized);
+        confirm_bring(&mut rt);
+        assert!(all_text(&rt.elements()).contains("That was refused."));
+        assert!(rt.state.settings_panel.account.recovery_input.text==oversized && !pending.exists());
+        type_recovery(&mut rt,&code);
+
+        let (reading,release)=account_gate(&run_gate);
+        confirm_bring(&mut rt);
+        assert_ne!(reading.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        assert!(!account_element(&rt,"account-bring-button").focusable);
+        press_key(&mut rt,"account-bring-button");
+        assert!(!pending.exists());
+        release.send(()).unwrap();
+        restore_idle(&mut rt,0.0);
+        assert!(all_text(&rt.elements()).contains("A run is going. Restore once it has finished or been stopped."));
+        assert!(rt.state.settings_panel.account.recovery_input.text==code && !pending.exists());
+        restore_tick(&mut rt,1.0);
+        assert_eq!(restarts.load(Ordering::SeqCst),0);
+
+        *running.lock().unwrap()=Err("unknown".into());
+        wall.fetch_add(1000,Ordering::SeqCst);
+        confirm_bring(&mut rt);
+        restore_idle(&mut rt,1.0);
+        assert!(all_text(&rt.elements()).contains("Locust could not check for running turns, so nothing was restored. Try again."));
+        assert!(rt.state.settings_panel.account.recovery_input.text==code && !pending.exists());
+
+        *running.lock().unwrap()=Ok(Vec::new());
+        // The shared staging road may fail even with no running turn.
+        std::fs::create_dir(&pending).unwrap();
+        wall.fetch_add(1000,Ordering::SeqCst);
+        confirm_bring(&mut rt);
+        restore_idle(&mut rt,1.0);
+        assert!(all_text(&rt.elements()).contains("Could not write pending restore"));
+        assert!(rt.state.settings_panel.account.recovery_input.text==code);
+        restore_tick(&mut rt,2.0);
+        assert_eq!(restarts.load(Ordering::SeqCst),0,"no restart for a failed stage");
+        std::fs::remove_dir(&pending).unwrap();
+
+        wall.fetch_add(1000,Ordering::SeqCst);
+        confirm_bring(&mut rt);
+        restore_idle(&mut rt,2.0);
+        assert!(pending.is_file(),"the real backup road wrote the pending restore");
+        let pending_words=std::fs::read_to_string(&pending).unwrap();
+        let saved_words=std::fs::read_to_string(store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE)).unwrap();
+        let plain_key=locust_core::relay_crypto::to_base64url(&key);
+        assert!(!pending_words.contains(&code) && !pending_words.contains(&plain_key)
+            && !saved_words.contains(&code) && !saved_words.contains(&plain_key),
+            "a restore keeps only the sealed key; neither the typed code nor key belongs in its receipts");
+        assert!(rt.find("account-bringing").is_some() && all_text(&rt.elements()).contains("Other computer is ready. Restarting"));
+        assert!(rt.state.settings_panel.account.recovery_input.text.is_empty());
+        assert!(std::fs::read(store.root().join("teammates.json")).unwrap()==before,"only next startup changes the profile");
+        assert!(!account_element(&rt,"account-bring-button").focusable);
+        restore_tick(&mut rt,2.599);
+        assert_eq!(restarts.load(Ordering::SeqCst),0);
+        // The success is already a committed receipt; leaving Settings
+        // cannot cancel the existing restart.
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Home));
+        restore_tick(&mut rt,2.6);
+        assert_eq!(restarts.load(Ordering::SeqCst),1);
+        restore_tick(&mut rt,3.0);
+        assert_eq!(restarts.load(Ordering::SeqCst),1);
+        assert!(locust_core::profile_backup::apply_pending_restore(store.root(),env!("CARGO_PKG_VERSION"),chrono::Local::now()).unwrap().ok);
+        assert!(std::fs::read_to_string(store.root().join("teammates.json")).unwrap().contains("Other teammate"));
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
+    #[test]
+    fn job218_account_ask_checks_its_real_grant_after_five_seconds_and_stop_removes_its_clock() {
+        use locust_core::profile_sync::{ask_id,grant_id_of,seal_grant};
+        let (_root,store)=temp_store("account-ask-restore");
+        let relay=FakeRelay::new();
+        let remote=Arc::new(AccountRemote::default());
+        let (source,key,_code)=restore_copy(&remote);
+        let mut rt=account_window(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone());
+        let restarts=Arc::new(AtomicU64::new(0));
+        restore_fixture(&mut rt,restarts.clone());
+        account_sign_in(&mut rt,&relay);
+        let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
+        press_key(&mut rt,"account-ask-button");
+        restore_idle(&mut rt,0.0);
+        assert!(rt.find("account-asking-match").is_some());
+        assert!(remote.writes.lock().unwrap().contains_key(&ask_id()));
+        press_key(&mut rt,"account-stop-asking");
+        restore_idle(&mut rt,0.0);
+        assert!(rt.find("account-ask-button").is_some());
+        assert!(!remote.writes.lock().unwrap().contains_key(&ask_id()));
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Home));
+        let before=remote.copies.load(Ordering::SeqCst);
+        restore_tick(&mut rt,5.0);
+        assert!(crate::your_account_section::test_idle(&rt.state),"no grant worker starts after Stop asking");
+        assert_eq!(remote.copies.load(Ordering::SeqCst),before,"there is no grant clock after Stop asking");
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Settings));
+        rt.frame(0.016);
+        press_key(&mut rt,"account-ask-button");
+        restore_idle(&mut rt,5.0);
+        assert!(rt.find("account-asking-match").is_some());
+        let mine=rt.state.phone_anywhere_link.shared.live().unwrap().account_identity().unwrap().0;
+        let asked:serde_json::Value=serde_json::from_slice(remote.writes.lock().unwrap().get(&ask_id()).unwrap()).unwrap();
+        let gid=grant_id_of(&mine);
+        let grant=seal_grant(&key,asked["key"].as_str().unwrap(),&source,&mine).unwrap();
+        remote.incoming.lock().unwrap().insert((source.clone(),gid.clone()),grant);
+        remote.listed.lock().unwrap().iter_mut().find(|copy|copy.room==source).unwrap().ids.push(gid);
+        // The background ask continues independently of the page's five
+        // second status reader.
+        rt.update(|s,_| crate::pages::show(s,crate::pages::Page::Home));
+        restore_idle(&mut rt,9.999);
+        assert!(!pending.exists());
+        // A damaged account receipt must not be mistaken for an empty
+        // account and overwritten by a grant. A later valid look may use it.
+        let saved=store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE);
+        std::fs::write(&saved,b"{not an account").unwrap();
+        restore_idle(&mut rt,10.0);
+        assert!(!pending.exists() && rt.state.settings_panel.account.status.asking.is_some());
+        std::fs::remove_file(&saved).unwrap();
+        restore_idle(&mut rt,15.0);
+        assert!(pending.is_file(),"the actual grant check staged the restore without another press");
+        assert!(!remote.writes.lock().unwrap().contains_key(&ask_id()));
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Settings));
+        rt.frame(0.016);
+        assert!(all_text(&rt.elements()).contains("Other computer is ready. Restarting"));
+        restore_tick(&mut rt,15.599);
+        assert_eq!(restarts.load(Ordering::SeqCst),0);
+        restore_tick(&mut rt,15.6);
+        assert_eq!(restarts.load(Ordering::SeqCst),1);
+        restore_tick(&mut rt,20.0);
+        assert_eq!(restarts.load(Ordering::SeqCst),1);
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
+    #[test]
+    fn job218_account_restore_refuses_retired_profile_and_changed_phone_at_each_fresh_gate() {
+        // A held download and a held live-run read are two separate gaps.
+        // The real phone sign-out retires the authority before the first or
+        // second check respectively. A changed profile retires the worker
+        // even though the old phone instance itself has not closed yet.
+        for situation in ["download","fresh-read","profile"] {
+            let (_root,store)=temp_store("account-restore-scope");
+            let relay=FakeRelay::new();
+            let remote=Arc::new(AccountRemote::default());
+            let (_room,_key,code)=restore_copy(&remote);
+            let calls=Arc::new(AtomicU64::new(0));
+            let reads=calls.clone();
+            let run_gate=Arc::new(Mutex::new(None::<Box<dyn FnOnce()+Send>>));
+            let gate=run_gate.clone();
+            let mut rt=account_window_with_clock(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone(),None,
+                Arc::new(move||{
+                    reads.fetch_add(1,Ordering::SeqCst);
+                    let held=gate.lock().unwrap().take();
+                    if let Some(held)=held { held(); }
+                    Ok(Vec::new())
+                }));
+            let restarts=Arc::new(AtomicU64::new(0));
+            restore_fixture(&mut rt,restarts.clone());
+            account_sign_in(&mut rt,&relay);
+            let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
+            type_recovery(&mut rt,&code);
+            let (entered,release)=if situation=="download" { account_gate(&remote.get_gate) } else { account_gate(&run_gate) };
+            let old_host=crate::your_account_section::test_host(&rt.state);
+            confirm_bring(&mut rt);
+            assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+            assert!(!pending.exists());
+            let (_other, other)=temp_store("account-restore-other-profile");
+            if situation=="profile" {
+                rt.update(|s,tx| {
+                    s.data=Some(other.clone());
+                    crate::your_account_section::poll(s,0.0,tx);
+                });
+            } else {
+                press_key(&mut rt,"phone-github-btn");
+                account_pump(&mut rt,"the real phone account closed",|s|
+                    s.phone_anywhere.as_ref().is_some_and(|a|a.github_login.is_none()));
+            }
+            release.send(()).unwrap();
+            if situation=="profile" {
+                let end=std::time::Instant::now()+Duration::from_secs(30);
+                while Arc::strong_count(&old_host)>1 {
+                    assert!(std::time::Instant::now()<end,"the retired host's actual worker ended");
+                    std::thread::yield_now();
+                }
+            } else {
+                account_pump(&mut rt,"the scoped restore answered",crate::your_account_section::test_idle);
+            }
+            assert!(!pending.exists(),"no stale account/profile may stage a restore");
+            assert!(!other.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE).exists());
+            assert_eq!(calls.load(Ordering::SeqCst), if situation=="download" {0} else {1},
+                "the worker checks phone authority before the possibly slow engine read");
+            restore_tick(&mut rt,2.0);
+            assert_eq!(restarts.load(Ordering::SeqCst),0);
+            crate::your_account_section::dispose(&mut rt.state);
+            dispose(&mut rt.state);
+        }
+    }
+
+    #[test]
+    fn job218_account_grant_clock_waits_for_a_definite_phone_receipt() {
+        let (_root,store)=temp_store("account-ask-unknown-phone");
+        let relay=FakeRelay::new();
+        let remote=Arc::new(AccountRemote::default());
+        let _copy=restore_copy(&remote);
+        let mut rt=account_window(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone());
+        account_sign_in(&mut rt,&relay);
+        press_key(&mut rt,"account-ask-button");
+        restore_idle(&mut rt,0.0);
+        let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
+        // A real sign-out held in the phone worker is unknown in the window,
+        // not an empty signed-in state or an authority to start a new check.
+        let (closing,requested)=std::sync::mpsc::channel();
+        let (answer,wait)=std::sync::mpsc::channel();
+        let wait=Mutex::new(wait);
+        *relay.pair_open_hold.lock().unwrap()=Some(Arc::new(move||{
+            closing.send(std::thread::current().id()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        press_key(&mut rt,"phone-github-btn");
+        assert_ne!(requested.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Home));
+        let copies=remote.copies.load(Ordering::SeqCst);
+        restore_tick(&mut rt,5.0);
+        assert!(crate::your_account_section::test_idle(&rt.state),"unknown phone receipt holds the due grant check");
+        assert_eq!(remote.copies.load(Ordering::SeqCst),copies);
+        assert!(rt.state.settings_panel.account.status.asking.is_some() && !pending.exists());
+        answer.send(()).unwrap();
+        account_pump(&mut rt,"the definite sign-out retires the clock",|s|
+            s.phone_anywhere.as_ref().is_some_and(|a|a.github_login.is_none())
+                && crate::your_account_section::test_idle(s));
+        assert!(rt.state.settings_panel.account.status.asking.is_none());
+        restore_idle(&mut rt,10.0);
+        assert!(!pending.exists());
         crate::your_account_section::dispose(&mut rt.state);
         dispose(&mut rt.state);
     }

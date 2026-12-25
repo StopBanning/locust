@@ -1023,6 +1023,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     apart(|| crate::look::controls::ghost_button(&l, "Put back in the box")
                         .key("cloud-send-restore").on_press_tx(move |s: &mut State, tx| crate::cloud_window::restore_uncertain_here(s, tx, handle))))));
         }
+        if let Some((held,handle)) = crate::named_project_send::unknown_here(s) {
+            composer_stack=composer_stack.child(col().key("named-project-send-uncertain").w_full()
+                .child(text("Your message may already have been sent — check the conversation before pressing Send.").font(type_::LABEL).color(p.amber).wrap())
+                .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
+                .children((!held.files.is_empty()).then(||text(composer::attachment_label(held.files.len())).font(type_::LABEL).color(p.muted)))
+                .child(apart(||crate::look::controls::ghost_button(&l,"Put back in the box").key("named-project-send-restore")
+                    .on_press_tx(move |s:&mut State,tx|crate::named_project_send::restore(s,tx,handle)))));
+        }
         if let Some(note) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref())
             && !crate::failed_turn_cards::persistence_start_here(s) {
             composer_stack = composer_stack.child(

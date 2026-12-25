@@ -560,3 +560,19 @@ fn an_explicit_invalid_execution_is_a_visible_hold_not_an_empty_routine() {
     assert!(remove(&t.store, "rt_uncertain").unwrap_err().contains("waiting for your review"));
     assert_eq!(fs::read(t.routines_path()).unwrap(), before);
 }
+
+#[test]
+fn a_routine_saved_with_no_route_takes_its_owners_and_codex_reading_only_when_they_have_none() {
+    let t = Temp::new();
+    save(&t.store, fresh(json!({"route": null}))).unwrap();
+    assert_eq!(latest(&t.store)["route"], route(), "Wren's own");
+    let path = t.store.root().join("teammates.json");
+    let mut file: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(file["teammates"][1]["teammateId"], "tm_booty");
+    file["teammates"][1]["route"] = Value::Null;
+    fs::write(&path, file.to_string()).unwrap();
+    save(&t.store, fresh(json!({"name": "Second", "teammateId": "tm_booty", "route": null}))).unwrap();
+    let routines = progress::all(&t.store).unwrap();
+    let second = routines.iter().find(|r| r["name"] == "Second").unwrap();
+    assert_eq!(second["route"], json!({"runtime": "codex", "model": "account-default", "mode": "ask"}));
+}

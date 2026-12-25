@@ -200,6 +200,7 @@ fn land_apply(s: &mut State, receipt: ApplyReceipt) {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             if let Ok(entry) = locust_core::folders::use_folder(&receipt.store, Path::new(&one.path), &now) {
                 let _ = native::set_open_folder(&receipt.store, Path::new(&entry.path));
+                crate::named_project_send::chosen_folder(s);
                 s.home.folder_path = Some(entry.path);
                 s.home.folder_invented = false;
             }

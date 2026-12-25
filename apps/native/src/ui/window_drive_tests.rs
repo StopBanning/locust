@@ -69,6 +69,24 @@ fn fake(script: &str, scenario: &str) -> Option<(PathBuf, Vec<String>)> {
     Some((PathBuf::from("python3"), vec![format!("{}/scripts/fixtures/{script}", env!("CARGO_MANIFEST_DIR")), scenario.into()]))
 }
 
+/// The last of every record under `root`, for the message of a test whose turn did not do what it should.
+fn records(root: &Path) -> String {
+    let (mut said, mut folders) = (String::new(), vec![root.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "jsonl") {
+                let lines = std::fs::read_to_string(&path).unwrap_or_default();
+                let tail: Vec<_> = lines.lines().rev().take(6).collect();
+                said.push_str(&format!("\n{}:\n{}", path.display(), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+            }
+        }
+    }
+    said
+}
+
 /// Frames until what moved has landed: a card that slides in is clicked where it rests, not mid-flight.
 fn settle(rt: &mut Runtime<State>) {
     for _ in 0..40 {
@@ -2855,6 +2873,14 @@ fn a_step_that_waits_for_your_ok_shows_its_card_and_go_ahead_runs_the_next_step(
         "handOffs": [{}, {"askFirst": true}]}));
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "cards-routine"));
     open_routines(&mut rt);
+    let notices=std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String,String)>::new()));
+    let capture=notices.clone();
+    rt.update(|s,_|{
+        s.window_focused=false;
+        crate::attention_watch::capture_desktop_test(s,std::sync::Arc::new(move|title,body,_|{
+            capture.lock().unwrap().push((title.to_owned(),body.to_owned()));
+        }));
+    });
     click(&mut rt, &format!("routine-run-{id}"));
     pump(&mut rt, "the wait for an OK", |s| s.routines.file["routines"][0]["execution"]["waitsForOk"] == true);
     settle(&mut rt);
@@ -2870,6 +2896,9 @@ fn a_step_that_waits_for_your_ok_shows_its_card_and_go_ahead_runs_the_next_step(
     ] {
         assert!(card.contains(said), "{said}\n---\n{card}");
     }
+    let expected="Routine \"Ship the fix\": step 2 waits for your OK. Go ahead under Routines. · the run waits for your answer.";
+    pump(&mut rt,"the routine's actual desktop notification",|_|notices.lock().unwrap().iter().any(|(_,body)|body==expected));
+    assert_eq!(notices.lock().unwrap().iter().filter(|(_,body)|body==expected).count(),1);
     assert_eq!(routine_turns(&store).len(), 1, "step 2 waits");
     click(&mut rt, &format!("routine-go-ahead-{id}"));
     pump(&mut rt, "the run to finish", |s| s.routines.file["routines"][0]["runs"] == 1);
@@ -3341,6 +3370,8 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     click_into_view(&mut dst_rt, "home-team-from-image");
     let (_kind, _opts) = dst_rt.file_dialog().expect("team card open dialog");
     dst_rt.resolve_file_dialog(Some(card_path)).unwrap();
+    dst_rt.frame(0.0);
+    dst_rt.update(|s,_|crate::people_panel::wait_for_team_import_test(s));
     settle(&mut dst_rt);
 
     let imported_team = people::team(&dst_store).unwrap();
@@ -3701,8 +3732,12 @@ fn quitting_asks_about_a_turn_started_outside_the_window() {
         crate::quit_guard_dialog::request_close(s, tx);
     });
     crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    // Which of the two went wrong, when one does: the turn ended by itself (its own record says how), or the window
+    // quit under a turn that ran (25 Dec 2026: once in a whole run in one process, and nothing to read afterwards).
+    let running = locust_core::engine_api::api().running();
+    assert!(running.contains(&started.conversation_id), "the turn ended by itself; running {running:?}; its record: {}", records(&dirs.0));
     settle(&mut rt);
-    assert!(rt.state.quit_guard.open, "quit without asking while a turn ran");
+    assert!(rt.state.quit_guard.open, "quit without asking while a turn ran; its record: {}", records(&dirs.0));
     assert!(!rt.state.quit_guard.quit_requested);
     assert_eq!(rt.state.quit_guard.message, "Codec is still working.");
     on_quit(&mut rt.state, &mut Tx::default());

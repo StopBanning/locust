@@ -158,7 +158,7 @@ impl Host for Fake {
     fn teammate_busy(&self, teammate: &str) -> Option<bool> {
         self.busy.lock().unwrap().as_ref().map(|b| b.contains(teammate))
     }
-    fn asks_first(&self, name: Option<&str>, routine: &str, step: u64) {
+    fn asks_first(&self, name: Option<&str>, routine: &str, step: u64, _mission: &str) {
         self.asks.lock().unwrap().push((name.map(str::to_owned), routine.into(), step));
     }
     fn arrivals_ready(&self, _routine: &str, _now: i64) -> Vec<String> {

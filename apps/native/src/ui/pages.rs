@@ -71,6 +71,7 @@ pub(crate) fn open_project_folder(s: &mut State, path: &std::path::Path, now: &s
     s.carry_offer = None;
     s.composer_mode = None;
     s.mode_menu = false;
+    crate::named_project_send::chosen_folder(s);
     s.home.folder_path = Some(entry.path);
     s.home.folder_invented = false;
     if was_conversation {

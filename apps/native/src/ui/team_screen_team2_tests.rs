@@ -445,6 +445,7 @@ fn a_shared_team_import_draws_its_receipt_at_947_with_the_sidebar() {
     press(&mut rt, "team-import-image");
     rt.resolve_file_dialog(Some(path)).unwrap();
     rt.frame(0.0);
+    rt.update(|s,_|wait_for_team_import_test(s));
     rt.settle_all();
     rt.frame(0.0);
     let notice = info(&rt, "team-notice");
@@ -453,4 +454,245 @@ fn a_shared_team_import_draws_its_receipt_at_947_with_the_sidebar() {
     assert_eq!(notice.text.as_deref(), Some("Added Wren, Otto from the team card."));
     assert!(notice.rect[0] >= header.rect[0] - 0.25);
     assert!(notice.rect[0] + notice.rect[2] <= header.rect[0] + header.rect[2] + 0.25);
+}
+
+fn job218_import_fixture() -> (crate::tests::TempDir,store::Store,PathBuf,Box<Runtime<State>>) {
+    let dir=crate::tests::TempDir::new();
+    let source=store::Store::new(dir.0.join("source"),dir.0.join("electron")).unwrap();
+    source.save_json("teammates.json",&state().people_panel.team).unwrap();
+    let path=dir.0.join("team.png");
+    std::fs::write(&path,locust_core::team_card::export_team_card(&source,None,None,&[]).unwrap()).unwrap();
+    let dest=store::Store::new(dir.0.join("destination"),dir.0.join("electron")).unwrap();
+    let mut s=state();
+    s.data=Some(dest.clone());
+    s.people_panel.team["teammates"][0]["name"]=json!("Held");
+    s.people_panel.team["teammates"][0]["createdAt"]=json!("2026-11-01T00:00:00Z");
+    s.people_panel.team["teammates"].as_array_mut().unwrap().truncate(1);
+    s.teammates.truncate(1);
+    s.teammates[0].name="Held".into();
+    dest.save_json("teammates.json",&s.people_panel.team).unwrap();
+    let fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(947.0,780.0),Env::new(true,1.0),fonts));
+    for _ in 0..8 {rt.frame(0.05);}
+    (dir,dest,path,rt)
+}
+fn job218_import_poll(rt:&mut Runtime<State>,woke:&std::sync::mpsc::Receiver<()>) {
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx|crate::poll_data(s,0.0,tx));
+        rt.frame(0.05);
+        if !team_import_busy(&rt.state){break;}
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the team's import answers by wake");
+    }
+    for _ in 0..8 {rt.frame(0.05);}
+}
+/// App.tsx:7962–7990: asking the host for a picture and its new roster is
+/// asynchronous. A held import neither freezes the search field nor lets a
+/// second press start another file chooser.
+#[test]
+fn job218_p191_the_real_team_import_stays_responsive_and_one_accept_lands_by_wake() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let window=std::thread::current().id();
+    rt.state.people_panel.import_hold=Some(Box::new(move||{
+        let worker=std::thread::current().id();
+        entered.send(worker).unwrap();
+        if worker!=window {held.recv_timeout(Duration::from_secs(30)).expect("release accepted import");}
+    }));
+    press(&mut rt,"team-import-image");
+    assert!(rt.file_dialog().is_some());
+    // Even a captured press cannot ask a second picker while one is showing.
+    rt.update(|s,tx|import_team_from_image(s,tx));
+    rt.resolve_file_dialog(Some(path)).unwrap();
+    rt.frame(0.05);
+    assert_ne!(began.recv_timeout(Duration::from_secs(30)).unwrap(),window);
+    assert!(rt.accessibility_tree().nodes.into_iter().find(|(_,n)|n.author_id()==Some("team-import-image")).unwrap().1.is_disabled());
+    press(&mut rt,"team-import-image");
+    rt.update(|s,tx|import_team_from_image(s,tx));
+    assert!(rt.file_dialog().is_none());
+    assert_eq!(people::team(&dest).unwrap()["teammates"].as_array().unwrap().len(),1);
+    assert!(rt.find("team-edit-tm_wren").is_some(),"the held roster stays drawn");
+    // The narrow Team fixture has no sidebar search. Its real Edit
+    // control and name input remain available while the PNG job waits.
+    press(&mut rt,"team-edit-tm_wren");
+    for _ in 0..8 {rt.frame(0.05);}
+    press(&mut rt,"person-field-0");
+    rt.paste("draft words");
+    rt.frame(0.05);
+    assert!(info(&rt,"person-field-0").focused);
+    assert!(rt.state.people_panel.fields[0].text.contains("draft words"));
+    press(&mut rt,"team-dialog-close");
+    for _ in 0..8 {rt.frame(0.05);}
+    assert!(rt.find("team-edit-tm_wren").is_some());
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("Added Wren, Otto from the team card."));
+    assert_eq!(people::team(&dest).unwrap()["teammates"].as_array().unwrap().len(),3);
+    assert_eq!(rt.state.teammates.len(),3);
+    assert!(rt.find("team-edit-tm_wren").is_some());
+    assert!(!rt.accessibility_tree().nodes.into_iter().find(|(_,n)|n.author_id()==Some("team-import-image")).unwrap().1.is_disabled());
+}
+#[test]
+fn job218_p191_a_picker_for_another_profile_and_a_cancel_never_import() {
+    let (dir,dest,path,mut rt)=job218_import_fixture();
+    let other=store::Store::new(dir.0.join("other"),dir.0.join("other-electron")).unwrap();
+    let before=people::team(&dest).unwrap();
+    let empty=people::team(&other).unwrap();
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(None).unwrap();rt.frame(0.05);
+    assert!(!rt.accessibility_tree().nodes.into_iter().find(|(_,n)|n.author_id()==Some("team-import-image")).unwrap().1.is_disabled());
+    press(&mut rt,"team-import-image");
+    rt.update(|s,_|s.data=Some(other.clone()));
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    assert!(!team_import_busy(&rt.state));
+    assert_eq!(people::team(&dest).unwrap(),before);
+    assert_eq!(people::team(&other).unwrap(),empty);
+}
+#[test]
+fn job218_p191_an_accepted_import_answers_only_its_profile_not_a_new_one() {
+    let (dir,dest,path,mut rt)=job218_import_fixture();
+    let other=store::Store::new(dir.0.join("other"),dir.0.join("other-electron")).unwrap();
+    let empty=json!({"schemaVersion":1,"teammates":[],"missionOwners":{},"settings":{}});
+    let other_team=other.root().join("teammates.json");
+    assert!(!other_team.exists(),"the new profile has never been read");
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.people_panel.import_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_| {
+        s.data=Some(other.clone());
+        s.people_panel.team_notice=Some("Other profile".into());
+        s.people_panel.team=empty.clone();
+        s.teammates.clear();
+    });
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("Other profile"));
+    assert!(rt.state.teammates.is_empty());
+    assert!(!other_team.exists(),"a stale import receipt must not even seed the new profile");
+    assert_eq!(rt.state.people_panel.team,empty);
+    assert_eq!(people::team(&dest).unwrap()["teammates"].as_array().unwrap().len(),3);
+}
+#[test]
+fn job218_p191_an_unreadable_post_import_roster_keeps_its_last_known_cards() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.people_panel.import_read_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    std::fs::write(dest.root().join("teammates.json"),b"{bad roster").unwrap();
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("Added Wren, Otto from the team card."));
+    assert!(rt.find("team-edit-tm_wren").is_some(),"an unreadable roster is not an empty roster");
+    assert_eq!(rt.state.teammates[0].name,"Held");
+}
+
+#[test]
+fn job218_p191_a_superseded_roster_is_read_again_without_importing_twice() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.people_panel.import_after_read_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut renamed=people::team(&dest).unwrap();
+    renamed["teammates"][0]["name"]=json!("Renamed");
+    dest.save_json("teammates.json",&renamed).unwrap();
+    rt.update(|s,_| {
+        s.people_panel.team_revision=s.people_panel.team_revision.wrapping_add(1);
+        s.people_panel.team["teammates"][0]["name"]=json!("Renamed");
+        s.teammates[0].name="Renamed".into();
+    });
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(rt.state.teammates.len(),3,"one import and one fresh roster");
+    assert_eq!(rt.state.teammates[0].name,"Renamed");
+    assert_eq!(people::team(&dest).unwrap(),renamed,"refresh never imports a second time");
+    assert!(texts(&rt).iter().any(|text|text=="Renamed"));
+}
+#[test]
+fn job218_p191_a_home_import_does_not_take_a_later_visit_back_to_team() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let mut empty=people::team(&dest).unwrap();
+    empty["teammates"]=json!([]);
+    dest.save_json("teammates.json",&empty).unwrap();
+    rt.update(|s,_| {
+        s.teammates.clear();s.people_panel.team=empty;
+        crate::scenes::seed_picture_agents(s);
+        crate::pages::show(s,crate::pages::Page::Home);
+    });
+    for _ in 0..12{rt.frame(0.05);}
+    // The Home button can be below the fold, so put it in view by the
+    // same wheel path as the older Home export/import drive.
+    let mut dy=120.0; let mut last_y=f32::MAX; let mut clicked=false;
+    for _ in 0..40 {
+        let (x,y)=rt.find("home-team-from-image").expect("the offered Home import");
+        if rt.element_at(x,y).is_some_and(|hit| hit.key()==Some("home-team-from-image")||hit.path().contains("/home-team-from-image")) {
+            rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);clicked=true;break;
+        }
+        if y>=last_y {dy=-dy;}last_y=y;
+        let (hx,hy)=rt.find("home-cover").map_or((x,360.0),|(hx,hy)|(hx,hy+40.0));
+        rt.wheel(hx,hy,dy);rt.frame(0.3);
+    }
+    assert!(clicked && rt.file_dialog().is_some());
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.people_panel.import_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_|{
+        crate::pages::show(s,crate::pages::Page::Team);
+        crate::pages::show(s,crate::pages::Page::Home);
+    });
+    rt.frame(0.05);
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Home));
+    let tree=rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_,n)|n.label()==Some("Team from an image")&&n.is_disabled()),"one import at a time: the button says so");
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Home),"an older Home press cannot take over a newer visit");
+    assert_eq!(rt.state.teammates.len(),2);
+    assert_eq!(rt.state.people_panel.team_notice.as_deref(),Some("Added Wren, Otto from the team card."));
+}
+
+#[test]
+fn job218_p191_a_refused_image_keeps_the_cards_and_says_why() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    std::fs::write(&path,b"not a picture").unwrap();
+    let before=people::team(&dest).unwrap();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    rt.state.home.first_launch_done=false;
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("That image is not a Locust team card: it carries no team."));
+    assert!(rt.find("team-edit-tm_wren").is_some());
+    assert_eq!(people::team(&dest).unwrap(),before);
+    assert!(!rt.state.home.first_launch_done,"a refused import does not finish first launch");
 }

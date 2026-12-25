@@ -212,3 +212,38 @@ fn job216_a_list_from_the_previous_profile_is_not_a_receipt_for_the_new_one() {
     rt.update(|s,_|wait_for_compares(s));
     assert_eq!(on_screen(&rt.state).unwrap(),&new);
 }
+
+// App.tsx:2070–2072 and 8388: a list refresh requested while the startup
+// read is held still has to arrive. The new comparison columns are the
+// receipt, not just the presence of a queued reader.
+#[test]
+fn job218_rerun_notice_during_startup_list_read_draws_the_fresh_columns() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let old = compare_fixture(&store);
+    let mut rt = window(store.clone(), &old);
+    rt.state.compare.startup_live_read = Some(Box::new(|| Err("Fixture owner not available".into())));
+    let (entered, entry) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    rt.state.compare.list_test_gate = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    // The same one-time continuation the joined engine gives the window.
+    rt.update(|s,_| {
+        recover_once_joined(s);
+        recover_after_join(s);
+    });
+    entry.recv_timeout(Duration::from_secs(30)).unwrap();
+    let latest = add(&store, &old, "Third choice");
+    // A fake reruns worker writes and signals the ordinary dirty receipt.
+    rt.state.compare.rerun_dirty.store(true, std::sync::atomic::Ordering::Release);
+    rt.update_if(|s,_| poll(s));
+    frames(&mut rt);
+    assert!(!shown(&rt,"compare-name-text-c") && !shown(&rt,"compare-name-text-C"));
+    release.send(()).unwrap();
+    rt.update(|s,_| wait_for_compares(s));
+    frames(&mut rt);
+    assert_eq!(on_screen(&rt.state).unwrap(), &latest);
+    assert!(shown(&rt,"compare-name-text-c") || shown(&rt,"compare-name-text-C"),
+        "the refresh that arrived during the first read was lost");
+}

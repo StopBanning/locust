@@ -249,10 +249,15 @@ mod tests {
         MapFiles { dirs, files }
     }
 
+    // case: reads the paths a message names, without quotes or end punctuation, and not a web address
     #[test]
     fn paths_named_in_quoted_and_bare() {
         let text = "look at `/Users/colin/work/app/src/main.rs` and /Users/colin/work/other/README.md.";
         let paths = paths_named_in(text, false);
+        assert_eq!(paths_named_in(r#"See `D:\My Projects\app\notes.md`, then C:/work/app."#,true),
+            [r"D:\My Projects\app\notes.md","C:/work/app"]);
+        assert!(paths_named_in("Open https://example.com/a/b and ~/x",false).is_empty());
+        assert!(paths_named_in("Open https://example.com/a/b",true).is_empty());
         assert_eq!(
             paths,
             vec![
@@ -301,6 +306,7 @@ mod tests {
         );
     }
 
+    // case: finds the checkout a path is in, and the repository a worktree shares
     #[test]
     fn worktree_repository_resolves_shared_git() {
         let mut files = map_files();
@@ -316,6 +322,10 @@ mod tests {
             repository_of(Path::new("/Users/colin/work/app-wt"), &files),
             Some(PathBuf::from("/Users/colin/work/app/.git"))
         );
+        let source=files.files.keys().find(|path|path.ends_with("/src/main.rs")).unwrap();
+        let source=Path::new(source);
+        assert_eq!(checkout_of(source, &files),source.parent().and_then(Path::parent).map(Path::to_owned));
+        assert!(checkout_of(&source.with_file_name("missing.md"),&files).is_none());
         let _ = RealFiles;
     }
 }

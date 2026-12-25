@@ -42,3 +42,29 @@ fn the_native_owner_wins_when_both_files_name_the_turn() {
     let native = json!({"missionOwners":{"m_both":"tm_native"}});
     assert_eq!(roster_owners(&store, &native).get("m_both").map(String::as_str), Some("tm_native"));
 }
+
+// Job 218, batch 1240 fault 3: the real presentation reader (used for
+// history and own-copy decisions) resolves owners from both profiles,
+// with the Native teammate's current name winning imported old names.
+#[test]
+fn job218_presentation_names_include_native_teammates_and_native_renames() {
+    let (_t, store) = fixture();
+    let electron = json!({"schemaVersion":1,
+        "teammates":[{"teammateId":"tm_shared","name":"Previous name"},{"teammateId":"tm_imported","name":"Imported teammate"}],
+        "missionOwners":{"m_shared":"tm_shared","m_imported":"tm_imported"}});
+    let native = json!({"schemaVersion":1,
+        "teammates":[{"teammateId":"tm_shared","name":"Renamed teammate"},{"teammateId":"tm_native","name":"Native teammate"}],
+        "missionOwners":{"m_native":"tm_native","m_shared":"tm_shared"}});
+    let imported_bytes = electron.to_string();
+    std::fs::write(store.electron().join("teammates.json"), &imported_bytes).unwrap();
+    store.save_json("teammates.json", &native).unwrap();
+    let (owners,names) = presentation_owners(&store).unwrap();
+    assert_eq!(owners.get("m_native").map(String::as_str), Some("tm_native"));
+    assert_eq!(owners.len(), 3);
+    assert_eq!(names.get("m_native").map(String::as_str), Some("Native teammate"));
+    assert_eq!(names.get("m_shared").map(String::as_str), Some("Renamed teammate"));
+    assert_eq!(names.get("m_imported").map(String::as_str), Some("Imported teammate"));
+    assert_eq!(names.len(), 3);
+    assert_eq!(std::fs::read_to_string(store.electron().join("teammates.json")).unwrap(), imported_bytes,
+        "the presentation reader never writes Electron's file");
+}

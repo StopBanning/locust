@@ -346,6 +346,8 @@ mod claude_app_card;
 mod link_open;
 #[path = "ui/folder_line_pick.rs"]
 mod folder_line_pick;
+#[path = "ui/named_project_send.rs"]
+mod named_project_send;
 #[path = "ui/reply_page_ui.rs"]
 mod reply_page_ui;
 #[path = "ui/file_view_page.rs"]
@@ -1313,6 +1315,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.live_faces.job.set_waker(waker.clone());
     compare_view::set_file_work_waker(s, waker.clone());
     s.sending.set_waker(waker.clone());
+    named_project_send::set_waker(s,waker.clone());
     s.send_waker = Some(waker.clone());
     s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
@@ -1601,7 +1604,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
-    if recent_owner_waiting(s) { return false; }
+    if recent_owner_waiting(s) || named_project_send::unknown_here(s).is_some() || named_project_send::switching(s) { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
             && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.page_points.chips.is_empty());
@@ -1786,7 +1789,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     // The files a person picked for these words: the box's own, or the queued row's that is going now.
     let picked_files = if consumes_files { s.attached.clone() }
         else { s.queue_in_flight.as_ref().map(|row| row.attachments.clone()).unwrap_or_default() };
+    let named_project = named_project_send::take_move(s);
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
+    send_away::set_named_project(s,named_project.clone());
     send_away::set_cloud(s, cloud.clone());
     let message = if cloud.is_some() { words } else { terminal_panel::carry(s, words) };
     // The notes on the changes go with this message, as one block after the person's words.
@@ -1817,6 +1822,12 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
 
     s.model_menu = None;
     let native_job = (s.engine == Some(Kind::Native)).then(|| flight_teammate(s, &teammate_id));
+    // Only the presented flight header follows the named folder. The
+    // actual engine job reaches it through its explicit Origin.folder,
+    // not by rewriting the selected teammate's saved route.
+    if let Some(moved)=&named_project && let Some(header)=s.flight.as_mut().and_then(|f|f.header.as_mut()) {
+        header.folder=Some(moved.to.to_string_lossy().into_owned());
+    }
     let references = reference_chips::ids(s);
     let left_out_by_you = std::mem::take(&mut s.left_out_by_you);
     let left_out_by_you = if crosses_runtimes { left_out_by_you } else { Vec::new() };
@@ -1831,6 +1842,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let receipt = s.edit.receipt.clone();
     let cloud_queue = s.queue_in_flight.as_ref().is_some_and(|row| row.cloud_runtime.is_some());
     let cloud_after = s.queue_in_flight.as_ref().and_then(|row| row.cloud_after.clone());
+    let named_wake=s.send_waker.clone();
     #[cfg(test)]
     let test_send = s.test_send.clone();
     #[cfg(test)]
@@ -1840,7 +1852,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         move |(id, conversation, message, pick, native_job)| {
             #[cfg(test)]
             if cloud.is_none() && let Some(send) = test_send {
-                return send(conversation, message);
+                return if let Some(moved)=&named_project {
+                    moved.run(named_wake.as_ref(),||send(conversation,message))
+                } else {send(conversation,message)};
             }
             let model = pick.as_ref().map(|p| p.model.as_str());
             let effort = pick.as_ref().and_then(|p| p.effort.as_deref());
@@ -1876,7 +1890,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         mode,
                         left_out_by_you,
                         rewind,
-                        folder: cloud.as_ref().map(|c| c.folder()),
+                        folder: cloud.as_ref().map(|c| c.folder()).or_else(||named_project.as_ref().map(|m|m.to.clone())),
+                        named_project_from: named_project.as_ref().map(|m|m.from.clone()),
                         cloud_queue, cloud_after, picked_files,
                         ..Default::default()
                     };
@@ -1888,7 +1903,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                     return locust_core::engine_api::api().cloud_send(job, origin)
                         .map_err(|e| cloud.report(e));
                 }
-                return locust_core::engine_api::api().send(job, origin);
+                return if let Some(moved)=&named_project {
+                    moved.run(named_wake.as_ref(),||locust_core::engine_api::api().send(job,origin))
+                } else {locust_core::engine_api::api().send(job,origin)};
             }
             let engine = Engine::local()?;
             match conversation {
@@ -3446,7 +3463,8 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     let copies_saved = handed_files::poll_copies(s, tx);
     let text_attached = composer_wiring::poll_text_attachments(s);
     let file_opened = reply_actions::poll_file_open(s);
-    let seen = idle_teammate::poll_folder(s) | home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached | file_opened;
+    let team_imported = people_panel::poll_team_import(s);
+    let seen = team_imported | idle_teammate::poll_folder(s) | home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached | file_opened;
     if s.demo {
         return seen;
     }
@@ -3468,6 +3486,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= settings_panel::poll_door(s);
     changed |= link_open::poll(s);
     changed |= folder_line_pick::poll(s, tx);
+    changed |= named_project_send::poll(s, tx);
     changed |= remote_control_card::poll(s, now, tx);
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll_window(s, now, tx);
@@ -3735,6 +3754,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
             match result {
                 Ok(started) => {
                     send_away::accepted_on_screen(s, &started);
+                    send_away::named_project_admitted(s);
                     issue_list::reload_on_receipt(s);
                     if let Some((cid, expected_tid, expected_conv)) =
                         s.scout.in_flight_comment_card.take()
@@ -3870,7 +3890,10 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         }
                         set_status(s, &id, &error, StatusTone::Red);
                     }
-                    if let Some(origin) = &origin { send_away::cloud_refused_on_screen(s, origin, &error); }
+                    if let Some(origin) = &origin {
+                        send_away::named_project_refused(s, origin, &error);
+                        send_away::cloud_refused_on_screen(s, origin, &error);
+                    }
                     s.flight = None;
                     if let Some(pane) = s.ledger.as_mut() {
                         if pane.worker.is_none()
@@ -4192,9 +4215,9 @@ fn reply_link_ink(p: &Palette) -> (Color, Color) {
     (p.text, p.text.alpha(0.45))
 }
 
-/// Inline code as `.lc-code--inline` draws it (shell.css:1858, and the later rule at :16422 wherever both set one): a
-/// `--lc-diff-surface` chip with 4px corners (Rune's chip radius) inside a 1px `--lc-border-hairline` border (:1862), 5px
-/// of room each side (`type_::INLINE_CODE_PAD`), its words in regular-weight mono at 0.92em in `--lc-text-secondary`.
+/// Inline code: words in regular-weight mono at 0.92em in `--lc-text-secondary` (`.lc-code--inline`, shell.css:1858) on a
+/// light wash of the text's own colour, so it reads as part of the sentence on any ground (Colin, 24 Dec 2026). Electron
+/// draws a filled `--lc-diff-surface` box with a border, which over Liquid glass is a dark hole in the line.
 fn markdown_style(p: &Palette) -> MarkdownStyle {
     let t = look::tokens(p.dark);
     MarkdownStyle::neutral(p.dark)
@@ -4202,8 +4225,7 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .muted(p.muted)
         .link(reply_link_ink(p).0)
         .link_underline(reply_link_ink(p).1)
-        .inline_code_bg(t.color("diff-surface"))
-        .inline_code_ring(t.color("border-hairline"), type_::INLINE_CODE_BORDER)
+        .inline_code_bg(p.text.alpha(if p.dark { 0.09 } else { 0.06 }))
         .inline_code_text(t.color("text-secondary"))
         .inline_code_pad(type_::INLINE_CODE_PAD)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
@@ -4705,6 +4727,8 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
         AppSpec {
             setup: Some(setup),
             poll: Some(poll),
+            fonts: look::FONTS,
+            families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
             ..AppSpec::new(
                 "Locust — benchmark",
                 (1100.0, 780.0),
@@ -4729,14 +4753,16 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
             view,
         )
     };
-    let app = benchmark_app(spec)
+    // With a conversation it is the window people have, glass included: what stands behind the page costs time too.
+    let real = BENCH_CONVERSATION.get().is_some();
+    let app = if real { main_window_look(App::new(spec)) } else { benchmark_app(spec) }
         .args(Vec::<String>::new())
         .accessory()
         .open_inactive()
         .macos_window(rune::MacWindowOptions::default().level(-1))
         .window_options(rune::WindowOptions {
             click_through: true,
-            ..Default::default()
+            ..if real { window_glass::window_options(std::env::consts::OS) } else { Default::default() }
         });
     let handle = app.handle();
     let mut recorded = false;

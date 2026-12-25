@@ -211,7 +211,7 @@ fn job156_whats_new_close_has_distinct_rest_hover_and_active_states() {
 fn job156_release_heading_and_splash_title_line_boxes_follow_the_selected_sizes() {
     let normal = declaration(CSS, ".lc-release__date {", "font-size");
     assert_eq!(normal, "var(--lc-text-prose)");
-    let size = css_px(declaration(TOKENS, ":root {", "--lc-text-prose"));
+    let size = crate::look::reading_size::px("standard");
     let rt = settings();
     let date = item(&rt, "release-date-0.281.0");
     assert!((date.rect[3] - size * type_::LEADING).abs() < 0.03, "date height {}", date.rect[3]);
@@ -503,8 +503,8 @@ fn render_job156_whats_new() {
 #[test]
 fn job156_release_date_and_badge_share_the_first_baseline_at_every_reply_size() {
     assert_eq!(declaration(CSS, ".lc-release__head {", "align-items"), "baseline");
-    for (mode, root) in [("normal", ":root {"), ("large", ":root[data-replysize='large'] {"), ("largest", ":root[data-replysize='largest'] {")] {
-        let size = css_px(declaration(TOKENS, root, "--lc-text-prose"));
+    for mode in ["normal", "large", "largest"] {
+        let size = crate::look::reading_size::px(mode);
         let mut rt = settings();
         rt.update(|s, _| s.settings_panel.settings.reply_size = mode.into());
         settled(&mut rt);

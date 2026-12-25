@@ -65,6 +65,7 @@ impl ChatTransport for Wire {
     fn send(&self, _place: &str, text: &str, extra: &ChatSendExtra) -> Option<String> {
         if text.contains("needs your approval") { self.record("card"); }
         if text.contains("The synthetic answer.") { self.record("reply"); }
+        if text.contains("Fixture waits for your OK") { self.record("routine-alert"); }
         self.sent.lock().unwrap().push(Sent { text: text.to_owned(), extra: extra.clone() });
         Some(format!("msg_{}", self.next.fetch_add(1, Ordering::SeqCst)))
     }
@@ -582,11 +583,18 @@ pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
         discord: process_link(&root, true, "discord"),
         slack: process_link(&root, true, "slack"),
         telegram: process_link(&root, true, "telegram"),
-        stop_watch: WatchStop::new(), watcher: Mutex::new(None), _lease: None,
+        stop_watch: WatchStop::new(), alerts:Mutex::new(None), alert_inputs:Arc::new(crate::phone_alert_owner::AlertInputs::new(root.clone())), watcher: Mutex::new(None), _lease: None,
     });
     h.discord.load();
     h.slack.load();
     h.telegram.load();
+    // Actual owner rules with the same fake links, but no approval watch
+    // thread for this deterministic owner fixture.
+    let links=vec![h.discord.clone(),h.slack.clone(),h.telegram.clone()];
+    let alerts=chat_alerts_owned(links,Arc::new(native::waiting_approvals),
+        Arc::new(||WINDOW_AWAY.load(Ordering::SeqCst)),Arc::new(||chrono::Utc::now().timestamp_millis()),
+        crate::scout::scheduler::RealScheduler::new(),h.alert_inputs.clone());
+    *crate::invariants::lock(&h.alerts)=Some(alerts);
     Some(h)
 }
 
@@ -1362,7 +1370,7 @@ fn letting_go_of_the_host_stops_its_card_watch_at_once() {
         discord: process_link(&root, false, "discord"),
         slack: process_link(&root, false, "slack"),
         telegram: process_link(&root, false, "telegram"),
-        stop_watch: WatchStop::new(), watcher: Mutex::new(None), _lease: None,
+        stop_watch: WatchStop::new(), alerts:Mutex::new(None), alert_inputs:Arc::new(crate::phone_alert_owner::AlertInputs::new(root.clone())), watcher: Mutex::new(None), _lease: None,
     });
     let stop = h.stop_watch.clone();
     let (waiting_tx, waiting) = std::sync::mpsc::channel();
@@ -1375,4 +1383,206 @@ fn letting_go_of_the_host_stops_its_card_watch_at_once() {
     std::thread::spawn(move || { h.dispose(); let _ = done_tx.send(()); });
     done.recv_timeout(Duration::from_secs(30)).expect("the watch was told to stop");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// index.ts:3133–3155,4434,8762,10713. The same actual owner sender
+// gives one encrypted-transport receipt and the linked chat its parts.
+#[test]
+fn job218_one_alert_owner_merges_phone_and_chat_and_holds_both_in_quiet_hours() {
+    use crate::{phone_alert_owner::{AlertInputs,Recipient,Event},phone_alerts::{NewScoutCard,CardUrgency,AlertKind}};
+    use chrono::{Local,TimeZone,Timelike};
+    let root=guard_temp_dir("one-alert-owner");
+    std::fs::create_dir_all(&root).unwrap();
+    let (link,wire)=paired_guard_link(root.join("chat"),"mission_1");
+    link.set_alerts(true);
+    let clock=FakeScheduler::new(1_790_000_000_000);
+    let inputs=Arc::new(AlertInputs::new(root.clone()));
+    let receipt=Recipient::acquire(&root).unwrap();
+    assert!(inputs.read_phone(receipt.token(),false).is_empty());
+    let alerts=chat_alerts_owned(vec![link.clone()],Arc::new(Vec::new),Arc::new(||true),{
+        let clock=clock.clone();Arc::new(move||clock.now_ms())
+    },clock.clone(),inputs.clone());
+    let hour=Local.timestamp_millis_opt(clock.now_ms()).single().unwrap().hour();
+    apply_alert_event(&inputs,&alerts,Event::ScoutState{quiet:Some([hour,(hour+1)%24]),cards:vec!["card_one".into()]}).unwrap();
+    let before=wire.sent.lock().unwrap().len();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_1".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    assert_eq!(alerts.held_since(0).len(),1);
+    assert_eq!(wire.sent.lock().unwrap().len(),before,"the same quiet rule holds chat");
+    assert!(inputs.read_phone(receipt.token(),true).is_empty(),"quiet also holds phone, enabling night approval is not a replay");
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_2".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    let phone=inputs.read_phone(receipt.token(),true);
+    assert_eq!(phone.len(),1,"the pressing routine notice gets one phone receipt");
+    assert_eq!(phone[0].kind,AlertKind::Approval);
+    assert!(wire.sent.lock().unwrap().iter().any(|m|m.text.contains("Fixture waits for your OK")),"the same dispatch sends chat");
+    alerts.limit(Some("Fixture"),"Codex");
+    assert_eq!(alerts.held_since(0).len(),2,"night approval does not allow plan limits");
+    apply_alert_event(&inputs,&alerts,Event::ScoutState{quiet:None,cards:vec!["card_one".into()]}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::ScoutRaised{cards:vec![NewScoutCard{card_id:"card_one".into(),key:"check:fixture".into(),urgency:CardUrgency::Now}]}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_3".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_3".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    clock.advance_ms(crate::phone_alerts::MERGE_MS as u64);
+    let merged=inputs.read_phone(receipt.token(),false);
+    assert_eq!(merged.len(),1,"one merged phone buzz");
+    assert!(merged[0].body.contains("And 1 more thing"),"a repeated event isn't another part: {:?}",merged);
+    assert!(inputs.read_phone(receipt.token(),false).is_empty(),"the same receipt is never delivered twice");
+    alerts.dispose();
+    link.dispose();
+    drop(receipt);
+    let _=std::fs::remove_dir_all(root);
+}
+
+// The actual typed EngineApi operations cross the same private request
+// dispatcher used in the app. No fake provider, and the one leased phone
+// receipt is drained by a mutation, not returned on ordinary reads.
+#[test]
+fn job218_alert_owner_receives_semantic_events_over_the_real_engine_wire(){
+    use crate::{engine_api::EngineApi,engine_process::Client,phone_alert_owner::{Recipient,Event}};
+    use std::io::{BufRead,BufReader,Write};
+    const TEST:&str="chat_host::tests::job218_alert_owner_receives_semantic_events_over_the_real_engine_wire";
+    if let Some(root)=std::env::var_os(OWNER_ROOT).map(PathBuf::from){
+        let seed=process_link(&root,false,"telegram");
+        let link=seed.set_token(TokenInput::Single("stand-in-token".into())).link.unwrap().url;
+        owner_incoming(&seed,"seed-alert",&format!("/start {}",link.split("start=").nth(1).unwrap()));
+        seed.set_alerts(true);
+        seed.dispose();
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let worker=std::thread::spawn(move||{
+            // Five actual client operations, including an unknown replay
+            // probe. All use the normal request handler, not a fake API.
+            for _ in 0..5{
+                let(mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();
+                BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request=serde_json::from_str(&line).unwrap();
+                writeln!(socket,"{}",crate::engine_process::answer_chat_loopback(&request)).unwrap();
+            }
+        });
+        crate::engine_api::InProcess.chat_startup();
+        let client=Client::chat_loopback(addr);
+        let receipt=Recipient::acquire(&root).unwrap();
+        assert!(client.phone_alert_receipt(receipt.token(),false).unwrap().is_empty());
+        client.alert_event(Event::RoutineOk{mission:"mission_wire".into(),step:2,name:Some("Fixture".into())}).unwrap();
+        let got=client.phone_alert_receipt(receipt.token(),false).unwrap();
+        assert_eq!(got.len(),1);
+        assert_eq!(got[0].title,"Fixture waits for your OK");
+        assert!(client.phone_alert_receipt(receipt.token(),false).unwrap().is_empty());
+        client.phone_alert_retire(receipt.token());
+        worker.join().unwrap();
+        let counts=std::fs::read_to_string(root.join("counts")).unwrap();
+        assert_eq!(counts.lines().filter(|l|*l=="routine-alert").count(),1,"the same engine sender reached exactly one paired chat");
+        crate::engine_api::InProcess.chat_shutdown();
+        return;
+    }
+    let root=guard_temp_dir("alert-engine-wire");
+    std::fs::create_dir_all(&root).unwrap();
+    let out=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact",TEST,"--nocapture"])
+        .env(OWNER_ROOT,&root).output().unwrap();
+    let _=std::fs::remove_dir_all(root);
+    assert!(out.status.success(),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+}
+
+// Own process for the process-wide host and native store. The real owner
+// sender is driven with a fake clock, so a merge deadline is never slept out.
+fn with_job219_phone_owner(test: &str, witness: impl FnOnce(&Store, &FakeScheduler, &crate::phone_alert_owner::Recipient)) {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alert_owner::Recipient;
+    let Some(root) = std::env::var_os(OWNER_ROOT).map(PathBuf::from) else {
+        let parent = guard_temp_dir("job219-phone-end");
+        let root = parent.join("native");
+        std::fs::create_dir_all(&root).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(OWNER_ROOT, &root)
+            .output().unwrap();
+        let _ = std::fs::remove_dir_all(parent);
+        assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        return;
+    };
+    let store = Store::new(root.clone(), root.parent().unwrap().join("electron")).unwrap();
+    let _g = native::hooks::install(store.clone(), None);
+    InProcess.chat_startup();
+    InProcess.chat_away(true);
+    let h = host().unwrap();
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts_owned(
+        vec![h.discord.clone(), h.slack.clone(), h.telegram.clone()],
+        Arc::new(native::waiting_approvals),
+        Arc::new(|| WINDOW_AWAY.load(Ordering::SeqCst)),
+        { let clock = clock.clone(); Arc::new(move || clock.now_ms()) },
+        clock.clone(),
+        h.alert_inputs.clone(),
+    );
+    if let Some(old) = crate::invariants::lock(&h.alerts).replace(alerts) {
+        old.dispose();
+    }
+    let recipient = Recipient::acquire(&root).unwrap();
+    assert!(InProcess.phone_alert_receipt(recipient.token(), false).unwrap().is_empty());
+    witness(&store, &clock, &recipient);
+    InProcess.chat_shutdown();
+}
+
+// main/index.ts:2733–2747, 3133–3155: one end tells the same alert owner.
+// Move the clock beyond the merge window: an accidental second alert
+// would reach the leased receiver, not hide in the pending merge.
+#[test]
+fn job219_a2_a_repeated_end_alerts_the_phone_only_once() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alerts::{AlertKind, MERGE_MS};
+    with_job219_phone_owner(
+        "chat_host::tests::job219_a2_a_repeated_end_alerts_the_phone_only_once",
+        |store, clock, recipient| {
+            let mission = "mission_fixture_quota_end";
+            let mut writer = LedgerWriter::create(store, mission, "Fixture task", "m", "codex").unwrap();
+            writer.append("route.limit_detected", serde_json::json!({"kind":"quota-exhausted","message":"Plan limit reached."}), None).unwrap();
+            let process = serde_json::json!({"exitCode":1,"signal":null,"stderr":"","stderrTruncated":false,
+                "recordCount":2,"inputDeliveryFailed":false,"outputLimitExceeded":false,"oversizedRecordsDropped":0,
+                "forcedTerminationAttempted":false,"terminationUnconfirmed":false,
+                "startedAt":crate::ledger_write::now(),"finishedAt":crate::ledger_write::now()});
+            writer.append("run.failed", serde_json::json!({"kind":"quota-exhausted","message":"Plan limit reached.",
+                "runtimeTerminal":"failed","process":process}), None).unwrap();
+            drop(writer);
+
+            assert_eq!(native::may_tell_of_end(mission), Some(true));
+            on_run_ended(mission);
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert_eq!(got.len(), 1, "the real ending reaches the phone exactly once: {got:?}");
+            assert_eq!(got[0].kind, AlertKind::Limit);
+            clock.advance_ms(MERGE_MS as u64);
+            on_run_ended(mission);
+            clock.advance_ms(MERGE_MS as u64);
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert!(got.is_empty(), "telling the same ending twice must not create a second receipt: {got:?}");
+        },
+    );
+}
+
+// Local receipt bound: a leased phone owner that has not fetched its
+// answer keeps the newest 32 sends, in order. Drive real routine alerts
+// through EngineApi and its merged delivery, not the queue's VecDeque.
+#[test]
+fn job219_a3_the_phone_receipt_keeps_only_the_newest_32_deliveries() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alert_owner::Event;
+    use crate::phone_alerts::{AlertKind, MERGE_MS};
+    with_job219_phone_owner(
+        "chat_host::tests::job219_a3_the_phone_receipt_keeps_only_the_newest_32_deliveries",
+        |_store, clock, recipient| {
+            for step in 1..=40 {
+                InProcess.alert_event(Event::RoutineOk {
+                    mission: "mission_fixture_routine".into(),
+                    step,
+                    name: Some(format!("Fixture {step}")),
+                }).unwrap();
+                clock.advance_ms(MERGE_MS as u64);
+            }
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert_eq!(got.len(), 32, "the stalled receiver keeps a bounded receipt");
+            assert!(got.iter().all(|entry| entry.kind == AlertKind::Approval && entry.recipient == recipient.token()));
+            let titles: Vec<_> = got.iter().map(|entry| entry.title.as_str()).collect();
+            let expected: Vec<_> = (9..=40).map(|step| format!("Fixture {step} waits for your OK")).collect();
+            assert_eq!(titles, expected, "only the oldest sends are shed, in order");
+            assert!(InProcess.phone_alert_receipt(recipient.token(), false).unwrap().is_empty());
+        },
+    );
 }

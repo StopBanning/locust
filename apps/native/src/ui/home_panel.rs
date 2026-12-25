@@ -876,16 +876,19 @@ fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
     let ease = rune::Curve::tween(crate::look::motion::seconds_from_millis(hover_ms), rune::Easing::EASE);
     let tight = s.home.fit.tight;
     let gap = l.t.px("space-3");
+    let import = chip_button(l,TEAM_FROM_IMAGE).key("home-team-from-image").cursor(rune::Cursor::Pointer);
+    let import = if crate::people_panel::team_import_busy(s) { import.disabled(true).hit() } else {
+        import.on_press_tx(|s:&mut State,tx:&mut Tx| {
+            if crate::pages::is(s,crate::pages::Page::Home) && templates_reachable(s) {
+                crate::people_panel::import_team_from_image(s,tx);
+            }
+        })
+    };
     let header = row().key("home-templates-top").w_full().gap(l.t.px("space-4")).center_y()
         .child(text(START_WITH_A_TEAM).key("home-templates-heading").role("heading").level(2)
             .font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING))
             .color(l.c("text-secondary")).grow(1.0))
-        .child(chip_button(l, TEAM_FROM_IMAGE).key("home-team-from-image").cursor(rune::Cursor::Pointer)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
-                    crate::people_panel::import_team_from_image(tx);
-                }
-            }))
+        .child(import)
         // TeamTemplates.tsx:48–50 and shell.css:22373–22375: the icon is not part of the button's name.
         .child(chip_surface(l, NEW_TEAMMATE).key("home-templates-new-teammate").ml(gap).cursor(rune::Cursor::Pointer)
             .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))
@@ -1829,7 +1832,7 @@ fn home_intro(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     }
     // Read the resulting .lc-empty p cascade (shell.css:5776–5781,6427–6435):
     // its 13px muted pretty-wrap wins, while the centered 66ch measure and 1.7 leading remain.
-    let style = type_::BODY.lh(type_::BODY.size * type_::PROSE_LEADING);
+    let style = type_::BODY.lh(type_::BODY.size * type_::INTRO_LEADING);
     let range = words.len().saturating_sub(FREE.len())..words.len();
     let mut caption = text(words).font(style).color(l.c("text-muted")).pretty_lines()
         .max_w(rune::text::advance("0", style) * 66.0).shrink().align(Align::Center).key("home-intro");
