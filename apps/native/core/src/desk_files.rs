@@ -339,6 +339,18 @@ mod tests{
         }
     }
     #[test]
+    fn job221_desk_fresh_pdf_invalid_page_count_and_oversize_page_are_refused(){
+        for oversize in [false,true]{
+            let f=Fixture::new();let source=f.folder.join("report.pdf");std::fs::write(&source,"fake PDF").unwrap();
+            let a=Authority::read(&f.store,Some(&f.folder)).unwrap();
+            let v=fake_pdf(&a,&f.folder,&source,|_|Ok(if oversize{
+                crate::pdf::PdfReading{pages:1,text:vec![],pictures:vec![vec![0;crate::image_files::MAX_PREVIEW_BYTES as usize+1]]}
+            }else{crate::pdf::PdfReading{pages:0,text:vec![],pictures:vec![b"one".to_vec()]}}));
+            assert_eq!(v["ok"],false);
+            assert!(!f.folder.join(".locust/attachments/report.pdf-pages/locust-reading.json").exists());
+        }
+    }
+    #[test]
     fn job221_desk_fresh_pdf_refuses_a_replaced_project_and_failed_reader_creates_no_cache(){
         let f=Fixture::new();let source=f.folder.join("report.pdf");std::fs::write(&source,"fake PDF").unwrap();
         let a=Authority::read(&f.store,Some(&f.folder)).unwrap();
