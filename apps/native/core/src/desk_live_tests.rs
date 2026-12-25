@@ -285,3 +285,33 @@ fn job220_full_or_failed_live_delivery_requires_a_fresh_history_instead_of_repla
     assert_eq!(event_sequence(&all),[1],"only the failed attempt, never a replay or later fragment");
     assert!(all.iter().any(|t|matches!(t,DeskTell::ResErr{id,..} if id=="after-send-failed")));
 }
+
+#[test]
+fn job220_live_feed_cannot_cross_profiles_or_accept_a_mismatched_event_envelope(){
+    let f=Fixture::new();let other=Fixture::new();
+    let (_sub,rx)=subscribe(f.store.root());
+    let mut unrelated=other.writer("m_other");word(&mut unrelated,"not this profile",false);
+    let mut writer=f.writer("m_live");word(&mut writer,"this profile",false);
+    assert_eq!(received(&rx)["missionId"],"m_live");
+    assert!(rx.try_recv().is_err());
+    let mut page=Delivery::default();page.take(Some("browser"));
+    page.history("browser","mission-history:list",&page_at(0)).unwrap();
+    let mut wrong=update(1);wrong["event"]["missionId"]=json!("m_other");
+    assert!(page.event(wrong).is_none());
+    let mut wrong=update(1);wrong["event"]["runId"]=json!("run_other");
+    assert!(page.event(wrong).is_none());
+    assert_eq!(page.event(update(1)),Some(update(1)));
+}
+
+#[cfg(unix)]
+#[test]
+fn job220_private_feed_reader_refuses_a_partial_or_overbound_frame(){
+    let line=format!("{}\n",update(1));
+    let mut good=std::io::Cursor::new(line.as_bytes());
+    assert_eq!(read_update(&mut good).unwrap(),Some(update(1)));
+    assert!(read_update(&mut std::io::Cursor::new(line.trim_end().as_bytes())).is_err());
+    let mut wide=String::from("{}");
+    wide.extend(std::iter::repeat_n(' ',1024*1024));
+    wide.push('\n');
+    assert!(read_update(&mut std::io::Cursor::new(wide.as_bytes())).is_err());
+}
