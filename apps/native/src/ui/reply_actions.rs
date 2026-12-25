@@ -1529,8 +1529,8 @@ fn without_bare_header(body: &str) -> &str {
     if (at > 0 && piped(above_line)) || in_fence { body } else { &body[..at] }
 }
 
-// A reply's emphasis slants, in every face. Electron draws it upright at 500 only because its prose face had no italic
-// file, and says to undo that once one ships (shell.css:1476-1503); Figtree's has shipped since (tokens.css:151).
+// A reply's emphasis slants, in the reply face's own italic. Electron keeps it upright at 500 because its reply face,
+// Anthropic Sans, ships there without one (shell.css:1476-1509, tokens.css:84-89, 489). Ours is Figtree, which has one.
 /// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
 /// Nov look): the app's Markdown colours (`markdown_style`), with
 /// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;

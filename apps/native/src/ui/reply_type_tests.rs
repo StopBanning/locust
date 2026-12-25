@@ -203,8 +203,8 @@ fn a_paragraph_with_inline_maths_sets_its_words_in_the_replys_paragraph_type() {
 
 const GEMINI_REPLY: &str = include_str!("../../tests/fixtures/gemini-reply-fixture.md");
 
-/// Electron draws `<em>` upright at 500 because its prose face had no italic file, and its own note says to give
-/// `font-style: italic` back once one is bundled (shell.css:1476-1503). Figtree's italic has been since (tokens.css:151).
+/// Electron keeps `<em>` upright at 500 because its reply face, Anthropic Sans, ships there without an italic
+/// (shell.css:1476-1509, tokens.css:84-89, 489). Ours is Figtree, which has one, so ours slants.
 #[test]
 fn gemini_emphasis_slants_at_the_size_and_weight_of_its_sentence() {
     // case: ThreadItems.tsx:345–350; shell.css:1500–1503 ("give `<em>` `font-style: italic` back").
@@ -217,6 +217,12 @@ fn gemini_emphasis_slants_at_the_size_and_weight_of_its_sentence() {
     let (a, b, _) = inl.spans.iter().find(|(_,_,mark)| *mark == rune_kit::markdown::Style::Em).unwrap();
     let span = inline_markdown_spans(inl, &p, font).into_iter().find(|mark| mark.start == *a as u32 && mark.end == *b as u32).unwrap();
     assert_eq!((span.italic,span.weight,span.size), (true,None,None), "emphasis inherits the prose's own size and weight");
+    // The code inside it stays upright: no code face here has an italic, and a leaned one looks it.
+    let drawn = rune::text::flatten_spans(&inline_markdown_spans(inl, &p, font));
+    let inside: Vec<_> = drawn.iter().filter(|s| s.start >= *a as u32 && s.end <= *b as u32).collect();
+    let code: Vec<_> = inside.iter().filter(|s| s.mono).collect();
+    assert!(code.len() >= 2 && code.iter().all(|s| !s.italic), "{inside:?}");
+    assert!(inside.iter().filter(|s| !s.mono).all(|s| s.italic), "the words around it still slant: {inside:?}");
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let draw = draw(body, true, "standard");
     let els = draw.elements();

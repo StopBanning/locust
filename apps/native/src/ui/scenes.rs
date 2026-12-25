@@ -2216,7 +2216,8 @@ pushes every row down one. So the row you were reading is *still there*, just 41
 chat instead; `keep_anchor` already does this in the file list.\n\n1. Remember the chat at the top, not its number.\n\
 2. After a change, put that chat back where it was.\n\n```rust\nlet top = rows.iter().find(|r| r.id == anchor.id);\n\
 scroll.set(top.map_or(0.0, |r| r.y - anchor.offset)); // 0O 1lI\n```\n\n| Chats | Before | After |\n|---|---|---|\n\
-| 40 | 41 pt | 0 pt |\n| 1,500 | 1,630 pt | 0 pt |\n\n> It only shows while something new arrives. \u{201c}Quiet\u{201d} lists never moved.";
+| 40 | 41 pt | 0 pt |\n| 1,500 | 1,630 pt | 0 pt |\n\n> It only shows while something new arrives. \u{201c}Quiet\u{201d} lists never moved.\n\n*(Nothing else in `lists/` or \
+`cards/` was changed.)*";
 
 #[cfg(any(test, feature = "tooling"))]
 pub(super) const READING_SCENES: [(&str, fn(&mut State)); 5] = [

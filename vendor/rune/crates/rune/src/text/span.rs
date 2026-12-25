@@ -154,8 +154,9 @@ pub(super) const SPAN_EDGE_BOX: u64 = 1 << 61;
 
 /// Flattens overlapping [`Span`]s into non-overlapping elementary intervals so that Parley's
 /// single `Brush(Ink)` index per glyph run carries the combined colour, background, underline,
-/// weight, italic, and monospace attributes of all overlapping spans.
-pub(crate) fn flatten_spans(spans: &[Span]) -> Vec<Span> {
+/// weight, italic, and monospace attributes of all overlapping spans. Code takes no slant from the words around it.
+#[doc(hidden)]
+pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
     if spans.len() <= 1
         || spans
             .windows(2)
@@ -214,6 +215,9 @@ pub(crate) fn flatten_spans(spans: &[Span]) -> Vec<Span> {
             }
             m.italic |= s.italic;
         }
+        // Locust patch: code inside slanted words stays upright, as a page's does. The code faces have no italic of
+        // their own, and leaning the upright one runs a slash into the edge of its chip.
+        if let Some(m) = merged.as_mut().filter(|m| m.mono) { m.italic = false; }
         if let Some(m) = merged {
             if let Some(last) = out.last_mut()
                 && last.end == m.start

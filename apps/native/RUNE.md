@@ -121,8 +121,8 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
   Rune Kit uses this for inline-code padding, so a padded chip cannot raise a wrapped list's leading.
   Held by the mounted Gemini inline-code list.
 
-- Rune Kit's reply Markdown can opt into upright emphasis at a specified weight. Its unwrapped
-  tables consequently keep the first text baseline since inline chips no longer raise it.
+- Code inside emphasised words stays upright (`flatten_spans`). Rune Kit's unwrapped reply
+  tables keep the first text baseline since inline chips no longer raise it.
   The reply highlight hook can opt into shell arguments as string tokens; the normal scanner
   default is unchanged. The mounted Gemini fixture checks those reply choices.
 
