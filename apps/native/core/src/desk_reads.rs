@@ -312,7 +312,7 @@ fn tune_list(store: &Store, teammate: Option<&str>) -> Result<Value,String> {
 }
 
 fn skills(store: &Store) -> Result<Value,String> {
-    Ok(json!({"skills":crate::teammate_skills::list_checked(store,None)?.into_iter().map(|v| {
+    Ok(json!({"skills":crate::teammate_skills::desk_index(store)?.into_iter().map(|v| {
         let mut public = json!({"teammateId":v.teammate_id,"name":v.name,"description":v.description,"createdAt":v.added_at});
         if let Some(id) = v.compare_id { public["compareId"] = json!(id); }
         public
@@ -488,4 +488,43 @@ mod tests {
         assert!(read(&store,None,"runtime:commands",&[]).is_err());
         assert_eq!(std::fs::read_to_string(store.root().join(name)).unwrap(),"{}");
     }
+    #[test]
+    fn job219_skill_list_is_its_index_not_the_body_and_unknown_does_not_mean_empty() {
+        let (_temp,store)=fixture();
+        let name=crate::teammate_skills::EDIT_INDEX_PATH;
+        let index=store.root().join(name);
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        let skill=json!({"teammateId":"t_sample","name":"read-tests","description":"Read the tests",
+            "createdAt":"2026-01-01T00:00:00Z","unknown":"not public"});
+        put(store.root(),name,json!({"schemaVersion":1,"skills":[skill]}));
+        let body=index.parent().unwrap().join("t_sample/read-tests/SKILL.md");
+        std::fs::create_dir_all(body.parent().unwrap()).unwrap();
+        std::fs::write(&body,"the body is not part of the public answer").unwrap();
+        crate::teammate_skills::take_skill_body_reads();
+        let answer=request(&store,None,"teammate:skills-list",&[]);
+        assert_eq!(answer,json!({"ok":true,"data":{"skills":[{"teammateId":"t_sample","name":"read-tests",
+            "description":"Read the tests","createdAt":"2026-01-01T00:00:00Z"}]}}));
+        assert_eq!(crate::teammate_skills::take_skill_body_reads(),0);
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        assert_eq!(request(&store,None,"teammate:skills-list",&[])["ok"],false);
+    }
+
+    #[test]
+    fn job219_reference_list_reads_an_admitted_turns_exact_saved_reference() {
+        let (_temp,store)=fixture();
+        let ledger=store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let created=json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+            "missionId":"m_known","prompt":"read the reference","runtime":"codex","model":"fixture","createdAt":"2026-01-01T00:00:00Z"
+        }});
+        std::fs::write(ledger.join("m_known.jsonl"),format!("{created}\n")).unwrap();
+        let reference=json!({"id":"ref1","name":"reference","path":"/fixture/reference"});
+        put(store.root(),crate::references::FILE,json!({"version":1,"items":{"ref1":reference},
+            "turns":{},"conversations":{"m_known":["ref1"]},"folders":{"m_known":"/fixture/work"}}));
+        let query=[DeskValue::Json(json!({"action":"list","missionId":"m_known"}))];
+        assert_eq!(request(&store,None,"conversation:references",&query),
+            json!({"ok":true,"references":[reference],"cwd":"/fixture/work"}));
+    }
+
 }

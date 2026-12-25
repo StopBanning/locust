@@ -276,6 +276,18 @@ pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<Publ
         .collect())
 }
 
+/// Electron's PublicTeammateSkill is the index row, not SKILL.md or its path.
+pub(crate) fn desk_index(store: &Store) -> Result<Vec<StoredTeammateSkill>, String> {
+    let Some(value) = crate::desk_reads::profile_json(store, EDIT_INDEX_PATH)? else {
+        return Ok(Vec::new());
+    };
+    if value["schemaVersion"] != SCHEMA_VERSION {
+        return Err(UNREADABLE.into());
+    }
+    let rows = value["skills"].as_array().ok_or(UNREADABLE)?;
+    Ok(rows.iter().filter_map(StoredTeammateSkill::from_json).collect())
+}
+
 pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTeammateSkill> {
     list_checked(store, teammate_id).unwrap_or_default()
 }
