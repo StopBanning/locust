@@ -364,4 +364,21 @@ fn job223_rerun_reconciles_only_its_linked_exact_column_and_keeps_aggregate_unkn
     }).unwrap();drop(op);
     assert!(matches!(begin_operation(&f.store,&conflict.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
     assert!(store.get(&conflict.compare_id).unwrap().unwrap().slots[0].mission_ids.is_empty());
+
+    // A legacy marker never held the v2 engine admission, and a rerun
+    // has no ordinary Ask/Add action even if that marker is v2.
+    let (legacy,op)=store.create_guarded(child_input()).unwrap();drop(op);
+    store.add_rerun(&origin.compare_id,&legacy.compare_id).unwrap();
+    let marker=pending(&f,&legacy.compare_id,"start-a",600);
+    let _writer=crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_legacy_child","First","model","fixture","codex",&[],None,
+        &json!({"windowSendId":marker})).unwrap();
+    assert!(matches!(begin_operation(&f.store,&legacy.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    let (ask,mut op)=store.create_guarded(child_input()).unwrap();store.add_rerun(&origin.compare_id,&ask.compare_id).unwrap();
+    let marker=op.begin_send("ask-a").unwrap();admitted(&marker,"m_unasked_child");drop(op);
+    assert!(matches!(begin_operation(&f.store,&ask.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+
+    let (settled,mut op)=store.create_guarded(child_input()).unwrap();store.add_rerun(&origin.compare_id,&settled.compare_id).unwrap();
+    let marker=op.begin_send("start-a").unwrap();admitted(&marker,"m_already_settled");drop(op);
+    store.settle(&settled.compare_id).unwrap();
+    assert!(matches!(begin_operation(&f.store,&settled.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
 }
