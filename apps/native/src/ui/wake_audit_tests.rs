@@ -117,65 +117,119 @@ fn poll_fixture(s:&mut State,now:f64,tx:&mut Tx)->bool {
     crate::poll_visual_tail(s,now,stood,changed,tx)
 }
 
-#[inline(never)]
-pub(super) fn audit_mounted(name:&str,rt:&mut Runtime<State>) {
-    let _clock=CoverClock::new();
-    // Demo mode guards the entry to real storage/transport/setup. Use the
-    // application's production callback, not a hand-written mock poll.
-    assert!(rt.state.demo&&rt.state.browser.initialized);
-    rt.poll=Some(poll_fixture);
-    rt.set_system_reduced_motion(false);rt.settle_all();
-    frame(rt,FRAME);frame(rt,FRAME);
-    let normal=walk_minute(rt,name,"normal");
-    rt.set_system_reduced_motion(true);rt.settle_all();
-    frame(rt,FRAME);frame(rt,FRAME);
-    let reduced=walk_minute(rt,name,"reduced");
-    // The picture fixtures inherited a background sample Argon run, even
-    // on ordinary Settings pages. Retire only that sample's presentation;
-    // leave the fixture's actual open cards, active mission, and menus.
-    // Anchor the ambient cover's existing 45s rest rule in the past so the
-    // quiet part represents a settled person, not the first second of Home.
-    rt.set_system_reduced_motion(false);rt.settle_all();frame(rt,FRAME);
-    let rested_at=rt.clock-60.0;
-    rt.update(|s,_| {
-        let sample=s.recent.iter_mut().find(|r|r.id=="sample-2"&&r.teammate=="Argon"&&r.state=="running");
-        if let Some(sample)=sample {
-            sample.state="completed".into();
-            s.seen_live.retain(|id| id != "sample-2");
+// Preserve the unrelated picture fixture's original activity, rather than
+// drive a working rig through an artificial finish/reduced-motion cycle and
+// then mislabel its finite settling as idle. This is the same actual scene
+// mounted once, with its own cards and active conversations unchanged.
+struct SampleWork {
+    retired:bool,
+    retired_busy:bool,
+    argon_busy:Option<bool>,
+    seen:Vec<String>,
+    cover:Option<locust_core::cover_activity::CoverActivity>,
+    lit_count:u32,
+}
+impl SampleWork {
+    fn quiet(s:&mut State)->Self {
+        let argon_work=s.recent.iter().any(|r|r.id!="sample-2"&&r.teammate.eq_ignore_ascii_case("argon")&&(r.state=="running"||r.state=="starting"))
+            ||s.ledger.as_ref().is_some_and(|p|p.header.id=="argon"&&p.snapshot.running)
+            ||s.flight.as_ref().is_some_and(|f|f.teammate_id=="argon")
+            ||s.seen_live.iter().any(|id|id!="sample-2"&&s.mission_owners.get(id).is_some_and(|owner|owner=="argon"));
+        let saved=Self{
+            retired:s.recent.iter().any(|r|r.id=="sample-2"&&r.teammate=="Argon"&&r.state=="running"),
+            retired_busy:!argon_work&&s.teammates.iter().any(|t|t.id=="argon"&&t.busy),
+            argon_busy:s.teammates.iter().find(|t|t.id=="argon").map(|t|t.busy),
+            seen:s.seen_live.clone(),cover:s.cover.take(),lit_count:s.home.cover_lit_count,
+        };
+        if saved.retired {
+            if let Some(row)=s.recent.iter_mut().find(|r|r.id=="sample-2"){row.state="completed".into();}
+            s.seen_live.retain(|id|id!="sample-2");
+        }
+        if saved.retired_busy {
             if let Some(argon)=s.teammates.iter_mut().find(|t|t.id=="argon"){argon.busy=false;}
         }
-        s.cover=None;
-        crate::cover_watch::observe(s,rested_at,rune::last_input());
-    });
-    rt.settle_all();
-    for _ in 0..4{frame(rt,FRAME);}
-    let idle=walk_minute(rt,name,"idle");
-    // No recurring visual requests are accepted just because the fixture
-    // has a label. A declared loop must have a mounted visible owner; a
-    // data clock (minute receipts) isn't an animation. Exact dense owners
-    // are logged for the still-running scenarios rather than extrapolated.
-    if std::env::var_os("LOCUST_WAKE_DIAGNOSTIC").is_none(){
-        assert!(!reduced.dense,"{name}: reduced motion still drives a frame-rate chain");
-        if idle.dense && !normal.dense {
-            panic!("{name}: a quiet fixture began a frame-rate chain: {:?}",idle.animations);
+        s.reduced_motion.set(false);
+        // A ready cover after its first finite power-on has no light track
+        // waiting. Preserve the actual normal sample's initial receipt below.
+        if crate::pages::is(s,crate::pages::Page::Home)&&s.settings_panel.agents.is_some()&&s.home.cover_lit_count==0 {
+            s.home.cover_lit_count=1;
         }
+        crate::cover_watch::observe(s,-60.0,rune::last_input());
+        saved
+    }
+    fn restore(self,s:&mut State) {
+        if self.retired {
+            if let Some(row)=s.recent.iter_mut().find(|r|r.id=="sample-2"){row.state="running".into();}
+            s.seen_live=self.seen;
+        }
+        if self.retired_busy {
+            if let Some(argon)=s.teammates.iter_mut().find(|t|t.id=="argon") {argon.busy=self.argon_busy.unwrap_or(false);}
+        }
+        s.cover=self.cover;
+        s.home.cover_lit_count=self.lit_count;
+    }
+}
+
+fn actual_work(s:&State)->bool {
+    crate::turn_running(s)||s.recent.iter().any(|r|r.state=="running"||r.state=="starting")||!s.seen_live.is_empty()||s.teammates.iter().any(|t|t.busy)
+}
+fn reviewed_visible_loop(idle:&Walk)->bool {
+    idle.loops.iter().any(|(path,(visible,moving))|*visible&&*moving&&(
+        path.ends_with("/titlebar-working-dot")||path.contains("/rail-codec/")||path.contains("/thread-header-face")
+        ||path.contains("/stop-beam-canvas")||path.contains("/home-cover-beam-light")||path.contains("/home-cover-bot-")
+        ||path.ends_with("/boot-glass")||path.ends_with("/boot-sweep")||path.ends_with("/pulse")
+        ||path.contains("/spark-glyph-")||path.contains("/cloud-setup-active-dot-")
+    ))
+}
+
+#[inline(never)]
+fn audit_mounted(name:&str,rt:&mut Runtime<State>,saved:SampleWork) {
+    // Demo mode guards the entry to real storage/transport/setup. Use the
+    // application's production callback and the shared real visual tail.
+    assert!(rt.state.demo&&rt.state.browser.initialized);
+    // The dialog opener was a real key/button; this quiet variant represents
+    // the same open dialog sixty seconds after that input, not a new press.
+    let rested_at=rt.clock-60.0;
+    rt.state.cover=None;
+    crate::cover_watch::observe(&mut rt.state,rested_at,rune::last_input());
+    rt.poll=Some(poll_fixture);
+    rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);
+    let idle=walk_minute(rt,name,"idle");
+    if std::env::var_os("LOCUST_WAKE_DIAGNOSTIC").is_none(){
+        let work=actual_work(&rt.state);
+        let visible_work_face=work&&rt.state.bot_stage.active_count()>0;
+        let visible_live=work&&(rt.state.live_word_on_screen||rt.state.live_clock_on_screen);
+        let owned=reviewed_visible_loop(&idle)||visible_work_face||visible_live||idle.animations.contains_key("video");
         if idle.dense {
-            // The original 233-scene run identified these actual active
-            // ownership routes. Repeated arbitrary app/paint wakes are not
-            // excused. Quiet fixtures retired the inherited Argon run above.
-            let visible_loop=idle.loops.iter().any(|(path,(visible,moving))|*visible&&*moving&&(
-                path.ends_with("/titlebar-working-dot")||path.contains("/rail-codec/")||path.contains("/thread-header-face")
-                ||path.contains("/stop-beam-canvas")||path.contains("/home-cover-beam-light")||path.contains("/home-cover-bot-")
-                ||path.ends_with("/boot-glass")||path.ends_with("/boot-sweep")||path.ends_with("/pulse")
-                ||path.contains("/spark-glyph-")||path.contains("/cloud-setup-active-dot-")
-            ));
-            let work=crate::turn_running(&rt.state)||rt.state.recent.iter().any(|r|r.state=="running"||r.state=="starting")||!rt.state.seen_live.is_empty();
-            let visible_work_face=work&&rt.state.bot_stage.active_count()>0;
-            let visible_live=work&&(rt.state.live_word_on_screen||rt.state.live_clock_on_screen);
-            assert!(visible_loop||visible_work_face||visible_live||idle.animations.contains_key("video"),
-                "{name}: repeated frame without a reviewed visible owner: {:?}, asks {:?}",idle.animations,idle.asks);
+            assert!(owned,"{name}: repeated frame without a reviewed visible owner: {:?}, asks {:?}",idle.animations,idle.asks);
+        }
+        if !owned {
+            let timed_receipt=rt.elements().iter().any(|e|!e.inert&&e.opacity>0.01&&e.visible[2]>0.5&&e.visible[3]>0.5&&matches!(e.key.as_deref(),Some("home-card-watch"|"scout-watching-receipt")));
+            let mut named_due=false;
+            for ((file,_line,paint),(count,least,most)) in &idle.asks {
+                let minute=!*paint&&file.ends_with("scout_cards.rs")&&timed_receipt&&*count<=1&&*least>=59.9&&*most<=60.1;
+                let find=!*paint&&file.ends_with("thread_find_bar.rs")&&rt.state.find_open&&*count<=2&&*most<=0.05;
+                let snooze=!*paint&&file.ends_with("sidebar.rs")&&*count<=1&&*most>0.0
+                    &&rt.state.org.settled.values().any(|e|e.until.is_some());
+                named_due|=minute||find||snooze;
+                assert!(minute||find||snooze,"{name}: quiet owner asks an unexplained wake {file} {count} {least} {most}");
+            }
+            if !named_due&&!timed_receipt&&!rt.state.find_open {
+                assert_eq!(idle.frames,0,"{name}: quiet scene still has a frame/timer without an owner");
+            }
         }
     }
+    // The original full picture state, including the unrelated sample run,
+    // now gets its own active and reduced-motion measurement.
+    rt.update(|s,_|saved.restore(s));rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);
+    let _normal=walk_minute(rt,name,"normal");
+    rt.set_system_reduced_motion(true);rt.settle_all();
+    frame(rt,FRAME);frame(rt,FRAME);
+    // The preference toggle may finish an existing finite track. Keep that
+    // measurement separate from the fresh-preference Job164 witness below;
+    // don't use another settle_all to hide a real repeated animation.
+    let reduced=walk_minute(rt,name,"reduced");
+    if std::env::var_os("LOCUST_WAKE_DIAGNOSTIC").is_none(){assert!(!reduced.dense,"{name}: reduced motion still drives a frame-rate chain");}
 }
 
 use super::layout_audit_tests::{routine_fixture,compared_fixture,room_fixture,scout_fixture};
@@ -183,9 +237,12 @@ use super::layout_audit_tests::{routine_fixture,compared_fixture,room_fixture,sc
 #[inline(never)]
 fn mount(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
     let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let _clock=CoverClock::new();
+    home_panel::COVER_CLOCK.with(|v|v.set(Some(1000.0)));
     locust_core::teammate_tooltip::remember_own_models(std::iter::empty());
     let mut s=State::default();fixture(&mut s);
     s.demo=true;s.browser.initialized=true;
+    let saved=SampleWork::quiet(&mut s);
     let dark=s.appearance.unwrap_or(true);
     let mut rt=Box::new(Runtime::with_text(s,crate::view,(1120.0,720.0),rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     rt.settle_all();rt.frame(FRAME);
@@ -194,7 +251,7 @@ fn mount(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();rt.frame(FRAME);
     }
     rt.pointer_leave();rt.settle_all();rt.frame(FRAME);
-    audit_mounted(name,&mut rt);
+    audit_mounted(name,&mut rt,saved);
 }
 
 fn named(shard:usize){
@@ -419,4 +476,27 @@ fn job227_working_roster_faces_hold_their_actual_pose_and_ask_no_wake_behind_a_m
     assert_eq!(poses(&rt),held,"actual held rigs do not advance while the foreground redraws");
     let (x,y)=rt.find("keyboard-close").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
     let (_,back)=frame(&mut rt,0.1);assert!(source_count(&back,"bot_stage.rs")>0);
+}
+
+// Unlike the ordinary mode transition measurement, this starts from the
+// actual system preference before the first draw. The two Job164 themes
+// showed a finite retained track when switched from their prior normal
+// state; this distinguishes fresh reduced-idle from an old track landing.
+#[inline(never)]
+fn job164_fresh_reduced(fixture:fn(&mut State)) {
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let _clock=CoverClock::new();
+    let mut s=State::default();fixture(&mut s);s.demo=true;s.browser.initialized=true;
+    let _saved=SampleWork::quiet(&mut s);
+    let dark=s.appearance.unwrap_or(true);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1120.0,720.0),rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.set_system_reduced_motion(true);rt.poll=Some(poll_fixture);rt.settle_all();
+    frame(&mut rt,FRAME);frame(&mut rt,FRAME);frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let quiet=walk_minute(&mut rt,"job164-fresh-reduced","reduced");
+    assert!(!quiet.dense&&quiet.asks.is_empty()&&quiet.draws==0,"fresh reduced quiet didn't start any repeating paint: {:?}",quiet.animations);
+}
+#[test]
+fn job227_job164_fresh_reduced_motion_does_not_start_a_track(){
+    job164_fresh_reduced(crate::scenes::thread_busy_164_scene::dark);
+    job164_fresh_reduced(crate::scenes::thread_busy_164_scene::light);
 }
