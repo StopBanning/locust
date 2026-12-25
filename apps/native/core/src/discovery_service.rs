@@ -169,7 +169,7 @@ pub struct DiscoveryLog {
 }
 const LOG_LIMIT:usize=512;
 impl DiscoveryLog {
-    pub fn new(now:Box<dyn Fn()->u64+Send+Sync>)->Self{Self{now,held:Mutex::new(None)}}
+    pub fn new(now:Box<dyn Fn()->u64+Send+Sync>)->Self{Self{now,held:Mutex::new(Some(Vec::new()))}}
     pub fn start(&self){
         *crate::invariants::lock(&self.held)=Some(vec![serde_json::json!({"kind":"started","at":(self.now)()})]);
     }
@@ -179,7 +179,7 @@ impl DiscoveryLog {
             if rows.len()>=LOG_LIMIT{*held=None;}else{rows.push(value);}
         }
     }
-    pub fn replay(&self)->Option<Vec<serde_json::Value>>{crate::invariants::lock(&self.held).clone()}
+    pub fn replay(&self)->Option<Vec<serde_json::Value>>{crate::invariants::lock(&self.held).as_ref().filter(|rows|!rows.is_empty()).cloned()}
     pub fn finish(&self,answers:&[Found]){
         use crate::agents::Probe;
         let ready=answers.iter().filter(|f|f.ready&&f.status==Probe::Ready).count();

@@ -512,6 +512,9 @@ mod tests{
         assert_eq!(ask("big",&big)["message"],"That is too large to paste. Attach it with the + button instead.");
         let forged=DeskValue::Json(json!({"name":"bad","bytes":{"$bytes":"AQID"},"folder":f.root}));
         assert_eq!(paste(&f.store,Some(&f.folder),&[forged]).unwrap().to_json_lossy()["ok"],false);
+        let forged_bytes=DeskValue::Json(json!({"name":"bad","bytes":{"$bytes":"AQID","extra":true}}));
+        assert_eq!(paste(&f.store,Some(&f.folder),&[forged_bytes]).unwrap().to_json_lossy()["ok"],false);
+
         assert_eq!(std::fs::read_dir(f.folder.join(".locust/attachments")).unwrap().count(),2);
     }
     #[test]

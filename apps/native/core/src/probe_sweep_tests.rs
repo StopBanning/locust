@@ -684,6 +684,8 @@ fn job222_discovery_log_records_real_probe_starts_and_late_finishes_in_order(){
     let log=Arc::new(DiscoveryLog::new(Box::new(move||clock.fetch_add(1,Ordering::SeqCst))));
     assert!(log.replay().is_none());
     let machine=machine(nothing,|_,_|panic!("no real CLI"));
+    assert!(discover_one_logged(&machine,"cursor",&log).is_some());
+    assert_eq!(log.replay().unwrap()[0]["kind"],"reasked");
     let plan=SweepPlan{deadline:Duration::from_secs(30),each:EachOptions{only:only(&["cursor"]),..Default::default()},
         outstanding:Default::default(),late:Arc::new(|_,_|panic!("not late"))};
     let first=logged_sweep(&machine,vec![],&plan,log.clone(),&[],|_|{
