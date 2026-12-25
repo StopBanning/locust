@@ -370,7 +370,7 @@ fn start(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi, request: 
     start_receipt(store, started, conversation.as_deref(), previous.as_deref()).ok_or_else(unknown_start)
 }
 
-fn start_error_code(error: &str) -> &'static str {
+pub(crate) fn start_error_code(error: &str) -> &'static str {
     if error == native::INVALID_PROMPT { "INVALID_PROMPT" }
     else if error == "A turn is already running in this conversation." || error == native::too_many_live() || native::is_room_teammate_busy_error(error) { "RUN_ALREADY_ACTIVE" }
     else if error.contains("Set by your organization (") { "POLICY_REFUSED" }

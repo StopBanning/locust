@@ -2794,7 +2794,8 @@ fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)-
         runtime:Some(request.runtime),account:Some(request.account),..Default::default()};
     let started=match start(job,origin,&prepared){
         Ok(started)=>started,
-        Err(why)=>return Ok(error("RUNTIME_START_FAILED",&format!("The mission could not be resumed. {why}"))),
+        Err(why) if crate::desk_actions::unknown(&why)=>return Err("Resume not confirmed. Check the conversation before trying again.".into()),
+        Err(why)=>return Ok(error(crate::desk_actions::start_error_code(&why),&format!("The mission could not be resumed. {why}"))),
     };
     crate::desk_actions::resume_receipt(store,started,&anchor,mission,epoch)
         .ok_or("Resume not confirmed. Check the conversation before trying again.".into())

@@ -20,7 +20,7 @@ impl Book{
             if crate::panel_runs::is_hidden(meta.started_by_kind.as_deref()){continue;}
             if let Some(run)=meta.run_id {
                 if book.runs.insert(run.clone(),mission).is_some(){book.ambiguous.insert(run);}
-            }
+            }else{book.unreadable=true;}
         }
         Ok(book)
     }
@@ -81,11 +81,13 @@ pub fn resume(store:&Store,folder:Option<&Path>,engine:&dyn EngineApi,args:&[Des
     let invalid=||DeskValue::Json(json!({"ok":false,"error":{"code":"INTERNAL_ERROR","message":"The resume request was rejected."}}));
     let [DeskValue::Json(request)]=args else{return Ok(invalid());};
     let Some(mission)=request["missionId"].as_str().filter(|m|crate::ledger::safe_id(m))else{return Ok(DeskValue::Json(json!({"ok":false,"error":{"code":"RUN_NOT_ACTIVE","message":"That mission id is not one this app wrote."}})));};
-    let Some(folder)=folder else{return Ok(DeskValue::Json(json!({"ok":false,"error":{"code":"NO_WORKSPACE","message":"Choose the folder your teammates work in first."}})));};
+    let Some(folder)=folder else{return Ok(DeskValue::Json(json!({"ok":false,"error":{"code":"NO_WORKSPACE","message":"Choose the folder your teammates work in first. Locust was opened from its own install folder, and no teammate should work in there."}})));};
     let runtime=request["runtime"].as_str().filter(|r|crate::mode_facts::runtime_capabilities(r).is_some()).unwrap_or("codex");
     let mode=crate::native::requested_mode(request["mode"].as_str());
     if mode==crate::approval::Mode::Auto{return Err(crate::desk::WINDOW_ONLY_SAYS.into());}
-    crate::desk_actions::desk_queue_destination(store,folder,mission)?;
+    if let Err(why)=crate::desk_actions::desk_queue_destination(store,folder,mission){
+        return Ok(DeskValue::Json(json!({"ok":false,"error":{"code":"HANDOFF_REFUSED","message":why}})));
+    }
     let request=crate::native::ResumeRequest{mission:mission.into(),runtime:runtime.into(),mode:mode.as_str().into(),
         model:request["model"].as_str().map(str::to_owned),effort:request["effort"].as_str().map(str::to_owned),
         account:request["account"].as_str().map(str::to_owned),folder:folder.to_owned()};
