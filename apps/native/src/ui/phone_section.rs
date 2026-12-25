@@ -3980,6 +3980,7 @@ mod tests {
     }
 
     include!("desk_action_mount_tests.rs");
+    include!("desk_conversation_more_mount_tests.rs");
     include!("desk_window_calls_mount_tests.rs");
     include!("desk_compare_mount_tests.rs");
     include!("desk_project_mount_tests.rs");
