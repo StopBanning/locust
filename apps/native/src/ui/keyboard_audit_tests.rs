@@ -269,3 +269,78 @@ fn job227_keep_and_ask_again_have_named_buttons_and_keyboard_activation(){
     assert!(rt.find("changes-undo-keep").is_some(),"only asks, does not Undo");
     assert!(!rt.state.undo_job.is_pending(),"the confirmation is not a restore request");
 }
+
+// Sidebar.tsx:1065,1168–1170,1492–1508. The compact rail is still a row
+// of real buttons, not a pointer-only navigation strip.
+#[test]
+fn job227_compact_rail_places_home_and_teammate_have_the_keyboard(){
+    fn compact(s:&mut State){team_scene(s);s.layout_pref="compact".into();}
+    let mut rt=window(compact);
+    let board=tab_to(&mut rt,"rail-place-board");
+    assert_eq!(board.label.as_deref(),Some("Board"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Board));
+    let home=tab_to(&mut rt,"rail-home-button");
+    assert_eq!(home.label.as_deref(),Some("Home"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Home));
+    let face=tab_to(&mut rt,"rail-codec");
+    assert!(face.label.as_deref().is_some_and(|s|s.contains("Codec")));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("rail-flyout").is_some(),"Space opened that teammate's real rail flyout");
+}
+
+// Composer.tsx:2239 names the actual textarea, including when no draft
+// is present. A real key types, never sends.
+#[test]
+fn job227_message_field_has_the_electron_name_and_takes_a_key(){
+    let mut rt=window(reply_code_scene);
+    let message=tab_to(&mut rt,"composer");
+    assert_eq!(message.label.as_deref(),Some("Message"));
+    let ax=rt.accessibility_tree();
+    assert!(ax.nodes.iter().any(|(_,n)|n.author_id()==Some("composer")&&n.label()==Some("Message")));
+    press_key(&mut rt,Key::Text("x".into()));
+    assert!(rt.state.draft.text.ends_with('x'));
+}
+
+#[test]
+fn job227_idle_model_chip_can_open_its_real_picker_with_space(){
+    struct Restore(Option<fn(&mut State,String)>);
+    impl Drop for Restore{fn drop(&mut self){crate::MODEL_REQUEST.with(|r|r.set(self.0));}}
+    let _restore=Restore(crate::MODEL_REQUEST.with(|r|r.replace(Some(|_,_|{}))));
+    let mut rt=window(reply_code_scene);
+    rt.update(|s,_|s.demo=false);settle(&mut rt);
+    assert!(!composer_running(&rt.state));
+    let chip=tab_to(&mut rt,"model-chip");
+    assert_eq!(chip.role,"button");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("model-picker").is_some(),"ordinary idle route chip opened its picker");
+}
+
+#[test]
+fn job227_mode_folder_and_chat_kind_chips_open_their_own_menus_with_space(){
+    for (chip,menu) in [("mode-chip","mode-menu"),("folder-chip","folder-menu"),("compare-mode-chip","compare-mode-menu")]{
+        let mut rt=window(reply_code_scene);
+        let before=tab_to(&mut rt,chip);
+        assert_eq!(before.role,"button");assert!(before.label.as_ref().is_some_and(|n|!n.is_empty()));
+        press_key(&mut rt,Key::Text(" ".into()));
+        assert!(rt.find(menu).is_some(),"{} opened its own menu",chip);
+    }
+}
+
+// Thread.tsx:749,777–781: one disclosure in each receipt state,
+// both keyboard buttons. No run or file action is asked.
+#[test]
+fn job227_quiet_receipt_details_and_open_summary_are_keyboard_disclosures(){
+    let mut rt=window(nobodys_conversation_scene);
+    let details=tab_to(&mut rt,"receipt-details");
+    assert_eq!(details.expanded,Some(false));
+    assert!(rt.find("durable-receipt").is_none());
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("durable-receipt").is_some());
+    let summary=tab_to(&mut rt,"receipt-summary");
+    assert_eq!(summary.expanded,Some(true));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("durable-receipt").is_none());
+    assert!(rt.find("receipt-details").is_some());
+}
