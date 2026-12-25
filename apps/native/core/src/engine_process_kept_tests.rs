@@ -543,7 +543,7 @@ fn job219_an_older_engine_refuses_exact_mission_stop_without_using_conversation_
 // here with a local, inert EngineApi (no socket/provider needed).
 #[test]
 fn job231_engine_owner_sweeps_only_abandoned_native_skill_copies() {
-    let root = temp();
+    let root = dir();
     let dead = i32::MAX;
     assert_eq!(unsafe { libc::kill(dead, 0) }, -1);
     assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
@@ -577,7 +577,7 @@ fn job231_engine_owner_sweeps_only_abandoned_native_skill_copies() {
 
 #[test]
 fn job231_a_second_engine_cannot_sweep_the_owners_skill_copies() {
-    let root = temp();
+    let root = dir();
     let stale = root.join("run-skills").join(format!("{}-123", i32::MAX));
     std::fs::create_dir_all(&stale).unwrap();
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join(LOCK)).unwrap();
