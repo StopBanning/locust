@@ -1382,6 +1382,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.people_panel.lesson_job.set_waker(waker.clone());
     s.people_panel.skill_job.set_waker(waker.clone());
     s.routines.shelf_job.set_waker(waker.clone());
+    s.routines.write_job.set_waker(waker.clone());
     s.tune_ledger.set_waker(waker.clone());
     s.people_panel.share_card_job.set_waker(waker.clone());
     people_panel::set_voice_preview_waker(s, waker.clone());
