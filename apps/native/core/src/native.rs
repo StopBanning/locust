@@ -1211,7 +1211,7 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
     let visible = |s: &ledger::Summary| !panel_runs.contains(&s.mission_id)
         && !crate::panel_runs::is_hidden(s.started_by_kind.as_deref());
     let theirs = theirs.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
-    let ours = ours.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
+    let mut ours = ours.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
     // A native folder not made yet is simply empty; only the native engine reads that as "nothing to show".
     if ours.is_none() && native_engine && native_dir.as_ref().is_some_and(|d| !d.exists()) {
         ours = Some(Vec::new());
