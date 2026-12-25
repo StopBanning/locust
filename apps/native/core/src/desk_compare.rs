@@ -11,7 +11,7 @@ fn refused(message:&str)->DeskValue {
     DeskValue::Json(json!({"ok":false,"error":{"code":"COMPARE_REFUSED","message":message}}))
 }
 pub fn folder(chosen:Option<&Path>)->Result<PathBuf,String> {
-    chosen.filter(|p|p.is_absolute()).and_then(|p|p.canonicalize().ok()).filter(|p|p.is_dir())
+    chosen.filter(|p|p.is_absolute()).and_then(|p|p.canonicalize().ok()).filter(|p|p.is_dir()&&!crate::desk_actions::installation(p))
         .ok_or_else(||"Choose the folder your teammates work in first.".into())
 }
 const WRONG_PROJECT:&str="That comparison's project could not be read. Open it in its own folder.";
@@ -71,6 +71,25 @@ pub fn checked_project(store:&Store,chosen:Option<&Path>,cmp:&crate::compare::Co
     if !proved{return Err(WRONG_PROJECT.into());}
     Ok(folder)
 }
+/// A historical column's own copy must not be a redirected folder. Its
+/// admitted working directory and the current computed copy must agree.
+pub fn checked_copy(store:&Store,cmp:&crate::compare::Compare,col:&crate::compare::CompareSlot)->Result<(),String>{
+    if !cmp.changes||cmp.changes_in==Some(ChangesIn::Folder)||col.mission_ids.is_empty(){return Ok(());}
+    let root=compare_copies::compare_root(store);
+    let path=root.join(crate::compare::compare_tree_id(&cmp.compare_id,col.slot));
+    let meta=std::fs::symlink_metadata(&path).map_err(|_|"That column's copy could not be read.")?;
+    if !meta.is_dir(){return Err("That column's copy could not be read.".into());}
+    let physical=path.canonicalize().map_err(|_|"That column's copy could not be read.")?;
+    if root.canonicalize().ok().as_ref()!=physical.parent().map(Path::to_path_buf).as_ref(){
+        return Err("That column's copy could not be read.".into());
+    }
+    let mission=col.mission_ids.last().ok_or(WRONG_PROJECT)?;
+    let record=crate::desk_actions::recorded(store,mission)?;
+    let actual=record["command"]["cwd"].as_str().map(Path::new).filter(|p|p.is_absolute()).and_then(|p|p.canonicalize().ok());
+    if actual.as_ref()!=Some(&physical){return Err("That column's copy could not be read.".into());}
+    Ok(())
+}
+
 /// Check the project behind every nonempty column. Compare records predate
 /// a stored workspace field; the admitted missions' workspaceId is the
 /// existing authoritative receipt. Do not use the selected workspace as a

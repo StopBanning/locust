@@ -1347,7 +1347,10 @@ fn keep_files_with_engine(
     if !cmp.slots.iter().any(|col|col.slot==slot&&!col.mission_ids.is_empty()){
         return Err("That column has nothing to keep yet.".into());
     }
-    if from_desk {folder=Some(locust_core::desk_compare::checked_project(&store,folder.as_deref(),&cmp)?);}
+    if from_desk {
+        folder=Some(locust_core::desk_compare::checked_project(&store,folder.as_deref(),&cmp)?);
+        for col in &cmp.slots{locust_core::desk_compare::checked_copy(&store,&cmp,col)?;}
+    }
     // App.tsx:5190–5196, at 3f8b2e0b2: only the other columns' named,
     // active runs. Await each request, even a refusal, before touching the
     // folder or writing Keep. In Native the engine's running IDs include
@@ -2423,7 +2426,8 @@ fn admit_retry_guarded(store:&crate::store::Store,id:&str,slot:CompareSlotId,fol
     }
     let col = cmp.slots.iter().find(|c| c.slot == slot).ok_or("That comparison has no such column.")?;
     let follow_id = if col.mission_ids.len() >= 2 { col.mission_ids.get(col.mission_ids.len()-2).cloned() } else { None };
-    let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &compare_root(store), auto_is_on(store));
+    let (copy, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &compare_root(store), auto_is_on(store));
+    if cmp.changes && cmp.changes_in!=Some(ChangesIn::Folder) && copy.is_none(){return Err("That column's copy could not be read.".into());}
     let key=format!("retry-{}",slot.as_str());
     let prompt=if let Some(last)=col.mission_ids.last(){
         // Electron index.ts:8128–8135: repeat this column's own latest ask.
@@ -2527,7 +2531,12 @@ fn admit_ask_guarded(
         eligible+=1;
         let tm = teammates.iter().find(|(slot,_)| *slot == col.slot).unwrap().1.clone();
         let follow_id = col.mission_ids.last().cloned();
-        let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(store));
+        let (copy, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(store));
+        if cmp.changes&&cmp.changes_in!=Some(ChangesIn::Folder)&&copy.is_none(){
+            let why="That column's copy could not be read.".to_owned();
+            if let Ok(saved)=cmp_store.refuse(id,col.slot,&why){current=saved;}
+            refused_now.push((col.slot,why.clone()));refused.push(why);continue;
+        }
         let key=format!("ask-{}",col.slot.as_str());
         match marked_send(&mut operation,&key,|marker|send(tm, &col.route, prompt, follow_id, Origin{window_send_id:Some(marker),..origin})) {
             Ok(started) => match cmp_store.add_turn(id, col.slot, &started.conversation_id) {

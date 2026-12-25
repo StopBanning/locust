@@ -73,6 +73,7 @@ impl locust_core::engine_api::EngineApi for CompareWireEngine{
         }
         if self.lose_next.swap(false,Ordering::AcqRel){return Err("Locust's engine did not answer: fixture lost receipt".into())}
         let mut meta=json!({"workspaceId":locust_core::people::workspace_id(&project),"mode":mode.as_str(),"sandbox":mode.sandbox()});
+        if let Some(cwd)=slot.cwd.as_ref(){meta["cwd"]=json!(cwd.to_string_lossy());}
         if let Some(marker)=origin.window_send_id{meta["windowSendId"]=json!(marker);}
         if let Some(prior)=job.conversation{meta["continuesFrom"]=json!({"missionId":prior,"checkpointEpoch":1,"reason":"follow-up"});}
         let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&self.store,&mission,&job.prompt,

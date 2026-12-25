@@ -34,6 +34,7 @@ fn guarded(store:&crate::store::Store,chosen:Option<&Path>,id:&str)
     let cmp=cmp_store(store)?.get(id)?.ok_or(NO_COMPARE)?;
     if cmp.rerun_of.is_some(){return Err(MEASUREMENT.into());}
     let folder=desk_compare::checked_project(store,chosen,&cmp)?;
+    for col in &cmp.slots{desk_compare::checked_copy(store,&cmp,col)?;}
     Ok((cmp,folder,operation))
 }
 fn response(compare:&Compare,refused:&[(CompareSlotId,String)])->Value{
@@ -46,7 +47,7 @@ fn response(compare:&Compare,refused:&[(CompareSlotId,String)])->Value{
 /// (App.tsx:5130–5135,5169–5178). Its existing column message is a display
 /// projection only: the durable comparison contains no forged refusal.
 fn file_response(receipt:FileReceipt)->Value{
-    let mut result=response(&receipt.compare,if receipt.uncertain_columns.is_empty(){&receipt.refused_now}else{&[]});
+    let mut result=response(&receipt.compare,if receipt.uncertain_columns.is_empty()&&receipt.receipt_problems.is_empty(){&receipt.refused_now}else{&[]});
     if !receipt.uncertain_columns.is_empty(){
         if let Some(slots)=result["data"]["compare"]["slots"].as_array_mut(){
             for col in slots{

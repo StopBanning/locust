@@ -104,7 +104,7 @@ fn caution_refusal(store: &Store, folder: &Path) -> Result<Option<Value>, String
     Ok(Some(json!({"ok":false,"error":{"code":"FOLDER_NOT_CONFIRMED",
         "message":format!("Not started: this is {why}."),"folderCaution":why}})))
 }
-fn installation(folder: &Path) -> bool {
+pub(crate) fn installation(folder: &Path) -> bool {
     let install = crate::workspace_launch::startup_install_directory(std::env::current_exe().ok().as_deref());
     crate::workspace_launch::is_inside_directory(&folder.to_string_lossy(), install.as_deref(), cfg!(windows))
         || folder.join("resources").join("app.asar").exists()
