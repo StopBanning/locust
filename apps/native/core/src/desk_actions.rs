@@ -122,7 +122,7 @@ const MOVED_CONVERSATION: &str = "The conversation moved on before this reply co
 const CLOUD_SEND: &str = "Send to your cloud computer from Locust on your computer.";
 const DESKTOP_SEND: &str = "This kind of message must be sent from Locust on your computer.";
 
-fn recorded(store: &Store, id: &str) -> Result<Value, String> {
+pub(crate) fn recorded(store: &Store, id: &str) -> Result<Value, String> {
     use std::io::ErrorKind;
     if !crate::ledger::safe_id(id) { return Err(BAD_CONVERSATION.into()); }
     // Native wins; only a missing file may fall back. No browser path, no
@@ -168,7 +168,7 @@ struct Earlier {
     rewind: Option<native::Rewind>,
 }
 
-fn conversation_root(store: &Store, tip: &str) -> Result<String,String> {
+pub(crate) fn conversation_root(store: &Store, tip: &str) -> Result<String,String> {
     let mut seen=std::collections::HashSet::new();
     let mut id=tip.to_owned();
     loop {
