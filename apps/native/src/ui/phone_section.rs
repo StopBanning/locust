@@ -4026,11 +4026,11 @@ mod tests {
         use serde_json::json;
         let (root,store)=temp_store("desk-background");let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();
         let file=locust_core::native::background_runs_path(&store);
-        std::fs::write(&file,json!([{"id":"ad39859a","folder":folder,"sessionId":"private-session","prompt":"A background ask","startedAt":"2026-01-01T00:00:00Z","state":"working"}]).to_string()).unwrap();
         let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
         click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
         let browser=pair_desk_browser(&mut rt,&relay);
-        rt.update(|s,_|{let mut manager=locust_core::native::background_runs_for(&store);s.background_runs.runs=manager.list();s.background_runs.watcher=Some(manager);poll_desk(s);});
+        std::fs::write(&file,json!([{"id":"ad39859a","folder":folder,"sessionId":"private-session","prompt":"A background ask","startedAt":"2026-01-01T00:00:00Z","state":"working"}]).to_string()).unwrap();
+        rt.update(|s,_|{let mut manager=locust_core::native::background_runs_for_with_program(&store,"fixture-no-background-program",vec![],vec![]);s.background_runs.runs=manager.list();s.background_runs.watcher=Some(manager);poll_desk(s);});
         desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"bg","channel":"background:list","args":"[]"}]));
         pump_until(&mut rt,"background reply",|_|job219_desk_answer(&relay,&browser,"bg").is_some());
         let read=job219_read_value(&relay,&browser,"bg");assert_eq!(read[0]["id"],"ad39859a");assert_eq!(read[0]["prompt"],"A background ask");
