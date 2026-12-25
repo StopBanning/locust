@@ -277,7 +277,8 @@ export function rustItems (tree, keyed = KEYED) {
     }
     if (keyedHere(e)) {
       out.push({ side: 'rust', kind: 'keyed', key: e.key, rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path })
-    } else if (fold(e.label) && !fold(e.text) && !wordsUnder(e)) {
+    // A text box's name is only read out, and electron-refs.mjs leaves Electron's out (`input, textarea`), so Rust's is too.
+    } else if (!['textbox', 'searchbox'].includes(e.role) && fold(e.label) && !fold(e.text) && !wordsUnder(e)) {
       const item = { side: 'rust', kind: 'labelled', label: fold(e.label), rect: e.rect, fill: e.fill, ground: ground(e), ...(under ? { regionGround: under } : {}), surface: surface(e), region, path: e.path }
       out.push(item)
       const ring = ringOf(e)

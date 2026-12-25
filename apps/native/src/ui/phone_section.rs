@@ -4091,7 +4091,9 @@ mod tests {
             {"kind":"call","id":"one","channel":"mission-history:read","args":"[\"m_desk_fixture\"]"},
             {"kind":"call","id":"denied","channel":"terminal:create","args":"[]"}
         ]));
-        pump_until(&mut rt,"initial desk answers",|_|job219_desk_answer(&relay,&browser,"denied").is_some());
+        // The refusal needs no worker, so it can come before the reads do.
+        pump_until(&mut rt,"initial desk answers",|_|["app","team","history","one","denied"].iter()
+            .all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
         let app=job219_read_value(&relay,&browser,"app");assert_eq!(app["workspacePath"],project.to_string_lossy().as_ref());
         assert_eq!(app["workspaceEmpty"],true);assert_eq!(app["workspaceName"],"project");
         let team=job219_read_value(&relay,&browser,"team");assert_eq!(team["data"]["teammates"][0]["name"],"Fixture teammate");

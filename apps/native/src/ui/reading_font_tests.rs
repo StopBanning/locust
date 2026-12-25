@@ -344,3 +344,15 @@ fn job225_jetbrains_code_keeps_the_unligated_glyph_sequence_in_block_and_inline(
         assert_eq!(glyphs,4,"{key}: a, hyphen, > and b remain individual glyphs");
     }
 }
+
+/// The approved Settings pictures are drawn on every computer the tests run on: no word in them may take a face the
+/// computer brings.
+#[test]
+fn the_settings_picture_writes_system_in_a_face_locust_carries() {
+    let mut s = State::default();
+    crate::settings_panel::scene(&mut s);
+    let rt = mount(s);
+    let system = by_key(&rt, "settings-reply-font-system");
+    assert_eq!(system.text.as_deref(), Some("System"));
+    assert_eq!(system.text_style.unwrap().family, Family::Named("Geist"));
+}

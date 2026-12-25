@@ -171,7 +171,13 @@ impl HeldChild{
         assert!(rx.recv_timeout(Duration::from_secs(30)).expect("checkpoint child ready"),"child exited before {point}");
         child
     }
-    fn kill(mut self){self.0.kill().unwrap();let _=self.0.wait().unwrap();}
+    /// `wait` closes the child's stdin first, and that is what a paused child reads: under load it woke and finished
+    /// its write before the kill landed, so nothing had been interrupted. The pipe stays open until the child is gone.
+    fn kill(mut self){
+        let pipe=self.0.stdin.take();
+        self.0.kill().unwrap();let _=self.0.wait().unwrap();
+        drop(pipe);
+    }
 }
 
 #[test]
