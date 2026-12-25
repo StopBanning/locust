@@ -394,6 +394,12 @@ pub(super) fn set_theme(s: &mut State, theme: ThemeChoice) {
     settings_io::appearance(s,settings_io::AppearanceChange::Theme(theme));
 }
 
+/// [`set_theme`] for a caller waiting on the save itself. `told` hears once it has landed or failed; it is dropped
+/// unheard when the window closes or changes profile first.
+pub(super) fn set_theme_then(s: &mut State, theme: ThemeChoice, told: settings_io::Told) {
+    settings_io::appearance_then(s,settings_io::AppearanceChange::Theme(theme),Some(told));
+}
+
 fn set_look(s: &mut State, look: LookChoice) {
     settings_io::appearance(s,settings_io::AppearanceChange::Look(look));
     // A glass refused before is asked for again (main/index.ts:9682–9684).
@@ -1767,39 +1773,32 @@ fn appearance_body(s: &State, p: &Palette) -> El {
             }
             "Reply font" => {
                 let options = [
-                    ("figtree", "Figtree"), ("geist", "Geist"), ("inter", "Inter"),
-                    ("atkinson", "Atkinson Hyperlegible Next"), ("system", "System"),
-                ].into_iter().map(|(value, label)| {
-                    components::segmented_font_choice(&l, &format!("settings-reply-font-{value}"), label,
+                    ("figtree", "Figtree", "Figtree"), ("geist", "Geist", "Geist"), ("inter", "Inter", "Inter"),
+                    ("atkinson", "Atkinson", "Atkinson Hyperlegible Next"), ("system", "System", "System"),
+                ].into_iter().map(|(value, label, full)| {
+                    components::segmented_font_choice(&l, &format!("settings-reply-font-{value}"), label, full,
                         s.settings_panel.settings.reply_font == value, crate::look::preview_reply_face(value), move |s: &mut State, _| {
                             if appearance_row_active(s, "Reply font") { set_reply_font(s, value); }
                         })
                 });
                 group = group.child(section(appearance_line(&l, "settings-line-reply-font", false,
-                    components::line_words(&l, "Reply font", "The face for messages, replies and documents. The rest of the app keeps its own."),
-                    components::segmented(&l, "settings-reply-font", "The face for messages, replies and documents", options).flex_wrap().max_w_frac(0.48))));
+                    components::line_words(&l, "Reply font", "The face for messages, replies and documents."),
+                    components::segmented(&l, "settings-reply-font", "The face for messages, replies and documents", options))));
             }
             "Code font" => {
-                let option = |(value, label): (&'static str, &'static str)| {
-                        components::segmented_font_choice(&l, &format!("settings-code-font-{value}"), label,
-                            s.settings_panel.settings.code_font == value, rune::Family::Named(label), move |s: &mut State, tx| {
+                // One line, as every other setting on this page: each short name in its own face.
+                let options = [
+                    ("geist", "Geist", "Geist Mono"), ("paper", "Paper", "Paper Mono"),
+                    ("jetbrains", "JetBrains", "JetBrains Mono"), ("atkinson", "Atkinson", "Atkinson Hyperlegible Mono"),
+                ].into_iter().map(|(value, label, full)| {
+                    components::segmented_font_choice(&l, &format!("settings-code-font-{value}"), label, full,
+                        s.settings_panel.settings.code_font == value, rune::Family::Named(full), move |s: &mut State, tx| {
                             if appearance_row_active(s, "Code font") { set_code_font(s, value, tx); }
                         })
-                };
-                // A single radio group on the right of the setting. Keep the
-                // original Paper choice on the setting's centre line, with
-                // the longer names drawing at their own face and size.
-                // Three compact tracks are ordered top to bottom, not a
-                // broad wrapped panel that crowds the setting's description.
-                let options = col().gap(2.0)
-                    .child(row().justify_end().child(option(("geist", "Geist Mono"))))
-                    .child(row().justify_end().gap(2.0).flex_wrap()
-                        .child(option(("paper", "Paper Mono")))
-                        .child(option(("jetbrains", "JetBrains Mono"))))
-                    .child(row().justify_end().child(option(("atkinson", "Atkinson Hyperlegible Mono"))));
+                });
                 group = group.child(section(appearance_line(&l, "settings-line-code-font", false,
                     components::line_words(&l, "Code font", "The face for code, paths and commands. Replies and the rest of the app keep theirs."),
-                    components::segmented(&l, "settings-code-font", "The face for code, paths and commands", [options]).max_w_frac(0.48))));
+                    components::segmented(&l, "settings-code-font", "The face for code, paths and commands", options))));
             }
             "Terminal faces" => group = group.child(section(face_preference(s, &l, false, true))),
             "What a face says" => group = group.child(section(face_legend(s, &l, false))),

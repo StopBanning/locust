@@ -104,14 +104,14 @@ fn job225_real_font_radios_change_the_open_conversation_and_release_preview_face
     assert_eq!(rune::text::font_epoch(), preview_epoch, "ordinary picker redraws don't rebuild the same palette");
     rt.update(|s,_| s.settings_panel.error.clear());settle(&mut rt);
     assert!(by_key(&rt,"settings-line-reply-font").rect[1] < by_key(&rt,"settings-line-code-font").rect[1]);
-    for (id,label) in [("figtree","Figtree"),("geist","Geist"),("inter","Inter"),("atkinson","Atkinson Hyperlegible Next"),("system","System")] {
+    for (id,short,label) in [("figtree","Figtree","Figtree"),("geist","Geist","Geist"),("inter","Inter","Inter"),("atkinson","Atkinson","Atkinson Hyperlegible Next"),("system","System","System")] {
         let e=by_key(&rt,&format!("settings-reply-font-{id}"));
-        assert_eq!(e.role,"radio"); assert_eq!(e.text.as_deref(),Some(label));
+        assert_eq!(e.role,"radio"); assert_eq!(e.text.as_deref(),Some(short)); assert_eq!(e.label.as_deref(),Some(label));
         assert_eq!(e.text_style.unwrap().family,crate::look::preview_reply_face(id));
     }
-    for (id,label) in [("geist","Geist Mono"),("paper","Paper Mono"),("jetbrains","JetBrains Mono"),("atkinson","Atkinson Hyperlegible Mono")] {
+    for (id,short,label) in [("geist","Geist","Geist Mono"),("paper","Paper","Paper Mono"),("jetbrains","JetBrains","JetBrains Mono"),("atkinson","Atkinson","Atkinson Hyperlegible Mono")] {
         let e=by_key(&rt,&format!("settings-code-font-{id}"));
-        assert_eq!(e.role,"radio");assert_eq!(e.text.as_deref(),Some(label));
+        assert_eq!(e.role,"radio");assert_eq!(e.text.as_deref(),Some(short));assert_eq!(e.label.as_deref(),Some(label));
         assert_eq!(e.text_style.unwrap().family,Family::Named(label));
     }
     // Press the real radio, leave the actual Settings screen with Escape:
@@ -171,9 +171,11 @@ fn job225_all_font_previews_fit_and_press_at_the_minimum_window_width() {
             let expected=rune::text::measure(radio.text.as_deref().unwrap(),&[],radio.text_style.unwrap(),None).0;
             assert!(w >= expected, "{key}: the whole preview fits, not a clipped shorter label: {w} vs {expected}");
             assert_eq!(h,24.0,"{key}: the original control height");
-            assert!(x >= row.rect[0]+row.rect[2]/2.0 && x+w <= row.rect[0]+row.rect[2]+0.5,
-                "{key}: the preview is inside the right half of its line: {:?} vs {:?}",radio.rect,row.rect);
+            let words=rt.elements().into_iter().find(|e|e.role=="heading"&&e.text.as_deref()==Some(if kind=="reply"{"Reply font"}else{"Code font"})).unwrap();
+            assert!(x >= words.rect[0]+words.rect[2] && x+w <= row.rect[0]+row.rect[2]+0.5,
+                "{key}: the preview is right of the words and inside its line: {:?} vs {:?}, {:?}",radio.rect,words.rect,row.rect);
             assert!(y >= row.rect[1] && y+h <= row.rect[1]+row.rect[3]+0.5);
+            assert_eq!(y,by_key(&rt,&format!("settings-{kind}-font-{}",ids[0])).rect[1],"{key}: every choice is on the one line");
             press(&mut rt,&key);
             let selected=if kind=="reply" {&rt.state.settings_panel.settings.reply_font} else {&rt.state.settings_panel.settings.code_font};
             assert_eq!(selected.as_str(),id,"the actual visible radio accepted the press");

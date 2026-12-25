@@ -3,6 +3,7 @@
 
 use super::*;
 use chrono::{Local, Utc};
+#[cfg(not(test))]
 use locust_core::engine_api;
 use locust_core::profile_backup::{self, BackupCounts, BackupReading};
 use locust_core::retention::{self, PruneResult, StorageReport};

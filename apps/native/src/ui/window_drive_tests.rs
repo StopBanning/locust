@@ -2216,6 +2216,7 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
+    pump(&mut rt, "the trash read", |s| s.settings_panel.privacy.trash.held.is_some());
     settle(&mut rt);
 
     // 1. Back up via the folder dialog.
@@ -2359,6 +2360,7 @@ fn privacy_page_previews_and_confirms_retention_keeping_running_and_electron() {
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
+    pump(&mut rt, "the trash read", |s| s.settings_panel.privacy.trash.held.is_some());
     settle(&mut rt);
 
     click(&mut rt, "retention-days-30");
@@ -2440,6 +2442,7 @@ fn privacy_page_trash_lists_restores_and_keeps_owner() {
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
+    pump(&mut rt, "the trash read", |s| s.settings_panel.privacy.trash.held.is_some());
     settle(&mut rt);
 
     let trash_text = text_in(&rt, "trash-section").join(" ");
@@ -2501,6 +2504,7 @@ fn privacy_page_empties_trash_and_drops_owner_from_teammates_json() {
         s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
         crate::backup_section::reload(s);
     });
+    pump(&mut rt, "the trash read", |s| s.settings_panel.privacy.trash.held.is_some());
     settle(&mut rt);
 
     click(&mut rt, "trash-empty");

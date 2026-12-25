@@ -168,13 +168,15 @@ fn settings_offers_both_code_fonts_as_named_radios() {
         fonts.measure(label, style, 4.0).0 + 2.0 * look.t.px("space-5")
     };
     assert_eq!(crate::look_picker::tests::checked_in(&rt, "settings-code-font"), ["Geist Mono"]);
-    for (key, label) in [("geist", "Geist Mono"), ("paper", "Paper Mono")] {
+    for (key, short, label) in [("geist", "Geist", "Geist Mono"), ("paper", "Paper", "Paper Mono")] {
         let key = format!("settings-code-font-{key}");
         let node = rt.elements().into_iter().find(|n| n.key.as_deref() == Some(key.as_str())).unwrap();
         assert_eq!(node.role, "radio");
-        assert_eq!(node.text.as_deref(), Some(label));
-        let expected = width(&mut fonts, label, label);
-        let other = width(&mut fonts, label, if label == "Paper Mono" { "Geist Mono" } else { "Paper Mono" });
+        // Four faces share the line, so each shows a short name and is called by its whole one.
+        assert_eq!(node.label.as_deref(), Some(label));
+        assert_eq!(node.text.as_deref(), Some(short));
+        let expected = width(&mut fonts, short, label);
+        let other = width(&mut fonts, short, if label == "Paper Mono" { "Geist Mono" } else { "Paper Mono" });
         assert!((expected - other).abs() > 0.25, "fixture distinguishes the two faces");
         assert!((node.target[2] - expected).abs() < 0.25, "{label}: laid out at {} instead of {expected}", node.target[2]);
     }

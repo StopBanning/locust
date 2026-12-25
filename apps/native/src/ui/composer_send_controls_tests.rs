@@ -169,7 +169,7 @@ fn metal_off_keeps_the_plain_idle_circle_without_a_backplate() {
 fn typing_or_running_replaces_the_idle_metal_look_without_changing_the_action() {
     // One window per helper: a State is large, and a test's thread is small.
     #[inline(never)]
-    fn typed(size: (f32, f32), dark: bool, smoothing: bool) {
+    fn typed(size: (f32, f32), dark: bool, smoothing: rune::FontSmoothing) {
         let mut ready = Box::new(state("Send now"));
         ready.demo = false;
         ready.selected_ready = true;
@@ -183,7 +183,7 @@ fn typing_or_running_replaces_the_idle_metal_look_without_changing_the_action() 
         assert_eq!(element(&rt, "send-arrow").text_color, Some(theme_color(dark, SOLID, "color")));
     }
     #[inline(never)]
-    fn stopping(size: (f32, f32), dark: bool, smoothing: bool) {
+    fn stopping(size: (f32, f32), dark: bool, smoothing: rune::FontSmoothing) {
         let rt = drawn_send(running(""), size, dark, smoothing);
         let send = element(&rt, "send");
         assert_eq!(send.fill, theme_color(dark, DISC, "background"), "Stop keeps its own disc");
