@@ -196,6 +196,16 @@ pub(crate) fn sync_badge(s: &mut State) {
     }
 }
 
+/// A notification without a mission still brings the window forward.
+pub(crate) fn bring_forward(s: &mut State) {
+    if let Some(tray) = &mut s.quit_guard.tray {
+        tray.leave();
+        tray.window.show();
+        tray.window.focus();
+        s.quit_guard.kept_in_background = false;
+    }
+}
+
 /// Electron main/index.ts:11240–11252,11508–11516 and App.tsx:8684–8687: a Dock activation
 /// opens the first conversation wait, even with the window already visible. Tray menu Open is separate.
 pub(crate) fn reopen(s: &mut State, _has_visible: bool, tx: &mut Tx) -> bool {
@@ -210,7 +220,7 @@ pub(crate) fn reopen(s: &mut State, _has_visible: bool, tx: &mut Tx) -> bool {
             && (s.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == id)
                 || crate::selected_conversation(s).is_some_and(|(_, conv)| conv.conversation_id.as_deref() == Some(id)));
         if !already_open {
-            crate::open_pressed_notification(s, tx, Some(id.to_owned()));
+            crate::open_notification_target(s, tx, Some(id.to_owned()));
         }
     }
     let Some(tray) = &mut s.quit_guard.tray else { return false };

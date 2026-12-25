@@ -17,6 +17,7 @@ fn opencode_models(s: &State, teammate_id: &str) -> Vec<locust_core::engine::Mod
         .unwrap_or_default()
 }
 
+/// App.tsx:6427-6434: stops the run, puts the chat box on the next model and hands the message back with its files.
 fn apply_switch(s: &mut State, teammate_id: &str, next_runtime: &str, next_model: &str, prompt: &str) {
     stop(s);
     s.picks.insert(
@@ -29,32 +30,33 @@ fn apply_switch(s: &mut State, teammate_id: &str, next_runtime: &str, next_model
         },
     );
     if !prompt.is_empty() {
-        s.draft.replace_text(prompt);
+        let (words, files) = locust_core::attachments::split_attachments(prompt);
+        s.draft.replace_text(words);
+        s.attached = files;
         s.draft.focused = true;
     }
 }
 
-fn offer_button(
-    key: &'static str,
-    label: String,
-    teammate_id: String,
-    next_runtime: String,
-    next_model: String,
-    prompt: String,
-    p: &Palette,
-) -> El {
-    el().key(key)
-        .px(10.0)
-        .py(6.0)
-        .radius(crate::look::shape::FREE_OFFER_OFFER_BUTTON_CORNER)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .child(text(label.clone()).font(type_::LABEL).color(p.text))
-        .role("button")
-        .label(label)
-        .on_press(move |s: &mut State| {
-            apply_switch(s, &teammate_id, &next_runtime, &next_model, &prompt);
-        })
+/// `.lc-diagnostic__action` (shell.css:10630-10651): the press inside a busy provider's own note, under its words
+/// (ThreadItems.tsx:1470-1478).
+pub(super) fn busy_press(s: &State, p: &Palette) -> Option<El> {
+    let pane = s.ledger.as_ref()?;
+    let turn = pane.snapshot.turn_metas.last().filter(|_| turn_running(s) && pane.snapshot.busy_note.is_some())?;
+    let teammate = pane.header.id.clone();
+    let next = locust_core::route_rows::next_free_model(&turn.runtime, Some(&turn.model), &opencode_models(s, &teammate), &[])?.id.clone();
+    let prompt = turn.prompt.clone();
+    let label = format!("Stop and switch to {}", locust_core::teammate_tooltip::route_model_name("opencode", &next));
+    let l = crate::look::controls::Look::of(p);
+    let press = move |s: &mut State, _: &mut Tx| apply_switch(s, &teammate, "opencode", &next, &prompt);
+    Some(row().key("busy-free-offer")
+        .h(crate::look::shape::FREE_OFFER_NOTE_PRESS_HEIGHT).px(l.t.px("space-4")).center_y()
+        .radius(crate::look::shape::FREE_OFFER_NOTE_PRESS_PILL)
+        .fill(l.c("bg-control")).border(1.0, l.c("border-control"))
+        .hover(l.c("hover-surface")).hover_border(l.c("border-hover")).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .child(text(label.clone()).font(type_::BODY).color(l.c("text-primary")))
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(label)
+        .on_press_tx(press.clone())
+        .on_key(crate::sidebar::enter_on_conversation_button(press)))
 }
 
 /// Which ended free run can offer to put its prompt back in the composer.
@@ -185,24 +187,9 @@ fn view_at(s: &State, p: &Palette, column_width: f32, now_ms: i64) -> Option<El>
     let models = opencode_models(s, &teammate_id);
     let next = locust_core::route_rows::next_free_model(&runtime, Some(&model), &models, &[]);
 
-    if pane.snapshot.busy_provider && let Some(next) = next {
-        let label = format!("Stop and switch to {}", locust_core::teammate_tooltip::route_model_name("opencode", &next.id));
-        return Some(
-            row()
-                .w_full()
-                .max_w(720.0)
-                .px(24.0)
-                .pb(12.0)
-                .child(offer_button(
-                    "busy-free-offer",
-                    label,
-                    teammate_id,
-                    "opencode".into(),
-                    next.id.clone(),
-                    prompt,
-                    p,
-                )),
-        );
+    // Said and offered in the provider's own note (`busy_press`).
+    if pane.snapshot.busy_note.is_some() && next.is_some() {
+        return None;
     }
 
     let has_work = turn_items.iter().any(|i| {
@@ -333,9 +320,11 @@ mod tests {
         fn test_view(s: &State, _cx: &mut Cx<State>) -> El {
             let p = Palette::new(true);
             let now = NOW_MS.with(|c| c.get());
+            let items = &s.ledger.as_ref().unwrap().items;
             col().w_full().h_full().children(view_at(s, &p, 720.0, now))
+                .children((!items.is_empty()).then(|| crate::messages::message_column(items, "Wren", &p, s)))
         }
-        let mut rt = Runtime::new(s, test_view, (800.0, 200.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(s, test_view, (800.0, 400.0), Env::new(true, 1.0));
         rt.frame(0.0);
         rt
     }
@@ -368,7 +357,11 @@ mod tests {
     fn render_recorded_busy(code: &str) -> Runtime<State> {
         let snap = recorded_busy(code);
         let mut rt = render_offer("opencode", "opencode/glm-5.3-flash-free", "2026-09-26T19:00:00.000Z", vec![], 0);
-        rt.update(move |s, _| s.ledger.as_mut().unwrap().snapshot = snap);
+        rt.update(move |s, _| {
+            let pane = s.ledger.as_mut().unwrap();
+            pane.items = snap.items.clone();
+            pane.snapshot = snap;
+        });
         rt.frame(0.016);
         rt
     }
@@ -425,6 +418,22 @@ mod tests {
         assert_eq!(pick.runtime.as_deref(), Some("opencode"));
         assert_eq!(pick.model, "opencode/beam-free");
         assert_eq!(rt.state.draft.text, "Where can I keep savings for three years?");
+    }
+
+    // App.tsx:6430-6433: `setHandBack({ text: split.text, attachments: split.attachments })`.
+    #[test]
+    fn a_message_sent_with_a_file_comes_back_with_the_file_not_with_its_listing_in_the_words() {
+        let sent = locust_core::attachments::with_attachments("Compare these.", &["/made-up/table.csv".to_owned()]);
+        assert_ne!(sent, "Compare these.");
+        let mut rt = render_recorded_busy("opencode.provider_busy.runtime_error");
+        rt.update(move |s, _| s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().prompt = sent);
+        rt.frame(0.016);
+        let (x, y) = rt.find("busy-free-offer").expect("busy offer button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_eq!(rt.state.draft.text, "Compare these.");
+        assert_eq!(rt.state.attached, ["/made-up/table.csv"]);
     }
 
     // a-free-model-that-says-nothing-is-offered-another.test.tsx

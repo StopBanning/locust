@@ -253,11 +253,50 @@ fn audit_one(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
     if expected.is_some_and(|key|rt.find(key).is_none()){
         eprintln!("LAYOUT_INACCESSIBLE\t{name}\tfixture did not mount {}",expected.unwrap());return;
     }
+    assert_named_textboxes(&rt,name);
     let mut unknown=inspect(&rt,name,"1120-standard",SMALL);
     rt.set_viewport(WIDE,1.0);settle(&mut rt);unknown+=inspect(&rt,name,"1240-standard",WIDE);
     rt.update(|s,_|lengthen(s));settle(&mut rt);unknown+=inspect(&rt,name,"1240-largest-long",WIDE);
     rt.set_viewport(SMALL,1.0);settle(&mut rt);unknown+=inspect(&rt,name,"1120-largest-long",SMALL);
     if std::env::var_os("LOCUST_LAYOUT_DIAGNOSTIC").is_none(){assert_eq!(unknown,0,"{name}: unreviewed mounted layout findings");}
+}
+
+/// Read the actual accessibility tree; placeholder or adjacent visual prose
+/// is not a textbox name. The existing layout sweep mounts every fixture.
+fn assert_named_textboxes(rt:&Runtime<State>,name:&str) {
+    use rune::accesskit::Role;
+    let tree=rt.accessibility_tree();
+    for (_,n) in &tree.nodes {
+        if matches!(n.role(),Role::TextInput|Role::MultilineTextInput|Role::SearchInput|Role::PasswordInput) {
+            assert!(n.label().is_some_and(|label|!label.trim().is_empty()),
+                "{name}: unnamed mounted text box {:?}", n.author_id());
+        }
+    }
+}
+
+#[inline(never)]
+fn named_field(fixture:impl FnOnce(&mut State),key:&str,expected:&str) {
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut s=State::default();fixture(&mut s);s.demo=true;s.browser.initialized=true;
+    s.layout_pref="wide".into();
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,WIDE,rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    settle(&mut rt);settle(&mut rt);
+    assert_named_textboxes(&rt,key);
+    let tree=rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_,n)|n.author_id()==Some(key)&&n.label()==Some(expected)),
+        "the actual {key} says {expected}");
+}
+
+#[test]
+fn job229_the_sidebar_and_room_editors_have_their_spoken_names() {
+    named_field(org_sidebar_scene,"sidebar-search","Search conversations");
+    named_field(|s|{org_sidebar_scene(s);s.rename_id=Some("sample-1".into());},"rename-draft","Name this conversation");
+    named_field(|s|{org_sidebar_scene(s);s.rename_id=Some("@new-project:sample-1".into());},"rename-draft","Name this project");
+    // org_sidebar_scene's made-up project has its own stable key.
+    named_field(|s|{org_sidebar_scene(s);s.rename_id=Some("@rename-group:grp_locust".into());},"group-rename-input-grp_locust","Project name");
+    named_field(|s|{team_scene(s);room_screen::open_new(s);},"room-create-name","Room name");
+    named_field(|s|{room_fixture(s,false);s.rooms.renaming=true;},"room-rename-input","Room name");
+    named_field(|s|{room_fixture(s,false);s.rooms.adding_task=true;},"room-task-add-input","Add a task");
 }
 
 fn named_scenes(shard:usize){

@@ -363,6 +363,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let mut column_opened = false;
     let mut time_marker_painted = false;
     let refused_note = refused_by_mode(items, s).map(|(at, _)| at);
+    // Thread.tsx:296, 584-589 `lastBusy`: only the newest busy note carries the press.
+    let busy_note = s.ledger.as_ref().and_then(|pane| pane.snapshot.busy_note.as_deref())
+        .and_then(|said| items.iter().rposition(|item| matches!(item, ledger::Item::Note { text, .. } if text == said)));
     // A stitched turn already places its divider at the point the handoff happened.
     let stitched_handoffs: std::collections::HashSet<&str> = items.iter().filter_map(|item| match item {
         ledger::Item::Handoff { to, .. } => Some(to.mission_id.as_str()),
@@ -1022,7 +1025,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     .or_else(|| teammate.and_then(|t| t.folder.as_deref()));
                 let summary = locust_core::cancellation::summary(&items[from..index], runtime, folder);
                 let last_stop = !items[index + 1..].iter().any(|i| matches!(i, ledger::Item::Note { text, .. } if text == "Stopped"));
-                let by_person = last_stop && s.stopped_by_you.as_deref().is_some_and(|c| Some(c) == s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.as_deref()));
+                let by_person = last_stop && snapshot.is_some_and(|snap| s.stopped_by_you.contains(&snap.tip));
                 // A continued route can hide the intervening User item. Use
                 // the record boundary too (Thread.tsx:1738–1771,1963).
                 let is_recorded_tip = timing.is_none_or(|(at, _)| snapshot.is_some_and(|snap| at + 1 == snap.timings.len()));
@@ -1054,7 +1057,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             ledger::Item::Limit { .. } => crate::failed_turn_cards::limit(s, items, index, &key, p),
             // Thread.tsx:1972: the runtime's words about a refused tool are folded under the offer instead.
             ledger::Item::Note { .. } if refused_note == Some(index) => continue,
-            ledger::Item::Note { level, text: body } if !level.is_empty() => crate::failed_turn_cards::diagnostic(level, body, p),
+            ledger::Item::Note { level, text: body } if !level.is_empty() => crate::failed_turn_cards::diagnostic_with(
+                level, body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p),
             ledger::Item::Note { text: body, .. } => text(body.clone())
                 .font(type_::LABEL)
                 .color(p.muted)

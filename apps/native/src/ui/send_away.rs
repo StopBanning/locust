@@ -427,6 +427,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     s.queue_io.admitted(send.start.attempt, &send.originals);
                 }
                 issue_list::reload_on_receipt(s);
+                let first_turn = send.flight.as_ref().is_some_and(|flight| flight.conversation_id.is_none());
                 if let Some(flight) = send.flight.take().filter(|flight| flight.conversation_id.is_none()) {
                     let admitted = AdmittedRow { conversation: started.conversation_id.clone(),
                         turn: turn_of(&started), flight, attempt: send.start.attempt };
@@ -439,7 +440,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     move_queue(s, key, &started.conversation_id, false, cloud_mission);
                 }
                 if send.stop_when_named.take().is_some() {
-                    stop_away(s, &started);
+                    stop_away(s, &started, first_turn);
                 }
                 // Only the list receives a late success. The attached branch in main owns the visible pane.
                 refresh_recent(s);
@@ -510,7 +511,7 @@ pub(super) fn reconcile_unconfirmed_stops(s: &mut State) -> bool {
     for (mark, mission, running) in matched {
         s.unconfirmed_stops.remove(&mark);
         if running {
-            stop_away(s, &Started { conversation_id: mission, turn: None, mode: String::new() });
+            stop_away(s, &Started { conversation_id: mission.clone(), turn: Some(mission), mode: String::new() }, false);
         }
     }
     changed
@@ -522,6 +523,9 @@ pub(super) fn reconcile_unconfirmed_stops(s: &mut State) -> bool {
 pub(super) struct AwayStop {
     /// The turn's own id, not its conversation's: a reply has the conversation's other turns before it.
     turn: String,
+    // Exact attribution, if the receipt named a mission. Legacy stop
+    // addresses may be conversation aliases and confer no attribution.
+    marked: Option<String>,
     answer: Latest<Result<String, String>>,
     on_screen_answer: Latest<(String, Result<String, String>)>,
     /// Why it could not be stopped.
@@ -538,8 +542,16 @@ fn turn_of(started: &Started) -> String {
 }
 
 /// The start on screen was accepted: `stop_press_ui::named` may have a Stop for the turn it made.
+fn exact_started_turn(started: &Started, first_turn: bool) -> Option<String> {
+    // Old hosts name only the conversation. That is the turn's id ONLY
+    // when this was the first send, not when it was a follow-up.
+    started.turn.clone().or_else(|| first_turn.then(|| started.conversation_id.clone()))
+}
+
 pub(super) fn accepted_on_screen(s: &mut State, started: &Started) {
-    s.send_start.named = Some((started.conversation_id.clone(), turn_of(started)));
+    let first_turn = s.flight.as_ref().is_some_and(|flight| flight.conversation_id.is_none());
+    s.send_start.named = exact_started_turn(started, first_turn)
+        .map(|turn| (started.conversation_id.clone(), turn));
 }
 
 /// The turn the start on screen made in `conversation`.
@@ -549,19 +561,16 @@ pub(super) fn turn_on_screen(s: &State, conversation: &str) -> Option<String> {
 
 /// App.tsx:6139-6162: stopped while it was still starting, so its turn is cancelled as soon as it has a name, whatever
 /// is on screen. A start opened again took its press with it (`open_row`), and `stop_press_ui::named` sends that one.
-fn stop_away(s: &mut State, started: &Started) {
+fn stop_away(s: &mut State, started: &Started, first_turn: bool) {
     let native = s.engine == Some(Kind::Native);
-    // The mark holds one conversation. The one on screen keeps its own.
-    let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_ref());
-    if s.stopped_by_you.is_none() || s.stopped_by_you.as_ref() != shown {
-        s.stopped_by_you = Some(started.conversation_id.clone());
-    }
+    let marked = exact_started_turn(started, first_turn);
+    if let Some(turn) = &marked { s.stopped_by_you.insert(turn.clone()); }
     let turn = turn_of(started);
     // Locust's door stops a conversation by its id; this window's engine knows the turn itself.
     let asked = if native { turn.clone() } else { started.conversation_id.clone() };
     let answer = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     answer.request(asked, move |id| stop_press_ui::stop_by_id(native, &id));
-    s.away_stops.push(AwayStop { turn, answer, on_screen_answer: Latest::default(), failed: None });
+    s.away_stops.push(AwayStop { turn, marked, answer, on_screen_answer: Latest::default(), failed: None });
 }
 
 /// Electron App.tsx:6344–6361 owns cancellation by run, not by the pane that
@@ -569,6 +578,7 @@ fn stop_away(s: &mut State, started: &Started) {
 /// conversation switch and leave a fresh slot for the next conversation.
 pub(super) fn park_stop(s: &mut State) {
     let Some(turn) = s.stopping_turn.take() else { return };
+    let marked = s.stopping_person_turn.take();
     s.stopping_receipt_pending = false;
     let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     let on_screen_answer = std::mem::replace(&mut s.stopping, fresh);
@@ -579,7 +589,10 @@ pub(super) fn park_stop(s: &mut State) {
     let mut failed = None;
     if !on_screen_answer.is_pending() {
         match on_screen_answer.take() {
-            Some((_, Err(why))) if why == stop_press_ui::ALREADY_ENDED => return,
+            Some((_, Err(why))) if why == stop_press_ui::ALREADY_ENDED => {
+                if let Some(marked) = &marked { s.stopped_by_you.remove(marked); }
+                return;
+            },
             Some((_, Err(why))) => failed = Some(why),
             None if !acknowledged => return,
             _ => {}
@@ -587,7 +600,7 @@ pub(super) fn park_stop(s: &mut State) {
     }
     if acknowledged { s.stop_acknowledged = None; }
     s.away_stops.retain(|stop| stop.turn != turn);
-    s.away_stops.push(AwayStop { turn, answer: Latest::default(), on_screen_answer, failed });
+    s.away_stops.push(AwayStop { turn, marked, answer: Latest::default(), on_screen_answer, failed });
 }
 
 /// Reads the answers, and lets go of a turn that is over. Nothing is said here: what is on screen may be another
@@ -595,10 +608,12 @@ pub(super) fn park_stop(s: &mut State) {
 fn poll_stops(s: &mut State) -> bool {
     let mut changed = false;
     let pane = s.ledger.as_ref();
+    let person_stops = &mut s.stopped_by_you;
     s.away_stops.retain_mut(|stop| {
         match stop.answer.take().or_else(|| stop.on_screen_answer.take().map(|(_, result)| result)) {
             // App.tsx:6148: a run that ended by itself first gets no words.
             Some(Err(why)) if why == stop_press_ui::ALREADY_ENDED => {
+                if let Some(marked) = &stop.marked { person_stops.remove(marked); }
                 changed = true;
                 return false;
             }
@@ -648,18 +663,23 @@ pub(super) fn turn_to_stop(s: &State) -> Option<String> {
         return Some(pane.snapshot.tip.clone());
     }
     let conversation = pane.conversation.conversation_id.as_ref()?;
-    Some(turn_on_screen(s, conversation).unwrap_or_else(|| conversation.clone()))
+    turn_on_screen(s, conversation).or_else(|| s.own_turn.as_ref()
+        .filter(|own| &own.conversation == conversation).and_then(|own| own.tip.clone()))
 }
 
 /// App.tsx:6372-6388: the Stop in `State::stopping` failed, and why is kept with the turn it was pressed on. The
 /// window's one status line is written again by the next read of a running turn, and is over whatever is on screen.
 pub(super) fn stop_failed(s: &mut State, asked: &str, why: String) {
     let turn = s.stopping_turn.take();
+    let marked = s.stopping_person_turn.take();
     // App.tsx:6376: a run that ended by itself first gets no words.
-    if why == stop_press_ui::ALREADY_ENDED { return; }
+    if why == stop_press_ui::ALREADY_ENDED {
+        if let Some(marked) = &marked { s.stopped_by_you.remove(marked); }
+        return;
+    }
     if let Some(turn) = turn {
         s.away_stops.retain(|stop| stop.turn != turn);
-        s.away_stops.push(AwayStop { turn, answer: Latest::default(), on_screen_answer: Latest::default(), failed: Some(why) });
+        s.away_stops.push(AwayStop { turn, marked, answer: Latest::default(), on_screen_answer: Latest::default(), failed: Some(why) });
         return;
     }
     // With no record there is no turn to keep it with, and no read to write over it either.

@@ -235,13 +235,30 @@ fn land_words(s: &mut State, ended: EndRead, tell: bool, show: &mut impl FnMut(&
     match ended.words {
         Some(Words::Notice(notice)) if tell => show(&notice.title, &notice.body, notice.opens.as_deref()),
         Some(Words::Finish(finish)) => {
-            if s.finishes.is_empty() {
-                s.finishes_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(attention::FINISH_WINDOW_MS));
-            }
-            s.finishes.push(finish);
-            s.finish_ids.push(ended.id);
+            hold_finish(s, finish, Some(ended.id));
         }
         _ => {}
+    }
+}
+
+/// Pull-request watches enter the same four-second burst as ordinary finishes
+/// (main/index.ts:3597–3604; attention.ts:158–171,203–206). They open no mission.
+pub(super) fn pull_request_news(s: &mut State, news: &locust_core::pull_requests::PullRequestNews) {
+    hold_finish(s, (format!("Pull request #{}", news.number), format!("{}.", news.said)), None);
+}
+
+fn hold_finish(s: &mut State, words: (String, String), mission: Option<String>) {
+    if s.finishes.is_empty() {
+        s.finishes_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(attention::FINISH_WINDOW_MS));
+    }
+    s.finishes.push(words);
+    // Only conversation IDs enter this list; a later PR must not replace one.
+    if let Some(mission) = mission { s.finish_ids.push(mission); }
+}
+
+pub(super) fn wake_finish(s: &State, tx: &mut Tx) {
+    if let Some(due) = s.finishes_due {
+        tx.wake_after(due.saturating_duration_since(std::time::Instant::now()));
     }
 }
 

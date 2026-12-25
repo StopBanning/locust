@@ -12,8 +12,8 @@ pub(super) struct Attempt {
     refusal: Arc<OnceLock<String>>,
 }
 
-fn resume(s: &mut State, mission: String, runtime: String) {
-    if s.flight.is_some() || s.sending.is_pending() {
+fn resume(s: &mut State, mission: String, _recorded_runtime: String) {
+    if s.flight.is_some() || s.sending.is_pending() || locust_core::invariants::lock(&s.turn_undo.resume_unknown).contains(&mission) {
         return;
     }
     let Some(pane) = s.ledger.as_ref().filter(|pane| {
@@ -21,6 +21,7 @@ fn resume(s: &mut State, mission: String, runtime: String) {
     }) else {
         return;
     };
+    let Some(request) = crate::thread_view::resume_route(s, mission.clone()) else { return };
     let header = pane.header.clone();
     let conversation_id = pane.conversation.conversation_id.clone();
     let refusal = Arc::new(OnceLock::new());
@@ -35,15 +36,36 @@ fn resume(s: &mut State, mission: String, runtime: String) {
     set_status(s, &header.id, "Sending…", StatusTone::Muted);
     s.flight = Some(Flight {
         teammate_id: header.id.clone(),
-        conversation_id,
+        conversation_id: conversation_id.clone(),
         header: Some(header),
         after_tip: Some(mission.clone()),
         message: None,
     });
-    s.sending.request((mission, runtime), move |(mission, runtime)| {
-        locust_core::engine_api::api().carry(&mission, &runtime, None)
-            .map(|(turn, _, mode)| engine::Started { conversation_id: mission, mode, turn: Some(turn) })
-            .inspect_err(|why| { let _ = refusal.set(why.clone()); })
+    let unknown = s.turn_undo.resume_unknown.clone();
+    s.sending.request((request, conversation_id), move |(request, anchor)| {
+        let mission=request.mission.clone();
+        let result=locust_core::engine_api::api().resume_window(request).and_then(|answer| {
+            if answer["ok"] == false {
+                return Err(answer["error"]["message"].as_str().unwrap_or("The mission could not be resumed.").to_owned());
+            }
+            let receipt=&answer["data"];
+            let successor=receipt["missionId"].as_str().filter(|id| locust_core::ledger::safe_id(id) && *id!=mission);
+            let mode=receipt["mode"].as_str();
+            match (successor,mode) {
+                (Some(turn),Some(mode)) if answer["ok"]==true && receipt["continuesFrom"]["missionId"]==mission => Ok(engine::Started {
+                    conversation_id: anchor.unwrap_or_else(||mission.clone()), mode:mode.to_owned(), turn:Some(turn.to_owned()),
+                }),
+                _=>Err(native::RESUME_UNKNOWN.into()),
+            }
+        });
+        result.map_err(|why| {
+            let why=if native::resume_answer_unknown(&why) {
+                locust_core::invariants::lock(&unknown).insert(mission);
+                native::RESUME_UNKNOWN.to_owned()
+            } else {why};
+            let _=refusal.set(why.clone());
+            why
+        })
     });
 }
 
@@ -99,9 +121,11 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         _ => None,
     };
     let offer = unsupported.as_ref().or(pane.snapshot.recovery.as_ref());
+    let unknown = locust_core::invariants::lock(&s.turn_undo.resume_unknown).contains(tip);
     let refusal = s.turn_undo.resume_attempt.as_ref()
         .filter(|attempt| &attempt.mission == tip)
         .and_then(|attempt| attempt.refusal.get());
+    let refusal = refusal.map(String::as_str).or(unknown.then_some(native::RESUME_UNKNOWN));
     if offer.is_none() && refusal.is_none() {
         return None;
     }
@@ -156,13 +180,14 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             }
             card = card.child(list);
         }
-        // The turn's own agent: a resume here is a follow-up on it, never a switch.
+        // The current composer chooses the route, not the old turn. The original runtime
+        // remains a stale-paint guard, and the engine determines the seam.
         if let (Some(runtime), Some(label)) = (runtime, locust_core::recovery::resume_control(offer)) {
             let tip = tip.clone();
             let painted = offer.clone();
             let conversation = pane.conversation.conversation_id.clone();
             let mut actions = row().w_full().gap(gap).flex_wrap().center_y().child(
-                resume_button(&l, label, s.flight.is_some() || s.sending.is_pending() || pane.snapshot.running)
+                resume_button(&l, label, s.flight.is_some() || s.sending.is_pending() || pane.snapshot.running || unknown)
                     .key("resume-from-checkpoint")
                     .on_press(move |s: &mut State| resume_current(s, &tip, conversation.as_deref(), &runtime, &painted)),
             );
@@ -340,6 +365,105 @@ mod tests {
         settle(&mut rt);
         assert!(rt.find("resume-from-checkpoint").is_none(), "a refusal has no button");
         assert!(texts(&rt).iter().any(|t| t == "Cannot be resumed from here"));
+    }
+
+    // case: H6, App.tsx:6187–6202 / codex-mission.ts:3740–3799 — Resume reads the chosen route and records a seam on another agent.
+    #[test]
+    fn job229_resume_press_on_another_agent_starts_its_real_driver_and_records_the_switch() {
+        let (dirs, store, mut rt, cut_short, hook) = interrupted();
+        drop(hook);
+        let script=dirs.0.join("resume-claude.py");
+        std::fs::write(&script, r#"import json,sys
+message=json.loads(sys.stdin.readline())
+assert 'Synthetic prompt' in message['message']['content'], message
+print(json.dumps({'type':'system','subtype':'init','session_id':'33b21513-a4fb-478d-ad84-21cb7ef30571','model':'fixture-claude'}),flush=True)
+print(json.dumps({'type':'assistant','message':{'id':'resume_new','content':[{'type':'text','text':'Continued by the chosen agent.'}]}}),flush=True)
+print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':'Continued by the chosen agent.'}),flush=True)
+sys.stdin.read()
+"#).unwrap();
+        let _hook=native::hooks::install(store.clone(),Some((PathBuf::from("python3"),vec![script.to_string_lossy().into_owned()])));
+        let id=rt.state.ledger.as_ref().unwrap().header.id.clone();
+        rt.update(move |s,_| {
+            pick_composer_model(s,&id,TurnPick{runtime:Some("claude".into()),model:"fixture-claude".into(),effort:Some("high".into()),account:Some(None)});
+            pick_composer_mode(s,"ask".into());
+        });
+        settle(&mut rt);
+        click(&mut rt,"resume-from-checkpoint");
+        pump(&mut rt,"the chosen agent's turn",|s| {
+            if let Some(reason)=s.turn_undo.resume_attempt.as_ref().and_then(|a|a.refusal.get()) {
+                panic!("the chosen route was refused: {reason}");
+            }
+            s.flight.is_none() && s.ledger.as_ref().is_some_and(|p|!p.snapshot.running && !p.snapshot.tip.is_empty() && p.snapshot.tip!=cut_short)
+        });
+        let next=rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+        let metadata=first_record(&store,&next)["metadata"].clone();
+        assert_eq!(metadata["runtime"],"claude");
+        assert_eq!(metadata["model"],"fixture-claude");
+        assert_eq!(metadata["effort"],"high");
+        assert_eq!(metadata["mode"],"ask");
+        assert_eq!(metadata["continuesFrom"]["missionId"],cut_short);
+        assert_eq!(metadata["continuesFrom"]["reason"],"route-switch");
+        assert_eq!(metadata["startedBy"]["kind"],"resume");
+        settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t|t.contains("Continued by the chosen agent.")),"chosen driver's answer is drawn");
+        assert!(rt.find("resume-from-checkpoint").is_none());
+    }
+
+    // The same selected-route road with a stand-in that needs no Unix
+    // permission socket. The Claude witness remains unchanged for Mac.
+    #[test]
+    fn job229_resume_press_on_muse_uses_its_real_driver_and_records_the_switch() {
+        let (_dirs, store, mut rt, cut_short, hook) = interrupted();
+        drop(hook);
+        let _hook=native::hooks::install(store.clone(),Some((PathBuf::from("python3"),vec![
+            format!("{}/scripts/fixtures/m4-muse.py",env!("CARGO_MANIFEST_DIR")),
+            "echo-provider-run".into(),
+        ])));
+        let id=rt.state.ledger.as_ref().unwrap().header.id.clone();
+        rt.update(move |s,_| {
+            pick_composer_model(s,&id,TurnPick{runtime:Some("muse".into()),model:"fixture-muse".into(),effort:Some("high".into()),account:Some(None)});
+            pick_composer_mode(s,"ask".into());
+        });
+        settle(&mut rt);
+        click(&mut rt,"resume-from-checkpoint");
+        pump(&mut rt,"the chosen Muse turn",|s| {
+            if let Some(reason)=s.turn_undo.resume_attempt.as_ref().and_then(|a|a.refusal.get()) {
+                panic!("the chosen route was refused: {reason}");
+            }
+            s.flight.is_none() && s.ledger.as_ref().is_some_and(|p|!p.snapshot.running && !p.snapshot.tip.is_empty() && p.snapshot.tip!=cut_short)
+        });
+        let next=rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+        let metadata=first_record(&store,&next)["metadata"].clone();
+        assert_eq!(metadata["runtime"],"muse");
+        assert_eq!(metadata["model"],"fixture-muse");
+        assert_eq!(metadata["effort"],"high");
+        assert_eq!(metadata["mode"],"ask");
+        assert_eq!(metadata["continuesFrom"]["missionId"],cut_short);
+        assert_eq!(metadata["continuesFrom"]["reason"],"route-switch");
+        assert_eq!(metadata["startedBy"]["kind"],"resume");
+        assert!(metadata["prompt"].as_str().is_some_and(|p|p.contains("Synthetic prompt")));
+        settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t|t.contains("echo: Reply with exactly PING")),"chosen driver's answer is drawn");
+        assert!(rt.find("resume-from-checkpoint").is_none());
+    }
+
+    #[test]
+    fn job229_resume_unknown_receipt_stays_on_its_card_and_second_press_starts_nothing() {
+        let (_dirs, store, mut rt, cut_short, _hook) = interrupted();
+        let path=store.write_path(&cut_short).unwrap();
+        // The engine went away after claiming this resume but before its
+        // answer. The source ledger is the only surviving evidence.
+        locust_core::ledger_write::append_note_with_level(&path,"info","host.resume_admission","A resume of this run was asked for.").unwrap();
+        let before=std::fs::read(&path).unwrap();
+        click(&mut rt,"resume-from-checkpoint");
+        pump(&mut rt,"the unknown answer",|s|s.flight.is_none());
+        settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t|t.contains(native::RESUME_UNKNOWN)));
+        assert!(!rt.elements().iter().find(|e|e.key.as_deref()==Some("resume-from-checkpoint")).unwrap().focusable,"the unconfirmed Resume control is disabled");
+        let (x,y)=rt.find("resume-from-checkpoint").expect("recoverable source remains drawn");
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+        assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending(), "unknown does not issue a second request");
+        assert_eq!(std::fs::read(path).unwrap(),before);
     }
 
     #[test]

@@ -2046,6 +2046,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                             .child(
                                 name_keys(text_input(&s.rename_draft, type_::BODY)
                                     .key(format!("group-rename-input-{gid}"))
+                                    .label("Project name")
                                     .w_full()
                                     .single_line()
                                     .color(p.text)
@@ -2277,6 +2278,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 .child(
                     name_keys(text_input(&s.rename_draft, type_::BODY)
                         .key("rename-draft")
+                        .label(if id.starts_with("@new-project:") { "Name this project" } else { "Name this conversation" })
                         .w_full()
                         .single_line()
                         .color(p.text)
@@ -2327,6 +2329,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             .child(
                 text_input(&s.sidebar_query, rune::TextStyle::new(crate::look::type_::SIDEBAR_SEARCH_PX, 400.0))
                     .key("sidebar-search")
+                    .label("Search conversations")
                     .single_line()
                     .grow(1.0)
                     .color(l.c("text-primary"))

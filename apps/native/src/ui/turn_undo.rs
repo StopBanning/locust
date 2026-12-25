@@ -60,6 +60,7 @@ pub(super) struct Panel {
     pub(super) states: HashMap<String, UndoState>,
     asking: HashSet<String>,
     pub(super) resume_attempt: Option<crate::recovery_card::Attempt>,
+    pub(super) resume_unknown: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
     undoing: bool,
     refusal: Option<(PathBuf, String, String)>,
     asked: Option<ReadScope>,

@@ -447,13 +447,13 @@ fn start_receipt_kind(store:&Store,started:Started,conversation:Option<&str>,pre
 /// the one checkpoint actually written to the source and named by the
 /// successor (codex-mission.ts:3817–3825). It is not an ordinary follow-up
 /// or a carry-on response reconstructed from requested options.
-pub(crate) fn resume_receipt(store:&Store,started:Started,anchor:&str,source:&str,epoch:u64)->Option<Value>{
+pub(crate) fn resume_receipt(store:&Store,started:Started,anchor:&str,source:&str,epoch:u64,switching:bool)->Option<Value>{
     let mission=started.turn.clone()?;
     let mut result=start_receipt_kind(store,started,Some(anchor),Some(source),true)?;
     let actual=recorded(store,&mission).ok()?;
     let link=&actual["continuesFrom"];
     if actual["startedBy"]["kind"]!="resume"||actual["startedBy"]["epoch"]!=epoch||link["checkpointEpoch"]!=epoch{return None;}
-    if !matches!(link["reason"].as_str(),Some("follow-up"|"route-switch"))||link.get("runtimeThreadId").is_some(){return None;}
+    if link["reason"]!=(if switching{"route-switch"}else{"follow-up"}) || link.get("runtimeThreadId").is_some(){return None;}
     let (_,old)=recorded_ledger(store,source).ok()?;
     let checkpoint=old.records.iter().filter_map(|r|r.get("checkpoint")).find(|c|c["epoch"]==epoch)?;
     let safety=checkpoint["resumeSafety"].as_str().filter(|s|matches!(*s,"safe"|"approval-required"))?;

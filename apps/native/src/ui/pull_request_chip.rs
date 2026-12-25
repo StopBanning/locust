@@ -568,6 +568,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 if s.pr.watch_epochs.get(&news.url)!=Some(&epoch){continue;}
                 let bound=s.pr.watch_target.lock().unwrap_or_else(|e|e.into_inner()).folders.get(&news.url).cloned();
                 if !bound.is_some_and(|folder|canonical_watch_folder(&folder).as_ref()==Some(&folder)){continue;}
+                crate::attention_watch::pull_request_news(s, &news);
                 s.pr.news=Some(news);
             }
             WatchSaid::Read(epoch,pr) => {
