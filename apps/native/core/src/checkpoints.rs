@@ -1,5 +1,6 @@
 //! Bounded byte checkpoints owned by native. Never resets a user's index or branch.
-use crate::{changes, store::Store};
+use crate::store::Store;
+#[cfg(test)] use crate::changes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,6 +15,8 @@ use std::{
 };
 #[path="checkpoint_retention.rs"]
 mod retention;
+#[path="checkpoint_stat_cache.rs"]
+mod stat_cache;
 
 const MAX_FILE: u64 = 10 * 1024 * 1024;
 const MAX_FILES: usize = 20_000;
@@ -69,6 +72,10 @@ fn save_with(store: &Store, dir: &Path, name: &str, bytes: &[u8], settle: fn(&fs
     let path = dir.join(name);
     if path.is_file()
         && fs::read(&path)
+            .inspect(|bytes| {
+                #[cfg(test)] if dir.file_name().and_then(|n|n.to_str())==Some("blobs"){stat_cache::metrics::blob_read(bytes.len() as u64);}
+                #[cfg(not(test))] let _=bytes;
+            })
             .ok()
             .is_some_and(|existing| existing == bytes)
     {
@@ -134,6 +141,30 @@ fn bytes(path: &Path) -> io::Result<Vec<u8>> {
     }
     Ok(out)
 }
+fn read_copy(path: &Path) -> io::Result<(Vec<u8>,fs::Metadata,fs::Metadata)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path)?;
+    let before=file.metadata()?;
+    if !before.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut out = Vec::new();
+    Read::by_ref(&mut file)
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut out)?;
+    if out.len() as u64 > MAX_FILE {
+        return Err(io::Error::other("file too large"));
+    }
+    #[cfg(test)] stat_cache_tests::after_read(path);
+    let after=file.metadata()?;
+    Ok((out,before,after))
+}
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> io::Result<()> {
     if depth > 32 {
         return Err(io::Error::other(
@@ -187,12 +218,12 @@ pub fn take(store:&Store,workspace:&Path)->io::Result<Snapshot>{
     let dir=base(store,workspace)?;
     if dir.starts_with(workspace){return Err(io::Error::other("Checkpoint data cannot be inside the folder being kept."));}
     let lease=retention::capture_lease(store,&dir)?;
-    let mut snapshot=take_copy(store,workspace,changes::git(workspace,&["--version"]).is_ok(),std::time::Instant::now(),false)?;
+    let mut snapshot=take_copy(store,workspace,stat_cache::git_here(workspace),std::time::Instant::now(),false)?;
     snapshot._lease=Some(Arc::new(lease));
     Ok(snapshot)
 }
 fn take_held(store:&Store,workspace:&Path)->io::Result<Snapshot>{
-    take_copy(store,workspace,changes::git(workspace,&["--version"]).is_ok(),std::time::Instant::now(),true)
+    take_copy(store,workspace,stat_cache::git_here(workspace),std::time::Instant::now(),true)
 }
 
 /// How long a folder found too big to keep is believed, before it is listed again (TOO_BIG_REMEMBERED_MS): finding
@@ -258,14 +289,8 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
     // exactly as Electron's checkpoint store does. No project filters are executed.
     if git_here {
         let git_dir = dir.join("listing.git");
-        // Create the directory safely before asking git to initialise its own metadata.
-        save(store, &git_dir, "locust-owner", b"native")?;
-        changes::git(
-            workspace,
-            &["init", "-q", "--bare", &git_dir.to_string_lossy()],
-        )
-        .map_err(io::Error::other)?;
-        let output = changes::git(
+        stat_cache::ensure_listing(store,workspace,&git_dir)?;
+        let output = stat_cache::git(
             workspace,
             &[
                 &format!("--git-dir={}", git_dir.display()),
@@ -326,26 +351,33 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
     }
     let mut files = Files::new();
     let mut copied = 0u64;
+    let mut cache=stat_cache::Cache::load(store,&dir);
     for p in kept {
         let Ok(full) = safe(workspace, &p) else { continue };
-        // A file it could not read is not kept: Undo must leave it alone, never take it for one the turn made.
-        let content = match bytes(&full) {
-            Ok(content) => content,
-            Err(_) => {
-                not_kept.push(p);
-                continue;
-            }
+        // Check current metadata again: preflight may have raced a writer.
+        let reused=fs::symlink_metadata(&full).ok().and_then(|m|
+            cache.reuse(&dir,&p,&m).map(|hash|(hash,m.len())));
+        let (hash,size)=if let Some(reused)=reused {reused}else{
+            // A file it could not read is not kept: Undo must leave it alone, never take it for one the turn made.
+            let (content,before,after)=match read_copy(&full) {
+                Ok(content) => content,
+                Err(_) => { not_kept.push(p); continue; }
+            };
+            let size=content.len() as u64;
+            #[cfg(test)] stat_cache::metrics::read(size);
+            if copied+size>MAX_BYTES{return Err(too_big(&dir,TOO_MANY_BYTES.into(),now));}
+            let hash=hash(&content);
+            if held{retention::save_blob(store,&dir,&hash,&content)?;}
+            else{save(store,&dir.join("blobs"),&hash,&content)?;}
+            cache.kept(&dir,&p,&hash,size,&before,&after,std::time::SystemTime::now());
+            (hash,size)
         };
-        // A file may grow between the size check and the read. The budget still applies.
-        copied += content.len() as u64;
-        if copied > MAX_BYTES {
-            return Err(too_big(&dir, TOO_MANY_BYTES.into(), now));
-        }
-        let hash = hash(&content);
-        if held{retention::save_blob(store,&dir,&hash,&content)?;}
-        else{save(store,&dir.join("blobs"),&hash,&content)?;}
-        files.insert(p, hash);
+        // A file may grow between the size check and copy. Reused bytes also count.
+        copied+=size;
+        if copied>MAX_BYTES{return Err(too_big(&dir,TOO_MANY_BYTES.into(),now));}
+        files.insert(p,hash);
     }
+    cache.persist(store,&dir);
     Ok(Snapshot { files, not_kept, _lease:None })
 }
 pub struct Turn {
@@ -1668,3 +1700,7 @@ fn restore(
 #[cfg(test)]
 #[path = "too_big_remembered_tests.rs"]
 mod too_big_remembered_tests;
+
+#[cfg(test)]
+#[path="checkpoint_stat_cache_tests.rs"]
+mod stat_cache_tests;
