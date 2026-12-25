@@ -932,7 +932,7 @@ fn build_title_bar(
                 .child(el().key("titlebar-needs-you-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("amber-text")))
                 .child(text(chip.clone()).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("amber-text"))
                     .key("titlebar-needs-you-words"))
-                .role("button")
+                .role("button").focusable(true)
                 .label(chip)
                 .on_press(|s: &mut State| open_needs_you_menu(s)),
         );

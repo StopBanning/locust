@@ -393,7 +393,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
             .size(TRACK_WIDTH, TRACK_WIDTH)
             .radius(crate::look::shape::PROMPT_RAIL_MARK)
             .center()
-            .role("button")
+            .role("button").focusable(true)
             .label(line.clone())
             .child(el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color))
             .on_hover_change(move |s: &mut State, over, _| {
