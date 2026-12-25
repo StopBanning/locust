@@ -3855,6 +3855,110 @@ mod tests {
             .collect()
     }
 
+    fn job219_desk_answer(relay:&FakeRelay,browser:&DeskBrowser,id:&str)->Option<serde_json::Value>{
+        told_desk(relay,browser,0).into_iter().flat_map(|f|f["items"].as_array().cloned().unwrap_or_default())
+            .find(|v|v["kind"]=="res"&&v["id"]==id)
+    }
+    fn job219_read_value(relay:&FakeRelay,browser:&DeskBrowser,id:&str)->serde_json::Value{
+        let answer=job219_desk_answer(relay,browser,id).expect("actual sealed desk reply");
+        assert_eq!(answer["ok"],true,"{answer}");
+        serde_json::from_str(answer["value"].as_str().unwrap()).unwrap()
+    }
+
+    // main/index.ts:9477–9500,7325–7339,9342–9393,9335–9340: a
+    // paired browser gets the actual window's project, sidebar and thread,
+    // without needing to take the window. No calls are fabricated by test.
+    #[test]
+    fn job219_desk_boot_reads_the_real_project_roster_and_ledger() {
+        use serde_json::json;
+        let (root,store)=temp_store("desk-boot-read");
+        let project=root.0.join("project");std::fs::create_dir(&project).unwrap();
+        let project=std::fs::canonicalize(project).unwrap();
+        store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[{
+            "teammateId":"t_fixture","name":"Fixture teammate","hue":locust_core::native::HUES[0],
+            "role":locust_core::native::ROLES[0],"createdAt":"2026-01-01T00:00:00Z",
+            "route":{"runtime":"codex","model":"account-default","mode":"ask"}}],
+            "missionOwners":{"m_desk_fixture":"t_fixture"},"missionTitles":{"m_desk_fixture":"A real saved thread"}})).unwrap();
+        let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_desk_fixture","A project question","account-default","codex","codex",&[],None,
+            &json!({"workspaceId":locust_core::people::workspace_id(&project),"mode":"ask"})).unwrap();
+        writer.append("message.delta",json!({"itemId":"reply","operation":"replace","text":"The saved reply","final":true,"evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();drop(writer);
+        let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+        click_key(&mut rt,"phone-switch");
+        pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);
+        rt.update(|s,_|{
+            s.home.folder_path=Some(project.to_string_lossy().into_owned());
+            s.engine_presentation=Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+            s.engine_presentation_known=true;s.engine_presentation_poll=true;
+            poll_desk(s);
+        });
+        desk_frame(&relay,&browser,1,json!([
+            {"kind":"call","id":"app","channel":"app:info","args":"[]"},
+            {"kind":"call","id":"team","channel":"teammates:list","args":"[]"},
+            {"kind":"call","id":"history","channel":"mission-history:list","args":"[]"},
+            {"kind":"call","id":"one","channel":"mission-history:read","args":"[\"m_desk_fixture\"]"},
+            {"kind":"call","id":"denied","channel":"terminal:create","args":"[]"}
+        ]));
+        pump_until(&mut rt,"initial desk answers",|_|job219_desk_answer(&relay,&browser,"denied").is_some());
+        let app=job219_read_value(&relay,&browser,"app");assert_eq!(app["workspacePath"],project.to_string_lossy().as_ref());
+        assert_eq!(app["workspaceEmpty"],true);assert_eq!(app["workspaceName"],"project");
+        let team=job219_read_value(&relay,&browser,"team");assert_eq!(team["data"]["teammates"][0]["name"],"Fixture teammate");
+        assert_eq!(team["data"]["missionOwners"]["m_desk_fixture"],"t_fixture");
+        let history=job219_read_value(&relay,&browser,"history");assert_eq!(history["ok"],true,"{history}");
+        assert_eq!(history["data"]["missions"][0]["missionId"],"m_desk_fixture");
+        let one=job219_read_value(&relay,&browser,"one");assert_eq!(one["ok"],true,"{one}");
+        assert_eq!(one["data"]["mission"]["events"][0]["payload"]["text"],"The saved reply");
+        assert_eq!(job219_desk_answer(&relay,&browser,"denied").unwrap()["refused"],true);
+        assert!(!rt.state.elsewhere_cover.covered,"reads did not claim the window");
+
+        // A later unreadable store refuses rather than make the sidebar empty.
+        std::fs::write(store.root().join("teammates.json"),"{damaged").unwrap();
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"damaged","channel":"teammates:list","args":"[]"}]));
+        pump_until(&mut rt,"refused roster read",|_|job219_desk_answer(&relay,&browser,"damaged").is_some());
+        let damaged=job219_read_value(&relay,&browser,"damaged");assert_eq!(damaged["ok"],false,"{damaged}");
+        assert_eq!(damaged["error"]["code"],"TEAMMATES_UNAVAILABLE");
+
+        // An unknown engine answer is not a successful empty live list.
+        rt.update(|s,_|{s.engine_presentation_known=false;s.engine_presentation_poll=true;poll_desk(s);});
+        desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"unknown","channel":"mission-history:list","args":"[]"}]));
+        pump_until(&mut rt,"unknown engine refusal",|_|job219_desk_answer(&relay,&browser,"unknown").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"unknown")["ok"],false);
+    }
+
+    // The actual read call over the paired fake socket can be held while
+    // the mounted window draws and handles a key. The answer must not land
+    // under a different project after that window moves.
+    #[test]
+    fn job219_desk_read_held_across_project_change_refuses_old_answer() {
+        use serde_json::json;
+        let (root,store)=temp_store("desk-project-change");let first=root.0.join("before");let second=root.0.join("after");
+        std::fs::create_dir(&first).unwrap();std::fs::create_dir(&second).unwrap();
+        let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store,&relay));
+        click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);
+        let (entered,heard)=std::sync::mpsc::channel();let (release,wait)=std::sync::mpsc::channel();let wait=Mutex::new(Some(wait));
+        rt.update(|s,_|{
+            s.home.folder_path=Some(first.to_string_lossy().into_owned());poll_desk(s);
+            s.phone_anywhere_link.desk_reads.lock().unwrap().before_read=Some(Arc::new(move|channel|{
+                if channel=="app:info"&&let Some(wait)=wait.lock().unwrap().take(){entered.send(()).unwrap();wait.recv_timeout(Duration::from_secs(30)).unwrap();}
+            }));
+        });
+        std::thread::scope(|scope|{
+            let held=scope.spawn(||desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"held","channel":"app:info","args":"[]"}])));
+            heard.recv_timeout(Duration::from_secs(30)).unwrap();
+            rt.frame(0.05);assert!(rt.find("phone-switch").is_some());
+            rt.key(rune::Key::Tab.into());rt.frame(0.05);
+            rt.update(|s,_|{s.home.folder_path=Some(second.to_string_lossy().into_owned());poll_desk(s);});
+            assert!(job219_desk_answer(&relay,&browser,"held").is_none());
+            release.send(()).unwrap();held.join().unwrap();
+        });
+        let answer=job219_desk_answer(&relay,&browser,"held").expect("refused old read");
+        assert_eq!(answer["ok"],false,"{answer}");assert!(answer["message"].as_str().unwrap().contains("folder or profile changed"));
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"new","channel":"app:info","args":"[]"}]));
+        assert_eq!(job219_read_value(&relay,&browser,"new")["workspacePath"],second.to_string_lossy().as_ref());
+    }
+
     #[test]
     fn the_night_approvals_switch_turns_them_on_and_off_again_through_the_live_link() {
         let (_root, store) = temp_store("night");

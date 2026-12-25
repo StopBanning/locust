@@ -21,6 +21,8 @@ pub(super) struct View {
     generation: u64,
     engine: Option<Arc<PresentationReads>>,
     held: HashMap<&'static str, DeskValue>,
+    #[cfg(test)]
+    pub(super) before_read: Option<Arc<dyn Fn(&str)+Send+Sync>>,
 }
 pub(super) type Shared = Arc<Mutex<View>>;
 
@@ -43,7 +45,7 @@ pub(super) fn publish(s: &State, shared: &Shared) {
         workspace: s.home.folder_path.as_deref().filter(|p| !p.is_empty()).map(PathBuf::from),
         made: s.home.folder_invented,
     });
-    let engine = if locust_core::engine_api::shared() && !s.engine_presentation_known { None }
+    let engine = if (locust_core::engine_api::shared()||s.engine_presentation_poll) && !s.engine_presentation_known { None }
         else { crate::drawn_engine_presentation(s) };
     let mut held = HashMap::from([
         ("keychain:asking", value(json!({"asking":s.keychain_asking}))),
@@ -69,6 +71,11 @@ pub(super) fn in_scope<T>(shared: &Shared, store: &Store, work: impl FnOnce(Opti
         let view = shared.lock().unwrap_or_else(|e|e.into_inner());
         (owned(&view,store)?,view.generation,view.engine.clone(),view.held.get(channel).cloned())
     };
+    #[cfg(test)]
+    {
+        let hook=shared.lock().unwrap_or_else(|e|e.into_inner()).before_read.clone();
+        if let Some(hook)=hook{hook(channel);}
+    }
     let answer = work(scope.workspace.as_deref(),scope.made,engine.as_deref(),held);
     let view = shared.lock().unwrap_or_else(|e|e.into_inner());
     if view.generation != generation || owned(&view,store)? != scope { return Err(CHANGED.into()); }
@@ -196,6 +203,7 @@ pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,sha
             if HISTORY.contains(&channel){
                 // No invented current workspace identity. A History read of
                 // one exact mission doesn't require a chosen project.
+                if channel=="mission-history:list"&&workspace.is_none(){return Ok(fail("HISTORY_UNAVAILABLE","Local mission history could not be read."));}
                 let path=workspace.unwrap_or_else(||Path::new(""));
                 return locust_core::desk_history::read(&store,path,engine,channel,args);
             }
