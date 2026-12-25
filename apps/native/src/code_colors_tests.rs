@@ -66,6 +66,8 @@ fn job230_new_grammar_names_and_aliases_colour_real_reply_code() {
         (&["toml"][..], "name = 'paper'\nactive = true", "'paper'", Syntax::String),
         (&["ini", "cfg", "conf"][..], "[core]\neditor = vim", "vim", Syntax::String),
         (&["dockerfile", "docker"][..], "FROM alpine:3\nRUN echo done", "FROM", Syntax::Keyword),
+        (&["powershell", "ps1", "pwsh", "ps"][..], "Get-Item -Path 'somewhere'", "Get-Item", Syntax::Function),
+        (&["markdown", "md"][..], "# Heading\n- list", "# Heading", Syntax::Keyword),
         (&["shellscript", "console"][..], "echo done", "echo", Syntax::Function),
     ];
     for (aliases, source, word, kind) in fixtures {
@@ -80,7 +82,7 @@ fn job230_new_grammar_names_and_aliases_colour_real_reply_code() {
             assert!(actual.windows(2).all(|w| w[0].0.end <= w[1].0.start));
         }
     }
-    for unsupported in ["powershell", "ps1", "bat", "markdown", "ruby", "php", "lua", "brainfudge"] {
+    for unsupported in ["bat", "ruby", "php", "lua", "brainfudge"] {
         assert!(highlight_reply_code(false, Some(unsupported), "if x = 'y' # note").is_empty(), "do not pretend to know {unsupported}");
     }
 }

@@ -306,7 +306,7 @@ fn ranges_are_ordered_and_on_char_boundaries() {
     let langs = [
         Lang::Js, Lang::Ts, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html,
         Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff,
-        Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile,
+        Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile, Lang::Markdown, Lang::Powershell,
     ];
     for src in fixed.into_iter().chain(fuzz.iter().map(std::string::String::as_str)) {
         let end = coloured_len(src);
@@ -348,7 +348,7 @@ fn hostile_input_finishes_quickly_and_stays_bounded() {
     ];
     let t0 = std::time::Instant::now();
     for src in &inputs {
-        for lang in [Lang::Js, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html, Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff, Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile] {
+        for lang in [Lang::Js, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html, Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff, Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile, Lang::Markdown, Lang::Powershell] {
             let t = highlight(lang, src);
             assert!(t.len() <= MAX_TOKENS);
         }
@@ -483,5 +483,35 @@ fn job230_configuration_and_docker_have_their_own_syntax() {
 fn job230_new_aliases_name_the_same_scanner() {
     for (name, lang) in [(" c++ ", Lang::Cpp), ("cc", Lang::Cpp), ("hpp", Lang::Cpp), ("h", Lang::C), ("cs", Lang::Csharp), ("C#", Lang::Csharp), ("kt", Lang::Kotlin), ("docker", Lang::Dockerfile), ("cfg", Lang::Ini), ("conf", Lang::Ini), ("console", Lang::Shell)] {
         assert_eq!(Lang::from_name(name), Some(lang), "{name}");
+    }
+}
+
+#[test]
+fn job230_markdown_source_keeps_delimiters_and_code() {
+    let src = "# Head\n- **bold** and *italic* with `x` and [link](https://example.invalid)\n2. list\n> quote\n\n```rust\nfn main() {}\n```\nplain _unterminated";
+    has(Lang::Markdown,src,&[("# Head",Keyword),("-",Punctuation),("**bold**",Keyword),("*italic*",Keyword),("`x`",String),("[link](",Property),("https://example.invalid)",String),("2.",Punctuation),(">",Punctuation),("```",Punctuation),("rust",Type),("fn main() {}",String)]);
+    assert_eq!(kind_of(Lang::Markdown,src,"_unterminated"),None);
+    assert_eq!(toks(Lang::Markdown,"an_unmarked_word \\*not emphasis"),vec![]);
+    has(Lang::Markdown,"~~~\n# plain in fence\n~~~\n# Head",&[("# plain in fence",String),("# Head",Keyword)]);
+    has(Lang::Markdown,"before ``a`b`` after",&[("``a`b``",String)]);
+}
+
+#[test]
+fn job230_powershell_source_has_its_own_quoting() {
+    let src = "# note\n<# comment #>\nif ($env:PATH -ne $null) { Get-Item -Path 'can''t' ; Write-Host \"hi $name `\"!\" }\n@'\n# literal\n'@";
+    has(Lang::Powershell,src,&[("# note",Comment),("<# comment #>",Comment),("if",Keyword),("$env:PATH",Property),("-ne",Keyword),("$null",Number),("Get-Item",Function),("-Path",Parameter),("'can''t'",String),("Write-Host",Function),("\"hi ",String),("$name",Property),(" `\"!\"",String),("@'\n# literal\n'@",String)]);
+    has(Lang::Powershell,"$x = 3; FOREACH ($item in $items) { Write-Host '$literal' }",&[("$x",Property),("3",Number),("FOREACH",Keyword),("'$literal'",String)]);
+    assert_eq!(kind_of(Lang::Powershell,"`# not comment","# not comment"),None);
+}
+
+#[test]
+fn job230_new_raw_language_names_and_caps() {
+    for (name, lang) in [("powershell",Lang::Powershell),("ps1",Lang::Powershell),("pwsh",Lang::Powershell),("ps",Lang::Powershell),("markdown",Lang::Markdown),("md",Lang::Markdown)] {
+        assert_eq!(Lang::from_name(name),Some(lang));
+        let src = "${é\n`é` **x** [link](x)\n".repeat(5000);
+        let got=highlight(lang,&src);
+        assert!(got.len()<=MAX_TOKENS);
+        assert!(got.iter().all(|&(a,b,_)| src.is_char_boundary(a as usize) && src.is_char_boundary(b as usize) && b as usize<=MAX_SOURCE));
+        assert!(got.windows(2).all(|pair| pair[0].1<=pair[1].0));
     }
 }

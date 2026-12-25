@@ -17,6 +17,8 @@ mod config;
 mod dockerfile;
 mod markup;
 mod python;
+mod powershell;
+mod raw_markdown;
 mod shell;
 mod sql;
 mod yaml;
@@ -50,6 +52,8 @@ pub(crate) enum Lang {
     Toml,
     Ini,
     Dockerfile,
+    Powershell,
+    Markdown,
     Python,
     Css,
     Shell,
@@ -80,6 +84,8 @@ impl Lang {
             "toml" => Lang::Toml,
             "ini" | "cfg" | "conf" => Lang::Ini,
             "dockerfile" | "docker" => Lang::Dockerfile,
+            "powershell" | "ps1" | "pwsh" | "ps" => Lang::Powershell,
+            "markdown" | "md" => Lang::Markdown,
             "python" | "py" | "python3" | "py3" | "pyi" => Lang::Python,
             "css" => Lang::Css,
             "bash" | "sh" | "shell" | "zsh" | "shellscript" | "console" => Lang::Shell,
@@ -173,6 +179,8 @@ fn scan(lang: Lang, s: &[u8], i: usize, end: usize, out: &mut Out, depth: u8) {
         Lang::Yaml => yaml(s, i, end, out),
         Lang::Toml | Lang::Ini => config(s, i, end, lang, out),
         Lang::Dockerfile => dockerfile(s, i, end, out, depth),
+        Lang::Powershell => powershell::powershell(s, i, end, out),
+        Lang::Markdown => raw_markdown::raw_markdown(s, i, end, out),
     }
 }
 
