@@ -459,3 +459,31 @@ fn job218_named_project_failed_rollback_says_both_reasons_in_the_original_box(){
     assert!(shown(&rt,"Locust could not restore its previous folder."));
     assert_eq!(rt.state.home.folder_path.as_deref(),w.tree.to_str());
 }
+
+fn stays_with(w:&World,rt:&mut Runtime<State>,note:&str)->Vec<PathBuf>{
+    let seen=Arc::new(Mutex::new(Vec::new()));let kept=seen.clone();let store=w.store.clone();
+    rt.state.test_send=Some(Arc::new(move|_,_|{
+        kept.lock().unwrap().push(PathBuf::from(locust_core::workspace_launch::read_remembered_workspace(&store.root().join("workspace.json")).unwrap()));
+        Err("Fixture refusal".into())
+    }));
+    enter(rt,note);
+    pump(rt,|rt|rt.state.flight.is_none()&&!rt.state.sending.is_pending()&&!seen.lock().unwrap().is_empty());
+    assert!(rt.state.named_project.waiting.is_none()&&rt.state.named_project.active.is_none());
+    let folders=seen.lock().unwrap().clone();
+    folders
+}
+// COLIN-ASKS 74: the folder a brief names on its first line stands, whatever worktree its words mention.
+#[test]
+fn a_briefs_folder_line_wins_over_a_worktree_its_words_mention(){
+    let w=world();let mut rt=window(&w,&w.settings);
+    let note=format!("Folder: {}\n\n{}",w.repo.display(),words(&w));
+    assert_eq!(stays_with(&w,&mut rt,&note),[w.repo.clone()]);
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.repo.to_str());
+}
+#[test]
+fn a_teammate_with_a_folder_of_its_own_is_not_moved_by_a_path_in_the_words(){
+    let w=world();let mut rt=window(&w,&w.repo);
+    rt.state.teammates[0].folder=Some(w.other.to_string_lossy().into_owned());
+    assert_eq!(stays_with(&w,&mut rt,&words(&w)),[w.repo.clone()]);
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.repo.to_str());
+}

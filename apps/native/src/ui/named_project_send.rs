@@ -23,6 +23,10 @@ impl Scope {
         }
         let target=composer_target(s)?;
         if target.conversation_id().is_some()||target.ledger.is_some(){return None;}
+        // What the person said outright wins over a path the words only mention: a brief's own `Folder:` line
+        // (folder_line_pick, handled just before this), and a teammate who always works in a folder of its own
+        // (native::folder_for), whom the window's folder does not move.
+        if s.folder_line_tried.is_some()||target.teammate.folder.is_some(){return None;}
         let store=s.data.as_ref()?;
         let folder=PathBuf::from(s.home.folder_path.as_ref()?);
         let (with_points,files)=crate::page_points_ui::with_points(s,typed,&s.attached);
