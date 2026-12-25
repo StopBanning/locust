@@ -1150,10 +1150,10 @@ fn launch_compare(
 // comparison's operation inode keeps the marker across a panic or restart.
 fn marked_send(
     operation:&mut locust_core::compare::CompareOperation,key:&str,
-    send:impl FnOnce()->Result<locust_core::engine::Started,String>,
+    send:impl FnOnce(String)->Result<locust_core::engine::Started,String>,
 )->Result<locust_core::engine::Started,String>{
-    operation.begin_send(key)?;
-    let answer=std::panic::catch_unwind(std::panic::AssertUnwindSafe(send));
+    let marker=operation.begin_send(key)?;
+    let answer=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||send(marker)));
     let Ok(answer)=answer else{return Err(locust_core::compare::UNKNOWN_COMPARISON.into())};
     match answer{
         Err(error) if crate::send_away::unconfirmed(&error)=>Err(locust_core::compare::UNKNOWN_COMPARISON.into()),
@@ -1253,7 +1253,7 @@ fn create_and_start_columns_with_engine(
             Some(col.route.model.clone())
         };
         let key=format!("start-{}",col.slot.as_str());
-        let res = marked_send(&mut operation,&key,||engine.send(
+        let res = marked_send(&mut operation,&key,|marker|engine.send(
             native::Send {
                 teammate: tm,
                 conversation: None,
@@ -1262,6 +1262,7 @@ fn create_and_start_columns_with_engine(
                 effort: col.route.effort.clone(),
             },
             Origin {
+                window_send_id:Some(marker),
                 mode: Some(mode),
                 // The person's folder, not the column's copy: what the run is filed under, and what its attachments
                 // are read from (native.rs slot_project_folder, project_folder).
@@ -1831,7 +1832,7 @@ fn admit_judge_guarded(store:&crate::store::Store,id:&str,folder:Option<PathBuf>
         } else {
             Some(route.model.clone())
         };
-        marked_send(&mut operation,marker,||engine.send(
+        marked_send(&mut operation,marker,|send_marker|engine.send(
             native::Send {
                 teammate: tm,
                 conversation: None,
@@ -1840,6 +1841,7 @@ fn admit_judge_guarded(store:&crate::store::Store,id:&str,folder:Option<PathBuf>
                 effort: route.effort.clone(),
             },
             Origin {
+                window_send_id:Some(send_marker),
                 mode: Some(locust_core::approval::Mode::Ask),
                 folder: folder.clone(),
                 runtime: Some(route.runtime.clone()),
@@ -1938,7 +1940,7 @@ fn admit_draft_guarded(store:&crate::store::Store,id:&str,tm:locust_core::engine
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
     let prompt = points_draft_request(&cmp.prompt);
-    let started = marked_send(&mut operation,"draft",||engine.send(
+    let started = marked_send(&mut operation,"draft",|marker|engine.send(
         native::Send {
             teammate: tm,
             conversation: None,
@@ -1947,6 +1949,7 @@ fn admit_draft_guarded(store:&crate::store::Store,id:&str,tm:locust_core::engine
             effort: None,
         },
         Origin {
+            window_send_id:Some(marker),
             mode: Some(locust_core::approval::Mode::Ask),
             folder: folder.clone(),
             runtime: Some(route.runtime.clone()),
@@ -2426,7 +2429,7 @@ fn admit_retry_guarded(store:&crate::store::Store,id:&str,slot:CompareSlotId,fol
         // Electron index.ts:8128–8135: repeat this column's own latest ask.
         locust_core::compare::recorded_question(store,last)?
     }else{cmp.prompt.clone()};
-    let problem = match marked_send(&mut operation,&key,||send_column_turn_to(engine,tm,&col.route,&prompt,follow_id,origin)) {
+    let problem = match marked_send(&mut operation,&key,|marker|send_column_turn_to(engine,tm,&col.route,&prompt,follow_id,Origin{window_send_id:Some(marker),..origin})) {
         Ok(started) => match cmp_store.retry(id,slot,&started.conversation_id) {
             Ok(_)=>operation.finish_send(&key).err(),
             Err(_)=>Some(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
@@ -2526,7 +2529,7 @@ fn admit_ask_guarded(
         let follow_id = col.mission_ids.last().cloned();
         let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(store));
         let key=format!("ask-{}",col.slot.as_str());
-        match marked_send(&mut operation,&key,||send(tm, &col.route, prompt, follow_id, origin)) {
+        match marked_send(&mut operation,&key,|marker|send(tm, &col.route, prompt, follow_id, Origin{window_send_id:Some(marker),..origin})) {
             Ok(started) => match cmp_store.add_turn(id, col.slot, &started.conversation_id) {
                 Ok(saved) => {current=saved;if let Err(e)=operation.finish_send(&key){receipt_problems.push(e);}},
                 Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
@@ -2635,7 +2638,7 @@ fn admit_model_guarded(store:&crate::store::Store,id:&str,route:CompareRoute,fol
             ..Default::default()
         };
         let key=format!("add-{}",col.slot.as_str());
-        match marked_send(&mut operation,&key,||send_column_turn_to(engine,tm,&col.route,&added.prompt,None,origin)) {
+        match marked_send(&mut operation,&key,|marker|send_column_turn_to(engine,tm,&col.route,&added.prompt,None,Origin{window_send_id:Some(marker),..origin})) {
             Ok(started)=>problem=match cmp_store.add_turn(id,col.slot,&started.conversation_id){
                 Ok(_)=>operation.finish_send(&key).err(),
                 Err(_)=>Some(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),

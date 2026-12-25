@@ -64,11 +64,36 @@ fn job221_unknown_send_marker_survives_lost_worker_and_never_grants_an_empty_rec
     }
     assert!(matches!(begin_operation(&f.store,"cmp_unknown"),Err(e) if e==UNKNOWN_COMPARISON));
     let marker=f.store.root().join("compare-operations").join("cmp_unknown.lock");
-    assert_eq!(std::fs::read_to_string(&marker).unwrap(),"begin start-a\nbegin start-b\ndone start-b\n");
+    let words=std::fs::read_to_string(&marker).unwrap();
+    assert!(words.starts_with("begin start-a compare_send_"),"{words}");
+    assert!(words.contains("\nbegin start-b compare_send_"),"{words}");
+    assert!(words.ends_with("\ndone start-b\n"),"{words}");
     std::fs::write(&marker,"not a complete marker").unwrap();
     assert!(matches!(begin_operation(&f.store,"cmp_unknown"),Err(e) if e==UNKNOWN_COMPARISON));
     let mut known=begin_operation(&f.store,"cmp_known").unwrap();
     known.begin_send("retry-a").unwrap();known.finish_send("retry-a").unwrap();
     assert!(!known.has_uncertain());drop(known);
     assert!(begin_operation(&f.store,"cmp_known").is_ok());
+}
+
+#[test]
+fn job221_late_exact_column_marker_reconciles_once_and_unrelated_marker_never_clears_it(){
+    let f=Fixture::new();
+    let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut operation)=store.create_guarded(input()).unwrap();
+    let marker=operation.begin_send("start-a").unwrap();
+    drop(operation);
+    let record=|id:&str,marker:&str|{
+        crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,id,"First","model","fixture","codex",&[],None,
+            &json!({"windowSendId":marker})).unwrap();
+    };
+    record("m_unrelated",&format!("{marker}-wrong"));
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    assert!(store.get(&compare.compare_id).unwrap().unwrap().slots[0].mission_ids.is_empty());
+    record("m_exact",&marker);
+    drop(begin_operation(&f.store,&compare.compare_id).unwrap());
+    drop(begin_operation(&f.store,&compare.compare_id).unwrap());
+    let saved=store.get(&compare.compare_id).unwrap().unwrap();
+    assert_eq!(saved.slots[0].mission_ids,vec!["m_exact".to_owned()]);
+    assert!(saved.slots[1].mission_ids.is_empty());
 }

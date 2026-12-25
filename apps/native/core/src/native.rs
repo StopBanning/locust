@@ -4434,8 +4434,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 .map_err(|_| "That conversation could not be reconciled, so it cannot be continued on another runtime.".to_string())?;
         }
     }
-    if job.conversation.is_none() && let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
-        extra["windowSendId"] = json!(marker);
+    if let Some(marker)=origin.window_send_id.as_deref().filter(|id|crate::ledger::safe_id(id))
+        && (job.conversation.is_none() || origin.slot.is_some() && marker.starts_with("compare_send_"))
+    {
+        extra["windowSendId"]=json!(marker);
     }
     let mut writer = LedgerWriter::create_for_command(
         &store,

@@ -849,7 +849,7 @@ pub struct CompareStore {
 /// and is shared across browser and desktop windows in this profile.
 pub struct CompareOperation {
     gate:crate::shared_write::Locked,
-    pending:HashSet<String>,
+    pending:HashMap<String,String>,
 }
 pub const UNKNOWN_COMPARISON: &str = "Send not confirmed. Check the comparison's conversations before sending again.";
 
@@ -862,39 +862,41 @@ impl CompareOperation {
         let mut text=String::new();
         gate.seek(SeekFrom::Start(0)).map_err(|_|UNKNOWN_COMPARISON)?;
         (&mut *gate).take(16_385).read_to_string(&mut text).map_err(|_|UNKNOWN_COMPARISON)?;
-        let mut pending=HashSet::new();
+        let mut pending=HashMap::new();
         if text.len()>16_384||(!text.is_empty()&&!text.ends_with('\n')){return Err(UNKNOWN_COMPARISON.into());}
         for line in text.lines(){
-            let (kind,key)=line.split_once(' ').ok_or(UNKNOWN_COMPARISON)?;
-            if !Self::key_ok(key){return Err(UNKNOWN_COMPARISON.into());}
-            match kind {
-                "begin" if pending.insert(key.to_owned())=>{},
-                "done" if pending.remove(key)=>{},
+            let words:Vec<&str>=line.split(' ').collect();
+            match words.as_slice(){
+                ["begin",key,marker] if Self::key_ok(key)&&crate::ledger::safe_id(marker)&&marker.starts_with("compare_send_")=>{
+                    if pending.insert((*key).to_owned(),(*marker).to_owned()).is_some(){return Err(UNKNOWN_COMPARISON.into());}
+                }
+                ["done",key] if Self::key_ok(key)&&pending.remove(*key).is_some()=>{},
                 _=>return Err(UNKNOWN_COMPARISON.into()),
             }
         }
-        if !pending.is_empty(){return Err(UNKNOWN_COMPARISON.into());}
         Ok(Self{gate,pending})
     }
     fn key_ok(key:&str)->bool{
         !key.is_empty()&&key.len()<=80&&key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')
     }
-    fn mark(&mut self,event:&str,key:&str)->Result<(),String>{
+    fn mark(&mut self,event:&str,key:&str,marker:Option<&str>)->Result<(),String>{
         self.gate.seek(SeekFrom::End(0)).map_err(|_|UNKNOWN_COMPARISON)?;
-        writeln!(self.gate,"{event} {key}").map_err(|_|UNKNOWN_COMPARISON)?;
+        if let Some(marker)=marker{writeln!(self.gate,"{event} {key} {marker}")}
+        else{writeln!(self.gate,"{event} {key}")}.map_err(|_|UNKNOWN_COMPARISON)?;
         self.gate.sync_all().map_err(|_|UNKNOWN_COMPARISON.into())
     }
     /// Never start a command until its marker is on disk.
-    pub fn begin_send(&mut self,key:&str)->Result<(),String>{
-        if !Self::key_ok(key)||self.pending.contains(key){return Err(UNKNOWN_COMPARISON.into());}
-        self.mark("begin",key)?;
-        self.pending.insert(key.to_owned());
-        Ok(())
+    pub fn begin_send(&mut self,key:&str)->Result<String,String>{
+        if !Self::key_ok(key)||self.pending.contains_key(key){return Err(UNKNOWN_COMPARISON.into());}
+        let marker=format!("compare_send_{}_{:x}",std::process::id(),crate::invariants::unique_nanos());
+        self.mark("begin",key,Some(&marker))?;
+        self.pending.insert(key.to_owned(),marker.clone());
+        Ok(marker)
     }
     /// Only after a known reply and its compare receipt have been written.
     pub fn finish_send(&mut self,key:&str)->Result<(),String>{
-        if !self.pending.contains(key){return Err(UNKNOWN_COMPARISON.into());}
-        self.mark("done",key)?;
+        if !self.pending.contains_key(key){return Err(UNKNOWN_COMPARISON.into());}
+        self.mark("done",key,None)?;
         self.pending.remove(key);
         if self.pending.is_empty(){
             self.gate.set_len(0).map_err(|_|UNKNOWN_COMPARISON)?;
@@ -903,6 +905,46 @@ impl CompareOperation {
         Ok(())
     }
     pub fn has_uncertain(&self)->bool{!self.pending.is_empty()}
+
+    /// Reopen only on positive ledger evidence, never a guessed missing
+    /// process. An exact column receipt can repair a lost reply and a lost
+    /// index write; a judge panel/draft needs its own full receipt, so stays
+    /// held rather than fabricating panel criteria or retrying it.
+    fn reconcile(&mut self,store:&Store,id:&str)->Result<(),String>{
+        if self.pending.is_empty(){return Ok(());}
+        let pending=self.pending.clone();
+        let comparisons=CompareStore::from_store(store)?;
+        for (key,marker) in pending {
+            let Some((kind,slot))=key.split_once('-') else{continue};
+            let Some(slot)=CompareSlotId::parse(slot) else{continue};
+            if !matches!(kind,"start"|"ask"|"retry"|"add"){continue;}
+            let Some(mission)=exact_sent_mission(store,&marker)? else{continue};
+            let cmp=comparisons.get(id)?.ok_or(UNKNOWN_COMPARISON)?;
+            if cmp.rerun_of.is_some()||cmp.kept.is_some(){return Err(UNKNOWN_COMPARISON.into());}
+            let col=cmp.slots.iter().find(|c|c.slot==slot).ok_or(UNKNOWN_COMPARISON)?;
+            if !col.mission_ids.contains(&mission){
+                if kind=="retry"{comparisons.retry(id,slot,&mission)?;}
+                else{comparisons.add_turn(id,slot,&mission)?;}
+            }
+            self.finish_send(&key)?;
+        }
+        if self.pending.is_empty(){Ok(())}else{Err(UNKNOWN_COMPARISON.into())}
+    }
+}
+fn exact_sent_mission(store:&Store,marker:&str)->Result<Option<String>,String>{
+    let mut found=None;
+    let dir=store.ledger_dir().map_err(|_|UNKNOWN_COMPARISON)?;
+    for entry in std::fs::read_dir(&dir).map_err(|_|UNKNOWN_COMPARISON)?{
+        let entry=entry.map_err(|_|UNKNOWN_COMPARISON)?;
+        let path=entry.path();
+        if !entry.file_type().map_err(|_|UNKNOWN_COMPARISON)?.is_file()||path.extension().is_none_or(|e|e!="jsonl"){continue;}
+        let Some(id)=path.file_stem().and_then(|s|s.to_str()).filter(|s|crate::ledger::safe_id(s)) else{continue};
+        if crate::ledger::read_ledger_for_handoff_start(&path,id).is_some_and(|row|row["windowSendId"]==marker){
+            if found.is_some(){return Err(UNKNOWN_COMPARISON.into());}
+            found=Some(id.to_owned());
+        }
+    }
+    Ok(found)
 }
 
 const OPERATIONS: &str = "compare-operations";
@@ -914,7 +956,9 @@ pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
     }
     let dir=store.root().join(OPERATIONS);
     let gate=crate::shared_write::try_lock_at(store,&dir,id).map_err(|_|OPERATION_BUSY.to_owned())?;
-    CompareOperation::opened(gate)
+    let mut operation=CompareOperation::opened(gate)?;
+    operation.reconcile(store,id)?;
+    Ok(operation)
 }
 
 
