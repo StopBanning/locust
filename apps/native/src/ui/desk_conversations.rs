@@ -271,11 +271,11 @@ fn carry(store: &Store, engine: &dyn EngineApi, args: &[DeskValue]) -> Result<An
             if !locust_core::ledger::safe_id(&mission) { return Err("Carry on was not confirmed. Check the conversation before trying again.".into()); }
             let path = native_ledger(store).ok().map(|dir| dir.join(format!("{mission}.jsonl")))
                 .filter(|path| checked_kind(path, false) == Ok(true));
-            let record = path.as_deref().and_then(locust_core::ledger::read_metadata)
+            let _record = path.as_deref().and_then(locust_core::ledger::read_metadata)
                 .filter(|record| record.mission_id == mission)
                 .ok_or("Carry on was not confirmed. Check the conversation before trying again.")?;
             let mut answer = json!({"ok":true,"missionId":mission});
-            if let Some(folder) = folder.or(record.cwd) { answer["folder"] = json!(folder); }
+            if let Some(folder) = folder { answer["folder"] = json!(folder); }
             Ok(changed(answer))
         }
         Err(why) if unknown_start(&why) => Err("Carry on was not confirmed. Check the conversation before trying again.".into()),
