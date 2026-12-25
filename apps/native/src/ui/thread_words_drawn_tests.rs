@@ -249,10 +249,15 @@ fn job230_a_recorded_typed_commands_open_with_their_own_terminal_marks() {
         |s,_|activity_group(&s.ledger.as_ref().unwrap().items,&Palette::new(true),s,"recorded"),
         (900.0,600.0),rune::Env::new(true,1.0)));
     rt.frame(0.0);
-    let header=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(format!("fold-words/{fold}").as_str())).expect("the recorded step line");
-    assert_eq!(header.text.as_deref(),
-        case["groups"][0]["closed"]["segments"][0]["text"].as_str());
-    let (x,y)=rt.find(&format!("fold/{fold}")).expect("recorded step disclosure");
+    for _ in 0..25 { rt.frame(0.016); }
+    let elements=rt.elements();
+    let fold_key=format!("fold/{fold}");
+    let header=elements.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(fold_key.as_str()))
+        .unwrap_or_else(||panic!("the recorded disclosure {fold_key}; drawn {:?}",elements.iter().map(|e|(&e.key,&e.text)).collect::<Vec<_>>()));
+    let expected=case["groups"][0]["closed"]["segments"][0]["text"].as_str();
+    assert!(elements.iter().any(|e|!e.exiting&&e.path.starts_with(&header.path)&&e.text.as_deref()==expected),
+        "the visible disclosure says the recorded oracle's full words; drawn {:?}",elements.iter().map(|e|(&e.key,&e.text)).collect::<Vec<_>>());
+    let (x,y)=rt.find(&fold_key).expect("recorded step disclosure");
     rt.pointer_down(x,y);rt.pointer_up(x,y);
     for _ in 0..25{rt.frame(0.016);}
     let all=rt.elements();
