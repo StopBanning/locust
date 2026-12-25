@@ -234,6 +234,7 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
         icon: &crate::look::icons::PALETTE,
         headings: &[
             "Reply text size",
+            "Reply font",
             "Code font",
             "Terminal faces",
             "What a face says",
@@ -260,6 +261,7 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
                     "reading",
                 ],
             ),
+            ("Reply font", &["reply font", "figtree", "geist", "inter", "atkinson hyperlegible", "reading font", "system font"]),
             (
                 "Code font",
                 &[
@@ -268,6 +270,8 @@ pub const SETTINGS_PAGES: &[SettingsPage] = &[
                     "monospace",
                     "paper mono",
                     "geist mono",
+                    "jetbrains mono",
+                    "atkinson hyperlegible mono",
                     "code",
                     "terminal font",
                 ],

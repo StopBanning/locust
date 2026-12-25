@@ -1069,7 +1069,7 @@ pub(super) fn inline_markdown_spans(
     p: &Palette,
     font: rune::TextStyle,
 ) -> Vec<rune::Span> {
-    let style = reply_ink(p).emphasis_weight(REPLY_EMPHASIS_WEIGHT);
+    let style = reply_emphasis(reply_ink(p));
     let mut spans = Vec::new();
     for &(a, b, st) in &inl.spans {
         let mut sp = rune::Span::new(a, b);
@@ -1532,6 +1532,9 @@ fn without_bare_header(body: &str) -> &str {
 // The reply's p, li and blockquote emphasis is upright at weight 500, without
 // synthetic slant (Electron shell.css:1504–1518).
 const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
+fn reply_emphasis(style: MarkdownStyle) -> MarkdownStyle {
+    if crate::look::default_reply_face() { style.emphasis_weight(REPLY_EMPHASIS_WEIGHT) } else { style }
+}
 
 /// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
 /// Nov look): the app's Markdown colours (`markdown_style`), with
@@ -1545,9 +1548,8 @@ const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     let t = crate::look::tokens(p.dark);
-    reply_ink(p)
+    reply_emphasis(reply_ink(p))
         .body_font(type_::prose(reply_size))
-        .emphasis_weight(REPLY_EMPHASIS_WEIGHT)
         // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).
         .table_unwrapped()
         .table_wraps(true)
@@ -1600,6 +1602,7 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         // What a drawing backs its edge labels with: the raised ground its frame stands on (`.lc-replypage`).
         .diagram_surface(t.color("bg-raised"), t.color("border-card"), p.text.alpha(if p.dark { 0.04 } else { 0.025 }))
         .block_flow(REPLY_FLOW)
+        .prose_family()
 }
 
 /// The same painted code chip in ordinary prose and prose laid out with inline maths.

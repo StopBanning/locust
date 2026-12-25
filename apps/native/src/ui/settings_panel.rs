@@ -278,7 +278,7 @@ fn reload(s: &mut State) {
                         .cloned()
                         .unwrap_or_default();
                     s.settings_panel.check_command.replace_text(saved_cmd);
-                    s.settings_panel.code_font_refresh |= s.settings_panel.settings.code_font != settings.code_font;
+                    s.settings_panel.code_font_refresh |= s.settings_panel.settings.code_font != settings.code_font || s.settings_panel.settings.reply_font != settings.reply_font;
                     s.settings_panel.settings = settings;
                     s.settings_panel.error.clear();
                 }
@@ -393,9 +393,21 @@ pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     refresh || unmounted || update_changed
 }
 
+fn set_reply_font(s: &mut State, font: &str) {
+    let result = s.data.as_ref().ok_or_else(|| "Native data folder could not be determined.".to_owned())
+        .and_then(|store| workspace_settings::write_native_font(store, "replyFont", font));
+    match result {
+        Ok(settings) => {
+            s.settings_panel.error.clear();
+            s.settings_panel.settings.reply_font = settings.reply_font;
+        }
+        Err(error) => s.settings_panel.error = error,
+    }
+}
+
 fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
     let result = s.data.as_ref().ok_or_else(|| "Native data folder could not be determined.".to_owned())
-        .and_then(|store| workspace_settings::write_settings(store, &serde_json::json!({ "codeFont": font })));
+        .and_then(|store| workspace_settings::write_native_font(store, "codeFont", font));
     match result {
         Ok(settings) => {
             s.settings_panel.error.clear();
@@ -1545,6 +1557,8 @@ fn face_legend(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
 }
 
 /// Recheck the destination and filter at press time. A queued click from the old pane must not edit the new one.
+pub(super) fn fonts_preview_mounted(s: &State) -> bool { appearance_active(s) }
+
 fn appearance_active(s: &State) -> bool {
     crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Appearance)
 }
@@ -1853,17 +1867,31 @@ fn appearance_body(s: &State, p: &Palette) -> El {
             "Reply text size" => {
                 group = group.child(section(reply_size_line(s, &l, p, false).pb(0.0).child(appearance_more(s, &l, "reply-size", "Reply text size"))));
             }
+            "Reply font" => {
+                let options = [
+                    ("figtree", "Figtree"), ("geist", "Geist"), ("inter", "Inter"),
+                    ("atkinson", "Atkinson Hyperlegible Next"), ("system", "System"),
+                ].into_iter().map(|(value, label)| {
+                    components::segmented_font_choice(&l, &format!("settings-reply-font-{value}"), label,
+                        s.settings_panel.settings.reply_font == value, crate::look::preview_reply_face(value), move |s: &mut State, _| {
+                            if appearance_row_active(s, "Reply font") { set_reply_font(s, value); }
+                        })
+                });
+                group = group.child(section(appearance_line(&l, "settings-line-reply-font", false,
+                    components::line_words(&l, "Reply font", "The face for messages, replies and documents. The rest of the app keeps its own."),
+                    components::segmented(&l, "settings-reply-font", "The face for messages, replies and documents", options).flex_wrap().max_w_frac(0.7))));
+            }
             "Code font" => {
-                let paper = s.settings_panel.settings.code_font == "paper";
-                let options = [("geist", "Geist Mono", "settings-code-font-geist", !paper), ("paper", "Paper Mono", "settings-code-font-paper", paper)]
-                    .into_iter().map(|(value, label, key, on)| {
-                        components::segmented_font_choice(&l, key, label, on, rune::Family::Named(label), move |s: &mut State, tx| {
+                let options = [("geist", "Geist Mono"), ("paper", "Paper Mono"), ("jetbrains", "JetBrains Mono"), ("atkinson", "Atkinson Hyperlegible Mono")]
+                    .into_iter().map(|(value, label)| {
+                        components::segmented_font_choice(&l, &format!("settings-code-font-{value}"), label,
+                            s.settings_panel.settings.code_font == value, rune::Family::Named(label), move |s: &mut State, tx| {
                             if appearance_row_active(s, "Code font") { set_code_font(s, value, tx); }
                         })
                     });
                 group = group.child(section(appearance_line(&l, "settings-line-code-font", false,
                     components::line_words(&l, "Code font", "The face for code, paths and commands. Replies and the rest of the app keep theirs."),
-                    components::segmented(&l, "settings-code-font", "The face for code, paths and commands", options))));
+                    components::segmented(&l, "settings-code-font", "The face for code, paths and commands", options).flex_wrap().max_w_frac(0.7))));
             }
             "Terminal faces" => group = group.child(section(face_preference(s, &l, false, true))),
             "What a face says" => group = group.child(section(face_legend(s, &l, false))),
@@ -2371,6 +2399,7 @@ fn screen_header(s: &State, l: &crate::look::controls::Look) -> El {
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
+    crate::look::configure_fonts(&s.settings_panel.settings, fonts_preview_mounted(s));
     let query = s.settings_panel.search.text.trim().to_owned();
     let l = crate::look::controls::Look::of(p);
     let css = l.t;

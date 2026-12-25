@@ -718,7 +718,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                     .fill(p.your_bubble)
                     .child(
                         text(turn.prompt.clone())
-                            .font(type_::BODY)
+                            .font(type_::BODY.prose())
                             .color(p.text)
                             .w_full()
                             .wrap_anywhere(),

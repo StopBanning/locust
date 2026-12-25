@@ -4974,7 +4974,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
 
         if !prose.is_empty() {
-            jbox = jbox.child(text(prose).font(l.ty.body).color(p.text).wrap());
+            jbox = jbox.child(text(prose).font(l.ty.body.prose()).color(p.text).wrap());
         } else if any_running {
             jbox = jbox.child(text("Starting the judge…").font(l.ty.body).color(p.muted));
         }
@@ -5524,7 +5524,7 @@ fn cols_row_with_question(l: &crate::look::controls::Look, grid_width: f32, inde
         .child(row().w_full().justify_center().child(
             text(prompt).key(if index == 0 { "compare-question".to_owned() } else { format!("compare-question-{index}") })
                 .max_w(720.0f32.min(grid_width * 0.9))
-                .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING).prose())
                 .color(l.c("text-primary")).pretty_lines().px(l.t.px("space-5")).py(l.t.px("space-4"))
                 .fill(l.c("bg-bubble-user")).radius(l.t.px("radius-card")),
         ))

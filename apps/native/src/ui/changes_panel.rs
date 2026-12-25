@@ -968,7 +968,7 @@ fn walkthrough_box(walk: &Walk, teammate: &str, p: &Palette) -> El {
                 .child(text(format!("{teammate}’s walkthrough")).font(label)
                     .key("changes-walk-who").color(l.c("text-secondary")))
                 .child(rune::spacer()).child(close))
-                .child(crate::reply_actions::walkthrough_prose(&walk.summary, p, type_::REPLY_LIST, l.c("text-primary"))
+                .child(crate::reply_actions::walkthrough_prose(&walk.summary, p, type_::REPLY_LIST.prose(), l.c("text-primary"))
                     .key("changes-walk-summary"));
         }
     }

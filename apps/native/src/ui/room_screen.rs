@@ -1912,7 +1912,7 @@ fn view_post(
                 .key(format!("room-posthead-{}", post.post_id))
                 .w_full()
                 .gap(6.0)
-                .child(text(post.text.clone()).font(type_::BODY).color(p.text).wrap())
+                .child(text(post.text.clone()).font(type_::BODY.prose()).color(p.text).wrap())
                 .child(
                     row()
                         .w_full()
@@ -2278,7 +2278,7 @@ fn view_exchange(
                 body = body.child(
                     Markdown::new(said_text)
                         .selectable(true)
-                        .render(&markdown_style(p))
+                        .render(&markdown_style(p).prose_family())
                         .w_full(),
                 );
                 list = list.child(
@@ -2519,7 +2519,7 @@ fn view_answer_card(
         card = card.child(
             Markdown::new(&ans.text)
                 .selectable(true)
-                .render(&markdown_style(p))
+                .render(&markdown_style(p).prose_family())
                 .w_full(),
         );
     } else if let Some(err) = &ans.note_error {

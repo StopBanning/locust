@@ -127,6 +127,8 @@ pub struct State {
     visible: bool,
     demo: bool,
     appearance: Option<bool>,
+    font_settings: locust_core::workspace_settings::WorkspaceSettings,
+    font_job: Latest<Option<locust_core::workspace_settings::WorkspaceSettings>>,
     top: f32,
     teammates: Vec<Teammate>,
     selected: usize,
@@ -167,6 +169,8 @@ impl Default for State {
             visible: false,
             demo: false,
             appearance: None,
+            font_settings: Default::default(),
+            font_job: Latest::default(),
             top: 160.0,
             teammates: Vec::new(),
             selected: 0,
@@ -196,6 +200,7 @@ impl Default for State {
 
 fn setup(s: &mut State, waker: Waker) {
     s.team.set_waker(waker.clone());
+    s.font_job.set_waker(waker.clone());
     s.sending.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.stream.set_waker(waker);
@@ -211,6 +216,9 @@ fn begin_show_at(s: &mut State, now: Instant) {
     s.draft.clear();
     s.draft.focused = true;
     expire(s, now);
+    if !s.demo && !s.font_job.is_pending() {
+        s.font_job.request((), |()| locust_core::native::store().and_then(|store| locust_core::workspace_settings::load(&store).ok()));
+    }
 
     // Fix: a re-show never restarts a pending load or reloads an active flight.
     if s.flight.is_none() && !s.team.is_pending() {
@@ -922,6 +930,9 @@ fn poll_at(s: &mut State, tx: &mut Tx, now: Instant) -> bool {
         changed |= deny_own_cards(s);
     }
 
+    if let Some(Some(settings)) = s.font_job.take() {
+        if s.font_settings != settings { s.font_settings = settings; changed = true; }
+    }
     if let Some(result) = s.team.take() {
         changed = true;
         // The flight in the air keeps the Locust it was sent to.
@@ -996,6 +1007,7 @@ fn focus(s: &mut State, focused: bool, _: &mut Tx) {
 fn close(s: &mut State, _: &mut Tx) {
     s.visible = false;
     s.team.cancel();
+    s.font_job.cancel();
     stop_watching(s);
 }
 
@@ -1043,6 +1055,7 @@ fn sweeping(s: &State) -> bool {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    crate::look::configure_fonts(&s.font_settings, false);
     s.reduced_motion.set(cx.is_reduced_motion());
     let p = Palette::new(s.appearance.unwrap_or_else(|| cx.system_dark()));
     let teammate = if let Some(flight) = &s.flight {
@@ -1114,7 +1127,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.question.is_empty() {
         output = output.child(
             text(s.question.clone())
-                .font(type_::BODY)
+                .font(type_::BODY.prose())
                 .color(p.secondary)
                 .w_full()
                 .wrap_anywhere()
@@ -1171,7 +1184,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 Markdown::new(answer.clone())
                     .streaming(s.flight.is_some())
                     .selectable(true)
-                    .render(&markdown_style(&p))
+                    .render(&markdown_style(&p).prose_family())
                     .key("quick-answer")
                     .w_full(),
             );
@@ -1281,7 +1294,7 @@ pub fn scenes() -> AppSpec<State> {
             ("quick-answer", answer_scene),
             ("quick-answer-light", answer_light_scene),
         ],
-        fonts: crate::look::FONTS,
+        fonts: crate::look::BASE_FONTS,
         families: crate::look::FAMILIES,
         ..AppSpec::new("Locust", (WIDTH, 420.0), State::default, view)
     }

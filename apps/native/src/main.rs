@@ -4317,6 +4317,7 @@ fn page_shown(s: &State) -> pages::Page {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    look::configure_fonts(&s.settings_panel.settings, settings_panel::fonts_preview_mounted(s));
     phone_section::observe_system_theme(s,cx.system_dark());
     startup_mark!("first_view");
     // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
@@ -4804,7 +4805,7 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
         AppSpec {
             setup: Some(setup),
             poll: Some(poll),
-            fonts: look::FONTS,
+            fonts: look::BASE_FONTS,
             families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
             ..AppSpec::new(
                 "Locust — benchmark",
@@ -5694,7 +5695,7 @@ fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, cod
     main_window_look(App::new(AppSpec {
         min_size: Some((placement.min_width as f32, placement.min_height as f32)),
         scenes: SCENES,
-        fonts: look::FONTS,
+        fonts: look::BASE_FONTS,
         families: look::families_for(code_font),
         ..window_fallback::main_window_spec((placement.width as f32, placement.height as f32))
     })
@@ -5726,7 +5727,7 @@ pub(crate) fn picture_render(scenes: &'static [(&'static str, fn(&mut State))], 
         poll: Some(poll),
         on_key: Some(on_key),
         scenes,
-        fonts: look::FONTS,
+        fonts: look::BASE_FONTS,
         families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
         ..AppSpec::new("Locust", (1215.0, 800.0), State::default, view)
     }));
