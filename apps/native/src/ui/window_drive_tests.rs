@@ -69,6 +69,24 @@ fn fake(script: &str, scenario: &str) -> Option<(PathBuf, Vec<String>)> {
     Some((PathBuf::from("python3"), vec![format!("{}/scripts/fixtures/{script}", env!("CARGO_MANIFEST_DIR")), scenario.into()]))
 }
 
+/// The last of every record under `root`, for the message of a test whose turn did not do what it should.
+fn records(root: &Path) -> String {
+    let (mut said, mut folders) = (String::new(), vec![root.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "jsonl") {
+                let lines = std::fs::read_to_string(&path).unwrap_or_default();
+                let tail: Vec<_> = lines.lines().rev().take(6).collect();
+                said.push_str(&format!("\n{}:\n{}", path.display(), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+            }
+        }
+    }
+    said
+}
+
 /// Frames until what moved has landed: a card that slides in is clicked where it rests, not mid-flight.
 fn settle(rt: &mut Runtime<State>) {
     for _ in 0..40 {
@@ -3714,8 +3732,12 @@ fn quitting_asks_about_a_turn_started_outside_the_window() {
         crate::quit_guard_dialog::request_close(s, tx);
     });
     crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    // Which of the two went wrong, when one does: the turn ended by itself (its own record says how), or the window
+    // quit under a turn that ran (25 Dec 2026: once in a whole run in one process, and nothing to read afterwards).
+    let running = locust_core::engine_api::api().running();
+    assert!(running.contains(&started.conversation_id), "the turn ended by itself; running {running:?}; its record: {}", records(&dirs.0));
     settle(&mut rt);
-    assert!(rt.state.quit_guard.open, "quit without asking while a turn ran");
+    assert!(rt.state.quit_guard.open, "quit without asking while a turn ran; its record: {}", records(&dirs.0));
     assert!(!rt.state.quit_guard.quit_requested);
     assert_eq!(rt.state.quit_guard.message, "Codec is still working.");
     on_quit(&mut rt.state, &mut Tx::default());
