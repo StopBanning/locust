@@ -231,6 +231,23 @@ mod tests{
         assert!(f.ask("workspace:text",vec![json!(large)]).is_err());
     }
     #[test]
+    fn job221_desk_files_recorded_handover_can_read_named_file_but_not_profile_or_unnamed_neighbor(){
+        let f=Fixture::new();
+        let report=f.root.join("report.txt");std::fs::write(&report,"recorded").unwrap();
+        let other=f.root.join("other.txt");std::fs::write(&other,"unrecorded").unwrap();
+        std::fs::create_dir_all(f.store.root()).unwrap();
+        let private=f.store.root().join("private.txt");std::fs::write(&private,"profile secret").unwrap();
+        let mut writer=crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_file_proof","Write report","model","fixture","codex",&[],None,
+            &json!({"workspaceId":crate::people::workspace_id(&f.folder),"mode":"accept-edits"})).unwrap();
+        writer.append("message.delta",json!({"itemId":"reply","operation":"append","text":format!("<locust-file>\n{}\n{}\n</locust-file>",report.display(),private.display()),"final":true}),None).unwrap();
+        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+        assert_eq!(f.ask("workspace:text",vec![json!(report)]).unwrap()["text"],"recorded");
+        assert_eq!(f.ask("workspace:text",vec![json!(other)]).unwrap()["ok"],false);
+        assert_eq!(f.ask("workspace:text",vec![json!(private)]).unwrap()["ok"],false);
+        std::fs::remove_file(f.store.ledger_dir().unwrap().join("m_file_proof.jsonl")).unwrap();
+        assert_eq!(f.ask("workspace:text",vec![json!(report)]).unwrap()["ok"],false);
+    }
+    #[test]
     fn job221_desk_pdf_only_returns_its_own_verified_cached_pages(){
         use sha2::{Digest,Sha256};
         let f=Fixture::new();
