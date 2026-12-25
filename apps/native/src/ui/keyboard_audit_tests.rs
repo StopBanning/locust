@@ -366,17 +366,51 @@ fn job227_queue_edit_works_by_keyboard_and_dangerous_neighbours_have_seats(){
 // question to the viewport's top, using the existing reduced-motion road.
 #[test]
 fn job227_a_prompt_rail_mark_is_tab_reachable_and_space_jumps_to_its_own_bubble(){
-    let mut rt=window(crate::scenes::thread_busy_164_scene::dark);
-    rt.set_system_reduced_motion(true);settle(&mut rt);
-    let port=info(&rt,"messages").rect;
-    rt.update(|_,tx|tx.scroll_to_bottom_instant("messages"));settle(&mut rt);
-    let target="mission_j164_1/ledger-item-0-person-bubble";
-    assert!(info(&rt,target).rect[1]<port[1]-100.0);
-    let mark=tab_to(&mut rt,"prompt-rail-mark-0");
+    // Match the established mounted rail witness: a real wheel movement
+    // and ordinary frames, not a forced settle (which models reopening the
+    // window and may land the follow-the-end track).
+    let mut s = State::default();
+    crate::scenes::thread_busy_164_scene::dark(&mut s);
+    let mut rt = Box::new(Runtime::with_text(
+        s, crate::view, (1219.0, 800.0), Env::new(true, 1.0),
+        rune::text::TextSystem::new(look::BASE_FONTS, look::FAMILIES),
+    ));
+    rt.on_key = Some(crate::on_key);
+    rt.set_tab_visits_controls(true);
+    rt.set_system_reduced_motion(true);
+    for _ in 0..20 { rt.frame(0.016); }
+    let mark = {
+        let mut mark = None;
+        for _ in 0..120 {
+            rt.key(Key::Tab.into());
+            for _ in 0..3 { rt.frame(0.016); }
+            if let Some(e) = focused(&rt)
+                && e.key.as_deref() == Some("prompt-rail-mark-0")
+                && e.focus_visible
+            {
+                mark = Some(e);
+                break;
+            }
+        }
+        mark.expect("Tab reaches the real first rail mark with its visible focus")
+    };
     assert_eq!(mark.label.as_deref(),Some("Read the release checklist."));
-    press_key(&mut rt,Key::Text(" ".into()));
-    assert!((info(&rt,target).rect[1]-info(&rt,"messages").rect[1]).abs()<1.5,
-        "the first bubble, not another question, reached the top");
+    let port = info(&rt, "messages").rect;
+    rt.wheel(port[0] + port[2]/2.0, port[1] + port[3]/2.0, 100.0);
+    for _ in 0..10 { rt.frame(0.016); }
+    let target = "mission_j164_1/ledger-item-0-person-bubble";
+    let before = info(&rt,target).rect[1];
+    assert!(before < port[1]-100.0, "the first bubble is far above the reader: {before}");
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("prompt-rail-mark-0"));
+    rt.key(Key::Text(" ".into()).into());
+    rt.frame(1.0/60.0);
+    let first = info(&rt,target).rect[1];
+    assert!((first-port[1]).abs()<1.5,
+        "reduced-motion keyboard press lands the bubble on its first frame: {before} -> {first}, top {}", port[1]);
+    for _ in 0..80 { rt.frame(0.016); }
+    let after=info(&rt,target).rect[1];
+    assert!((after-port[1]).abs()<1.5,
+        "the first bubble, not another question, stays at the top: {after}, top {}",port[1]);
 }
 
 // RoutineDialog.tsx:580–607,644–655: choose a schedule/days in the unsaved
