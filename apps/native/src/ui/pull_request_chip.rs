@@ -887,6 +887,7 @@ fn news_banner_view(
 }
 
 /// Chip beside/below a pull request link in a conversation reply.
+#[cfg(test)]
 pub(super) fn pull_link_chip(link: &LinkedPullRequest, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let hover = pull_link_hover(link);
@@ -1079,6 +1080,7 @@ pub(super) fn reply_statuses(s:&State,body:&str,p:&Palette)->rune_kit::markdown:
 const LINK_HOST_EM: f32 = 0.86;
 
 /// Chip for a linked GitHub issue in a conversation reply.
+#[cfg(test)]
 pub(super) fn issue_link_chip(link: &LinkedIssue, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let hover = issue_link_hover(link);
