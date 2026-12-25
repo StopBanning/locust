@@ -467,3 +467,55 @@ fn job223_browser_rerun_never_admits_a_replaced_column_copy(){
     assert!(row.slots[1].mission_ids.is_empty());
     assert_eq!(std::fs::read_to_string(outside.join("note.txt")).unwrap(),"outside\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn job223_browser_rerun_keeps_copy_when_column_receipt_changes_before_judge_or_cleanup(){
+    use serde_json::json;
+    use locust_core::compare::{CompareStore,RerunStep};
+    for during_judge in [false,true] {
+        let (root,store)=temp_store("desk-rerun-receipt");
+        let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+        let git=|args:&[&str]|assert!(std::process::Command::new("git").current_dir(&folder).args(args).output().unwrap().status.success());
+        git(&["init","-q"]);std::fs::write(folder.join("note.txt"),"original\n").unwrap();
+        git(&["add","."]);git(&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-qm","initial"]);
+        let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+        let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+        let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(true));
+        assert_eq!(start["ok"],true,"{start}");
+        let origin=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+        let judge=compare_call(&mut rt,&relay,&browser,3,"compare:judge",json!([{"compareId":origin,"route":{"runtime":"codex","model":"judge"}}]));
+        assert_eq!(judge["ok"],true,"{judge}");
+        let start=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,1,true]));
+        assert_eq!(start["ok"],true,"{start}");
+        let mut child=None;pump_until(&mut rt,"waiting for checks",|s|{
+            child=s.compare.rerun_progress.lock().unwrap().iter().find(|p|p.step==RerunStep::Checking).and_then(|p|p.compare_id.clone());child.is_some()
+        });
+        let child=child.unwrap();
+        let comparisons=CompareStore::from_store(&store).unwrap();
+        let row=comparisons.get(&child).unwrap().unwrap();
+        let copy=locust_core::compare_copies::compare_root(&store).join(locust_core::compare::compare_tree_id(&child,locust_core::compare::CompareSlotId::B));
+        assert!(copy.is_dir());
+        let (seen,heard)=std::sync::mpsc::channel();let (release,wait)=std::sync::mpsc::channel();
+        if during_judge{
+            *engine.hold.lock().unwrap()=Some((seen,wait));
+            assert_eq!(compare_call(&mut rt,&relay,&browser,5,"compare:rerun-checked",json!([origin,child])),true);
+            let mut held=false;pump_until(&mut rt,"judge's answer held",|_|{held|=heard.try_recv().is_ok();held});
+        }
+        // Keep the physical copy intact; change just the recorded command
+        // cwd. A copy of the correct name is not authority by itself.
+        let file=store.write_path(row.slots[1].mission_ids.last().unwrap()).unwrap();
+        let text=std::fs::read_to_string(&file).unwrap();
+        let mut records:Vec<serde_json::Value>=text.lines().map(|l|serde_json::from_str(l).unwrap()).collect();
+        records[0]["metadata"]["command"]["cwd"]=json!(folder.to_string_lossy());
+        std::fs::write(&file,records.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
+        if during_judge{release.send(()).unwrap();}else{
+            assert_eq!(compare_call(&mut rt,&relay,&browser,5,"compare:rerun-checked",json!([origin,child])),true);
+        }
+        pump_until(&mut rt,"wrong receipt refuses completion",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+        let row=comparisons.get(&child).unwrap().unwrap();
+        assert!(!row.settled,"unproved copy must not be removed");
+        assert!(copy.is_dir());
+        assert_eq!(engine.sends.lock().unwrap().len(),if during_judge{6}else{5},"a wrong receipt before Judge must not send a judge");
+    }
+}
