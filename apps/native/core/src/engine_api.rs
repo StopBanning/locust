@@ -121,6 +121,11 @@ pub trait EngineApi: std::marker::Send + Sync {
         ->Result<crate::rooms::RoomPostOutcome,String>{
         Err(crate::rooms::POST_UNSUPPORTED.into())
     }
+    /// A read-only panel reply, owned by the same engine as ordinary turns.
+    /// A previous engine must refuse, never run a second local owner.
+    fn run_panel(&self, _mission: &str, _folder: &std::path::Path, _prompt: &str, _kind: &str) -> Result<String, String> {
+        Err("This engine does not know the panel-run operation.".into())
+    }
     /// Switch a live mission by its exact writer and preserve its conversation.
     fn handoff(&self, _request: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
         Err("This engine cannot hand off a live mission.".into())
@@ -337,6 +342,9 @@ impl EngineApi for InProcess {
     fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)
         ->Result<crate::rooms::RoomPostOutcome,String>{
         crate::rooms::post_to_room_with(self,store,room,text,to,workspace)
+    }
+    fn run_panel(&self, mission: &str, folder: &std::path::Path, prompt: &str, kind: &str) -> Result<String, String> {
+        native::run_recorded_panel(mission, folder, prompt, kind)
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         native::stop(conversation)

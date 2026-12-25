@@ -203,6 +203,54 @@ pub fn write(folder: &Path, asks: &[String], teammate: &crate::engine::Teammate)
     Ok(format!("{message}\n\nLocust-Teammate: {}", teammate.name))
 }
 
+/// The window and the paired browser ask the same owner. Electron
+/// main/index.ts:3465–3505 keeps the current text on every refusal.
+pub fn write_recorded(engine: &dyn crate::engine_api::EngineApi, mission: &str, folder: &Path,
+    asks: &[String]) -> Result<String, String> {
+    let no = |why: &str| format!("{why} The message you had is still in the box.");
+    let pending = pending(folder).ok_or_else(|| no("There is nothing here to commit now."))?;
+    let answer = engine.run_panel(mission, folder, &commit_draft_prompt(&pending, asks), "commit-draft").map_err(|why| no(&why))?;
+    drafted_commit_message(&answer).ok_or_else(|| no("It did not answer with a message."))
+}
+
+pub const DESK_CHANNEL: &str = "folder:commit-draft";
+
+/// Only the paired active browser can reach this (desk_access); its
+/// arguments are a recorded mission id and asks, never an arbitrary path.
+pub fn desk_answer(store: &crate::store::Store, chosen: Option<&Path>, engine: &dyn crate::engine_api::EngineApi,
+    args: &[crate::desk_host::DeskValue]) -> Result<crate::desk_host::DeskValue, String> {
+    use crate::desk_host::DeskValue;
+    use serde_json::json;
+    let outcome = (|| {
+        let no = |why: &str| format!("{why} The message you had is still in the box.");
+        let [DeskValue::Json(id), DeskValue::Json(asks)] = args else {
+            return Err(no("That conversation is not in the record."));
+        };
+        let id = id.as_str().ok_or_else(|| no("That conversation is not in the record."))?;
+        let recorded = crate::desk_actions::recorded(store, id).map_err(|_| no("That conversation is not in the record."))?;
+        let folder = chosen.and_then(|p| p.canonicalize().ok()).filter(|p| p.is_dir())
+            .ok_or_else(|| no("There is nothing here to commit now."))?;
+        // The recorded workspace must be the one this browser actually
+        // shows. Older headers may name the same canonical cwd instead.
+        let workspace = crate::workspace_settings::workspace_id_for(&folder);
+        let belongs = if let Some(id) = recorded["workspaceId"].as_str() {
+            id == workspace
+        } else {
+            recorded["command"]["cwd"].as_str().or_else(|| recorded["cwd"].as_str())
+                .and_then(|p| Path::new(p).canonicalize().ok()).as_ref() == Some(&folder)
+        };
+        if !belongs || crate::panel_runs::is_hidden(recorded["startedBy"]["kind"].as_str()) {
+            return Err(no("That conversation is not in the record."));
+        }
+        let words: Vec<String> = asks.as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_owned).collect();
+        write_recorded(engine, id, &folder, &words)
+    })();
+    Ok(DeskValue::Json(match outcome {
+        Ok(message) => json!({"ok":true,"message":message}),
+        Err(message) => json!({"ok":false,"message":message}),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

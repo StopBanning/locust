@@ -253,7 +253,9 @@ fn draft(s: &mut State) {
     {
         return;
     }
-    let Some((teammate, _)) = selected_conversation(s) else { return };
+    let Some((teammate, conversation)) = selected_conversation(s) else { return };
+    let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|id| !id.is_empty())
+        .or_else(|| conversation.conversation_id.clone());
     let teammate = teammate.clone();
     let asks = asks(s);
     let folder = s.commit.folder.clone();
@@ -261,12 +263,14 @@ fn draft(s: &mut State) {
     s.commit.draft_said = None;
     #[cfg(test)]
     let test_draft = s.commit.test_draft.clone();
-    s.commit_draft_job.request((folder, asks, teammate), move |(folder, asks, teammate)| {
+    s.commit_draft_job.request((folder, asks, teammate, mission), move |(folder, asks, teammate, mission)| {
         #[cfg(test)]
         if let Some(test_draft) = test_draft {
             return (folder, test_draft());
         }
-        let answer = crate::commit_draft::write(&folder, &asks, &teammate);
+        let answer = mission.as_deref().ok_or_else(|| "That conversation is not in the record. The message you had is still in the box.".to_owned())
+            .and_then(|id| crate::commit_draft::write_recorded(locust_core::engine_api::api(), id, &folder, &asks))
+            .map(|message| format!("{message}\n\nLocust-Teammate: {}", teammate.name));
         (folder, answer)
     });
 }

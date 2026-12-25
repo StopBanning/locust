@@ -9,6 +9,23 @@ use std::{
     sync::Mutex,
 };
 
+/// These are the two runs whose replies belong to panels, never to chat.
+pub fn is_hidden(kind: Option<&str>) -> bool {
+    matches!(kind, Some("commit-draft" | "walkthrough" | "panel-once"))
+}
+
+/// Only the engine writes the native panel list. Keep simultaneous panel
+/// admissions from overwriting one another's hidden receipt.
+static NATIVE_PANEL_WRITES: Mutex<()> = Mutex::new(());
+pub fn hide_before_start(store: &crate::store::Store, mission: &str) -> Result<(), String> {
+    let _one = crate::invariants::gate(&NATIVE_PANEL_WRITES);
+    let path = store.check(&store.root().join("panel-runs.json")).map_err(|_| "The panel run could not be recorded.")?;
+    let runs = PanelRuns::new(path, KEEP);
+    // Missing is a new list; damaged is not an empty list.
+    runs.list_checked().map_err(|_| "The panel run could not be recorded.")?;
+    runs.add(mission).map_err(|_| "The panel run could not be recorded.".into())
+}
+
 /// Thousands fit in a few hundred kilobytes; past that the oldest go first.
 pub const KEEP: usize = 5_000;
 const MAX_ID_CHARS: usize = 200;
@@ -28,6 +45,18 @@ impl PanelRuns {
     /// Electron's own list, in its profile folder.
     pub fn of_electron(electron: &Path) -> Self {
         Self::new(electron.join("panel-runs.json"), KEEP)
+    }
+
+    pub(crate) fn list_checked(&self) -> io::Result<Vec<String>> {
+        let text = match fs::read_to_string(&self.file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&text).map_err(io::Error::other)?;
+        let ids = parsed["missionIds"].as_array().ok_or_else(|| io::Error::other("Unreadable panel run list"))?;
+        ids.iter().map(|id| id.as_str().filter(|id| crate::ledger::safe_id(id)).map(str::to_owned)
+            .ok_or_else(|| io::Error::other("Unreadable panel run id"))).collect()
     }
 
     /// The listed runs, oldest first; a file it cannot use reads as none.

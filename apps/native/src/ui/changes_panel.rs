@@ -107,8 +107,9 @@ fn walk_target(s: &State) -> Option<(&Teammate, &str)> {
 
 /// The conversation on screen's teammate goes through the change shown, read-only, off the window's thread.
 fn walk_through(s: &mut State) {
-    let Some((teammate, _)) = walk_target(s) else { return };
-    let teammate = teammate.clone();
+    let Some((_, conversation)) = walk_target(s) else { return };
+    let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|id| !id.is_empty())
+        .unwrap_or_else(|| conversation.to_owned());
     let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
     let asks = crate::commit_panel::draft_asks_from(items);
     // What it said when it finished: the conversation's latest final answer.
@@ -122,8 +123,8 @@ fn walk_through(s: &mut State) {
         _ => None,
     };
     s.changes.walk = Some(Walk::Asking);
-    s.walk_job.request((folder, sha, asks, said, teammate), |(folder, sha, asks, said, teammate)| {
-        let answer = locust_core::walkthrough::walk(&folder, sha.as_deref(), &asks, said.as_deref(), &teammate);
+    s.walk_job.request((folder, sha, asks, said, mission), |(folder, sha, asks, said, mission)| {
+        let answer = locust_core::walkthrough::walk_recorded(locust_core::engine_api::api(), &mission, &folder, sha.as_deref(), &asks, said.as_deref());
         (folder, answer)
     });
 }

@@ -454,11 +454,16 @@ fn diagnostics(store:&Store)->Result<Value,String>{
 }
 
 fn panel_runs(store: &Store) -> Result<Value,String> {
-    let file = read_json(&store.electron().join("panel-runs.json"))?.unwrap_or_else(|| json!({"missionIds":[]}));
-    let ids = file["missionIds"].as_array().ok_or(UNREADABLE)?;
-    let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).filter(|id| crate::ledger::safe_id(id)).collect();
-    let oldest = ids.len().saturating_sub(crate::panel_runs::KEEP);
-    Ok(json!(&ids[oldest..]))
+    let mut ids = Vec::<String>::new();
+    for file in [read_json(&store.electron().join("panel-runs.json"))?, own_json(store, "panel-runs.json")?].into_iter().flatten() {
+        let values = file["missionIds"].as_array().ok_or(UNREADABLE)?;
+        let values: Vec<&str> = values.iter().filter_map(Value::as_str).filter(|id| crate::ledger::safe_id(id)).collect();
+        let oldest = values.len().saturating_sub(crate::panel_runs::KEEP);
+        for id in &values[oldest..] {
+            if !ids.iter().any(|old| old.as_str() == *id) { ids.push((*id).to_owned()); }
+        }
+    }
+    Ok(json!(ids))
 }
 
 fn storage(store: &Store) -> Result<Value,String> {

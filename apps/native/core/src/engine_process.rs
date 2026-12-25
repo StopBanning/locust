@@ -523,6 +523,8 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 Err(why)=>json!({"kind":"refused","message":crate::secrets::redact_secrets(&why)}),
             })
         }
+        "panel-run" => engine.run_panel(&needed(request,"mission")?, Path::new(&needed(request,"folder")?),
+            &needed(request,"prompt")?, &needed(request,"kind")?).map(Value::from),
         "cloud-send" => {
             if request["kind"] != "cloud-computer" {
                 Err("The engine does not know that cloud kind.".into())
@@ -974,6 +976,9 @@ impl Line {
             let _ = self.stream.set_read_timeout(Some(native::live_handoff::IPC_WAIT));
         } else if request["op"] == "cloud-send" {
             let _ = self.stream.set_read_timeout(Some(Duration::from_secs(30 * 60)));
+        } else if request["op"] == "panel-run" {
+            // Up to 240s after admission, plus ordinary turn preparation.
+            let _ = self.stream.set_read_timeout(Some(Duration::from_secs(300)));
         }
         self.reader.read_line(&mut line).map_err(|e| format!("Locust's engine did not answer: {e}"))?;
         self.used = std::time::Instant::now();
@@ -1645,6 +1650,14 @@ impl EngineApi for Client {
                 crate::rooms::RoomPostOutcome::from_owner_json(&receipt["data"]).ok_or_else(||crate::rooms::POST_UNCONFIRMED.into()),
             Some("refused")=>Err(receipt["message"].as_str().unwrap_or(crate::rooms::POST_UNCONFIRMED).to_owned()),
             _=>Err(crate::rooms::POST_UNCONFIRMED.into()),
+        }
+    }
+    fn run_panel(&self, mission: &str, folder: &Path, prompt: &str, kind: &str) -> Result<String, String> {
+        let result = self.changing(self.call(json!({"op":"panel-run","mission":mission,"folder":folder,"prompt":prompt,"kind":kind})));
+        match result {
+            Ok(value) => value.as_str().map(str::to_owned).ok_or_else(|| "The panel run's answer was not confirmed. Check Locust before asking again.".into()),
+            Err(why) if crate::desk_actions::unknown(&why) => Err("The panel run's answer was not confirmed. Check Locust before asking again.".into()),
+            Err(why) => Err(why),
         }
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {

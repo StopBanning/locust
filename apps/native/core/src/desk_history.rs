@@ -48,6 +48,10 @@ fn paths(store: &Store) -> io::Result<HashMap<String, PathBuf>> {
             }
         }
     }
+    // These runs' answers belong to their panels; the browser has the
+    // same hidden receipt as the native sidebar before a ledger is visible.
+    let native_hidden = crate::panel_runs::PanelRuns::of_electron(store.root());
+    for id in native_hidden.list_checked()? { found.remove(&id); }
     Ok(found)
 }
 

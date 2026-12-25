@@ -1204,8 +1204,14 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
         (electron.as_ref().and_then(|d| read(d)), native_dir.as_ref().and_then(|d| read(d)))
     };
     // A run whose answer belongs to an Electron panel (a commit message, a walkthrough) is never a conversation.
-    let panel_runs = electron_dir().map(|d| crate::panel_runs::PanelRuns::of_electron(&d).ids()).unwrap_or_default();
-    let theirs = theirs.map(|t| t.into_iter().filter(|s| !panel_runs.contains(&s.mission_id)).collect::<Vec<_>>());
+    let mut panel_runs = electron_dir().map(|d| crate::panel_runs::PanelRuns::of_electron(&d).ids()).unwrap_or_default();
+    if let Some(store) = store() {
+        panel_runs.extend(crate::panel_runs::PanelRuns::of_electron(store.root()).ids());
+    }
+    let visible = |s: &ledger::Summary| !panel_runs.contains(&s.mission_id)
+        && !crate::panel_runs::is_hidden(s.started_by_kind.as_deref());
+    let theirs = theirs.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
+    let ours = ours.map(|t| t.into_iter().filter(&visible).collect::<Vec<_>>());
     // A native folder not made yet is simply empty; only the native engine reads that as "nothing to show".
     if ours.is_none() && native_engine && native_dir.as_ref().is_some_and(|d| !d.exists()) {
         ours = Some(Vec::new());
@@ -3621,6 +3627,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let side_req = crate::side_question::parse_started_by(origin.started_by.as_ref());
     let is_side = side_req.is_some();
     let is_slot = origin.slot.is_some();
+    let is_panel = is_slot && crate::panel_runs::is_hidden(origin.started_by.as_ref().and_then(|v| v["kind"].as_str()));
     let sealed = origin.slot.as_ref().is_some_and(|s| s.sealed);
     // One turn at a time per conversation (or slot): refused before anything is read or created.
     if let Some(slot) = &origin.slot {
@@ -4466,6 +4473,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     {
         extra["windowSendId"]=json!(marker);
     }
+    // The hidden receipt must exist BEFORE the ledger can be listed.
+    // An unreadable native list refuses the run, rather than exposing it.
+    if is_panel { crate::panel_runs::hide_before_start(&store, &id)?; }
     let mut writer = LedgerWriter::create_for_command(
         &store,
         &id,
@@ -4754,7 +4764,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     && !transcript.items.iter().any(
                         |item| matches!(item, ledger::Item::Note { text, .. } if text == "Stopped"),
                     );
-                if completed && !is_side && !sealed {
+                if completed && !is_side && !sealed && !is_panel {
                     let reply = transcript
                         .items
                         .iter()
@@ -4938,7 +4948,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     Ok(())
                 });
             }
-            if !is_side {
+            if !is_side && !is_panel {
                 let ended = crate::relay::EndedMission { mission_id: memory_id.clone(), peer: relay_teammate, relay: relay_origin };
                 run_end.ended(
                     || Ok(()),
@@ -4975,9 +4985,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             }
             // After the relay's and rooms' own endings, before Scout's (main/index.ts run-end steps).
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);
-            crate::scout::host::on_run_ended(&memory_store, &memory_id);
-            // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
-            if !switching { crate::app_queue::on_run_ended(&memory_id); }
+            if !is_panel {
+                crate::scout::host::on_run_ended(&memory_store, &memory_id);
+                // Last of the hosts' steps: the queued message belongs to a conversation.
+                if !switching { crate::app_queue::on_run_ended(&memory_id); }
+            }
             #[cfg(any(test, feature = "test-hooks"))]
             {
                 let hold = crate::invariants::lock(&hooks::BEFORE_CARRY_ON).take();
@@ -4985,11 +4997,16 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     hold(&memory_id);
                 }
             }
-            settle_end_before_chat(unsaid, || {
-                if person_sent && !switching && !panicked {
-                    carry_on_without_asking(&memory_store, &memory_id);
-                }
-            });
+            if is_panel {
+                // The final reply goes only to the panel which asked.
+                drop(unsaid);
+            } else {
+                settle_end_before_chat(unsaid, || {
+                    if person_sent && !switching && !panicked {
+                        carry_on_without_asking(&memory_store, &memory_id);
+                    }
+                });
+            }
             if let Some(checked_turn) = checked_turn {
                 if let Some(result) = check_result {
                     run_check_fix(
@@ -5113,128 +5130,73 @@ fn run_check_fix(
     );
 }
 
-/// One short read-only run for a panel ("Write it from the changes"), as Electron's panel runs are: the teammate's own
-/// agent and model, always Ask, kept in `panel-runs` beside the native ledgers so it is never listed as a
-/// conversation, stopped after three minutes. Answers with the run's final reply. Blocks: call it off the UI thread.
-pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<String, String> {
-    if !supported(teammate) {
-        return Err(format!("{} runs in Locust for now.", teammate.name));
+/// One short read-only panel run, using the SAME admission and ledger
+/// as messages (Electron main/index.ts:3465–3554). A panel is not a
+/// teammate conversation; it has its own slot, and spends like unowned
+/// work. Blocks only the engine's request worker.
+pub fn run_recorded_panel(mission: &str, folder: &Path, prompt: &str, kind: &str) -> Result<String, String> {
+    if !matches!(kind, "commit-draft" | "walkthrough") || !ledger::safe_id(mission) {
+        return Err("That conversation is not in the record.".into());
     }
     let store = store().ok_or("Native data folder could not be determined.")?;
-    let panel = Store::new(store.root().join("panel-runs"), store.electron().to_path_buf()).map_err(|e| e.to_string())?;
-    let runtime_name = teammate.runtime.as_deref().unwrap_or("codex");
-    let _account_lease = account_use_lease(&store, runtime_name, teammate.account.as_deref())?;
-    let launch_env = account_launch_env(&store, runtime_name, teammate.account.as_deref())?;
+    let recorded = crate::desk_actions::recorded(&store, mission)
+        .map_err(|_| "That conversation is not in the record.")?;
+    let route = recorded_turn_route(&recorded).ok_or("That conversation is not in the record.")?;
+    let mut teammate = nobody(Some(route.runtime), route.model);
+    teammate.account = route.account;
+    run_panel(&teammate, folder, prompt, kind, mission, route.effort)
+}
+
+/// Kept for core tooling and its stand-ins. The app supplies its actual
+/// recorded turn through run_recorded_panel instead.
+pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<String, String> {
+    run_panel(teammate, folder, prompt, "panel-once", &teammate.id, None)
+}
+
+fn run_panel(teammate: &Teammate, folder: &Path, prompt: &str, kind: &str, of: &str,
+    effort: Option<String>) -> Result<String, String> {
+    let store = store().ok_or("Native data folder could not be determined.")?;
+    let runtime = teammate.runtime.clone().unwrap_or_else(|| "codex".into());
     let model = teammate.model.clone().filter(|m| !m.is_empty() && m != "account-default");
-    let session = if runtime_name == "copilot" { Some(uuid_v4().map_err(|e| e.to_string())?) } else { None };
-    struct PanelKiloHome(PathBuf);
-    impl Drop for PanelKiloHome {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    // A panel Kilo run gets its own temp folder, kept alive until run_once ends and removed on drop.
-    let _kilo_home = if runtime_name == "kilo" {
-        let own = std::env::temp_dir().join(format!("locust-kilo-{}", new_id()));
-        std::fs::create_dir_all(&own).map_err(|e| e.to_string())?;
-        Some(PanelKiloHome(own))
-    } else {
-        None
-    };
-    let mut command = command_for_turn(
-        runtime_name,
-        folder,
-        model.as_deref(),
-        Mode::Ask,
-        None,
-        prompt,
-        None,
-        session.as_deref(),
-        &[],
-        None,
-        false,
-        _kilo_home.as_ref().map(|h| h.0.as_path()),
-    )
-    .map_err(|e| e.to_string())?;
-    if let Some(home) = &_kilo_home {
-        for (key, value) in crate::runtime::kilo::isolation_env(&home.0) {
-            command.env(key, value);
-        }
-    }
-    command.current_dir(folder);
-    for (key, value) in &launch_env {
-        command.env(key, value);
-    }
-    if runtime_name == "opencode"
-        && let Some(own) = model.as_deref().filter(|m| crate::own_models::is_own_route_model(m))
-    {
-        crate::own_models::add_provider_env(&mut command, &store, own)?;
-    }
-    let codex_home = launch_env
-        .iter()
-        .find(|(k, _)| *k == "CODEX_HOME")
-        .map(|(_, v)| PathBuf::from(v));
-    let id = new_id();
-    let writer = LedgerWriter::create_for_command(
-        &panel,
-        &id,
-        prompt,
-        model.as_deref().unwrap_or("account-default"),
-        runtime_name,
-        &command,
-        None,
-        &Value::Null,
-    )
-    .map_err(|e| e.to_string())?;
-    let turn = Turn {
-        prompt: prompt.to_owned(),
-        folder: folder.to_owned(),
-        model,
-        effort: None,
-        resume: None,
-        mode: Mode::Ask,
-        approvals: None,
-        mission_id: id.clone(),
-        run_id: format!("run_{id}"),
-    };
-    let flag = Arc::new(AtomicBool::new(false));
+    let slot = format!("{kind}:{of}");
+    let started = send_from(Send {
+        teammate: nobody(Some(runtime.clone()), model.clone()),
+        conversation: None, prompt: prompt.to_owned(), model, effort,
+    }, Origin {
+        mode: Some(Mode::Ask), runtime: Some(runtime), account: Some(teammate.account.clone()),
+        folder: Some(folder.to_owned()), slot: Some(SlotOrigin { key: slot, cwd: Some(folder.to_owned()), ..Default::default() }),
+        started_by: Some(json!({"kind":kind})), ..Default::default()
+    }).map_err(|why| {
+        if why == "A turn is already running in this conversation." {
+            if kind == "walkthrough" {"It is being walked through already.".into()} else {"A message is being written already.".into()}
+        } else { why }
+    })?;
+    let id = started.turn.ok_or("The panel run's start was not confirmed.")?;
+    // Electron waits at most 180 seconds for a draft, 240 for a
+    // walkthrough, then stops the exact run, never tries a second one.
+    let timeout = if kind == "walkthrough" { 240 } else { 180 };
+    let timed_out = Arc::new(AtomicBool::new(false));
     let done = TurnDeadline::new();
     let watcher = {
-        // Three minutes, as Electron waits, then the run is stopped (never retried).
-        let (flag, done) = (flag.clone(), done.clone());
-        std::thread::spawn(move || done.wait_and_flag(Duration::from_secs(180), &flag))
+        let (flag, done) = (timed_out.clone(), done.clone());
+        std::thread::spawn(move || done.wait_and_flag(Duration::from_secs(timeout), &flag))
     };
-    run_turn(
-        writer,
-        command,
-        turn,
-        flag.clone(),
-        Registered(Vec::new(), None, None),
-        runtime_name.to_owned(),
-        approvals_channel(),
-        None,
-        panel.clone(),
-        false,
-        false,
-        codex_home,
-        None,
-        None,
-    );
+    while owns(&id) && !timed_out.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     done.finish();
     let _ = watcher.join();
-    if flag.load(Ordering::Relaxed) {
-        return Err("It took too long to write.".into());
+    if timed_out.load(Ordering::Relaxed) && owns(&id) {
+        let _ = stop_mission(&id);
+        return Err(if kind == "walkthrough" {"It took too long."} else {"It took too long to write."}.into());
     }
-    let transcript = ledger::read_transcript(panel.write_path(&id).map_err(|e| e.to_string())?);
-    transcript
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            ledger::Item::Assistant { text, .. } => Some(text.clone()),
-            _ => None,
-        })
-        .next_back()
-        .filter(|t| !t.trim().is_empty())
+    let recorded = crate::desk_actions::recorded(&store, &id)
+        .map_err(|_| "It did not answer.")?;
+    if !crate::panel_runs::is_hidden(recorded["startedBy"]["kind"].as_str()) {
+        return Err("The panel run could not be read.".into());
+    }
+    let records = turn_records(&id).ok_or("It did not answer.")?;
+    crate::carry_on::latest_final(&records.events).filter(|t| !t.trim().is_empty())
         .ok_or_else(|| "It did not answer.".to_owned())
 }
 
