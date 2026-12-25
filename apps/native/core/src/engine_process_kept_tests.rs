@@ -537,3 +537,54 @@ fn job219_an_older_engine_refuses_exact_mission_stop_without_using_conversation_
     assert_eq!(response["error"],"This engine does not know the exact mission stop operation.");
     assert_eq!(engine.stops.load(Ordering::Relaxed),0);
 }
+
+// main/index.ts:1274–1278 and claude-skills.ts:220–222: only the profile
+// owner clears copies after a crash. The production owner worker is used
+// here with a local, inert EngineApi (no socket/provider needed).
+#[test]
+fn job231_engine_owner_sweeps_only_abandoned_native_skill_copies() {
+    let root = temp();
+    let dead = i32::MAX;
+    assert_eq!(unsafe { libc::kill(dead, 0) }, -1);
+    assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    let live = std::process::id();
+    for kind in ["claude-skills", "run-skills"] {
+        for name in [format!("{dead}-123"), format!("{live}-456"), "not-a-native-copy".into(), format!("{dead}-other")] {
+            let folder = root.join(kind).join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("kept.md"), "made up skill").unwrap();
+        }
+    }
+    // A link to someone's folder is not a scratch copy.
+    let own = root.join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("SKILL.md"), "made up skill").unwrap();
+    let link = root.join("run-skills").join(format!("{dead}-789"));
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    let owner = Named::new("owner");
+    let worker = start_owner_worker(&root, owner, |work| std::thread::Builder::new().spawn(work)).unwrap();
+    worker.join().unwrap();
+    for kind in ["claude-skills", "run-skills"] {
+        assert!(!root.join(kind).join(format!("{dead}-123")).exists(), "the owner's ordinary startup removes the crash copy");
+        for name in [format!("{live}-456"), "not-a-native-copy".into(), format!("{dead}-other")] {
+            assert!(root.join(kind).join(name).join("kept.md").is_file(), "only a recognised dead creator is evidence");
+        }
+    }
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert!(own.join("SKILL.md").is_file());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn job231_a_second_engine_cannot_sweep_the_owners_skill_copies() {
+    let root = temp();
+    let stale = root.join("run-skills").join(format!("{}-123", i32::MAX));
+    std::fs::create_dir_all(&stale).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join(LOCK)).unwrap();
+    lock.try_lock().unwrap();
+    let _lock = crate::shared_write::Locked::new(lock);
+    assert_eq!(Server::start_with(&root, Named::new("second")).err().as_deref(), Some("Another Locust engine is already running."));
+    assert!(stale.is_dir(), "a second start must not run the sweep before taking its engine lock");
+    drop(_lock);
+    let _ = std::fs::remove_dir_all(root);
+}
