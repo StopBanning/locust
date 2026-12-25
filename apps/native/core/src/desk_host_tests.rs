@@ -992,6 +992,31 @@ mod job223_lanes {
         rig.answer("side");
     }
 
+    // The existing maker owners can run CLI/Git or read their stores.
+    // Each actual desk callback must use the bounded I/O read lane; the
+    // held callback does not retain the frame, ordinary reads or Stop.
+    #[test]
+    fn job224_b_each_maker_read_uses_the_slow_lane_without_holding_presentation_or_stop(){
+        for &channel in crate::desk_maker_cloud::CHANNELS{
+            let(entered,heard)=mpsc::channel();let(release,wait)=mpsc::channel();
+            let wait=Mutex::new(wait);
+            let handler:DeskHandler=Arc::new(move|_,_|{
+                entered.send(std::thread::current().name().unwrap_or_default().to_owned()).unwrap();
+                wait.lock().unwrap().recv_timeout(WAIT).map_err(|_|"Fixture released".to_owned())?;
+                Ok(DeskValue::Json(json!(true)))
+            });
+            let rig=Rig::new(HashMap::from([
+                (channel.into(),handler),("appearance:get".into(),immediate()),("codex-mission:cancel".into(),immediate())
+            ]));
+            rig.frame(vec![json!({"kind":"take","id":"take"}),Rig::call("maker",channel,json!([]))]);
+            let lane=heard.recv_timeout(WAIT).unwrap();
+            rig.frame(vec![Rig::call("appearance","appearance:get",json!([]))]);rig.answer("appearance");
+            rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);rig.answer("stop");
+            release.send(()).unwrap();rig.answer("maker");
+            assert_eq!(lane,"locust-desk-io-read","{channel}");
+        }
+    }
+
     // C registers these two read callbacks through the same Scout owner.
     // Prove each one cannot fill the four ordinary presentation slots.
     #[test]
