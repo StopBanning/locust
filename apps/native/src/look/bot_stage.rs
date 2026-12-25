@@ -281,6 +281,8 @@ struct BotSlot {
     /// Where the pointer pulls the gaze while it is over the face (Bot.tsx `pointerPull`), once it has moved there.
     pull: Option<Pull>,
     seen_this_frame: bool,
+    // The actual face intersects the viewport and is outside active modal coverage.
+    visible: bool,
     settled: bool,
     cached: BotSnapshot,
     bounces: bool,
@@ -302,6 +304,8 @@ struct BuddySlot {
     hover_noticed_s: Option<f64>,
     hover_until_s: Option<f64>,
     seen_this_frame: bool,
+    // The actual face intersects the viewport and is outside active modal coverage.
+    visible: bool,
     settled: bool,
     cached: BuddySnapshot,
     drawn: Drawn,
@@ -929,6 +933,7 @@ impl BotStage {
                 glance: GlanceHold::default(),
                 pull: None,
                 seen_this_frame: true,
+                visible: true,
                 settled: resting_at_start,
                 cached,
                 drawn: Drawn::default(),
@@ -1040,6 +1045,7 @@ impl BotStage {
                 hover_noticed_s: None,
                 hover_until_s: None,
                 seen_this_frame: true,
+                visible: true,
                 settled: resting_at_start,
                 cached,
                 drawn: Drawn::default(),
@@ -1104,6 +1110,35 @@ impl BotStage {
         }
     }
 
+    /// The mounted canvas reports its own intersection. Keep the rig and
+    /// pose, but a clipped or covered slot is not an animation clock owner.
+    pub(super) fn set_visible(&self, key: &str, visible: bool) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        let now = inner.now_s;
+        if let Some(slot) = inner.bots.get_mut(key) {
+            if slot.visible == visible { return false; }
+            slot.visible = visible;
+            slot.last_step_s = now;
+            if !visible {
+                slot.life.moments.stop(); slot.life.beats.stop();
+                slot.hovered = false; slot.hover_started_s = None;
+                slot.hover_noticed_s = None; slot.hover_until_s = None;
+            }
+            return true;
+        }
+        if let Some(slot) = inner.buddies.get_mut(key) {
+            if slot.visible == visible { return false; }
+            slot.visible = visible;
+            slot.last_step_s = now;
+            if !visible {
+                slot.hovered = false; slot.hover_started_s = None;
+                slot.hover_noticed_s = None; slot.hover_until_s = None;
+            }
+            return true;
+        }
+        false
+    }
+
     pub fn set_awake(&self, until: Option<f64>) {
         self.inner.borrow_mut().awake_until = until;
     }
@@ -1147,6 +1182,7 @@ impl BotStage {
         let mut rest_wake: Option<f64> = None;
 
         for slot in inner.bots.values_mut() {
+            if !slot.visible { continue; }
             // The app rested since the last poll (the time it was awake until has passed): its timers stopped then,
             // so on waking the next moment is a whole gap away (faceLife.ts:164-166), never one long overdue.
             if slot.life.awake_until.is_some_and(|until| now_s >= until) {
@@ -1193,6 +1229,7 @@ impl BotStage {
             }
         }
         for slot in inner.buddies.values_mut() {
+            if !slot.visible { continue; }
             if slot.hovered
                 && slot.hover_noticed_s.is_none()
                 && slot
@@ -1256,6 +1293,7 @@ impl BotStage {
         // A face the view handed over is drawn here, into the drawing the window shows; any other needs the view.
         let mut redrawn = false;
         for (key, slot) in inner.bots.iter_mut() {
+            if !slot.visible { continue; }
             let hover_notice = slot
                 .hover_noticed_s
                 .zip(slot.hover_until_s)
@@ -1273,6 +1311,7 @@ impl BotStage {
             redrawn |= !slot.drawn.publish_bot(key, &slot.cached);
         }
         for (key, slot) in inner.buddies.iter_mut() {
+            if !slot.visible { continue; }
             let hover_notice = slot
                 .hover_noticed_s
                 .zip(slot.hover_until_s)
@@ -1304,12 +1343,12 @@ impl BotStage {
         let bots = inner
             .bots
             .values()
-            .filter(|s| s.seen_this_frame && (!is_motionless(s.desired.activity) || !s.settled))
+            .filter(|s| s.seen_this_frame && s.visible && (!is_motionless(s.desired.activity) || !s.settled))
             .count();
         let buddies = inner
             .buddies
             .values()
-            .filter(|s| s.seen_this_frame && (!is_motionless(s.desired.activity) || !s.settled))
+            .filter(|s| s.seen_this_frame && s.visible && (!is_motionless(s.desired.activity) || !s.settled))
             .count();
         bots + buddies
     }
