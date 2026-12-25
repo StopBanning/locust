@@ -586,7 +586,15 @@ impl ScoutFixes {
     }
 
     pub fn apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
-        let _copy=self.copy_actions.try_lock().map_err(|_|"Scout is already working on a fix. Try again.")?;
+        let _copy=match self.copy_actions.try_lock() {
+            Ok(guard)=>guard,
+            // A dead worker does not own a live copy lease. The current
+            // call still checks its exact source and pre-change hashes.
+            Err(std::sync::TryLockError::Poisoned(error))=>{
+                let guard=error.into_inner();self.copy_actions.clear_poison();guard
+            }
+            Err(std::sync::TryLockError::WouldBlock)=>return Err("Scout is already working on a fix. Try again.".into()),
+        };
         if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
         let copies=self.deps.copies();
         Ok(match copies.keep_in(fix_id,folder)?{

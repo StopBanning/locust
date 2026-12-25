@@ -1855,3 +1855,49 @@ fn records_an_attempt_before_gh_runs_and_refuses_simultaneous_presses_or_edits()
     scout_post_allows_only_one_call_under_concurrent_attempts();
     a_tried_comment_cannot_have_its_text_changed();
 }
+
+// The checked Post button has already made its durable attempt receipt
+// when a child/transport unexpectedly stops. Its actual outcome is unknown,
+// not a blank or a retryable comment.
+#[test]
+fn job224_a_a_panicked_scout_post_keeps_its_attempt_and_explains_the_unknown_outcome() {
+    let tmp=TempDir::new();
+    let deps=MockCommentDeps::new(tmp.path(),"2026-09-16T10:00:00Z");
+    deps.seed_on(None);
+    let captured=Arc::new(Mutex::new(None));
+    let during=captured.clone();
+    let file=deps.file.clone();
+    *deps.post_handler.lock().unwrap()=Box::new(move|_,_,_|{
+        let value:Value=serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(value["cards"][0]["post"]["attempted"],true);
+        *during.lock().unwrap()=Some(value);
+        panic!("fixture lost the post answer");
+    });
+    let sched=FakeScheduler::new(ts("2026-09-16T10:00:00Z").timestamp_millis());
+    let scout=Scout::with_scheduler(deps.clone(),sched.clone());
+    let id=answered_post(&deps,&scout);
+    let visible=scout.post_visible_checked(&id).expect("the browser sees the saved unknown receipt");
+    let post=visible.cards[0].fact.post.as_ref().unwrap();
+    assert_eq!(post.attempted,Some(true));
+    assert!(post.posted_url.is_none());
+    let reason=post.failed.as_deref().expect("not an unexplained attempted card");
+    assert!(reason.contains("could not be confirmed")&&reason.contains("Check GitHub"),"{reason}");
+    assert!(scout.post_checked(&id).is_err());
+    assert_eq!(deps.gh_post_calls.lock().unwrap().len(),1);
+    let saved:Value=serde_json::from_str(&fs::read_to_string(&deps.file).unwrap()).unwrap();
+    assert_eq!(saved["cards"][0]["post"]["failed"],reason);
+
+    // This exact disk image was taken inside the transport before its
+    // response. Restarting from it is the crash-before-receipt case.
+    fs::write(&deps.file,captured.lock().unwrap().take().unwrap().to_string()).unwrap();
+    let reopened=Scout::with_scheduler(deps.clone(),sched.clone());
+    let checked=reopened.state_checked().unwrap();
+    let post=checked.cards[0].fact.post.as_ref().unwrap();
+    assert_eq!(post.attempted,Some(true));
+    assert_eq!(post.failed.as_deref(),Some(reason));
+    assert!(reopened.post_checked(&id).is_err());
+    let reopened=Scout::with_scheduler(deps.clone(),sched);
+    assert_eq!(reopened.state().cards[0].fact.post.as_ref().unwrap().failed.as_deref(),Some(reason));
+    assert!(reopened.post(&id).is_err());
+    assert_eq!(deps.gh_post_calls.lock().unwrap().len(),1,"neither reopening nor another press repeats it");
+}
