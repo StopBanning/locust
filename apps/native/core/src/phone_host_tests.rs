@@ -983,4 +983,5 @@ fn job225_this_address_expires_even_between_global_sweeps() {
     clock.fetch_add(1, Ordering::Relaxed);
     assert_eq!(listener.request(get_req(port, "/api/state", Some(&key))).status, 200);
     assert_eq!(handler.wrong.lock().unwrap().swept_at, swept);
+    assert!(!handler.wrong.lock().unwrap().by_address.contains_key("192.168.1.50"));
 }
