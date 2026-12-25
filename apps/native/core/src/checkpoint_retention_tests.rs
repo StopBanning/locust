@@ -360,3 +360,20 @@ fn job226_collection_recovers_after_a_second_process_dies_at_each_unlink_boundar
         assert_eq!(fs::read_to_string(f.work.join("note.txt")).unwrap(),"held before","collection never writes the project");
     }
 }
+
+/// Forcing every copy through the drive's cache one by one held the first message in a new folder back by seconds.
+/// The copies are flushed together, so what a turn waits for does not grow with the files in its folder.
+#[test]
+fn a_first_copy_does_not_wait_for_the_drive_once_a_file() {
+    let forced = || super::super::FORCED_SAVES.with(|n| n.get());
+    let forced_for = |files: usize| {
+        let f = Fixture::new();
+        for n in 0..files { fs::write(f.work.join(format!("{n}.txt")), format!("file {n}")).unwrap(); }
+        let before = forced();
+        let turn = Turn::begin(&f.store, &f.work);
+        let took = forced() - before;
+        assert_eq!(turn.before_text(&f.store, "1.txt").as_deref(), Some("file 1"), "every copy is there to undo from");
+        took
+    };
+    assert_eq!(forced_for(3), forced_for(60));
+}

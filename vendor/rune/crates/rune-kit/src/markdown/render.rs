@@ -328,6 +328,9 @@ impl Renderer {
         // Lines keep their own 22.4 points, as a page's do, so a long list doesn't drift a
         // point per item.
         let e = self.with_reveal(rich(inl.text.clone(), self.inline_spans(inl, style, prose)).font(style).color(color).exact_lines()).w_full();
+        // Locust patch: a hash, a token or a long address breaks inside itself rather than running past the column, as a
+        // page's `overflow-wrap: break-word` does. Only a line holding one asks, so every other keeps its own wrapping.
+        let e = if has_long_word(&inl.text) { e.wrap_anywhere() } else { e };
         self.select_inline(e, inl, map)
     }
 
@@ -727,4 +730,10 @@ pub(super) fn hash_of(v: impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
+}
+
+/// Whether `text` holds a piece no ordinary break falls inside (a space, or after a slash or a hyphen) that could be wider
+/// than a narrow column: 30 characters are about 300 points at the largest reading size.
+fn has_long_word(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '/' | '-')).any(|piece| piece.chars().nth(29).is_some())
 }

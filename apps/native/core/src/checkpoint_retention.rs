@@ -4,7 +4,7 @@
 //! and remains until its final record is durable. Crash-unknown holds and
 //! claims are never guessed away. Old data files without these birth marks
 //! are not proof that their bytes can be removed.
-use super::{Snapshot, base, save, valid_id};
+use super::{Snapshot, base, hand_over, save, save_with, valid_id};
 use crate::{shared_write::Locked, store::Store};
 use serde::{Deserialize,Serialize,de::DeserializeOwned};
 use serde_json::Value;
@@ -164,15 +164,16 @@ pub(super) fn save_blob(store:&Store,dir:&Path,digest:&str,bytes:&[u8])->io::Res
     if !valid_hash(digest){return Err(unknown());}
     let path=dir.join("blobs").join(digest);
     match metadata(&path)?{
-        // Marker data itself is synced by save. The capture has already
+        // Marker and blob are only handed to the drive here: `sync_capture_dirs`
+        // flushes it once for the whole capture. The capture has already
         // durably held the unknown pending state, so the directories can
         // be synced together once, before publishing the complete hold.
         // A lost birth mark would only leave unowned, uncollectible bytes.
-        None=>save(store,&dir.join("managed-blobs"),digest,MANAGED_MARK)?,
+        None=>save_with(store,&dir.join("managed-blobs"),digest,MANAGED_MARK,hand_over)?,
         Some(m) if m.is_file()=>{},
         _=>return Err(unknown()),
     }
-    save(store,&dir.join("blobs"),digest,bytes)
+    save_with(store,&dir.join("blobs"),digest,bytes,hand_over)
 }
 
 #[derive(Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
@@ -226,6 +227,8 @@ impl CaptureHold{
     fn persist(&self,store:&Store)->io::Result<()>{
         durable_save(store,&self.dir.join("holds"),&format!("{}.json",self.state.token),&serde_json::to_vec(&self.state).map_err(io::Error::other)?)
     }
+    /// On a Mac a full sync of any one of these also empties the drive's cache, so the copies `hand_over` left there
+    /// are on the drive before the hold names them.
     fn sync_capture_dirs(&self)->io::Result<()>{
         for kind in ["blobs","managed-blobs"]{
             let dir=self.dir.join(kind);

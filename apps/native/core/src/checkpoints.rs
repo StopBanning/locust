@@ -37,6 +37,35 @@ fn base(store: &Store, workspace: &Path) -> io::Result<PathBuf> {
 /// Write beside, then rename into place so a reader never sees half a file (Electron `writeWhole`).
 /// A leftover corrupt final name is replaced; a complete match is left alone.
 fn save(store: &Store, dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    save_with(store, dir, name, bytes, |file| {
+        #[cfg(test)]
+        FORCED_SAVES.with(|n| n.set(n.get() + 1));
+        file.sync_all()
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCED_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Hand one of many copies to the drive without waiting for the drive to empty its own cache. On a Mac that wait is
+/// about 3 ms a file (measured), so a first copy of 5,000 files held the first message back 15 s. Whoever saves this way
+/// flushes the drive once, before anything relies on the copies: `CaptureHold::sync_capture_dirs`.
+fn hand_over(file: &fs::File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        if unsafe { libc::fsync(file.as_raw_fd()) } < 0 { return Err(io::Error::last_os_error()); }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        file.sync_all()
+    }
+}
+
+fn save_with(store: &Store, dir: &Path, name: &str, bytes: &[u8], settle: fn(&fs::File) -> io::Result<()>) -> io::Result<()> {
     let path = dir.join(name);
     if path.is_file()
         && fs::read(&path)
@@ -59,7 +88,7 @@ fn save(store: &Store, dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut file = store.create_new_file_in(dir, &tmp)?;
     let result = (|| {
         file.write_all(bytes)?;
-        file.sync_all()?;
+        settle(&file)?;
         fs::rename(dir.join(&tmp), &path)
     })();
     if result.is_err() {
