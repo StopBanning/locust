@@ -507,7 +507,14 @@ mod tests{
 "]{assert_eq!(ask(bad,"AQID")["ok"],false);}
         for bad in ["", "bad!", "AQI", "AQI==="]{assert_eq!(ask("bad.bin",bad)["ok"],false);}
         assert_eq!(paste(&f.store,None,&args("good","AQID")).unwrap().to_json_lossy()["ok"],false);
-        assert_eq!(paste(&f.store,Some(f.store.root()),&args("good","AQID")).unwrap().to_json_lossy()["ok"],false);
+        // Make this an otherwise valid, existing host-chosen folder.
+        // The private-profile refusal is the only reason not to write.
+        std::fs::create_dir_all(f.store.root()).unwrap();
+        let private=f.store.root().canonicalize().unwrap();
+        let result=paste(&f.store,Some(&private),&args("good","AQID")).unwrap().to_json_lossy();
+        assert_eq!(result,json!({"ok":false,"message":"Choose the folder your teammates work in first."}));
+        assert!(!private.join(".locust/attachments/good").exists());
+        assert!(!private.join(".locust").exists());
         let big="A".repeat(crate::attachments::MAX_PASTED_BYTES.div_ceil(3)*4+4);
         assert_eq!(ask("big",&big)["message"],"That is too large to paste. Attach it with the + button instead.");
         let forged=DeskValue::Json(json!({"name":"bad","bytes":{"$bytes":"AQID"},"folder":f.root}));
