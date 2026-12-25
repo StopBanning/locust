@@ -41,8 +41,10 @@ fn job220_browser_sees_a_live_turn_and_fresh_reopen_has_the_whole_reply_once() {
             .unwrap()["events"].as_array().unwrap().iter().filter(|e|e["type"]=="message.delta")
             .filter_map(|e|e["payload"]["text"].as_str()).collect::<String>()
     };
+    assert_eq!(locust_core::desk_live::subscribers_for_test(store.root()),0);
     desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"live-take"}]));
     pump_until(&mut rt,"the holding browser takes the live feed",|_|job219_desk_answer(&relay,&browser,"live-take").is_some());
+    assert_eq!(locust_core::desk_live::subscribers_for_test(store.root()),1);
     // This fragment may reach the feed before the history answer, or just
     // after it. The cut covers it in either order, never a second append.
     write(&mut writer,"the cut ",false);
@@ -65,6 +67,7 @@ fn job220_browser_sees_a_live_turn_and_fresh_reopen_has_the_whole_reply_once() {
     // transient stream. Opening it again takes a fresh history receipt.
     let host=rt.state.phone_anywhere_link.desk.clone().unwrap();
     host.take_back();host.flush();
+    assert_eq!(locust_core::desk_live::subscribers_for_test(store.root()),0);
     write(&mut writer,"while away ",false);
     desk_frame(&relay,&browser,3,json!([{"kind":"take","id":"fresh-take"}]));
     pump_until(&mut rt,"the browser opens again",|_|job219_desk_answer(&relay,&browser,"fresh-take").is_some());

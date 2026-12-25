@@ -168,6 +168,13 @@ fn subscribe(root:&Path)->(Registration,Receiver<Value>) {
     (Registration{root:root.to_owned(),id,lost},rx)
 }
 
+/// The mounted fake-relay witness counts its actual, profile-scoped
+/// event registration; a previously held browser leaves no sender.
+#[cfg(any(test,feature="test-hooks"))]
+pub fn subscribers_for_test(root:&Path)->usize {
+    crate::invariants::lock(&FEEDS).get(root).map_or(0,Vec::len)
+}
+
 /// This is called only AFTER the normal ledger write succeeded, with the
 /// same scrubbed record the window would read. A remote browser cannot
 /// select a root or path here. The writer takes a short in-memory lock,

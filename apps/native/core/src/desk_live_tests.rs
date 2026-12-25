@@ -44,8 +44,11 @@ fn job220_live_feed_publishes_only_the_written_public_events_in_turn_order(){
     let mut writer=f.writer("m_live");
     writer.append("run.started",json!({"runtimeThreadId":"fixture"}),None).unwrap();
     word(&mut writer,"One ",false);
-    writer.append("tool.started",json!({"itemId":"tool","toolKind":"command","name":"Read"}),None).unwrap();
-    writer.append("tool.completed",json!({"itemId":"tool","toolKind":"command","name":"Read","output":"A result"}),None).unwrap();
+    let batch=[
+        crate::runtime::Event{kind:"tool.started".into(),payload:json!({"itemId":"tool","toolKind":"command","name":"Read"}),thread:None},
+        crate::runtime::Event{kind:"tool.completed".into(),payload:json!({"itemId":"tool","toolKind":"command","name":"Read","output":"A result"}),thread:None}
+    ];
+    writer.append_all(&batch).unwrap();
     word(&mut writer,"two",true);
     writer.append("run.completed",json!({"usage":{},"process":{"exitCode":0}}),None).unwrap();
     let events:Vec<_>=(0..6).map(|_|received(&rx)).collect();
@@ -132,4 +135,39 @@ fn job220_unwritten_record_never_reaches_the_browser(){
     assert!(rx.try_recv().is_err());
     word(&mut writer,"Written",true);
     assert_eq!(received(&rx)["event"]["payload"]["text"],"Written");
+    assert!(rx.try_recv().is_err());
+    // A valid event whose write is refused is the stronger witness: its
+    // public projection is well formed, but the ledger changed underneath.
+    let mut second=f.writer("m_changed");
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open(&second.path).unwrap().write_all(b" ").unwrap();
+    assert!(second.append("message.delta",json!({"itemId":"reply","operation":"append","text":"would have been written","final":true}),None).is_err());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn job220_summary_history_row_never_drops_fragments_that_race_its_full_read(){
+    let mut page=Delivery::default(); page.take(Some("browser"));
+    let update=|seq|json!({"kind":"event","missionId":"m_live","runId":"run_m_live","event":{
+        "missionId":"m_live","runId":"run_m_live","sequence":seq,"type":"message.delta","payload":{"text":"one"}}});
+    let list=DeskValue::Json(json!({"ok":true,"data":{"missions":[{"missionId":"m_live","eventCount":1,"events":[]}]}}));
+    assert!(page.history("browser","mission-history:list",&list).unwrap().is_empty());
+    assert!(page.event(update(2)).is_none());
+    assert!(page.event(update(3)).is_none());
+    let full=DeskValue::Json(json!({"ok":true,"data":{"mission":{"missionId":"m_live","eventCount":2,"digest":"known","events":[]}}}));
+    assert_eq!(page.history("browser","mission-history:read",&full).unwrap(),vec![update(3)]);
+    assert_eq!(page.event(update(4)),Some(update(4)));
+}
+
+#[test]
+fn job220_pending_history_is_byte_bounded_as_well_as_item_bounded(){
+    let mut page=Delivery::default();page.take(Some("browser"));
+    let text="a".repeat(16_384);
+    // Fewer than 512 items, and each far below the ledger's record limit.
+    for seq in 1..=256{
+        assert!(page.event(json!({"kind":"event","missionId":"m_live","runId":"run_m_live","event":{
+            "missionId":"m_live","runId":"run_m_live","sequence":seq,"type":"message.delta","payload":{"text":text}}})).is_none());
+    }
+    let empty=DeskValue::Json(json!({"ok":true,"data":{"missions":[]}}));
+    assert!(page.history("browser","mission-history:list",&empty).is_err());
 }
