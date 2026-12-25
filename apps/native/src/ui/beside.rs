@@ -129,6 +129,7 @@ fn beside_thread(s: &State, beside: &BesideState, owner: Option<&Teammate>, p: &
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BesideFiles {
     anchor: String,
+    visit: SideVisit,
     mission: Option<String>,
     folder: Option<std::path::PathBuf>,
     profile: Option<std::path::PathBuf>,
@@ -139,30 +140,23 @@ impl BesideFiles {
         let meta = match mission {Some(id)=>beside.metas.iter().find(|m|m.mission_id==id),None=>beside.metas.last()};
         let folder = meta.filter(|m| crate::messages::cloud_files_here(s,&m.mission_id)!=Some(false)).and_then(|m|m.cwd.as_deref()).map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute());
-        Self { anchor: beside.mission_id.clone(), mission: meta.map(|m|m.mission_id.clone()), folder,
+        Self { anchor: beside.mission_id.clone(), visit:beside.visit.clone(), mission: meta.map(|m|m.mission_id.clone()), folder,
             profile:s.data.as_ref().map(|store|store.root().to_owned()), running:beside.running }
     }
     pub(super) fn key_prefix(&self)->String{format!("beside/{}/{}",self.anchor,self.mission.as_deref().unwrap_or(""))}
     pub(super) fn folder(&self)->Option<&std::path::Path>{self.folder.as_deref()}
     pub(super) fn active(&self,s:&State)->bool{
         s.data.as_ref().map(|store|store.root())==self.profile.as_deref()
-            && s.beside.as_ref().is_some_and(|beside|beside.mission_id==self.anchor
+            && s.beside.as_ref().is_some_and(|beside|beside.mission_id==self.anchor && beside.visit==self.visit
                 && {let current=Self::drawn(s,beside,self.mission.as_deref());current.mission==self.mission&&current.folder==self.folder})
     }
     pub(super) fn open(&self,s:&mut State,target:crate::reply_actions::FileTarget){
         if self.active(s) { crate::reply_actions::open_file_for_beside(s,target,self.clone()); }
     }
-    pub(super) fn resolve(&self,s:&State,path:&str)->Option<std::path::PathBuf>{
-        if !self.active(s){return None;}
-        let root=self.folder.as_ref()?.canonicalize().ok()?;
-        let path=root.join(path).canonicalize().ok()?;
-        (path.is_file()&&path.starts_with(&root)).then_some(path)
-    }
     pub(super) fn reveal(&self,s:&mut State,path:&str){
-        if let Some(file)=self.resolve(s,path){
-            if let Err(why)=crate::activity_drawers::reveal_finished_file(&file){s.status=why;s.status_tone=StatusTone::Amber;}
-        }
+        crate::handed_files::reveal_beside_file(s,self,path);
     }
+
 }
 
 /// How often a conversation still going is read again: the middle's own pace (main.rs, `pane.due`).
@@ -249,8 +243,17 @@ pub(super) fn open_beside_here(s: &mut State, tx: &mut Tx) {
     }
 }
 
+/// An address reopened later is a new surface even when its mission hasn't changed.
+#[derive(Clone,Debug,Default)]
+pub(super) struct SideVisit(std::sync::Arc<()>);
+impl PartialEq for SideVisit {
+    fn eq(&self,other:&Self)->bool { std::sync::Arc::ptr_eq(&self.0,&other.0) }
+}
+impl Eq for SideVisit {}
+
 #[derive(Default)]
 pub struct BesideState {
+    pub(super) visit: SideVisit,
     pub mission_id: String,
     pub title: String,
     pub owner_name: Option<String>,

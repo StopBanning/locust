@@ -388,7 +388,12 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         else{activity_item(item,p,s,scope)}
     };
     let face_for=|key:&str|thread_face_for(s,key,24.0,p,owner,!middle);
-    let mut messages = col().w_full().max_w(super::thread_view::THREAD_MAX).gap(COLUMN_GAP).padding(24.0);
+    let mut messages=col().w_full().max_w(super::thread_view::THREAD_MAX).gap(COLUMN_GAP);
+    messages=if middle{messages.padding(24.0)}else{
+        let l=crate::look::controls::Look::of(p);
+        // shell.css:21086: the same thread keeps the narrow pane's own margin.
+        messages.pt(l.t.px("space-6")).pb(l.t.px("space-6")).pr(l.t.px("space-5")).pl(l.t.px("space-7"))
+    };
     // Whether anything is in the column above the first bubble, which then opens its turn the turn gap down.
     let mut column_opened = false;
     let mut time_marker_painted = false;

@@ -429,7 +429,7 @@ pub(super) fn poll_file_open(s: &mut State) -> bool {
     if job.is_pending() { return false; }
     let Some(pending) = s.file_open.pending.take() else { return false };
     let Some(Some(answer)) = job.take() else { return false };
-    if pending.origin != OpenOrigin::current(s)
+    if (pending.side.is_none() && pending.origin != OpenOrigin::current(s))
         || pending.column.as_ref().is_some_and(|column| !column.active(s))
         || pending.side.as_ref().is_some_and(|side| !side.active(s)) { return false; }
     let FileRead { target, folder, document } = answer;
@@ -1717,6 +1717,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
 
     let file_menu_owner = if side.is_some(){None}else{inline_file_menu::owner(s)};
     let link_status=crate::pull_request_chip::reply_statuses(s,body,p);
+    let side_page_controls = side.is_none();
     let render_md_chunk = |chunk: String, chunk_base: usize| -> El {
         let frame_palette = page;
         let picture_palette = page;
@@ -1943,7 +1944,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                     let mut controls = row().key(format!("reply-code-actions-{index}"))
                         .pin(None, Some(7.0), Some(right), None).gap(gap).center_y();
                     let mut width = copy_width;
-                    if let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, index, p) {
+                    if side_page_controls && let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, index, p) {
                         width += rune::text::measure(crate::reply_page_ui::OPEN_THE_PAGE, &[], type_::LABEL, None).0 + gap;
                         controls = controls.child(open_page);
                     }

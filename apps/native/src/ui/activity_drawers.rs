@@ -660,8 +660,8 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
 fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFileAuthority, key: &str) {
     let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
     let file = if let Some(side)=&authority.beside {
-        let Some(file)=side.resolve(s,path)else{return refuse_foot_copy(s,tx,key,"That file could not be read in the conversation beside.");};
-        file
+        super::handed_files::copy_beside_file(s,side,key,path);
+        return;
     }else if let Some(column) = &authority.column {
         match column.file_for_copy(s, path) {
             Ok(file) => file,
