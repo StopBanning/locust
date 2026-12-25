@@ -1683,6 +1683,24 @@ mod tests {
         let (x,y)=(issue.rect[0]+1.0,issue.rect[1]+issue.rect[3]/2.0);
         rt.pointer_move(x,y);rt.frame(0.0);rt.frame(1.0);
         assert_eq!(rt.help_tooltip().map(|(words,_)|words),issue.help.as_deref());
+        // ElementInfo and the tooltip share their hit-box projection; a
+        // regression reducing both to glyphs could still satisfy a hover
+        // derived from ElementInfo. Use the independently painted PR
+        // plate (green tint, full rounded height), including its padding.
+        let pull=own_item(&rt,"pr-link-chip");
+        let tint=crate::look::controls::Look::new(true).c("green-tint").premul(1.0);
+        let em=type_::prose(&rt.state.settings_panel.settings.reply_size).size*0.82;
+        let plate=rt.instances.iter().find(|i|i.fill.iter().zip(tint).all(|(a,b)|(a-b).abs()<0.002)
+            &&(i.rect[3]-em*1.6).abs()<=0.6 && i.rect[2]>em*2.0).expect("the independently painted PR plate").rect;
+        // A point just inside each side is outside the word glyphs, even
+        // where the right side holds the checks dot. The middle stays
+        // hoverable too. Re-enter from outside, so stale help can't pass.
+        for px in [plate[0]+1.0,plate[0]+plate[2]*0.5,plate[0]+plate[2]-1.0] {
+            rt.pointer_leave();rt.frame(0.0);rt.frame(1.0);
+            rt.pointer_move(px,plate[1]+plate[3]*0.5);rt.frame(0.0);rt.frame(1.0);
+            assert_eq!(rt.help_tooltip().map(|(words,_)|words),pull.help.as_deref(),"the painted plate owns its whole hover area at {px}; plate {plate:?}");
+        }
+        rt.pointer_move(x,y);rt.frame(0.0);rt.frame(1.0);
         assert!(!rt.accessibility_action("issue-link-chip",rune::accesskit::Action::Click,None));
         assert!(!rt.accessibility_action("issue-link-chip",rune::accesskit::Action::Focus,None));
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
