@@ -3564,3 +3564,24 @@ fn job220_desk_forgotten_link_cannot_deliver_old_response_after_retake() {
     for i in 0..4 { assert_eq!(b.reply(&format!("probe{i}"))["ok"],true); }
     assert!(b.heard.iter().all(|v| !matches!(v["id"].as_str(),Some("old1" | "old2"))),"{:?}",b.heard);
 }
+
+#[test]
+fn job220_desk_single_slow_call_leaves_next_sealed_frame_free() {
+    use crate::desk_host::{DeskHandler,DeskValue};
+    let gate=DeskBatchGate::default();
+    let hold=gate.clone();
+    let (entered,waiting)=mpsc::channel();
+    let mut h=HashMap::<String,DeskHandler>::new();
+    h.insert("mission-history:list".into(),Arc::new(move |_,_| {
+        entered.send(()).unwrap(); hold.wait(); Ok(DeskValue::Json(json!("history")))
+    }));
+    h.insert("appearance:get".into(),Arc::new(|_,_|Ok(DeskValue::Json(json!("quick")))));
+    let f=DeskBatchFixture::new(h);
+    let mut b=f.browser(); b.take();
+    b.send(vec![desk_batch_call("slow","mission-history:list")]);
+    waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+    b.send(vec![desk_batch_call("quick","appearance:get")]);
+    assert_eq!(b.reply("quick")["value"],"\"quick\"");
+    gate.release();
+    assert_eq!(b.reply("slow")["value"],"\"history\"");
+}

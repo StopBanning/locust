@@ -498,41 +498,45 @@ impl DeskHost {
     }
 
     fn handle_call(&self, device: &str, id: &str, channel: &str, args_raw: &str,
-        epoch: &Arc<()>, done: &mpsc::Sender<()>, flush_on_answer: bool) -> bool {
+        epoch: &Arc<()>, done: &mpsc::Sender<()>, flush_on_answer: bool, actual_frame: bool) -> bool {
+        let refuse = |message: &str, refused: bool| {
+            if actual_frame { self.refuse_for(device, epoch, id, message, refused); }
+            else { self.refuse(device, id, message, refused); }
+        };
         let voice_wire_limit = if channel == voice_desk::TRANSCRIBE { voice_desk::MAX_WIRE_ARGS } else { 128 };
         if voice_desk::handles(channel) && args_raw.len() > voice_wire_limit {
-            self.refuse(device, id, "That call could not be read.", false);
+            refuse("That call could not be read.", false);
             return false;
         }
         let parsed: Value = match serde_json::from_str(args_raw) {
             Ok(v) => v,
-            Err(_) => { self.refuse(device, id, "That call could not be read.", false); return false; }
+            Err(_) => { refuse("That call could not be read.", false); return false; }
         };
         let Some(arr) = parsed.as_array() else {
-            self.refuse(device, id, "That call could not be read.", false);
+            refuse("That call could not be read.", false);
             return false;
         };
         if let Some(refusal) = on_the_computer(true, channel, arr) {
-            self.refuse(device, id, refusal, true);
+            refuse(refusal, true);
             return false;
         }
         let access = desk_access(channel, arr).unwrap_or(DeskAccess::Read);
         if access == DeskAccess::Act && self.active().as_deref() != Some(device) {
-            self.refuse(device, id, "Locust is open somewhere else now. Open it here again to do that.", true);
+            refuse("Locust is open somewhere else now. Open it here again to do that.", true);
             return false;
         }
         let voice = self.voice.as_ref().filter(|_| voice_desk::handles(channel));
         let handler = self.deps.handlers.lock().unwrap().get(channel).cloned();
         if voice.is_none() && handler.is_none() {
-            self.refuse(device, id, "Locust on your computer does not know that call.", false);
+            refuse("Locust on your computer does not know that call.", false);
             return false;
         }
         let Some(win) = (self.deps.window)() else {
-            self.refuse(device, id, "Locust’s window on your computer is closed. Open Locust there again.", false);
+            refuse("Locust’s window on your computer is closed. Open Locust there again.", false);
             return false;
         };
         if win.destroyed || win.web_contents.destroyed {
-            self.refuse(device, id, "Locust’s window on your computer is closed. Open Locust there again.", false);
+            refuse("Locust’s window on your computer is closed. Open Locust there again.", false);
             return false;
         }
         let event = DeskEvent { sender_id: win.web_contents.id,
@@ -557,7 +561,7 @@ impl DeskHost {
             if access == DeskAccess::Act { st.admitted_actions.insert((device.to_owned(), id.to_owned())); }
             None
         };
-        if let Some(why) = why { drop(st); self.refuse(device, id, why, true); return false; }
+        if let Some(why) = why { drop(st); refuse(why, true); return false; }
         let workers = self.workers.get_or_init(CallWorkers::new);
         if let Some(voice) = voice {
             // The special controller still handles its own readiness and
@@ -571,7 +575,7 @@ impl DeskHost {
                     if go.send(()).is_ok() { let _ = released.recv(); }
                 }) });
                 drop(st);
-                if !queued { self.refuse(device, id, "Locust on your computer could not do that.", false); return false; }
+                if !queued { refuse("Locust on your computer could not do that.", false); return false; }
                 if turn.recv().is_ok()
                     && { let st = self.state.lock().unwrap(); Self::current(&st, device, epoch) && st.active.as_deref() == Some(device) }
                 { self.handle_voice(voice, device, id, channel, win, decoded_args, epoch); }
@@ -593,7 +597,7 @@ impl DeskHost {
             if flush_on_answer { context.flush(); }
         }) });
         drop(st);
-        if !queued { self.refuse(device, id, "Locust on your computer could not do that.", false); }
+        if !queued { refuse("Locust on your computer could not do that.", false); }
         queued
     }
 
@@ -749,13 +753,14 @@ impl DeskHost {
         let epoch = self.epoch(device);
         // A frame with just one actual callback keeps the established
         // hello/take/reply/refusal batch. A batch of calls, such as boot,
-        // hands every call to its lane without waiting on the first one.
+        // or a standalone callback on the link hands calls to their lane
+        // without keeping the relay reader waiting for the first answer.
         let calls = {
             let registry = self.deps.handlers.lock().unwrap();
             asks.iter().filter(|ask| matches!(ask, DeskAsk::Call{channel,..}
                 if registry.contains_key(channel) || (self.voice.is_some() && voice_desk::handles(channel)))).count()
         };
-        let parallel = calls > 1;
+        let parallel = calls > 1 || (send_ready && asks.len() == 1 && calls == 1);
         let (done, finished) = mpsc::channel();
         let mut pending = 0;
         for ask in asks {
@@ -807,7 +812,7 @@ impl DeskHost {
                     self.answer_for(device, &epoch, id, &DeskValue::Json(json!(true)));
                 }
                 DeskAsk::Call { id, channel, args } => {
-                    if self.handle_call(device, id, channel, args, &epoch, &done, send_ready && parallel) {
+                    if self.handle_call(device, id, channel, args, &epoch, &done, send_ready && parallel, send_ready) {
                         if parallel { pending += 1; } else { let _ = finished.recv(); }
                     }
                 }
