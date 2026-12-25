@@ -237,8 +237,12 @@ fn job230_a_recorded_typed_commands_open_with_their_own_terminal_marks() {
     t.metadata=Some(ledger::Metadata{mission_id:"mission_fixture".into(),runtime:"codex".into(),..Default::default()});
     t.apply(case["events"].as_array().unwrap().iter().map(|event|serde_json::json!({"event":event})).collect());
     let items=t.items.into_iter().filter(|i|matches!(i,ledger::Item::Tool{..})).collect::<Vec<_>>();
-    let mut rt=Box::new(rune::Runtime::new((State::default(),items),
-        |(s,items),_|activity_group(items,&Palette::new(true),s,"recorded"),
+    let mut state=State::default();
+    crate::scenes::ledger_scene(&mut state,false,false);
+    state.browser.initialized=true;
+    state.ledger.as_mut().unwrap().items=items;
+    let mut rt=Box::new(rune::Runtime::new(state,
+        |s,_|activity_group(&s.ledger.as_ref().unwrap().items,&Palette::new(true),s,"recorded"),
         (900.0,600.0),rune::Env::new(true,1.0)));
     rt.frame(0.0);
     let header=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("fold-words/recorded/group/tool_1")).expect("the recorded step line");
