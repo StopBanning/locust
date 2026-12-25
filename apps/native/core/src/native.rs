@@ -6641,6 +6641,16 @@ mod job222_resume_tests{
         assert_eq!(std::fs::read(path).unwrap(),before);
     }
     #[test]
+    fn job229_resume_known_refusal_releases_the_durable_claim() {
+        let f=Fixture::new();
+        let first=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|Err("fixture refusal".into())).unwrap();
+        assert_eq!(first["ok"],false);
+        let mut began=false;
+        let second=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|{began=true;Err("fixture refusal again".into())}).unwrap();
+        assert!(began,"the first answer was a definite refusal, not an unknown start");
+        assert_eq!(second["error"]["message"],"The mission could not be resumed. fixture refusal again");
+    }
+    #[test]
     fn job229_resume_lost_answer_keeps_a_durable_claim_and_never_restarts() {
         let f=Fixture::new();
         let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|Err("Locust's engine did not answer: fixture lost receipt".into()));
