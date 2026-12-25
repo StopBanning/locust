@@ -482,6 +482,7 @@ fn code_corner(width:f32,dark:bool) {
         reply_markdown(s,body,*live,false,true,true,&Palette::new(*dark)),
         (width,800.0),Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     rt.set_tab_visits_controls(true);rt.window_focus(true);
+    let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
     rt.frame(0.016);rt.settle_all();rt.frame(0.016);
     let at=|rt:&Runtime<(State,String,bool,bool)>,key:&str|rt.elements().into_iter()
         .find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"));
@@ -527,11 +528,21 @@ fn code_corner(width:f32,dark:bool) {
     for _ in 0..40 {
         rt.key(rune::Key::Tab.into());rt.frame(0.016);
         if let Some(key)=rt.elements().into_iter().find(|e|e.focused).and_then(|e|e.key) {
-            if key.starts_with("reply-code-copy-")||key.starts_with("reply-page-") {order.push(key);}
+            if key.starts_with("reply-code-copy-")||key.starts_with("reply-page-") {
+                if key=="reply-page-2" {
+                    // No profile exists in this test, so the real page
+                    // action can only give its documented plain refusal.
+                    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+                    assert_eq!(rt.state.0.status,"This page could not be opened. Its code is in the reply.");
+                }
+                order.push(key);
+            }
         }
         if order.len()==4 {break;}
     }
     assert_eq!(order,["reply-code-copy-0","reply-code-copy-1","reply-page-2","reply-code-copy-2"]);
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    assert_eq!(clipboard.text().as_deref().map(str::trim),Some("<!DOCTYPE html><html><body>Page</body></html>"));
     // A new, still-arriving page remains code and never offers Open page.
     rt.update(|(_,body,live,_),_|{*body="\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>".into();*live=true;});
     rt.settle_all();rt.frame(0.016);rt.settle_all();rt.frame(0.016);
