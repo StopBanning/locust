@@ -376,6 +376,10 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
     let keys_hint = crate::keyboard_shortcuts::keys_on(PROMPT_RAIL_KEYS, platform, true);
 
     let mut track = el().key("prompt-rail-track").w(TRACK_WIDTH).h(track_h);
+    // A transparent track still owns presence for everything painted inside it.
+    if s.reduced_motion.get() {
+        track = track.transition(rune::Transition::none());
+    }
     for (index, (bubble_key, line)) in marks.iter().enumerate() {
         let top = s.prompt_rail.tops.get(index).copied().unwrap_or(0.0);
         // PromptRail.tsx:100,116 and shell.css:785–790: rounded positions,
@@ -387,6 +391,10 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         let dot_size = if active { 8.0 } else { 6.0 };
         let dot_color = l.c(if active { "text-primary" } else { "text-muted" });
         let key_owned = bubble_key.clone();
+        let mut dot = el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color);
+        if s.reduced_motion.get() {
+            dot = dot.transition(rune::Transition::none());
+        }
         let mut mark = el()
             .key(format!("prompt-rail-mark-{index}"))
             .pin(Some(0.0), Some(y), None, None)
@@ -395,7 +403,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
             .center()
             .role("button").focusable(true)
             .label(line.clone())
-            .child(el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color))
+            .child(dot)
             .on_hover_change(move |s: &mut State, over, _| {
                 if over {
                     s.prompt_rail.hovered = Some(index);
@@ -406,6 +414,12 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 jump(s, index, &key_owned, tx);
             });
+        // Electron's rail marks have no entrance transition (shell.css:785–821).
+        // Keep the ordinary entrance, but do not inherit Rune's reduced
+        // presence fade for these later-mounted navigation controls.
+        if s.reduced_motion.get() {
+            mark = mark.transition(rune::Transition::none());
+        }
         if s.prompt_rail.hovered == Some(index) {
             mark = mark.child(crate::window_glass::frosted_surface(
                 s,
@@ -441,13 +455,17 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         track = track.child(mark);
     }
 
-    Some(
-        el().key("prompt-rail")
-            .pin(None, Some(top_inset), Some(right_inset), None)
-            .w(TRACK_WIDTH)
-            .label("Your messages")
-            .child(track),
-    )
+    let rail = el().key("prompt-rail")
+        .pin(None, Some(top_inset), Some(right_inset), None)
+        .w(TRACK_WIDTH)
+        .label("Your messages")
+        .child(track);
+    // shell.css:764–783: the measured rail appears there, without a fade.
+    Some(if s.reduced_motion.get() {
+        rail.transition(rune::Transition::none())
+    } else {
+        rail
+    })
 }
 
 #[cfg(test)]

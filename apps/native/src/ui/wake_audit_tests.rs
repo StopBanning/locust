@@ -551,31 +551,46 @@ fn job227_working_roster_faces_hold_their_actual_pose_and_ask_no_wake_behind_a_m
 }
 
 // Unlike the ordinary mode transition measurement, this starts from the
-// actual system preference before the first draw. The two Job164 themes
-// showed a finite retained track when switched from their prior normal
-// state; this distinguishes fresh reduced-idle from an old track landing.
+// actual system preference before the first draw. The rail only mounts
+// after measurements land, so the ordinary entrance and the no-fade
+// reduced entrance must both go through that real late mount.
 #[inline(never)]
-fn job164_fresh_reduced(fixture:fn(&mut State)) {
+fn job164_fresh_rail(fixture:fn(&mut State),reduced:bool) -> Walk {
     let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
     let _clock=CoverClock::new();
     let mut s=State::default();fixture(&mut s);s.demo=true;s.browser.initialized=true;
     let _saved=SampleWork::quiet(&mut s);
     let dark=s.appearance.unwrap_or(true);
     let mut rt=Box::new(Runtime::with_text(s,crate::view,(1120.0,720.0),rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
-    rt.set_system_reduced_motion(true);rt.poll=Some(poll_fixture);rt.settle_all();
+    rt.set_system_reduced_motion(reduced);rt.poll=Some(poll_fixture);rt.settle_all();
     frame(&mut rt,FRAME);frame(&mut rt,FRAME);frame(&mut rt,FRAME);frame(&mut rt,FRAME);
-    let quiet=walk_minute(&mut rt,"job164-fresh-reduced","reduced");
-    // Rune's documented reduced-property policy permits a bounded 180ms
-    // color/opacity/presence fade (props.rs:63–80), not travel. Establish
-    // the actual properties and drawn positions before accepting one.
-    let fade_property=|p:u16|matches!(p,0|7|10|64..=78|80..=87|94|96);
-    assert!(!quiet.dense&&quiet.asks.is_empty()&&quiet.frames<=12&&!rt.animating&&rt.wake_deadline().is_none(),
-        "fresh reduced quiet leaves no repeating timer/track: {:?}",quiet.animations);
-    assert!(quiet.geometry_changes.is_empty(),"fresh reduced must not move actual drawn positions: {:?}",quiet.geometry_changes);
-    assert!(quiet.tracks.keys().all(|(_,p)|fade_property(*p)),"fresh reduced touched a non-fade track: {:?}",quiet.tracks);
+    for key in ["prompt-rail","prompt-rail-mark-0","prompt-rail-mark-1","prompt-rail-mark-2","prompt-rail-mark-3"] {
+        assert!(rt.presented(key).is_some(),"the measured rail really mounted: {key}");
+    }
+    let walk=walk_minute(&mut rt,if reduced{"job164-fresh-reduced"}else{"job164-fresh-ordinary"},if reduced{"reduced"}else{"entrance"});
+    if reduced {
+        assert_eq!(walk.draws,0,"fresh reduced motion leaves the rail paint unchanged");
+        assert!(walk.tracks.is_empty(),"fresh reduced motion starts no rail presence track: {:?}",walk.tracks);
+        assert_eq!(walk.frames,0,"fresh reduced motion asks no frame");
+        assert!(!walk.dense&&walk.asks.is_empty()&&!rt.animating&&rt.wake_deadline().is_none(),
+            "fresh reduced quiet leaves no timer/track: {:?}",walk.animations);
+        assert!(walk.geometry_changes.is_empty(),"fresh reduced must not move actual drawn positions: {:?}",walk.geometry_changes);
+    }
+    walk
 }
 #[test]
 fn job227_job164_fresh_reduced_motion_does_not_start_a_track(){
-    job164_fresh_reduced(crate::scenes::thread_busy_164_scene::dark);
-    job164_fresh_reduced(crate::scenes::thread_busy_164_scene::light);
+    job164_fresh_rail(crate::scenes::thread_busy_164_scene::dark,true);
+    job164_fresh_rail(crate::scenes::thread_busy_164_scene::light,true);
+}
+#[test]
+fn job227_job164_ordinary_motion_keeps_the_measured_rail_entrance(){
+    for fixture in [crate::scenes::thread_busy_164_scene::dark as fn(&mut State),crate::scenes::thread_busy_164_scene::light] {
+        let walk=job164_fresh_rail(fixture,false);
+        assert!(walk.draws>0,"ordinary entrance changes painted instances");
+        for key in ["prompt-rail","prompt-rail-mark-0","prompt-rail-mark-1","prompt-rail-mark-2","prompt-rail-mark-3"] {
+            assert!(walk.tracks.keys().any(|(path,prop)|path.ends_with(&format!("/{key}"))&&*prop==10),
+                "ordinary rail entrance still samples Presence: {key}, {:?}",walk.tracks);
+        }
+    }
 }

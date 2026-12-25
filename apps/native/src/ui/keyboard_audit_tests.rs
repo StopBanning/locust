@@ -462,3 +462,173 @@ fn job227_model_picker_search_has_its_own_accessible_name(){
     press_key(&mut rt,Key::Text("x".into()));
     assert!(rt.state.model_query.text.ends_with('x'));
 }
+
+// DecisionCard.tsx:53–54,91,113–119. The group is a programmatic stop,
+// not a Tab stop. The actual two option buttons remain in Tab order;
+// do not choose either (choosing would send a reply).
+#[test]
+fn job228_decision_group_is_not_a_tab_stop_but_each_choice_has_its_own_seat() {
+    let mut rt = window(crate::scenes::thread_decision_scene);
+    let one = tab_to(&mut rt, "decision-option-1");
+    assert_eq!(one.label.as_deref(), Some("Keep notes.md"));
+    press_key(&mut rt, Key::Tab);
+    let two = focused(&rt).expect("the next decision option");
+    assert_eq!(two.key.as_deref(), Some("decision-option-2"));
+    assert_eq!(two.label.as_deref(), Some("Keep NOTES.txt"));
+    assert!(two.focus_visible);
+}
+
+#[test]
+fn job228_a_model_row_has_a_named_tab_seat_and_space_selects_only_that_route() {
+    let mut rt = window(crate::scenes::models_scene);
+    let current = tab_to(&mut rt, "model-codex-gpt-6.1-sol");
+    assert_eq!(current.label.as_deref(), Some("GPT-6.1 Sol, in use"));
+    let candidate = tab_to(&mut rt, "model-codex-gpt-6-astra");
+    assert_eq!(candidate.label.as_deref(), Some("GPT-6 Astra"));
+    press_key(&mut rt, Key::Text(" ".into()));
+    assert!(rt.find("model-picker").is_none());
+    assert_eq!(rt.state.picks.get("codec").unwrap().model, "gpt-6-astra");
+    assert!(rt.state.flight.is_none());
+}
+
+// SelectionAsk.tsx:62–74,84–97: the floating button is a keyboard
+// action of the selected text, not a new selection. Only insert a quote.
+#[test]
+fn job228_tab_to_ask_preserves_real_selection_and_space_quotes_once() {
+    let mut rt = window(crate::scenes::reply_code_scene);
+    rt.update(|s,_| s.draft.replace_text("Keep the draft"));
+    for _ in 0..20 { rt.frame(0.016); }
+    let prose = "The total now keeps the original price.";
+    let selected = |rt: &Runtime<State>| rt.elements().into_iter().find(|e|
+        e.path.contains("/messages/") && e.text.as_deref()==Some(prose) && !e.exiting
+    ).expect("the actual reply text");
+    let [x,y,w,h] = selected(&rt).rect;
+    let mid = y + h/2.0;
+    rt.pointer_down(x+1.0,mid);rt.frame(0.016);
+    rt.pointer_move(x+w-1.0,mid);rt.frame(0.016);
+    rt.pointer_up(x+w-1.0,mid);rt.frame(0.016);
+    assert_eq!(selected(&rt).selected.as_deref(),Some(prose));
+    assert!(rt.find("selection-ask").is_some());
+    rt.key(Key::Tab.into());rt.frame(0.016);
+    let ask = focused(&rt).expect("the selection's keyboard action");
+    assert_eq!(ask.key.as_deref(),Some("selection-ask"));
+    assert_eq!(ask.label.as_deref(),Some("Ask about this"));
+    assert!(ask.focus_visible);
+    assert_eq!(selected(&rt).selected.as_deref(),Some(prose));
+    rt.key(Key::Text(" ".into()).into());
+    for _ in 0..10 { rt.frame(0.016); }
+    assert_eq!(rt.state.draft.text,format!("> {prose}\n\nKeep the draft"));
+    assert!(rt.find("selection-ask").is_none());
+    assert!(selected(&rt).selected.is_none());
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("composer"));
+}
+
+// RoutineDialog.tsx:282–299,328–340,358–374,488–529.
+// All changes stay in the unsaved editor. The check command is never run.
+#[test]
+fn job228_routine_step_mode_copy_and_goal_choices_have_real_keyboard_seats() {
+    let mut rt = window(|s| {
+        routine_fixture(s);
+        s.routines.file["routines"][0]["route"]["mode"] = serde_json::json!("accept-edits");
+        s.routines.file["routines"][0]["steps"] = serde_json::json!(["Read notes.", "Report it."]);
+    });
+    let (x,y)=rt.find("routine-edit-rt_review").expect("the edit opener");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    rt.update(|s,_| s.routines.check_command = Some("fixture check".into()));
+    settle(&mut rt);
+    let who=tab_to(&mut rt,"routine-step-who-0");
+    assert!(who.label.as_deref().unwrap().contains("Who takes step 1"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["teammateId"], "argon");
+    let checker=tab_to(&mut rt,"routine-step-check-0");
+    assert_eq!(checker.label.as_deref(),Some("Checker: must approve"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["check"], true);
+    let ok=tab_to(&mut rt,"routine-step-ok-1");
+    assert_eq!(ok.label.as_deref(),Some("Wait for my OK first"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["handOffs"][1]["askFirst"], true);
+    tab_to(&mut rt,"routine-may-read");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.reads_only, Some(true));
+    assert!(rt.find("routine-in-copy-true").is_none());
+    tab_to(&mut rt,"routine-may-change");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.reads_only, Some(false));
+    tab_to(&mut rt,"routine-in-copy-true");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["inCopy"], true);
+    tab_to(&mut rt,"routine-goal");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["untilCheck"]["tries"], 3);
+    tab_to(&mut rt,"routine-goal-stop");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.state.routines.entry["untilCheck"].is_null());
+    assert!(rt.find("routine-editor-name").is_some());
+}
+
+// Composer.tsx:2040–2076: ordinary option buttons in the completion list.
+// Choose a fixture file, only attaching its path to the draft.
+#[test]
+fn job228_completion_file_option_can_be_attached_by_keyboard() {
+    // Composer.tsx:1509–1525 deliberately takes Tab in the field as
+    // "choose", not "move focus". Preserve that ordinary keyboard road.
+    let mut field_rt = window(crate::scenes::composer_mention_scene);
+    let field_choice = info(&field_rt,"file-completion-0");
+    let first_path=field_choice.help.expect("the first drawn path");
+    assert!(field_choice.item_selected);
+    let (x,y)=field_rt.find("composer").expect("message field");
+    field_rt.pointer_down(x,y);field_rt.pointer_up(x,y);settle(&mut field_rt);
+    press_key(&mut field_rt,Key::Tab);
+    assert!(field_rt.state.attached.contains(&first_path));
+    assert!(field_rt.find("at-menu").is_none());
+    assert_eq!(focused(&field_rt).and_then(|e|e.key).as_deref(),Some("composer"));
+
+    // With the completion still displayed but the keyboard elsewhere in
+    // this composer, the HTML buttons are also ordinary Tab seats. Start
+    // at the footer (the fixture's prior focus), then use real reverse Tab
+    // so we do not pass through the field's own "choose on Tab" handler.
+    let mut rt = window(crate::scenes::composer_mention_scene);
+    rt.update(|_,tx| tx.focus_key("folder-chip"));settle(&mut rt);
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("folder-chip"));
+    let mut choice=None;
+    for _ in 0..120 {
+        rt.key(KeyEvent{key:Key::Tab,mods:rune::Mods{shift:true,..Default::default()}});
+        settle(&mut rt);
+        let focus=focused(&rt).expect("reverse Tab keeps a keyboard seat");
+        if focus.key.as_deref()==Some("file-completion-0") && focus.focus_visible {
+            choice=Some(focus);break;
+        }
+        assert!(rt.find("at-menu").is_some(),"reverse Tab must reach the options before the field");
+    }
+    let choice=choice.expect("reverse Tab reaches the actual first completion button");
+    assert_eq!(choice.role,"option");
+    let path=choice.help.expect("the path of the drawn completion");
+    assert!(choice.label.as_deref().unwrap().contains(&path));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.state.attached.contains(&path));
+    assert_eq!(rt.state.draft.text.trim_end(),"Please read");
+    assert!(rt.find("at-menu").is_none());
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("composer"));
+}
+
+// Composer.tsx:1870–1874. Both choices are keyboard seats, but only the
+// choose-folder button is pressed, with the headless picker left unanswered.
+#[test]
+fn job228_folder_refusal_choices_have_keyboard_seats_and_choose_opens_picker() {
+    let mut rt = window(|s| {
+        team_scene(s);
+        s.home.folder_path=Some("/".into());
+        folder_confirmation::hold_send(s);
+    });
+    let start = tab_to(&mut rt,"folder-question-start");
+    assert_eq!(start.label.as_deref(),Some("Start here"));
+    let choose=tab_to(&mut rt,"folder-question-choose");
+    assert_eq!(choose.label.as_deref(),Some("Choose another folder"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.file_dialog().expect("the actual host picker").0,rune::FileDialogKind::Folder);
+    assert!(rt.find("folder-question").is_some());
+    rt.resolve_file_dialog(None).unwrap();
+    settle(&mut rt);
+    assert!(rt.find("folder-question").is_some());
+}

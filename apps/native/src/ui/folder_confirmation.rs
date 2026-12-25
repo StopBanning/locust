@@ -128,11 +128,11 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     Some(col().key("folder-question").w_full().gap(8.0).padding(12.0).role("group").label(title.clone())
         .child(text(format!("{title} This is {}, and a teammate here reads it as its project, sign-in files included.", question.why)).font(type_::BODY).color(p.text).w_full().wrap())
         .child(row().gap(12.0)
-            .child(text("Choose another folder").key("folder-question-choose").font(type_::LABEL).color(p.text).role("button").on_press_tx(|s: &mut State, tx| {
+            .child(text("Choose another folder").key("folder-question-choose").font(type_::LABEL).color(p.text).role("button").label("Choose another folder").focusable(true).on_press_tx(|s: &mut State, tx| {
                 // App.tsx:7275–7281: a cancelled picker leaves the old folder's question alone.
                 crate::restored_folders_card::choose_workspace(s, tx);
             }))
-            .child(text("Start here").key("folder-question-start").font(type_::LABEL).color(p.text).role("button").on_press_tx(|s: &mut State, tx| {
+            .child(text("Start here").key("folder-question-start").font(type_::LABEL).color(p.text).role("button").label("Start here").focusable(true).on_press_tx(|s: &mut State, tx| {
                 if keep_answer(s) { crate::composer_wiring::submit_composer(s, tx, false); }
             }))))
 }

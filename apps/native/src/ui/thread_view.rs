@@ -738,7 +738,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 && s.at_dismissed.as_deref() != Some(s.draft.text.as_str()))
         { composer_stack = apart(|| {
             let mut menu = col()
-                .key("at-menu")
+                .key("at-menu").role("listbox").label("Files")
                 .w_full()
                 .max_h(220.0)
                 .scroll(ScrollSpec {
@@ -793,9 +793,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                     col()
                                         .gap(2.0)
                                         .child(text(title).font(type_::LABEL).color(p.text))
-                                        .child(text(detail).font(type_::LABEL).color(p.muted)),
+                                        .child(text(detail.clone()).font(type_::LABEL).color(p.muted)),
                                 )
                                 .key(format!("tag-choice-{id}"))
+                                .role("option").label(format!("@{name}: {detail}")).focusable(true).focus_selected(active)
                                 .help(tag_title)
                                 // Composer.tsx:949–954,963–980: the clicked completion closes
                                 // and the next typing belongs to the message field.
@@ -836,6 +837,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         menu = menu.child(
                             el().w_full()
                                 .key(format!("file-completion-{index}"))
+                                .role("option").label(path.clone()).focusable(true).focus_selected(active)
                                 .help(path.clone())
                                 .padding(6.0)
                                 .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
@@ -1696,7 +1698,7 @@ pub(super) fn model_picker_for(
         }
         // `.lc-picker__row:disabled { opacity: 0.75 }`, and no hover (shell.css:14250–14262).
         r = if can { r.hover(l.c("bg-selected")) } else { r.opacity(0.75).disabled(true) };
-        r.role("button")
+        r.role("button").focusable(can)
     };
     // Presses of the rows a search leaves: Enter takes the one model left (RoutePicker.tsx:505–518).
     let presses: std::cell::RefCell<Vec<std::rc::Rc<dyn Fn(&mut State)>>> = Default::default();
@@ -1799,7 +1801,8 @@ pub(super) fn model_picker_for(
         // status.ts:1230: a shortcut is its row copied whole, so a signed-out agent's is not a button either.
         let can = !needs_sign_in(&agent.runtime, None);
         let look = RowLook { active, plain: false, can, ticked: None };
-        let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id));
+        let said = compared_row_label(&label, active, if !can { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") }, None);
+        let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id)).label(said);
         if !can {
             list = list.child(drawn);
             continue;
@@ -1982,10 +1985,11 @@ pub(super) fn model_picker_for(
                 None => row_key,
             };
             let tip_key = format!("{row_key}-tip");
-            let said = compared.is_some().then(|| compared_row_label(&row_label, active && !checklist,
-                if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref()));
-            let mut drawn = row_of(row_label, detail, RowLook { active, plain: true, can, ticked }).key(row_key);
-            if let Some(said) = said { drawn = drawn.label(said); }
+            // RoutePicker.tsx:547–555: an ordinary route is a named button
+            // just as a compared route is. The name and state are said once.
+            let said = compared_row_label(&row_label, active && !checklist,
+                if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref());
+            let mut drawn = row_of(row_label, detail, RowLook { active, plain: true, can, ticked }).key(row_key).label(said);
             if let Some(ticked) = ticked { drawn = drawn.checked(ticked); }
             if group_auth_required {
                 drawn = drawn.child(text("SIGN IN").font(l.ty.mono).color(l.c("red-text")));

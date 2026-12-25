@@ -7,6 +7,7 @@
 //! GitHub's own two hosts) decides each hop on the real network as it does against the tests' fake.
 
 use super::*;
+use crate::look::controls::Look;
 use locust_core::chat_http::HttpClient;
 use locust_core::skill_library::{
     InstallRequest, KeptSource, POPULAR_SKILLS, POPULAR_SKILLS_AS_OF, Pack, Preview, PreviewSkill, SkillLibrary, TRENDING_SKILLS, TRENDING_SKILLS_AS_OF, files_that_run, preview_picks, runs_text,
@@ -390,7 +391,8 @@ fn link_words(label: String, key: String, over: Option<&str>, p: &Palette) -> El
     let hot = over == Some(&key);
     let mark = hot.then(|| rune::Span::new(0, label.len()).underline(p.text));
     text(label).font(type_::LABEL).color(if hot { p.text } else { p.secondary })
-        .spans(mark.into_iter().collect::<Vec<_>>()).key(key.clone()).role("button")
+        .spans(mark.into_iter().collect::<Vec<_>>()).key(key.clone()).role("button").focusable(true)
+        .focus_ring(2.0, 2.0, Look::of(p).c("focus-ring"))
         .on_hover_change(move |s: &mut State, inside, _| {
             let over = &mut s.skills_from_github.over_link;
             if inside {
@@ -420,11 +422,14 @@ fn tile(pack: &'static Pack, meta: String, busy: bool, over: Option<&str>, p: &P
     if busy {
         look = look.disabled(true).layer_opacity(0.6);
     } else {
-        look = look.on_press(move |s: &mut State| look_at(s, pack.source));
+        let press = move |s: &mut State, _: &mut Tx| look_at(s, pack.source);
+        look = look.focusable(true).focus_ring(2.0, 2.0, Look::of(p).c("focus-ring"))
+            .on_press_tx(press).on_key(crate::sidebar::enter_on_conversation_button(press));
     }
+    let repository = move |s: &mut State, _: &mut Tx| open(s, format!("https://github.com/{}", pack.source));
     row().w_full().py(10.0).center_y().gap(20.0).child(look).child(
         link_words(format!("Repository: {}", pack.source), format!("skills-repo-{}", pack.source), over, p)
-            .on_press(move |s: &mut State| open(s, format!("https://github.com/{}", pack.source))),
+            .on_press_tx(repository).on_key(crate::sidebar::enter_on_conversation_button(repository)),
     )
 }
 
@@ -650,10 +655,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             .child(text(preview.source.clone()).font(reading(type_::REPLY_HEADING_2)).color(p.text))
             .child(text(format!("{at} · {}", plural(preview.skills.len(), "skill"))).font(reading(type_::SIDEBAR_MONO_CAPTION)).color(p.muted));
         if keepable.len() > 1 {
+            let pick = |s: &mut State, _: &mut Tx| pick_all(s);
             header = header.child(el().grow(1.0)).child(link_words(
                 if picked.len() == keepable.len() { "Pick none".into() } else { "Pick all".into() },
                 "skills-pick-all".into(), shelf.over_link.as_deref(), p,
-            ).on_press(pick_all));
+            ).on_press_tx(pick).on_key(crate::sidebar::enter_on_conversation_button(pick)));
         }
         let mut list = col()
             .w_full()

@@ -268,3 +268,19 @@ fn job208_the_room_roster_announces_each_pick_and_unpick() {
     press(&mut rt, codec);
     assert_eq!(checked(&rt, codec), Some(rune::accesskit::Toggled::False));
 }
+
+// RoomScreen.tsx:699–703 renders each card as a button, not a mouse-only tile.
+#[test]
+fn job227_rooms_card_is_opened_by_tab_and_enter() {
+    let mut s=rooms_screen(vec![room("r1","Release",&["codec"]),room("r2","Docs",&["argon"])]);
+    s.browser.initialized=true;s.reduced_motion.set(true);
+    let mut rt=Box::new(window(s));rt.set_tab_visits_controls(true);
+    for _ in 0..200{
+        if shown(&rt).iter().any(|e|e.focused&&e.focus_visible&&e.key.as_deref()==Some("room-list-card-r2")){break;}
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(shown(&rt).iter().any(|e|e.focused&&e.key.as_deref()==Some("room-list-card-r2")));
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    assert!(matches!(&rt.state.rooms.active,RoomView::Room(id) if id=="r2"));
+    assert!(rt.state.rooms.draft.text.is_empty());
+}

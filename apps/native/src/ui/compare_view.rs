@@ -2122,18 +2122,19 @@ fn poll_admissions(s: &mut State) -> bool {
     let mut changed = reset_draft_on_profile_change(s);
     if s.compare.draft_resolution.as_ref().is_some_and(|held|!held.job.is_pending()){
         let held=s.compare.draft_resolution.take().unwrap();
-        if held.same_store(s){
-            match held.job.take(){
-                Some(Ok(receipt))=>{
-                    s.compare.draft_operation=receipt.operation;
-                    if let Some(answer)=receipt.answer{finish_draft_in_window(s,answer);}
-                    else if receipt.uncertain && s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent){
-                        s.compare.problem=Some(DRAFT_STOP_UNKNOWN.into());
-                    }
-                },
-                Some(Err(why))=>finish_draft_in_window(s,Err(why)),
-                None=>finish_draft_in_window(s,Err(locust_core::compare::UNKNOWN_COMPARISON.into())),
-            }
+        // A resolution owns the admitted draft's wait scope. The profile
+        // reset above drops both the wait and this job before any answer can
+        // land in another profile; it cannot leave a mismatched resolution.
+        match held.job.take(){
+            Some(Ok(receipt))=>{
+                s.compare.draft_operation=receipt.operation;
+                if let Some(answer)=receipt.answer{finish_draft_in_window(s,answer);}
+                else if receipt.uncertain && s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent){
+                    s.compare.problem=Some(DRAFT_STOP_UNKNOWN.into());
+                }
+            },
+            Some(Err(why))=>finish_draft_in_window(s,Err(why)),
+            None=>finish_draft_in_window(s,Err(locust_core::compare::UNKNOWN_COMPARISON.into())),
         }
         changed=true;
     }
