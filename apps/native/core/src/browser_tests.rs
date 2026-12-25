@@ -774,9 +774,10 @@ fn mounted_page_refuses_climbs_and_links_even_when_the_target_is_in_its_own_fold
     std::os::unix::fs::symlink(t.0.join("fine.txt"), t.0.join("alias.txt")).unwrap();
     std::os::unix::fs::symlink(outside.0.join("fine.txt"), t.0.join("outside.txt")).unwrap();
     std::os::unix::fs::symlink(t.0.join("index.html"), t.0.join("alias.html")).unwrap();
-    let mut h = Host { places: Some(Default::default()), ..Default::default() };
+    let mut h = Host { places: Some(Default::default()), workspace: Some(t.0.clone()), ..Default::default() };
     let id = h.add(Profile(None)).unwrap();
     assert!(h.open_page(id, &t.0.join("alias.html"), &t.0).is_err());
+    assert!(h.navigate(id, "./alias.html", true).is_err(), "typed path must not erase the link before granting");
     h.open_page(id, &t.0.join("index.html"), &t.0).unwrap();
     let Some(Command::Load(url)) = h.tabs[0].commands.pop_front() else { panic!("no page") };
     let resource = |path| url.replace("index.html", path);
@@ -820,7 +821,9 @@ fn one_card_never_tracks_the_other_cards_resource_changes() {
     let Some(Command::Load(first)) = h.tabs[0].commands.pop_front() else { panic!("first") };
     let Some(Command::Load(second)) = h.tabs[1].commands.pop_front() else { panic!("second") };
     h.page_reads(one,&first);
-    h.page_reads(one,&second);
+    for n in 0..300 {
+        h.page_reads(one,&second.replace("index.html", &format!("{n}.js")));
+    }
     h.page_reads(two,&second);
     fs::write(b.0.join("index.html"), "changed b").unwrap();
     assert!(!h.page_changed(one), "foreign token cannot enter this page's read list");

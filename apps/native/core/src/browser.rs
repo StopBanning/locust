@@ -486,8 +486,15 @@ pub fn resolve(raw: &str, workspace: Option<&Path>) -> Result<Url, String> {
         "http"|"https"=>Ok(u),
         "file"=>{
             let workspace=workspace.ok_or("Local file URLs require an open conversation folder. The current page stayed open.")?;
-            let path=real_with_suffix(&u.to_file_path().map_err(|_|"Not an address.")?)?;
-            if !path.starts_with(real_with_suffix(workspace)?) {return Err("That file is outside this conversation folder. The current page stayed open.".into());}
+            let requested = u.to_file_path().map_err(|_|"Not an address.")?;
+            let path = real_with_suffix(&requested)?;
+            let root = real_with_suffix(workspace)?;
+            if !path.starts_with(&root) {return Err("That file is outside this conversation folder. The current page stayed open.".into());}
+            let spelling = requested.strip_prefix(workspace).or_else(|_| requested.strip_prefix(&root))
+                .map_err(|_| "That file is outside this conversation folder. The current page stayed open.")?;
+            if path != root.join(spelling) {
+                return Err("That file is a link. The current page stayed open.".into());
+            }
             let query=u.query().map(str::to_owned);let hash=u.fragment().map(str::to_owned);
             u=Url::from_file_path(path).map_err(|_|"Not an address.")?;u.set_query(query.as_deref());u.set_fragment(hash.as_deref());Ok(u)
         },
