@@ -1233,22 +1233,30 @@ fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_a
     }
 }
 
+/// The selection gate is also used with a stand-in transport in mounted
+/// tests. A pending declaration must not skip the actual join.
+fn join_engine_with(window: bool, headless: bool,
+    answer: impl FnOnce() -> Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+    use locust_core::engine_api as owner;
+    if headless || owner::joined_shared()
+        || (owner::startup_join_expected() && !owner::awaiting_owner())
+    {
+        return Ok(());
+    }
+    finish_engine_join(window, answer())
+}
+
 #[cfg(not(test))]
 /// `window`: the window alone joins the engine's feed of admitted starts; Quick Ask (`--quick`) joins for its turns only.
 pub(crate) fn join_engine(window: bool) {
-    use locust_core::engine_api as owner;
-    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || owner::joined_shared()
-        || (owner::startup_join_expected() && !owner::awaiting_owner())
-    {
-        return;
-    }
-    let answer = match (native::store(), std::env::current_exe()) {
+    let headless = HEADLESS.load(std::sync::atomic::Ordering::Relaxed);
+    let joined = join_engine_with(window, headless, || match (native::store(), std::env::current_exe()) {
         (Some(store), Ok(exe)) => locust_core::engine_process::join_or_start(store.root(), &exe),
         _ => Err("Locust's engine could not be reached.".into()),
-    };
-    if let Err(why) = finish_engine_join(window, answer) {
+    });
+    if let Err(why) = joined {
         eprintln!("{why} Turns run in this process instead.");
-        if window && !owner::shared() {
+        if window && !locust_core::engine_api::shared() {
             let _ = std::thread::Builder::new().name("chat-local-startup".into())
                 .spawn(|| locust_core::engine_api::api().chat_startup());
         }

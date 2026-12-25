@@ -7991,10 +7991,14 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     });
     assert!(!rt.state.browser.initialized);
     assert!(rt.state.routines.engine.is_none());
+    rt.update(|s,_|crate::routines_panel::settle(s,"routine_fixture",locust_core::routine_recovery::Settle::Discard));
+    assert_eq!(rt.state.routines.error,OWNER_UNKNOWN);
     rt.state.browser.initialized=true;
     rt.state.team.request(team,move |team|{
-        held.recv_timeout(Duration::from_secs(30)).expect("release the synthetic join");
-        crate::finish_engine_join(true,Ok(Arc::new(Joined))).unwrap();
+        crate::join_engine_with(true,false,||{
+            held.recv_timeout(Duration::from_secs(30)).expect("release the synthetic join");
+            Ok(Arc::new(Joined))
+        }).unwrap();
         let _=joined.send(());
         held_roster.recv_timeout(Duration::from_secs(30)).expect("release the roster after the owner chose");
         Ok((Kind::Native,team,None))
@@ -8018,6 +8022,13 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     });
     assert_eq!(rt.state.draft.text,"Original words");
     assert_eq!(rt.state.attached,["made-up-note.txt"]);
+    rt.update(|s,_|{
+        s.engine=Some(Kind::Native);
+        crate::carry_on_account(s,"m_synthetic".into(),"codex".into(),"synthetic".into(),None);
+        s.engine=None;
+    });
+    assert!(rt.state.flight.is_none()&&!rt.state.sending.is_pending());
+    assert_eq!(rt.state.composer_note.as_deref(),Some(OWNER_UNKNOWN));
 
     // Even a record that says running does not establish who owns it.
     // Enter would normally queue a follow-up; the stale real Stop and
@@ -8131,6 +8142,10 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     let (dirs,store,rt)=window_without_browser_bridge("ask");
     let mut rt=Box::new(rt);
     let _hook=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    crate::prepare_window_engine(true);
+    assert!(!engine_api::startup_join_expected());
+    assert!(engine_api::api().presentation_snapshot().is_some());
+    crate::join_engine_with(true,true,||panic!("a headless scene never joins")).unwrap();
     crate::prepare_window_engine(false);
     rt.state.engine=None;
     rt.state.engine_presentation=None;
@@ -8142,7 +8157,7 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     settle(&mut rt);
     assert!(rt.find("titlebar-running-unknown").is_some());
     assert_eq!(engine_api::api().running_now().unwrap_err(),OWNER_UNKNOWN);
-    assert_eq!(crate::finish_engine_join(true,Err("The synthetic join was refused.".into())).unwrap_err(),"The synthetic join was refused.");
+    assert_eq!(crate::join_engine_with(true,false,||Err("The synthetic join was refused.".into())).unwrap_err(),"The synthetic join was refused.");
     woke.recv_timeout(Duration::from_secs(30)).expect("the local owner choice wakes the window");
     rt.update(|s,_|{
         s.engine=Some(Kind::Native);
@@ -8153,5 +8168,6 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     assert_eq!(engine_api::api().running_now().unwrap(),Vec::<String>::new());
     // The ordinary local engine is still usable, not permanently pending.
     assert!(engine_api::api().presentation_snapshot().is_some());
+    crate::join_engine_with(true,false,||panic!("never choose a second owner behind the definite fallback")).unwrap();
     assert!(dirs.0.is_dir());
 }
