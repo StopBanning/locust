@@ -707,6 +707,9 @@ fn only_codex_runs_natively_and_nothing_else_is_started() {
     let first: Value = serde_json::from_str(fs::read_to_string(&newest).unwrap().lines().next().unwrap()).unwrap();
     let meta = &first["metadata"];
     assert_eq!(meta["continuesFrom"], json!({"missionId": "claude_c", "checkpointEpoch": 1, "reason": "route-switch"}));
+    // codex-mission.ts:2148–2155: the start receipt, including the actual
+    // checkpoint's unsettled count, is written by admission itself.
+    assert_eq!(meta["switchUnsettledCount"].as_u64(), Some(checkpoint["checkpoint"]["unsettledActions"].as_array().unwrap().len() as u64));
     let brief = meta["prompt"].as_str().unwrap();
     assert!(brief.starts_with("You are taking over this conversation from another agent (Claude Code), which finished its last turn."), "{brief}");
     assert!(brief.ends_with("The person now asks:\n\nSynthetic follow-up"), "{brief}");
