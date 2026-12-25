@@ -6428,10 +6428,14 @@ fn scout_settings_saves_goal_hours_and_loads_log_only_on_press() {
                 == Some(7)
     });
 
+    // The alerts Scout held back live with one owner per program, which another test here may have closed for good.
+    rt.state.scout.host.as_ref().unwrap().deps.set_held_hook(std::sync::Arc::new(|_| Ok(Vec::new())));
     // Now press "Show what Scout saw" to load the look log.
     rt.update(|_, tx| tx.scroll_key_to("scout-saw-open", 0.5));
     settle(&mut rt);
     click(&mut rt, "scout-saw-open");
+    pump(&mut rt, "look log answered after press", |s| !s.scout.log_loading && s.scout.log.is_some());
+    assert!(!matches!(rt.state.scout.log, Some(Err(_))), "the look log was refused: {:?}", rt.state.scout.log.as_ref().and_then(|l| l.as_ref().err()));
     pump(&mut rt, "look log loaded after press", |s| {
         !s.scout.log_loading
             && matches!(
