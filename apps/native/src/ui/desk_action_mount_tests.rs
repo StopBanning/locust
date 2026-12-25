@@ -5,6 +5,7 @@
 #[derive(Debug, PartialEq, Eq)]
 enum BrowserAction {
     Start(String, String, std::path::PathBuf),
+    Follow(String,String,String,std::path::PathBuf),
     Stop(String),
     Decide(String, locust_core::approval::Decision),
 }
@@ -14,6 +15,7 @@ struct BrowserEngine {
     calls: Mutex<Vec<BrowserAction>>,
     send_gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     lost_stop: std::sync::atomic::AtomicBool,
+    accept_follow: std::sync::atomic::AtomicBool,
 }
 
 impl BrowserEngine {
@@ -21,6 +23,7 @@ impl BrowserEngine {
         Arc::new(Self {
             store, calls: Mutex::default(), send_gate: Mutex::default(),
             lost_stop: std::sync::atomic::AtomicBool::new(false),
+            accept_follow: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -30,24 +33,34 @@ impl locust_core::engine_api::EngineApi for BrowserEngine {
         -> Result<locust_core::engine::Started, String>
     {
         use serde_json::json;
-        assert!(send.conversation.is_none());
+        if !self.accept_follow.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(send.conversation.is_none());
+        }
+        let conversation=send.conversation.clone();
         let folder = origin.folder.clone().expect("the window's chosen project");
         let mode = origin.mode.expect("the browser's requested mode");
-        self.calls.lock().unwrap().push(BrowserAction::Start(send.teammate.id, send.prompt.clone(), folder));
+        let action=if let Some(id)=&conversation {
+            BrowserAction::Follow(id.clone(),send.teammate.id,send.prompt.clone(),folder)
+        } else { BrowserAction::Start(send.teammate.id,send.prompt.clone(),folder) };
+        self.calls.lock().unwrap().push(action);
         if let Some((entered, release)) = self.send_gate.lock().unwrap().take() {
             entered.send(()).unwrap();
             release.recv_timeout(Duration::from_secs(30)).expect("release the held engine");
         }
         let mission = "m_paired_desk_turn";
+        let mut extra=json!({"mode":mode.as_str(), "sandbox":mode.sandbox(),
+            "peerDeliveryFailed":false, "receivedPeerCount":0});
+        if let Some(previous)=&conversation {
+            extra["continuesFrom"]=json!({"missionId":previous,"checkpointEpoch":1,"reason":"follow-up","runtimeThreadId":"fixture-session"});
+        }
         let mut writer = locust_core::ledger_write::LedgerWriter::create_runtime_with(
             &self.store, mission, &send.prompt, "actual-model", "fixture", "codex", &[], None,
-            &json!({"mode":mode.as_str(), "sandbox":mode.sandbox(),
-                "peerDeliveryFailed":false, "receivedPeerCount":0}),
+            &extra,
         ).unwrap();
         writer.append("message.delta",json!({"itemId":"reply","operation":"replace",
             "text":"The paired answer","final":true,"evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
         Ok(locust_core::engine::Started {
-            conversation_id: mission.into(), mode: mode.as_str().into(), turn: Some(mission.into()),
+            conversation_id: conversation.unwrap_or_else(||mission.into()), mode: mode.as_str().into(), turn: Some(mission.into()),
         })
     }
 
@@ -216,4 +229,43 @@ fn job219_desk_actions_mount_old_profile_cannot_act() {
     pump_until(&mut rt,"refused old link action",|_|job219_desk_answer(&relay,&browser,"wrong-profile-stop").is_some());
     assert_eq!(job219_desk_answer(&relay,&browser,"wrong-profile-stop").unwrap()["ok"],false);
     assert!(engine.calls.lock().unwrap().is_empty(),"the old profile must not reach the engine");
+}
+
+// main/index.ts:10195–10219 and codex-mission.ts:3523–3529. The real paired
+// browser's reply is addressed to a saved conversation, not the computer's
+// selected project. One admission, with the actual predecessor in its receipt.
+#[test]
+fn job220_desk_actions_mounted_followup_uses_the_threads_recorded_project() {
+    use serde_json::json;
+    let (root, store) = temp_store("desk-paired-followup");
+    let shown=root.0.join("shown");let previous=root.0.join("previous");
+    std::fs::create_dir(&shown).unwrap();std::fs::create_dir(&previous).unwrap();
+    let previous=previous.canonicalize().unwrap();
+    let workspace=locust_core::people::workspace_id(&previous);
+    locust_core::folders::learn(&store,&[(workspace.clone(),previous.to_string_lossy().into_owned())]).unwrap();
+    store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[{
+        "teammateId":"t_fixture","name":"Fixture teammate","hue":"lime",
+        "role":"Code & Migrations","createdAt":"2026-01-01T00:00:00Z",
+        "route":{"runtime":"codex","model":"account-default","mode":"ask"}}],
+        "missionOwners":{"m_earlier":"t_fixture"},"settings":{}})).unwrap();
+    let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_earlier","Earlier words",
+        "account-default","fixture","codex",&[],None,&json!({"workspaceId":workspace,"mode":"ask"})).unwrap();
+    writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+    drop(writer);
+    let relay=FakeRelay::new();let engine=BrowserEngine::new(store.clone());
+    engine.accept_follow.store(true,std::sync::atomic::Ordering::Release);
+    let mut rt=job219_browser_action_window(store,&relay,engine.clone(),&shown);
+    let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take-follow-up"}]));
+    pump_until(&mut rt,"active paired browser",|s|s.elsewhere_cover.covered);
+    let request=job219_request("follow","codex-mission:start",json!({"prompt":"Follow up","followUpOf":"m_earlier","mode":"ask"}));
+    desk_frame(&relay,&browser,2,json!([request.clone()]));
+    pump_until(&mut rt,"admitted follow-up",|_|job219_desk_answer(&relay,&browser,"follow").is_some());
+    let answer=job219_read_value(&relay,&browser,"follow");
+    assert_eq!(answer["ok"],true,"{answer}");
+    assert_eq!(answer["data"]["missionId"],"m_paired_desk_turn");
+    assert_eq!(answer["data"]["followsUp"],json!({"missionId":"m_earlier","runtimeThreadId":"fixture-session"}));
+    desk_frame(&relay,&browser,3,json!([request]));
+    pump_until(&mut rt,"duplicate follow-up refused",|_|told_desk(&relay,&browser,0).iter().flat_map(|f|f["items"].as_array().into_iter().flatten()).any(|v|v["kind"]=="res"&&v["id"]=="follow"&&v["refused"]==true));
+    assert_eq!(*engine.calls.lock().unwrap(),vec![BrowserAction::Follow("m_earlier".into(),"t_fixture".into(),"Follow up".into(),previous)]);
 }
