@@ -229,7 +229,10 @@ fn restore(store: &Store, args: &[DeskValue]) -> Answer {
         return refused("RESTORE_REFUSED", locust_core::trash::ERR_RESTORE_REFUSED);
     }
     match locust_core::trash::restore_mission(&dir, mission) {
-        Ok(true) => changed(json!({"ok":true,"data":{"count":1}})),
+        Ok(true) => {
+            locust_core::diagnostic_log::this_session().restored(store.root(), mission);
+            changed(json!({"ok":true,"data":{"count":1}}))
+        }
         Ok(false) => refused("RESTORE_REFUSED", locust_core::trash::ERR_RESTORE_REFUSED),
         Err(_) => failed(),
     }
