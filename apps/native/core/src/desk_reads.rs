@@ -803,10 +803,12 @@ mod tests {
         let root=crate::own_commands::project_dir(&folder);
         std::fs::write(root.join("brief.md"),"Read $ARGUMENTS").unwrap();
         std::fs::write(root.join("shell.md"),"Read !`echo hi`").unwrap();
+        std::fs::write(root.join("private.md"),"Read sk-fixtureabcdefghijklmnop").unwrap(); // made up; public-guard: allow
         let input=|name:&str|json!({"name":name,"source":"project","arguments":"fixture"});
         let expand=|v:Value|request(&store,Some(&folder),"own-commands:expand",&[DeskValue::Json(v)]);
         assert_eq!(expand(input("brief")),json!({"ok":true,"text":"Read fixture"}));
         assert_eq!(expand(input("shell")),json!({"ok":false,"message":crate::desk::WINDOW_ONLY_SAYS}));
+        assert!(!expand(input("private"))["text"].as_str().unwrap().contains("sk-fixture"));
         let mut forged=input("brief");forged["folder"]=json!(folder);
         assert_eq!(expand(forged)["ok"],false);
         std::fs::write(store.root().join("teammates.json"),"broken").unwrap();
