@@ -177,7 +177,7 @@ impl Fixture {
         let host = CloudComputerHost::new(&|_| panic!("real gh"), &|_| panic!("real git"),
             [("owned-space".into(), "acme/hearth".into())]);
         let target = CloudTarget { codespace:"owned-space".into(), dir:"/workspaces/.locust/t_abcdef".into() };
-        host.open_code_transport(&target, Mode::Ask, crate::cloud_computer::runner::free_port().unwrap()).unwrap()
+        host.open_code_transport(&target, Mode::Ask, a_port()).unwrap()
             .start_open_code(&host, &self.0.join("fake-gh")).unwrap()
     }
     fn waits(&self, name: &str) {
@@ -187,6 +187,24 @@ impl Fixture {
 }
 impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
+/// A port for the stand-in server, below the ones the system hands out by itself: a port from `free_port` is let go
+/// before the server takes it, and another test's connection can be given it in between.
+fn a_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let port = 20_000 + (std::process::id().wrapping_mul(61).wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % 12_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() { return port; }
+    }
+}
+/// Starts the turn and checks that it did start: `start` files a launch that failed as the run's own end, so a test
+/// that then waits for the server would wait out its whole limit and never say why.
+fn started(serve: &mut Serve) {
+    serve.start(&turn()).unwrap();
+    if serve.ended {
+        let (end, _) = terminal(serve);
+        panic!("the stand-in cloud turn did not start: {:?}", end.payload);
+    }
+}
 fn turn() -> Turn {
     Turn { prompt:"fixture prompt".into(), folder:"/workspaces/.locust/t_abcdef".into(),
         model:Some("fixture/model".into()), effort:Some("high".into()), resume:None,
@@ -222,7 +240,7 @@ fn job215_c_open_code_transport_rechecks_its_owned_computer_and_task() {
 fn job215_c_forwarded_legacy_server_uses_guarded_password_and_own_terminal() {
     let f = Fixture::new("finish");
     let mut serve = f.launch();
-    serve.start(&turn()).unwrap();
+    started(&mut serve);
     let (end,text) = terminal(&mut serve);
     assert_eq!(end.kind, "run.completed", "{:?}", end.payload);
     assert!(text.contains("answer from the cloud") && text.contains("[redacted]"), "the normalized reply was not shown with its credential masked");
@@ -256,7 +274,7 @@ fn job215_c_forwarded_server_never_restarts_or_accepts_a_different_port_or_folde
 fn job215_c_stop_waits_for_prompt_admission_and_remote_idle() {
     let f = Fixture::new("stop");
     let mut serve = f.launch();
-    serve.start(&turn()).unwrap();
+    started(&mut serve);
     f.waits("prompt");
     serve.stop().unwrap();
     assert!(!serve.cloud.as_ref().unwrap().abort_sent);
@@ -281,7 +299,7 @@ fn job215_c_quit_and_lost_forward_do_not_certify_or_abort_a_remote_turn() {
     static CLOSING: AtomicBool = AtomicBool::new(false);
     let f = Fixture::new("close");
     let mut serve = f.launch().with_cloud_closing(&CLOSING);
-    serve.start(&turn()).unwrap();
+    started(&mut serve);
     f.waits("working");
     CLOSING.store(true,Ordering::Release);
     serve.stop().unwrap(); // cannot accidentally emit /abort on close
@@ -292,7 +310,7 @@ fn job215_c_quit_and_lost_forward_do_not_certify_or_abort_a_remote_turn() {
     assert!(!f.0.join("abort").exists());
     let f = Fixture::new("lost");
     let mut serve = f.launch();
-    serve.start(&turn()).unwrap();
+    started(&mut serve);
     let (end,_) = terminal(&mut serve);
     assert_eq!(end.kind,"run.failed");
     assert_eq!(end.payload["process"]["terminationUnconfirmed"],true);
@@ -304,7 +322,7 @@ fn job215_c_quit_and_lost_forward_do_not_certify_or_abort_a_remote_turn() {
 fn job215_c_recovery_certifies_only_its_prompt_after_the_forwarded_stream_closes() {
     let f=Fixture::new("recover");
     let mut serve=f.launch();
-    serve.start(&turn()).unwrap();
+    started(&mut serve);
     let (end,text)=terminal(&mut serve);
     assert_eq!(end.kind,"run.completed","{:?}",end.payload);
     assert!(text.contains("answer from recovered cloud"),"{text}");
@@ -336,7 +354,7 @@ fn job215_c_quit_does_not_wait_for_a_silent_forwarded_event_stream() {
 fn job215_c_an_abort_answer_is_not_the_remote_turns_terminal() {
     let f=Fixture::new("stop-no-terminal");
     let mut serve=f.launch();
-    serve.start(&turn()).unwrap();
+    started(&mut serve);
     f.waits("prompt");
     serve.stop().unwrap();
     fs::write(f.0.join("release"),"yes").unwrap();
@@ -359,7 +377,7 @@ fn job215_c_quit_retires_a_waiting_abort_and_one_already_queued_on_a_worker() {
     static CLOSING:AtomicBool=AtomicBool::new(false);
     let f=Fixture::new("stop");
     let mut serve=f.launch().with_cloud_closing(&CLOSING);
-    serve.start(&turn()).unwrap();
+    started(&mut serve);
     f.waits("prompt");
     serve.stop().unwrap();
     CLOSING.store(true,Ordering::Release);

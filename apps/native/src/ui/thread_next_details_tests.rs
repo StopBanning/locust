@@ -126,3 +126,23 @@ fn a_handed_file_has_a_row_of_its_own_at_the_replys_edge() {
     let pill = els.iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("handed-group-"))).expect("the file");
     assert!((pill.rect[0] - reply.rect[0]).abs() <= 0.6, "the file starts at {}, the reply at {}", pill.rect[0], reply.rect[0]);
 }
+
+#[test]
+fn a_suggested_task_starts_under_the_replys_words_not_under_its_face() {
+    // Thread.tsx:441-467: the suggested tasks are an `.lc-agentline` of their own, like the files above them.
+    let mut s = State::default();
+    thread_next_scene(&mut s);
+    s.appearance = Some(true);
+    s.browser.initialized = true;
+    let items = vec![ledger::Item::Assistant { item_id: "reply-next".into(), r#final: true,
+        text: "The rollup is done.\n\n<locust-next>\nCheck the totals :: Add up the three months again.\n</locust-next>".into() }];
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = items.clone();
+    pane.snapshot.items = items;
+    let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..25 { rt.frame(1.0 / 60.0); }
+    let els = rt.elements();
+    let reply = els.iter().find(|e| !e.exiting && e.text.as_deref() == Some("The rollup is done.")).expect("the reply");
+    let card = els.iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("next-steps-") && k != "next-steps-start-all")).expect("the suggested task");
+    assert!((card.rect[0] - reply.rect[0]).abs() <= 0.6, "the task starts at {}, the reply at {}", card.rect[0], reply.rect[0]);
+}

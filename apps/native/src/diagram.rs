@@ -427,7 +427,7 @@ fn browser_diagram_paint(dark:bool)->rune_mermaid::DiagramStyle{
     s.cluster_fill=p.text.alpha(if dark{0.04}else{0.025});
     s.note_fill=c.warning.bg;
     s.note_border=c.warning.border;
-    s.font=rune::TextStyle{size:13.0,line_height:18.0,..k.ty.body};
+    s.font=rune::TextStyle{size:crate::look::type_::REPLY_DIAGRAM.size,line_height:crate::look::type_::REPLY_DIAGRAM.line_height,..k.ty.body};
     s.max_width=680.0;
     s
 }

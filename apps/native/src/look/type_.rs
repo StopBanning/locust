@@ -156,6 +156,9 @@ pub const REPLY_CODE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * 1.6).mon
 /// The upper-right code label: the mono label token and 0.14em letter spacing.
 pub const REPLY_CODE_BADGE: TextStyle = TextStyle::new(10.5, 400.0).mono().lh(10.5 * 1.6).tracking(10.5 * 0.14);
 
+/// The words in a reply's drawing, as Rune Kit's own reply style sets them (rune-kit markdown/style.rs:319).
+pub const REPLY_DIAGRAM: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
+
 /// Inline code in a reply, `.lc-code--inline`: `font-size: 0.92em` of the words around it.
 pub const REPLY_INLINE_CODE_SCALE: f32 = 0.92;
 /// Inline code's words keep the regular weight of the sentence they sit in: `.lc-code--inline` (shell.css:1858, :16422)

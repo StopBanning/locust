@@ -72,6 +72,18 @@ fn the_panel_beside_draws_what_was_asked_and_what_came_back() {
     assert!(words.iter().any(|w| regex::Regex::new(r"^1\s*2\s*3$").unwrap().is_match(w)), "{words:?}");
 }
 
+#[test]
+fn what_was_asked_beside_is_written_at_the_reading_size_the_person_chose() {
+    let wide = |size: &'static str| {
+        let rt = window_with_beside("mission_wren", |s| s.settings_panel.settings.reply_size = size.into());
+        let asked = in_panel(&rt).into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("beside-asked-"))).expect("what was asked");
+        asked.rect[2] - 32.0
+    };
+    let (standard, largest) = (wide("standard"), wide("largest"));
+    let grown = crate::look::reading_size::px("largest") / crate::look::reading_size::px("standard");
+    assert!((largest / standard - grown).abs() < 0.03, "{standard} points wide at the standard size, {largest} at the largest");
+}
+
 // case: has no chat box of its own: a message goes to the conversation in the middle
 #[test]
 fn the_panel_beside_has_no_chat_box() {
