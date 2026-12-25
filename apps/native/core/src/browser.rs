@@ -376,7 +376,7 @@ impl Host {
     }
 
     #[cfg(test)]
-    fn preview_stamp(&self, id: u64, address: &str) -> Option<crate::page_preview::Stamp> {
+    pub(crate) fn preview_stamp(&self, id: u64, address: &str) -> Option<crate::page_preview::Stamp> {
         self.tabs.iter().find(|t| t.id == id)?.page.as_ref()?.stamp(address)
     }
     pub fn navigate(&mut self, id: u64, raw: &str, person: bool) -> Result<(), String> {
