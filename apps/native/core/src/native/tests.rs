@@ -4941,7 +4941,7 @@ fn job222_panel_run_is_hidden_but_counted_and_uses_the_ordinary_gates() {
 fn job222_panel_owner_uses_the_recorded_route_and_never_guesses_a_missing_account(){
     let t=Temp::new();let store=t.store();
     let _hook=hooks::install(store.clone(),fake("success"));
-    for (id,account) in [("m_panel_default","default"),("m_panel_named","acct_missing")] {
+    for (id,account) in [("m_panel_default","default"),("m_panel_named","account_00000000000000000000000000000001")] {
         let extra=json!({"resolvedRouteId":format!("codex:synthetic-model-account:{account}"),"effort":"low","mode":"ask"});
         let mut writer=crate::ledger_write::LedgerWriter::create_runtime_with(&store,id,"Original","synthetic-model","fixture","codex",&[],None,&extra).unwrap();
         writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
