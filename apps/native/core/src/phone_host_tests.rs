@@ -964,3 +964,23 @@ fn job225_wrong_key_addresses_are_bounded_without_releasing_a_live_lockout() {
     assert_eq!(request(blocked, &key), 200);
     host.dispose();
 }
+
+#[test]
+fn job225_this_address_expires_even_between_global_sweeps() {
+    let (_dir, host, _, _, listener, clock) = harness();
+    let on = host.set_enabled(true);
+    let key = key_of(on.url.as_deref());
+    let port = port_of(on.url.as_deref());
+    for _ in 0..MAX_WRONG {
+        assert_eq!(listener.request(get_req(port, "/api/state", None)).status, 401);
+    }
+    clock.fetch_add(WRONG_WINDOW_MS - 1, Ordering::Relaxed);
+    let mut other = get_req(port, "/api/state", Some(&key));
+    other.remote_addr = "fd00::fe".into();
+    assert_eq!(listener.request(other).status, 200);
+    let handler = listener.active_handler.lock().unwrap().clone().unwrap();
+    let swept = handler.wrong.lock().unwrap().swept_at;
+    clock.fetch_add(1, Ordering::Relaxed);
+    assert_eq!(listener.request(get_req(port, "/api/state", Some(&key))).status, 200);
+    assert_eq!(handler.wrong.lock().unwrap().swept_at, swept);
+}
