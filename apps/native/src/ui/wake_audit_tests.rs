@@ -397,10 +397,26 @@ fn job227_comparison_spark_sleeps_behind_the_real_keyboard_sheet_and_resumes(){
     assert!(rt.elements().iter().any(|e|e.path.contains("/compare-state-a-spark/")&&e.inert));
     assert!(rt.wake_audit_deadlines()[2].is_none(),"no slot deadline while the spark is behind the modal");
     let covered=compare_spark(&rt);
-    // These frames belong to unrelated foreground redraws; the background
-    // must still not step even though it is dimly visible through the scrim.
-    rt.frame(0.12);rt.frame(0.24);
-    assert_eq!(compare_spark(&rt),covered,"covered glyphs hold their actually drawn pose");
+    // A view under the translucent scrim need not be repainted for an
+    // empty frame: the normal cache also holds its last pixels. Make the
+    // actual same column's visible heading change as a stand-in receipt
+    // would. This invalidates its containing paint cache without replacing
+    // its stable spark key or changing its activity; the held pose must
+    // survive the rebuild and each of the different 120ms glyph slots.
+    for n in 0..6 {
+        let name=format!("Covered model label {n}");
+        let label=name.clone();let commits=rt.stats.commits;
+        rt.update(|s,_|{
+            let cmp=s.compare.compares.iter_mut().find(|c|c.compare_id=="cmp_origin").expect("same comparison");
+            cmp.slots[0].route.label=Some(label);
+        });
+        rt.frame(0.12);
+        assert!(rt.stats.commits>commits,"real covered content change rebuilt the view");
+        assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("compare-name-text-a")&&e.text.as_deref()==Some(name.as_str())),"new column heading is actually drawn under the sheet");
+        assert!(rt.find("keyboard-sheet").is_some(),"the same covering modal remains");
+        assert!(rt.wake_audit_deadlines()[2].is_none(),"the covered repaint itself cannot rearm the spark");
+        assert_eq!(compare_spark(&rt),covered,"covered glyphs hold their actually drawn pose at independent slot {n}");
+    }
     let (x,y)=rt.find("keyboard-close").expect("the real modal close button");
     rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();rt.frame(FRAME);
     assert!(rt.find("keyboard-sheet").is_none());
