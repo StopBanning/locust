@@ -746,3 +746,31 @@ fn job231_editor_names_then_permissions_goal_place_steps_schedule_and_inputs() {
     assert!(note.text.as_deref().unwrap().starts_with("Each step runs only after the one before it finishes."));
     assert_eq!(note.text_style.unwrap().line_height, 19.5);
 }
+
+#[test]
+fn job231_roster_routine_title_ellipsizes_above_the_controls_and_meta_is_thirteen() {
+    let mut s = State::default();
+    crate::scenes::people_scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let mut r = routine(None);
+    r["name"] = json!("A long made-up routine title ".repeat(20));
+    s.routines.file = json!({"schemaVersion":1,"routines":[r]});
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let get = |key| elements.iter().find(|e| e.key.as_deref() == Some(key)).expect(key);
+    let title = get("team-routine-title-rt_1");
+    let meta = get("team-routine-meta-rt_1");
+    let when = get("team-routine-when-rt_1");
+    let line = get("team-routine-title-line-rt_1");
+    let detail = get("team-routine-detail-rt_1");
+    let run = get("team-routine-run-rt_1");
+    assert_eq!(title.text_style.unwrap().size, 13.5);
+    assert_eq!(meta.text_style.unwrap().size, 13.0);
+    assert_eq!(when.text_style.unwrap().size, 13.0);
+    let audit=rt.layout_audit();
+    assert!(audit.iter().find(|e|e.path==title.path).unwrap().cuts_text);
+    assert!((line.rect[2]-detail.rect[2]).abs()<1.0);
+    assert!((title.rect[1]-meta.rect[1]).abs()<2.0, "meta is inline with the title");
+    assert!(run.rect[1]>=detail.rect[1]+detail.rect[3]-0.5, "controls get their own row, never steal name width");
+}

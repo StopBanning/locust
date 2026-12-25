@@ -1783,13 +1783,18 @@ pub(super) fn team_routines(s: &State, owner: &str, p: &Palette) -> Option<El> {
                 start_run(s, &run_id);
             });
         }
-        let mut detail = col().key(format!("team-routine-detail-{id}")).w_full().min_w(0.0).gap(l.t.px("space-2"))
-            .child(text(name.to_owned()).font(type_::LABEL).color(l.c("text-primary")).help(steps).wrap())
-            .child(text(crate::routines::run_summary(r)).font(type_::LABEL.mono()).color(l.c("text-muted")).wrap());
+        // Screens.tsx:855–865 and shell.css:17344–17349,17850–17853:
+        // the entire name line spans the roster card; inline mono meta is 13px.
+        let mut detail = col().key(format!("team-routine-detail-{id}")).w_full().min_w(0.0)
+            .child(row().key(format!("team-routine-title-line-{id}")).w_full().min_w(0.0)
+                .child(text(name.to_owned()).key(format!("team-routine-title-{id}")).font(type_::BODY_INHERITED)
+                    .color(l.c("text-primary")).help(steps).truncate().shrink())
+                .child(text(format!(" · {}", crate::routines::run_summary(r))).key(format!("team-routine-meta-{id}"))
+                    .font(type_::BODY.mono()).color(l.c("text-muted")).truncate().shrink()));
         detail = recovery_card(s, r, detail, p);
         if let Some(schedule) = crate::routines::schedule::summary(r, chrono::Local::now()) {
             detail = detail.child(text(schedule).key(format!("team-routine-when-{id}"))
-                .font(type_::LABEL.mono()).color(l.c("text-muted")).wrap());
+                .font(type_::BODY.mono()).color(l.c("text-muted")).truncate());
         }
         let (edit_owner, edit_id) = (owner.to_owned(), id.to_owned());
         let edit_button = ghost("Edit", p).role("button").on_press(move |s: &mut State| {
@@ -1819,9 +1824,11 @@ pub(super) fn team_routines(s: &State, owner: &str, p: &Palette) -> Option<El> {
                     }
                 });
         }
-        out = out.child(row().key(format!("team-routine-{id}")).w_full().min_w(0.0).flex_wrap().items_start().gap(l.t.px("space-2"))
-            .child(detail.grow(1.0)).child(run)
-            .child(row().gap(l.t.px("space-2")).child(edit_button).child(remove)));
+        out = out.child(col().key(format!("team-routine-{id}")).w_full().min_w(0.0).gap(6.4)
+            .child(detail)
+            .child(row().key(format!("team-routine-controls-{id}")).w_full().flex_wrap().items_start().gap(6.4)
+                .child(run)
+                .child(row().gap(l.t.px("space-2")).child(edit_button).child(remove))));
     }
     Some(out)
 }

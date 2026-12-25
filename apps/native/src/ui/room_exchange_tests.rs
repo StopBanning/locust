@@ -553,3 +553,47 @@ fn says_the_budget_even_where_nothing_reported_a_cost() {
         Some("1 of 1 automatic reply \u{2014} post again to continue.")
     );
 }
+
+// shell.css:4356–4387 and botSizes.ts:35. Exercise the real exchange view,
+// including its no-face continuation and both non-speech branches.
+#[test]
+fn job231_room_exchange_uses_the_one_measured_gutter_and_continuation_gap() {
+    let near = |actual: f32, want: f32, what: &str| assert!((actual-want).abs()<1.0, "{what}: {actual} not {want}");
+    let seat = |rt: &Runtime<State>, suffix: &str, has_face: bool| {
+        let turn = rect_of(rt, &format!("room-exchange-turn-post_1-{suffix}"));
+        let body = rect_of(rt, &format!("room-exchange-body-post_1-{suffix}"));
+        near(body[0]-turn[0], 30.0, "body starts after 22+8");
+        if has_face {
+            let key = format!("room-exchange-face-post_1-{suffix}");
+            let gutter = rect_of(rt, &key);
+            near(gutter[2], 22.0, "fixed seat");
+            near(gutter[1], body[1], "top aligned");
+            let elements = shown(rt);
+            let path = &elements.iter().find(|e|e.key.as_deref()==Some(key.as_str())).unwrap().path;
+            assert!(elements.iter().any(|e|e.path.starts_with(&format!("{path}/"))
+                && (e.rect[2]-28.0).abs()<1.0 && (e.rect[3]-28.0).abs()<1.0
+                && (e.rect[0]+3.0-gutter[0]).abs()<1.0), "the unchanged 28px face hangs centred in the 22px seat");
+        }
+    };
+    let mut turns = argument_turns();
+    turns[2].owner = "tm_gem";
+    let rt = render(room_state(vec![base_post()], turns, 6, None));
+    seat(&rt, "said_m_wren1", true);
+    seat(&rt, "said_m_gem1", true);
+    seat(&rt, "said_m_wren2", false);
+    let wren = rect_of(&rt, "room-exchange-turn-post_1-said_m_wren1");
+    let gem = rect_of(&rt, "room-exchange-turn-post_1-said_m_gem1");
+    let continued = rect_of(&rt, "room-exchange-turn-post_1-said_m_wren2");
+    near(gem[1]-wren[1]-wren[3], 12.0, "another speaker");
+    near(continued[1]-gem[1]-gem[3], 8.0, "continued speaker");
+    let mut turns = argument_turns();
+    turns[2].text = "";
+    turns[3].text = "";
+    turns[3].phase = "running";
+    let rt = render(room_state(vec![base_post()], turns, 6, None));
+    seat(&rt, "silent_m_wren2", true);
+    seat(&rt, "replying_m_gem2", true);
+    let silent = rect_of(&rt, "room-exchange-turn-post_1-silent_m_wren2");
+    let replying = rect_of(&rt, "room-exchange-turn-post_1-replying_m_gem2");
+    near(replying[1]-silent[1]-silent[3], 12.0, "non-speech rows");
+}
