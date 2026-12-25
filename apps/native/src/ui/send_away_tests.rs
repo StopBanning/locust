@@ -1897,7 +1897,7 @@ fn job229_two_person_stops_in_one_thread_never_claim_its_unpressed_followup_or_r
     // Same conversation, another admitted mission, stopped by someone else.
     let second=recorded(&rt,"m_stop_next",Some("m_stop_root"));
     *turns.running.lock().unwrap()=vec!["m_stop_next".into()];
-    open(&mut rt,"m_stop_next");
+    open(&mut rt,"m_stop_root");
     job229_until(&mut rt,"second named turn",|s|shows_running(s,"m_stop_next"));
     assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(),Some("m_stop_root"));
     turns.end("m_stop_next");job229_cancel(second);
@@ -1912,7 +1912,7 @@ fn job229_two_person_stops_in_one_thread_never_claim_its_unpressed_followup_or_r
         })).unwrap();
     third.append("run.started",serde_json::json!({}),None).unwrap();
     *turns.running.lock().unwrap()=vec!["m_stop_carried".into()];
-    open(&mut rt,"m_stop_carried");
+    open(&mut rt,"m_stop_root");
     job229_until(&mut rt,"carried running turn",|s|shows_running(s,"m_stop_carried")&&can_stop(s));
     assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(),Some("m_stop_root"));
     press(&mut rt,"send");
@@ -1928,7 +1928,7 @@ fn job229_two_person_stops_in_one_thread_never_claim_its_unpressed_followup_or_r
     let mut s=State::default();crate::scenes::team_scene(&mut s);seed_picture_agents(&mut s);
     s.data=Some(store);s.engine=Some(Kind::Native);s.demo=false;s.browser.initialized=true;
     let mut restarted=Box::new(Runtime::new(s,view,(1215.,800.),Env::new(true,1.)));
-    open(&mut restarted,"m_stop_carried");
+    open(&mut restarted,"m_stop_root");
     job229_stopped_title(&mut restarted,"m_stop_carried",false);
 }
 
@@ -1960,7 +1960,7 @@ fn job229_stop_before_followup_receipt(away:bool,legacy:bool){
     settle_stops(&mut rt);
     assert_eq!(rt.state.stopped_by_you,if legacy{Default::default()}else{["m_stop_followup".to_owned()].into_iter().collect::<std::collections::HashSet<_>>()});
     turns.end(expected);job229_cancel(child);
-    if away{open(&mut rt,"m_stop_followup");}
+    if away{open(&mut rt,"m_stop_earlier");}
     job229_stopped_title(&mut rt,"m_stop_followup",!legacy);
     assert_eq!(turns.stops(),[expected]);
 }
