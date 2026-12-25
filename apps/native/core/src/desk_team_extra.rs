@@ -75,7 +75,7 @@ impl TeamExtras {
         Ok(ok(public_setup(setup)))
     }
     fn kept_skills(&self)->Result<Vec<Value>,String>{
-        let path=self.store.check(&self.store.root().join("skill-library/library.json")).map_err(|_|"Locust could not read the kept skills.")?;
+        let path=self.store.check(&self.skills.record_file()).map_err(|_|"Locust could not read the kept skills.")?;
         if !path.starts_with(self.store.root()){return Err("Locust could not read the kept skills.".into());}
         self.skills.list_checked().map(|sources|sources.into_iter().map(public_kept).collect())
     }
