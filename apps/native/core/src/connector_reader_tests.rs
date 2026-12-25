@@ -266,3 +266,32 @@ fn a_connected_row_checked_a_moment_ago_has_nothing_to_add() {
     assert_eq!(detail(&fresh, NOW), None);
     assert_eq!(detail(&shown()[1], NOW).as_deref(), Some("Run /mcp in Claude Code and sign in to beta. Not seen connected since Locust started."));
 }
+
+#[test]
+fn job221_desk_connectors_do_not_confuse_unknown_empty_and_keep_only_public_receipts() {
+    let read=|sample:&'static str|Reader::new(Box::new(move|_|Some(Read::Text(sample.into()))),Box::new(||1000));
+    let cold=Reader::new(Box::new(|_|None),Box::new(||1000));
+    assert_eq!(cold.desk_list()["ok"],false);
+    let timed_out=Reader::new(Box::new(|_|Some(Read::TimedOut)),Box::new(||1000));
+    assert_eq!(timed_out.desk_list()["ok"],false);
+    assert_eq!(read("Checking MCP server health…").desk_list()["ok"],false);
+    assert_eq!(read("No MCP servers configured. Use Claude's settings.").desk_list(),serde_json::json!({"ok":true,"data":{"connectors":[]}}));
+    let known=read("Fixture: https://example.invalid/mcp - Connected");
+    assert_eq!(known.desk_list(),serde_json::json!({"ok":true,"data":{"connectors":[{"name":"Fixture",
+        "location":"https://example.invalid/mcp","status":"connected","checkedInMs":0,"lastConnectedAt":"1970-01-01T00:00:01.000Z"}]}}));
+    for private in [
+        "Fixture: node fixture --secret invented - Connected",
+        "Fixture: ftp://example.invalid/mcp - Connected",
+        "Fixture: https://user@example.invalid/mcp - Connected",
+        "Fixture: https://:pass@example.invalid/mcp - Connected",
+        "Fixture: https://example.invalid/mcp?token=opaque - Connected",
+        "Fixture: https://example.invalid/mcp#opaque - Connected",
+        "Fixture: https://example.invalid/sk-fixtureabcdefghijklmnop - Connected", // made up; public-guard: allow
+        "sk-fixtureabcdefghijklmnop: https://example.invalid/mcp - Connected", // made up; public-guard: allow
+        "Fixture: https://example.invalid/mcp - sk-fixtureabcdefghijklmnop", // made up; public-guard: allow
+    ] {
+        let answer=read(private).desk_list();
+        assert_eq!(answer["ok"],false);
+        assert!(!answer.to_string().contains(private));
+    }
+}

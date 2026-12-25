@@ -111,3 +111,32 @@ fn job221_desk_issues_read_the_current_project_on_worker_and_refuse_unknown_or_f
         if expected{assert_eq!(job219_read_value(&relay,&browser,&id),json!([]));}
     }
 }
+
+#[test]
+fn job221_browser_connector_list_uses_the_windows_held_reader_not_a_second_probe() {
+    use serde_json::json;
+    let(root,store)=temp_store("small-connectors");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
+    let relay=FakeRelay::new();
+    let mut rt=Box::new(headless_phone_window(store,&relay));
+    let probes=Arc::new(AtomicU64::new(0));let count=probes.clone();
+    let here=std::thread::current().id();
+    let reader=Arc::new(locust_core::connector_reader::Reader::new(Box::new(move|_|{
+        assert_ne!(std::thread::current().id(),here);
+        count.fetch_add(1,Ordering::SeqCst);
+        Some(locust_core::connector_reader::Read::Text("Fixture: https://example.invalid/mcp - Connected".into()))
+    }),Box::new(||1000)));
+    rt.update(|s,_|{
+        s.home.folder_path=Some(project.to_string_lossy().into_owned());s.home.folder_invented=false;
+        s.connectors.reader=Some(reader);
+    });
+    click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.connected));
+    rt.update(|s,_|mirror_desk(s));
+    let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"connectors","channel":"connectors:list","args":"[]"}]));
+    pump_until(&mut rt,"connectors listed",|_|job219_desk_answer(&relay,&browser,"connectors").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"connectors")["data"]["connectors"][0]["name"],"Fixture");
+    desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"again","channel":"connectors:list","args":"[]"}]));
+    pump_until(&mut rt,"connectors held",|_|job219_desk_answer(&relay,&browser,"again").is_some());
+    assert_eq!(probes.load(Ordering::SeqCst),1);
+}

@@ -86,6 +86,7 @@ struct Held {
     last_check: Option<(i64, bool)>,
     last_connected: HashMap<String, i64>,
     generation: u64,
+    known: bool,
 }
 
 /// The connector list, read in the background and held.
@@ -160,7 +161,13 @@ impl Reader {
             }
             Some(Read::Text(text)) => {
                 let now = (self.now)();
-                held.connectors = parse_claude_connectors(&text);
+                let parsed=parse_claude_connectors(&text);
+                // A successful process can still print only a banner or
+                // garbage. Never turn that into a known empty browser list.
+                let complete=!parsed.is_empty()||text.lines().any(|line|line.trim().starts_with("No MCP servers configured."));
+                if !complete {return Self::view(&held);}
+                held.connectors=parsed;
+                held.known = true;
                 held.taken_at = Some(now);
                 held.last_check = Some((now - began, false));
                 let connected: Vec<String> = held.connectors.iter().filter(|c| c.status == Status::Connected).map(|c| c.name.clone()).collect();
@@ -170,6 +177,43 @@ impl Reader {
             }
         }
         Self::view(&held)
+    }
+
+    /// index.ts:5075–5082, shared/ipc.ts:1905–1924. One shared reader,
+    /// with a successful receipt required before empty means empty.
+    /// The raw location of a local command can contain its credentials.
+    /// Do not expose that command or an authenticated URL to the browser.
+    pub fn desk_list(&self)->serde_json::Value{
+        use serde_json::json;
+        let fail=||json!({"ok":false,"error":{"code":"CONNECTORS_UNAVAILABLE","message":"That request was rejected."}});
+        self.refresh();
+        let held=self.held.lock().unwrap_or_else(|e|e.into_inner());
+        if !held.known {return fail();}
+        let rows=Self::view(&held);
+        let scrub=crate::secrets::redact_secrets;
+        let mut connectors=Vec::new();
+        for row in rows{
+            let Ok(url)=url::Url::parse(&row.location) else {return fail()};
+            if !matches!(url.scheme(),"http"|"https")||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some() {
+                return fail();
+            }
+            if [&row.name,&row.location].iter().any(|v|scrub(v.as_str())!=v.as_str())||
+                row.said.as_ref().is_some_and(|said|scrub(said)!=said.as_str()) {
+                return fail();
+            }
+            let status=match row.status{
+                Status::Connected=>"connected",Status::NeedsAuth=>"needs-auth",Status::Failed=>"failed",
+                Status::TimedOut=>"timed-out",Status::Unreadable=>"unreadable"
+            };
+            let mut item=json!({"name":row.name,"location":row.location,"status":status});
+            if let Some(said)=row.said {item["said"]=json!(said);}
+            if let Some(ms)=row.checked_in_ms {item["checkedInMs"]=json!(ms);}
+            if let Some(at)=row.last_connected_ms.and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis){
+                item["lastConnectedAt"]=json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis,true));
+            }
+            connectors.push(item);
+        }
+        json!({"ok":true,"data":{"connectors":connectors}})
     }
 
     /// Count the held reading as stale: a connector was just added or taken back, so the next look reads again.
@@ -256,7 +300,8 @@ pub fn read_with_claude(limit: Duration) -> Option<Read> {
     match answer.exit {
         crate::github_account::Exit::Missing => None,
         _ if answer.stderr == "It took too long." => Some(Read::TimedOut),
-        _ => Some(Read::Text(answer.stdout)),
+        crate::github_account::Exit::Code(0) => Some(Read::Text(answer.stdout)),
+        _=>None,
     }
 }
 
