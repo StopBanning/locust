@@ -522,3 +522,47 @@ fn job228_tab_to_ask_preserves_real_selection_and_space_quotes_once() {
     assert!(selected(&rt).selected.is_none());
     assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("composer"));
 }
+
+// RoutineDialog.tsx:282–299,328–340,358–374,488–529.
+// All changes stay in the unsaved editor. The check command is never run.
+#[test]
+fn job228_routine_step_mode_copy_and_goal_choices_have_real_keyboard_seats() {
+    let mut rt = window(|s| {
+        routine_fixture(s);
+        s.routines.file["routines"][0]["route"]["mode"] = serde_json::json!("accept-edits");
+        s.routines.file["routines"][0]["steps"] = serde_json::json!(["Read notes.", "Report it."]);
+    });
+    let (x,y)=rt.find("routine-edit-rt_review").expect("the edit opener");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    rt.update(|s,_| s.routines.check_command = Some("fixture check".into()));
+    settle(&mut rt);
+    let who=tab_to(&mut rt,"routine-step-who-0");
+    assert!(who.label.as_deref().unwrap().contains("Who takes step 1"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["teammateId"], "argon");
+    let checker=tab_to(&mut rt,"routine-step-check-0");
+    assert_eq!(checker.label.as_deref(),Some("Checker: must approve"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["handOffs"][0]["check"], true);
+    let ok=tab_to(&mut rt,"routine-step-ok-1");
+    assert_eq!(ok.label.as_deref(),Some("Wait for my OK first"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["handOffs"][1]["askFirst"], true);
+    tab_to(&mut rt,"routine-may-read");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.reads_only, Some(true));
+    assert!(rt.find("routine-in-copy-true").is_none());
+    tab_to(&mut rt,"routine-may-change");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.reads_only, Some(false));
+    tab_to(&mut rt,"routine-in-copy-true");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["inCopy"], true);
+    tab_to(&mut rt,"routine-goal");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.routines.entry["untilCheck"]["tries"], 3);
+    tab_to(&mut rt,"routine-goal-stop");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.state.routines.entry["untilCheck"].is_null());
+    assert!(rt.find("routine-editor-name").is_some());
+}
