@@ -2802,6 +2802,11 @@ fn fresh_conversation(s: &mut State) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // main.tsx:101–103 renders ElsewhereApp in place of App. The covered
+    // computer does not receive the workroom's process-wide shortcuts.
+    if s.elsewhere_cover.covered {
+        return false;
+    }
     if s.window_fallback.failed() {
         return false;
     }
@@ -4359,6 +4364,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.scout.watch_drawn.set(0);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
+    // Electron main.tsx:28–29,58,85,101–103: replace the app, rather than
+    // laying glass over it. There must be no underlying input, button,
+    // accessibility node or on-layout job owned by the covered page.
+    if s.elsewhere_cover.covered {
+        cx.set_titlebar(window_glass::standard_titlebar());
+        return elsewhere_cover::view(s, &Palette::new(s.appearance.unwrap_or_else(|| cx.system_dark())));
+    }
     #[cfg(test)]
     s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
