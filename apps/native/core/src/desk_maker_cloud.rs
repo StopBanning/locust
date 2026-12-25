@@ -189,8 +189,8 @@ mod tests {
             ("cloud:diff",vec![value(json!("task_fixture")),value(json!("extra"))]),("cloud:where",vec![value(json!("extra"))])]{
             let _=answer(&store,Some(&project),false,ch,&args,||panic!("invalid call reached Codex"),||panic!("invalid call reached Claude"));
         }
-        let missing=project.join("missing");
-        for (folder,made) in [(None,false),(Some(project.as_path()),true),(Some(Path::new("relative")),false),(Some(missing.as_path()),false)]{
+        let missing=project.join("missing");let file=project.join("file");std::fs::write(&file,"fixture").unwrap();
+        for (folder,made) in [(None,false),(Some(project.as_path()),true),(Some(Path::new(".")),false),(Some(missing.as_path()),false),(Some(file.as_path()),false)]{
             assert!(answer(&store,folder,made,"cloud:list",&[],||panic!("no project reached Codex"),||panic!("no project reached Claude")).is_err());
         }
     }

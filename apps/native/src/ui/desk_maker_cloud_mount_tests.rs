@@ -157,7 +157,7 @@ fn job224_b_browser_maker_reads_use_the_existing_owners_and_exact_project() {
     desk_frame(&relay,&browser,5,json!([call("stale","cloud:diff",json!(["task_here"]))]));
     let mut started=false;pump_until(&mut rt,"maker held",|_|{started|=waiting.try_recv().is_ok();started});
     let desktop=make_codex(&store).diff("task_here");
-    desk_frame(&relay,&browser,6,json!([call("busy-diff","cloud:diff",json!(["task_here"]))]));
+    desk_frame(&relay,&browser,6,json!([call("busy-diff","cloud:refresh",json!(["task_here"]))]));
     pump_until(&mut rt,"second maker answer",|_|job219_desk_answer(&relay,&browser,"busy-diff").is_some());
     let busy=job219_desk_answer(&relay,&browser,"busy-diff").unwrap()["ok"].clone();
     rt.update(|s,_|{s.home.folder_path=Some(outside.to_string_lossy().into_owned());mirror_desk(s);});
