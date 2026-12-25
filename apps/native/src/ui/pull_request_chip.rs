@@ -338,12 +338,19 @@ fn watch_off_thread(s: &State, call: impl FnOnce(&PullRequestWatch) + Send + 'st
     let (watch, out) = (s.pr.watch.clone(), s.pr.watch_out.clone());
     let waker = s.pet_faces.waker.borrow().clone();
     out.fetch_add(1, Ordering::SeqCst);
-    std::thread::spawn(move || {
-        call(&watch);
-        out.fetch_sub(1, Ordering::SeqCst);
-        if let Some(wake) = waker {
-            wake();
+    // Dropping the reservation also wakes the window if the worker cannot
+    // be spawned or unwinds. Neither path is a successful PR observation.
+    struct WatchFinish(Arc<AtomicUsize>, Option<Waker>);
+    impl Drop for WatchFinish {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+            if let Some(wake) = self.1.take() { wake(); }
         }
+    }
+    let finish = WatchFinish(out, waker);
+    let _ = std::thread::Builder::new().name("locust-pr-watch".into()).spawn(move || {
+        let _finish = finish;
+        call(&watch);
     });
 }
 

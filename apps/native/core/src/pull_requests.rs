@@ -1163,6 +1163,10 @@ impl PullRequestWatch {
             looking.0=true;
         }
         loop {
+        // A failed provider read is unknown, not a merge, and cannot keep
+        // the one look reserved forever. A coalesced explicit look still
+        // runs below; do not retry a failed read by itself.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let generations=lock(&self.membership).watched.clone();
         if !generations.is_empty(){
         for now in (self.read)() {
@@ -1183,6 +1187,7 @@ impl PullRequestWatch {
             (self.on_read)(epoch,now);
         }
         }
+        }));
         let mut looking=lock(&self.looking);
         if !std::mem::take(&mut looking.1){looking.0=false;break;}
         }
