@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const SCHEMA_VERSION: u64 = 1;
 
-// The managed queue's writer and synchronously restored draft path can both
-// mutate a receipt. Keep their short read/replace transaction together.
-static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// The managed window writer, the browser append and a synchronous
+// restoration can change one profile's queue from separate processes.
+// Store::hold_queue_writes uses the same OS lock as other durable indexes.
 
 static ID_TICK: AtomicU64 = AtomicU64::new(1);
 
@@ -226,7 +226,7 @@ pub(crate) fn read_for_desk(store: &Store) -> Result<Vec<QueuedRow>, String> {
 /// Deduplicate the original IDs if removal had not committed yet (or a refusal
 /// had already copied them back). Clear the journal in the same atomic write.
 pub(crate) fn recover_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
-    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.hold_queue_writes(true)?;
     let (mut rows, mut dispatches) = read_file(store)?;
     if dispatches.is_empty() { return Ok(rows); }
     rows.retain(|row| !dispatches.iter().any(|entry| entry.id == row.id));
@@ -241,7 +241,7 @@ pub(crate) fn recover_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
 /// Write the rows which remain and their removed originals together, before
 /// dispatch. No intermediate durable file can lose the original words.
 pub(crate) fn write_dispatch(store: &Store, rows: &[QueuedRow], originals: &[QueuedRow]) -> Result<(), String> {
-    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.hold_queue_writes(true)?;
     let (_, mut pending) = read_file(store)?;
     for original in originals {
         if !pending.iter().any(|row| row.id == original.id) { pending.push(original.clone()); }
@@ -251,7 +251,7 @@ pub(crate) fn write_dispatch(store: &Store, rows: &[QueuedRow], originals: &[Que
 
 /// A verified admission clears only its own original IDs, not unrelated sends.
 pub(crate) fn finish_dispatch(store: &Store, ids: &[String]) -> Result<(), String> {
-    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.hold_queue_writes(true)?;
     let (rows, mut pending) = read_file(store)?;
     pending.retain(|row| !ids.contains(&row.id));
     write_file(store, &rows, &pending).map(|_| ())
@@ -261,7 +261,7 @@ pub(crate) fn finish_dispatch(store: &Store, ids: &[String]) -> Result<(), Strin
 /// its words back in the ordinary queue, keep the uncertainty in that row and
 /// settle the journal in the same write (subsequent Edit/Send acts on that row).
 pub fn write_queue(store: &Store, rows: &[QueuedRow]) -> Result<Vec<QueuedRow>, String> {
-    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let _write = store.hold_queue_writes(false)?;
     let (_, mut pending) = read_file(store)?;
     let mut saved = rows.to_vec();
     for row in &mut saved {
@@ -286,7 +286,7 @@ pub fn write_queue(store: &Store, rows: &[QueuedRow]) -> Result<Vec<QueuedRow>, 
 pub(crate) fn append_for_desk(
     store:&Store, workspace:&std::path::Path, before:&[QueuedRow], after:&[QueuedRow],
 )->Result<Vec<QueuedRow>,String>{
-    let _write=WRITES.lock().unwrap_or_else(|e|e.into_inner());
+    let _write=store.hold_queue_writes(true)?;
     let (disk,pending)=read_file(store)?;
     if !pending.is_empty() || disk.iter().any(|r|r.held.is_some()||r.cloud_runtime.is_some()||r.wait_for.is_some()) {
         return Err("The queue has a message that is held or whose send was not confirmed. Open Locust on your computer to review it.".into());
@@ -380,6 +380,76 @@ fn write_file(store: &Store, rows: &[QueuedRow], pending: &[QueuedRow]) -> Resul
 mod tests {
     use super::*;
     use crate::composer::queue::QueuedRow;
+
+    // Child tests run through the actual queue transaction, not a fake
+    // lock. Parent owns the OS gate, and waits for the child's bounded
+    // refusal while the marker remains on the same descriptor.
+    #[test]
+    fn job221_queue_gate_child() {
+        let Some(root)=std::env::var_os("LOCUST_JOB221_QUEUE_GATE_ROOT").map(PathBuf::from) else{return;};
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=read_queue(&store).unwrap();
+        let workspace=root.join("work");
+        let operation=std::env::var("LOCUST_JOB221_QUEUE_GATE_OPERATION").unwrap();
+        let result=match operation.as_str(){
+            "append"=>append_for_desk(&store,&workspace,&rows,&rows).map(|_|()),
+            "dispatch"=>write_dispatch(&store,&[],&rows),
+            "recover"=>recover_queue(&store).map(|_|()),
+            "finish"=>finish_dispatch(&store,&["q_held".into()]),
+            "replace"=>write_queue(&store,&rows).map(|_|()),
+            _=>panic!("unknown fixture operation"),
+        };
+        let held=std::env::var("LOCUST_JOB221_QUEUE_GATE_HELD").as_deref()==Ok("1");
+        if held{
+            assert!(result.unwrap_err().contains("Another Locust is saving this data"));
+        }else{result.unwrap();}
+    }
+
+    #[test]
+    fn job221_two_processes_cannot_cross_the_queue_transaction_gate() {
+        use std::process::{Child,Command,Stdio};
+        use std::time::{Instant,Duration};
+        struct Fixture(PathBuf);
+        impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        struct Worker(Child);
+        impl Drop for Worker{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+        let root=Fixture(std::env::temp_dir().join(format!("queue-gate-{}-{}",std::process::id(),new_queue_id())));
+        std::fs::create_dir_all(root.0.join("electron")).unwrap();
+        std::fs::create_dir_all(root.0.join("work")).unwrap();
+        let store=Store::with_codex(root.0.join("native"),root.0.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([{"id":"q_held","key":"m_held","text":"Do not lose these words"}])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        let child=|operation:&str,held:bool|{
+            let mut process=Worker(Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","composer::queue_store::tests::job221_queue_gate_child","--nocapture"])
+                .env("LOCUST_JOB221_QUEUE_GATE_ROOT",&root.0).env("LOCUST_JOB221_QUEUE_GATE_OPERATION",operation)
+                .env("LOCUST_JOB221_QUEUE_GATE_HELD",if held{"1"}else{"0"})
+                .stdin(Stdio::null()).spawn().unwrap());
+            let deadline=Instant::now()+Duration::from_secs(30);
+            loop{
+                if let Some(status)=process.0.try_wait().unwrap(){assert!(status.success(),"{operation} crossed the queue gate");break;}
+                assert!(Instant::now()<deadline,"{operation} did not answer under the queue gate");
+                std::thread::yield_now();
+            }
+        };
+        let bytes=std::fs::read(queue_path(&store).unwrap()).unwrap();
+        let guard=store.hold_queue_writes(true).unwrap();
+        // No scheduler race: the parent keeps the gate until each child
+        // finishes. Every operation must actually refuse in another process.
+        for operation in ["append","dispatch","recover","finish","replace"] {
+            child(operation,true);
+            assert_eq!(std::fs::read(queue_path(&store).unwrap()).unwrap(),bytes,"{operation}");
+        }
+        drop(guard);
+        child("dispatch",false);
+        // A browser still holding the original list cannot replace the
+        // now-durable, possibly already sent packet after the gate reopens.
+        assert!(append_for_desk(&store,&root.0.join("work"),&rows,&rows).is_err());
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.len(),1);
+        assert_eq!(recovered[0].text,"Do not lose these words");
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+    }
 
     #[test]
     fn persistence_matches_electron_utf16_bounds_issue_and_private_file() {

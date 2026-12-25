@@ -187,6 +187,12 @@ impl Store {
     pub fn queued_messages_path(&self) -> io::Result<PathBuf> {
         self.check(&self.root.join("queued-messages.json"))
     }
+    /// Every Native queue transaction takes the same OS-held data lock.
+    /// The synchronous legacy restore path never waits on a worker/process.
+    pub fn hold_queue_writes(&self, wait: bool) -> Result<crate::shared_write::Locked,String> {
+        if wait { crate::shared_write::lock(self,"queued-messages.json") }
+        else {crate::shared_write::try_lock(self,"queued-messages.json")}
+    }
     /// Pasted / copied-in attachments (Electron `.locust/attachments`), native folder only.
     pub fn attachments_dir(&self) -> io::Result<PathBuf> {
         self.check(&self.root.join(".locust").join("attachments"))
