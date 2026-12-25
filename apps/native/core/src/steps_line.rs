@@ -1,11 +1,9 @@
 //! A steps line in words (missionView.ts `stepsLine`): what a stretch of steps did, counted by kind ("ran 3 commands,
 //! read 2 files"), a thought's headline in place of all of it (0.492, 0.610), and the amber outcomes behind it.
 //!
-//! Electron's `ActivityDetail` is read off a ledger item: a thought is `reasoning`; an edit (`activity_summary::is_edit`)
-//! is `edit`; a shell call is `shell`; a helper is `helper`; anything else is a tool. The detail's `name` is the call's
-//! arguments (else its summary), its `tool` the item's name. The ledger keeps no separate title: it writes the title into
-//! `summary` when the runtime sent one and the command otherwise (ledger.rs, "Prefer title"), so a shell call has a title
-//! only when its summary is not its command.
+//! Actual normalized ledger events retain the typed ActivityDetail projection
+//! of missionView.ts:3092–3101,3442–3468,3525–3557. Older synthetic Item
+//! fixtures without an event retain the legacy display fallback.
 use crate::ledger::{Item, Status};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -267,13 +265,55 @@ fn sandbox_did_not_start(output: &str) -> bool {
     crate::codex_failure::sandbox_did_not_start(Some(output))
 }
 
-#[derive(PartialEq)]
-enum Kind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
     Reasoning,
     Shell,
     Helper,
     Edit,
     Tool,
+}
+
+/// The part of ActivityDetail a step's own event establishes, independently
+/// of the ledger's other tool facts. In particular a completion cannot
+/// silently rename a tool or replace an already reported target/title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedTool {
+    pub kind:Kind,
+    pub name:String,
+    pub tool:String,
+    pub title:Option<String>,
+    pub failed:bool,
+}
+impl RecordedTool{
+    pub(crate) fn started(payload:&serde_json::Value,name:&str)->Self{
+        let command=payload["command"].as_str();
+        let kind=if crate::mission_export::is_shell_tool(name,payload["toolKind"].as_str()){
+            if command.is_some_and(crate::mission_export::is_edit_command){Kind::Edit}else{Kind::Shell}
+        }else if crate::static_regex!(r"(?i)^(task|agent|subagent|spawn_agent|subagent:[A-Za-z0-9_]+)$").is_match(name){
+            Kind::Helper
+        }else if crate::mission_export::edit_tool_name(name){Kind::Edit}else{Kind::Tool};
+        let connector=crate::mcp_names::mcp_tool_parts(name);
+        let target=connector.as_ref().map(|c|c.tool.clone()).or_else(||command.map(crate::shell_words::without_shell_wrapper)).unwrap_or_else(||name.into());
+        Self{kind,name:crate::ledger::scrub(&target),tool:connector.map(|c|crate::ledger::scrub(&c.server)).unwrap_or_else(||name.into()),
+            title:payload["title"].as_str().filter(|s|!s.is_empty()).map(crate::ledger::scrub),failed:false}
+    }
+    pub(crate) fn completed(&mut self,payload:&serde_json::Value,failed:bool){
+        self.failed=failed;
+        if payload.get("patch").is_some(){self.kind=Kind::Edit;}
+        if self.name==self.tool&&let Some(command)=payload["command"].as_str(){self.name=crate::ledger::scrub(command);}
+        if self.title.is_none(){self.title=payload["title"].as_str().filter(|s|!s.is_empty()).map(crate::ledger::scrub);}
+    }
+}
+
+/// Legacy synthetic items have no typed event. Do not infer an actual
+/// recorded tool's kind from its label, or a completion's shorthand.
+pub fn kind_of(name:&str,detail:&crate::ledger::ToolDetail)->Kind{
+    if let Some(recorded)=&detail.recorded_step{return recorded.kind;}
+    if name=="file_change"||crate::mission_export::edit_tool_name(name)||(crate::command_outcomes::is_shell(name)&&crate::mission_export::is_edit_command(&detail.arguments)){
+        Kind::Edit
+    }else if crate::command_outcomes::is_shell(name){Kind::Shell}
+    else if detail.helper{Kind::Helper}else{Kind::Tool}
 }
 
 struct Detail<'a> {
@@ -321,15 +361,7 @@ fn detail_of(item: &Item) -> Option<Detail<'_>> {
         Item::Tool { name, status, summary, detail } => {
             let arguments = (!detail.arguments.is_empty() && !detail.arguments.starts_with(['{', '['])).then_some(detail.arguments.as_str());
             let target = arguments.or_else(|| (!summary.is_empty()).then_some(summary.as_str()));
-            let kind = if crate::activity_summary::is_edit(item) {
-                Kind::Edit
-            } else if crate::command_outcomes::is_shell(name) {
-                Kind::Shell
-            } else if detail.helper {
-                Kind::Helper
-            } else {
-                Kind::Tool
-            };
+            let kind = kind_of(name,detail);
             // A title only when the runtime sent one (missionView.ts:3393). With none, the ledger's summary is the command
             // on one line cut at SUMMARY_CAP characters (ledger.rs `one_line`), so a long command's cut summary is that
             // command, not a title to say in its place, capitalised and whole.
@@ -338,15 +370,17 @@ fn detail_of(item: &Item) -> Option<Detail<'_>> {
                 whole != said && whole.chars().take(SUMMARY_CAP).collect::<String>() != said
             }))
                 .then(|| summary.clone());
+            let recorded=detail.recorded_step.as_ref();
+            let target=recorded.map_or(target,|r|(r.name!=r.tool).then_some(r.name.as_str()));
             Some(Detail {
                 item,
                 kind,
-                name: target.unwrap_or(name).to_owned(),
+                name: recorded.map_or_else(||target.unwrap_or(name).to_owned(),|r|r.name.clone()),
                 target,
-                tool: name,
-                title,
+                tool: recorded.map_or(name.as_str(),|r|r.tool.as_str()),
+                title: recorded.map_or(title,|r|r.title.clone()),
                 settled: *status != Status::Running,
-                failed: *status == Status::Failed,
+                failed: recorded.map_or(*status==Status::Failed,|r|r.failed),
                 exit_code: detail.exit_code,
                 output: &detail.output,
                 background: detail.background,

@@ -341,6 +341,12 @@ pub(super) fn is_shell_tool(name: &str) -> bool {
     locust_core::command_outcomes::is_shell(name)
 }
 
+/// Real activity events distinguish commands by their typed detail. Keep
+/// the name-only fallback for old synthetic tool rows.
+fn step_shell(name:&str,d:&ledger::ToolDetail)->bool {
+    d.recorded_step.as_ref().map_or_else(||is_shell_tool(name),|r|r.kind==locust_core::steps_line::Kind::Shell)
+}
+
 pub(super) fn thought_headline(text: &str) -> Option<&str> {
     locust_core::thread_words::split_thought_headline(text).map(|(headline, _)| headline)
 }
@@ -358,7 +364,7 @@ pub(super) fn tool_row_label(
 ) -> String {
     let result = tool_result(status, d, finished);
     // ActivityCard's tool and file rows say a live call is "still running"; a command's own badge says "running".
-    let shell_like = matches!(name.to_lowercase().as_str(), "bash" | "shell" | "exec_command" | "commandexecution" | "run_command" | "manage_task");
+    let shell_like = step_shell(name,d) || matches!(name.to_lowercase().as_str(), "bash" | "shell" | "exec_command" | "commandexecution" | "run_command" | "manage_task");
     let result = if result == "running" && !d.helper && !shell_like { "still running".to_owned() } else { result };
     // A connector call names the server as its tool and the tool as its name (mcpToolParts).
     let mcp = locust_core::mcp_names::mcp_tool_parts(name);
@@ -370,7 +376,7 @@ pub(super) fn tool_row_label(
     let title = title.as_str();
     // A shell row names what ran, with the host and its quoting stripped (shellCommandText, withoutShellWrapper).
     let shell_title;
-    let title = if is_shell_tool(name) {
+    let title = if step_shell(name,d) {
         let command = locust_core::shell_words::displayed_command(title);
         shell_title = command.lines().next().unwrap_or("").trim().to_owned();
         shell_title.as_str()
@@ -454,14 +460,14 @@ pub(super) fn tool_row_label(
             " · in the background"
         });
     }
-    if is_shell_tool(name)
+    if step_shell(name,d)
         && d.output_reported
         && d.output.trim().is_empty()
         && status != ledger::Status::Running
     {
         label.push_str(" · no output");
     }
-    if is_shell_tool(name) && let Some(took) = command_took(status, d) {
+    if step_shell(name,d) && let Some(took) = command_took(status, d) {
         label.push_str(&format!(" · {took}"));
     }
     label
@@ -980,7 +986,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
             // file they copy (displayPath); a command or a sentence is left as it is.
             let folder = authority.folder(s);
             let path_like = !summary.is_empty() && !summary.contains(char::is_whitespace) && (summary.contains('/') || summary.contains('\\'));
-            let shown = if path_like && !is_shell_tool(name) { locust_core::path_words::display_path(summary, folder.as_deref()) } else { summary.clone() };
+            let shown = if path_like && !step_shell(name,d) { locust_core::path_words::display_path(summary, folder.as_deref()) } else { summary.clone() };
             tool_row_label(name, *status, &shown, d, finished)
         }
         ledger::Item::Plan {
@@ -1025,7 +1031,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
     let expandable = match item {
         // A thought that is only its headline already said everything on its row.
         ledger::Item::Thought { text, .. } => !without_headline(text).trim().is_empty(),
-        ledger::Item::Tool { name, summary, detail, .. } if is_shell_tool(name) && !detail.helper => {
+        ledger::Item::Tool { name, summary, detail, .. } if step_shell(name,detail) && !detail.helper => {
             !detail.output.trim().is_empty() || shell_command_folded(summary, &detail.arguments) || !detail.children.is_empty()
         }
         ledger::Item::Tool { detail, .. } => {
@@ -1035,7 +1041,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         _ => false,
     };
     let shell = match item {
-        ledger::Item::Tool { name, summary, status, detail } if is_shell_tool(name) && !detail.helper => {
+        ledger::Item::Tool { name, summary, status, detail } if step_shell(name,detail) && !detail.helper => {
             let badges = [reach_badge(s, &key, detail, p), sandbox_badge(s, &key, *status, detail, p)].into_iter().flatten().collect();
             // missionView.ts:423 maps refused/declined status *only* to the
             // recorded output as refusal detail. ActivityCard.tsx:1256–1259.
@@ -1072,7 +1078,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
     // HelperCalls :1138: name/target title, not the completion status.
     let heading = if helper_call {
         if let ledger::Item::Tool { name, summary, detail, .. } = item
-            && !is_shell_tool(name) && !detail.helper {
+            && !step_shell(name,detail) && !detail.helper {
             let title = if let Some(did) = locust_core::steps_line::tool_did(name, 1) {
                 let mut chars = did.chars();
                 chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
@@ -1084,8 +1090,8 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         } else { heading }
     } else { heading };
     let heading = match item {
-        ledger::Item::Tool { name, summary, .. }
-            if !is_shell_tool(name) && crate::file_menu::looks_like_file_path(summary) =>
+        ledger::Item::Tool { name, summary, detail, .. }
+            if !step_shell(name,detail) && crate::file_menu::looks_like_file_path(summary) =>
                 authority.file_menu(s, summary, heading),
         _ => heading,
     };
@@ -1103,7 +1109,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
             ledger::Item::Tool { name, summary, detail: d, status, .. } => {
                 // A shell row already shows its command; the fold repeats it only when the row led with a
                 // description, or showed just the first of its lines (ActivityCard.tsx: `entry.title !== undefined`).
-                let shell = is_shell_tool(name) && !d.helper;
+                let shell = step_shell(name,d) && !d.helper;
                 let command_shown = shell && !shell_command_folded(summary, &d.arguments);
                 if !d.arguments.is_empty() && !command_shown {
                     let preview = if shell { locust_core::shell_words::displayed_command(&d.arguments) } else { d.arguments.clone() };
@@ -1112,7 +1118,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                     );
                 }
                 // Opened, the sandbox's sentence is said above what Codex printed (`lc-shellwhy`).
-                if is_shell_tool(name) && !d.helper && sandbox_never_started(*status, d) {
+                if step_shell(name,d) && !d.helper && sandbox_never_started(*status, d) {
                     body = body.child(text(locust_core::codex_failure::SANDBOX_DID_NOT_START).font(type_::LABEL).color(l.c("amber-text")).w_full().wrap().key(format!("{key}/sandbox-why")));
                 }
                 if !d.output.trim().is_empty() {
@@ -1919,6 +1925,7 @@ struct GroupFacts {
     items: Vec<ledger::Item>,
     workspace: Option<String>,
     open: bool,
+    finished: bool,
     entries: std::rc::Rc<Vec<(usize, locust_core::activity_entries::FileEntry)>>,
     line: std::rc::Rc<locust_core::steps_line::StepsLine>,
     /// The pictures the steps read or wrote, oldest first, each once.
@@ -1942,6 +1949,7 @@ fn group_facts(
         *tick += 1;
         if let Some(held) = groups.get_mut(key)
             && held.open == open
+            && held.finished == finished
             && held.workspace.as_deref() == workspace
             && held.items.as_slice() == items
         {
@@ -1958,7 +1966,7 @@ fn group_facts(
             groups.retain(|_, g| g.used > cut);
         }
         groups.insert(key.to_owned(), GroupFacts {
-            items: items.to_vec(), workspace: workspace.map(str::to_owned), open,
+            items: items.to_vec(), workspace: workspace.map(str::to_owned), open, finished,
             entries: entries.clone(), line: line.clone(), pictures: pictures.clone(), used: *tick,
         });
         (entries, line, pictures)

@@ -232,6 +232,8 @@ pub enum Item {
 pub struct ToolDetail {
     /// The host read the file after the run: this patch is its net change.
     pub observed_edit: bool,
+    /// The step's own typed display evidence, from its start/completion.
+    pub recorded_step:Option<crate::steps_line::RecordedTool>,
     pub patch: Option<crate::activity_entries::Patch>,
     pub reported_by: String,
     pub id: String,
@@ -1725,6 +1727,15 @@ impl Transcript {
                         detail,
                     }) = items.get_mut(at)
                     {
+                        // The observed patch attached to an existing row
+                        // is its net evidence, not a replacement start.
+                        let attached_observation=p["toolKind"]=="observed_edit"&&detail.id!=key;
+                        if kind=="tool.started"&&!attached_observation{
+                            let candidate=scrub(&string(p,"name"));
+                            detail.recorded_step=Some(crate::steps_line::RecordedTool::started(p,&candidate));
+                        }else if kind!="tool.started"&&let Some(step)=&mut detail.recorded_step{
+                            step.completed(p,kind=="tool.failed");
+                        }
                         if p["toolKind"] == "observed_edit" { detail.observed_edit = true; }
                         if let Some(patch) = p.get("patch") {
                             detail.patch = Some(crate::activity_entries::Patch {
@@ -1739,10 +1750,10 @@ impl Transcript {
                         if !candidate.is_empty() && (name.is_empty() || !detail.observed_edit) {
                             *name = scrub(&candidate);
                         }
-                        detail.helper = matches!(
+                        detail.helper = detail.recorded_step.as_ref().map_or_else(||matches!(
                             name.to_lowercase().as_str(),
                             "task" | "agent" | "subagent" | "spawn_agent"
-                        ) || name.to_lowercase().starts_with("subagent:");
+                        ) || name.to_lowercase().starts_with("subagent:"),|r|r.kind==crate::steps_line::Kind::Helper);
                         if let Some(parent) = p.get("parentItemId").and_then(Value::as_str) {
                             detail.parent = parent.into();
                         }
