@@ -512,7 +512,12 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 Some(Value::Array(rows))=>Some(rows.iter().map(|id| id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect::<Option<Vec<_>>>().ok_or("The room recipients could not be read.")?),
                 _=>return Err("The room recipients could not be read.".into()),
             };
-            Ok(match engine.room_post(&store,&room,&text,to.as_deref()){
+            let workspace=match request.get("workspace"){
+                None|Some(Value::Null)=>None,
+                Some(Value::String(path)) if std::path::Path::new(path).is_absolute()=>Some(std::path::Path::new(path)),
+                _=>return Ok(json!({"kind":"refused","message":"The folder choice changed or could not be read. Nothing was posted."})),
+            };
+            Ok(match engine.room_post(&store,&room,&text,to.as_deref(),workspace){
                 Ok(answer)=>json!({"kind":"posted","room":room,"data":answer.owner_json()}),
                 Err(why) if why==crate::rooms::POST_UNCONFIRMED=>json!({"kind":"unknown"}),
                 Err(why)=>json!({"kind":"refused","message":crate::secrets::redact_secrets(&why)}),
@@ -1624,12 +1629,12 @@ impl EngineApi for Client {
         let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })
     }
-    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>)
+    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)
         ->Result<crate::rooms::RoomPostOutcome,String>{
         // One changing connection with no retry. Even a broken response
         // may follow a committed post. Only an explicit refusal is known.
         let result=self.changing(self.call(json!({"op":"room-post","root":store.root(),
-            "electron":store.electron(),"room":room,"text":text,"to":to})));
+            "electron":store.electron(),"room":room,"text":text,"to":to,"workspace":workspace})));
         let receipt=match result{
             Ok(receipt)=>receipt,
             Err(why) if why=="The engine does not know the request room-post."=>return Err(crate::rooms::POST_UNSUPPORTED.into()),
@@ -1975,15 +1980,23 @@ mod job222_room_owner_wire_tests{
             let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
             let _hooks=native::hooks::install(store.clone(),None);
             job222_roster(&store);
+            native::set_open_folder(&store,&root).unwrap();
             let room=crate::room_store::create(&store,"Room",&["tm_unclear".into()]).unwrap();
             let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let address=listener.local_addr().unwrap();
             let owner=Job222RoomEngine{store:store.clone(),calls:Default::default()};
             let room_id=room.room_id.clone();
             let worker=std::thread::spawn(move||{
-                // First request: real server dispatch, but its answer never
-                // arrives. The second request is an explicit new user action,
-                // with a wrong profile. It must not enter the owner.
+                // Stale chosen project first: the proof crosses the actual
+                // wire. Then real admission whose reply is lost, then a
+                // wrong profile. No refusal or lost reply may replay a post.
+                let (mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request:Value=serde_json::from_str(&line).unwrap();
+                let reply=answer(&owner,&request);
+                assert_eq!(reply["ok"]["kind"],"refused");
+                writeln!(socket,"{reply}").unwrap();
+                drop(socket);
                 let (mut socket,_)=listener.accept().unwrap();
                 let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
                 let request:Value=serde_json::from_str(&line).unwrap();
@@ -2000,9 +2013,10 @@ mod job222_room_owner_wire_tests{
                 owner.calls.into_inner().unwrap()
             });
             let client=Client::chat_loopback(address);
-            assert_eq!(client.room_post(&store,&room.room_id,"One question",None).unwrap_err(),crate::rooms::POST_UNCONFIRMED);
+            assert_eq!(client.room_post(&store,&room.room_id,"Wrong folder",None,Some(&root.join("wrong-native"))).unwrap_err(),"The folder choice changed or could not be read. Nothing was posted.");
+            assert_eq!(client.room_post(&store,&room.room_id,"One question",None,Some(&root)).unwrap_err(),crate::rooms::POST_UNCONFIRMED);
             let wrong=crate::store::Store::new(root.join("wrong-native"),root.join("wrong-electron")).unwrap();
-            assert_eq!(client.room_post(&wrong,&room.room_id,"Second",None).unwrap_err(),"The room profile changed. Open Locust there again.");
+            assert_eq!(client.room_post(&wrong,&room.room_id,"Second",None,None).unwrap_err(),"The room profile changed. Open Locust there again.");
             assert_eq!(worker.join().unwrap(),vec!["tm_unclear".to_owned()]);
             let posts=crate::room_store::get(&store,&room.room_id).unwrap().unwrap().posts;
             assert_eq!(posts.len(),1);

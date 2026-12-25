@@ -382,7 +382,7 @@ impl EngineApi for Job222RoomEngine {
             _=>Err("Locust's engine did not answer: fixture".into()),
         }
     }
-    fn room_post(&self,store:&Store,room:&str,text:&str,to:Option<&[String]>)->Result<RoomPostOutcome,String>{post_to_room_with(self,store,room,text,to)}
+    fn room_post(&self,store:&Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)->Result<RoomPostOutcome,String>{post_to_room_with(self,store,room,text,to,workspace)}
     fn stop(&self,_:&str)->Result<String,String>{panic!("not a Stop")}
     fn owns(&self,_:&str)->bool{false}
     fn running(&self)->Vec<String>{vec![]}
@@ -432,6 +432,20 @@ fn job222_desk_room_post_keeps_the_real_owner_and_exact_refusals(){
     let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(json!([17])));
     assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
     assert!(engine.calls.lock().unwrap().is_empty());
+    // An admitted browser press proves the owner still has the exact
+    // host-chosen folder, not a fallback when its own receipt is absent.
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    let other=t.0.join("other");std::fs::create_dir(&other).unwrap();
+    crate::native::set_open_folder(&t.1,&other).unwrap();
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    std::fs::write(t.1.root().join("workspace.json"),b"broken").unwrap();
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    assert!(engine.calls.lock().unwrap().is_empty());
+    assert!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.is_empty());
+    crate::native::set_open_folder(&t.1,&t.0).unwrap();
     let (answer,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(Value::Null));
     assert!(refresh);let DeskValue::Json(answer)=answer.unwrap() else{panic!("not the post")};
     assert_eq!(answer["ok"],true);

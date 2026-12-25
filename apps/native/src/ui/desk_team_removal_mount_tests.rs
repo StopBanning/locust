@@ -170,9 +170,9 @@ impl locust_core::engine_api::EngineApi for Job222DeskRoomEngine{
         self.sends.lock().unwrap().push(job.teammate.id);
         Err("Locust's engine did not answer: fixture".into())
     }
-    fn room_post(&self,store:&locust_core::store::Store,room:&str,text:&str,to:Option<&[String]>)->Result<locust_core::rooms::RoomPostOutcome,String>{
+    fn room_post(&self,store:&locust_core::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)->Result<locust_core::rooms::RoomPostOutcome,String>{
         self.posts.lock().unwrap().push(text.into());
-        locust_core::rooms::post_to_room_for_test(self,store,room,text,to)
+        locust_core::rooms::post_to_room_for_test(self,store,room,text,to,workspace)
     }
     fn stop(&self,_:&str)->Result<String,String>{panic!("not a Stop")}
     fn owns(&self,_:&str)->bool{false}
@@ -195,6 +195,7 @@ fn job222_browser_and_desktop_room_post_share_the_engine_road(){
         {"teammateId":"t_first","name":"First","hue":"lime","role":"Code & Migrations","createdAt":"2026-01-01T00:00:00Z",
          "route":{"runtime":"codex","model":"account-default","mode":"ask"}}],"missionOwners":{},"settings":{}});
     store.save_json("teammates.json",&team).unwrap();
+    locust_core::native::set_open_folder(&store,&project).unwrap();
     let room=locust_core::room_store::create(&store,"Fixture",&["t_first".into()]).unwrap();
     let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
     let engine=Arc::new(Job222DeskRoomEngine{store:store.clone(),posts:Mutex::default(),sends:Mutex::default()});

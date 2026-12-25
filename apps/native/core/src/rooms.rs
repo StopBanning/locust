@@ -384,11 +384,14 @@ pub fn post_to_room(
     text: &str,
     to: Option<&[String]>,
 ) -> Result<RoomPostOutcome, String> {
-    post_to_room_with(&InProcess,store,room_id,text,to)
+    post_to_room_with(&InProcess,store,room_id,text,to,None)
 }
 
-pub(crate) fn post_to_room_with(engine:&dyn EngineApi,store:&Store,room_id:&str,text:&str,to:Option<&[String]>)
+pub(crate) fn post_to_room_with(engine:&dyn EngineApi,store:&Store,room_id:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)
     ->Result<RoomPostOutcome,String>{
+    if let Some(chosen)=workspace{
+        check_browser_workspace(store,chosen)?;
+    }
     post_and_start(store,room_id,text,to,|store,room,who,post|start_room_member_with(engine,store,room,who,post))
 }
 
@@ -491,6 +494,21 @@ fn post_and_start(
     })
 }
 
+/// Only the host supplies this workspace, never the browser request body.
+const PROJECT_CHANGED:&str="The folder choice changed or could not be read. Nothing was posted.";
+fn check_browser_workspace(store:&Store,chosen:&std::path::Path)->Result<(),String>{
+    if let Some(error)=crate::org_policy::current().error{return Err(error);}
+    // Same profile reader as the browser's other checked reads: a damaged
+    // native record never falls back to Electron or to Documents/Locust.
+    let record=crate::desk_reads::profile_json(store,"workspace.json").map_err(|_|PROJECT_CHANGED)?;
+    let actual=record.as_ref().and_then(|row|row["path"].as_str()).map(std::path::Path::new)
+        .filter(|p|p.is_absolute()).and_then(|p|p.canonicalize().ok())
+        .filter(|p|p.is_dir()&&!crate::desk_actions::installation(p));
+    let requested=chosen.canonicalize().ok();
+    if actual.is_none()||actual!=requested{return Err(PROJECT_CHANGED.into());}
+    Ok(())
+}
+
 /// Browser's Electron-shaped local post handler. The caller supplies only
 /// the checked desktop scope, never a folder from browser arguments.
 pub fn desk_post(store:&Store,workspace:Option<&std::path::Path>,engine:&dyn EngineApi,
@@ -511,7 +529,7 @@ pub fn desk_post(store:&Store,workspace:Option<&std::path::Path>,engine:&dyn Eng
         },
         _=>return refused("Nobody you named is in this room any more, so nothing was posted."),
     };
-    match engine.room_post(store,room,text,to.as_deref()){
+    match engine.room_post(store,room,text,to.as_deref(),workspace){
         Ok(outcome)=>(Ok(DeskValue::Json(json!({"ok":true,"data":outcome.public_json()}))),true),
         Err(why) if why==POST_UNCONFIRMED=>(Err(why),true),
         Err(why)=>refused(&crate::secrets::redact_secrets(&why)),
@@ -521,9 +539,9 @@ pub fn desk_post(store:&Store,workspace:Option<&std::path::Path>,engine:&dyn Eng
 /// Test seam: the fake EngineApi supplies the actual send receipts, not a
 /// substitute posting implementation. The same production owner path runs.
 #[cfg(any(test,feature="test-hooks"))]
-pub fn post_to_room_for_test(engine:&dyn EngineApi,store:&Store,room:&str,text:&str,to:Option<&[String]>)
+pub fn post_to_room_for_test(engine:&dyn EngineApi,store:&Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)
     ->Result<RoomPostOutcome,String>{
-    post_to_room_with(engine,store,room,text,to)
+    post_to_room_with(engine,store,room,text,to,workspace)
 }
 
 pub fn format_refusal_notice(refused: &[(String, String)]) -> Option<String> {

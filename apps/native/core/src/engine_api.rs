@@ -117,7 +117,7 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String>;
     /// The room post and all of its member admissions belong to this
     /// engine's owner, never to a second process-local queue drain.
-    fn room_post(&self,_store:&crate::store::Store,_room:&str,_text:&str,_to:Option<&[String]>)
+    fn room_post(&self,_store:&crate::store::Store,_room:&str,_text:&str,_to:Option<&[String]>,_workspace:Option<&std::path::Path>)
         ->Result<crate::rooms::RoomPostOutcome,String>{
         Err(crate::rooms::POST_UNSUPPORTED.into())
     }
@@ -334,9 +334,9 @@ impl EngineApi for InProcess {
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         native::send_from(job, origin)
     }
-    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>)
+    fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)
         ->Result<crate::rooms::RoomPostOutcome,String>{
-        crate::rooms::post_to_room_with(self,store,room,text,to)
+        crate::rooms::post_to_room_with(self,store,room,text,to,workspace)
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         native::stop(conversation)

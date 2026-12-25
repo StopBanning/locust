@@ -959,7 +959,7 @@ pub(super) fn submit_post(s: &mut State) {
         let engine:&dyn locust_core::engine_api::EngineApi=match &stand_in{Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api()};
         #[cfg(not(test))]
         let engine=locust_core::engine_api::api();
-        let outcome = engine.room_post(&store,&room_id,&text,to.as_deref())?;
+        let outcome = engine.room_post(&store,&room_id,&text,to.as_deref(),None)?;
         let snapshot = load_snapshot_for(&store,&live_ids,&peer_links).map_err(|_|rooms::POST_UNCONFIRMED.to_owned())?;
         Ok(RoomActionOutcome::Posted { outcome, snapshot })
     });
