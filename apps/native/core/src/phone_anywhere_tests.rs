@@ -1237,7 +1237,9 @@ fn pair_phone(relay: &MemoryRelay, url: &str, bad_proof: Option<&str>) -> Result
         json!({ "t": "send", "to": "pc", "n": hello.n, "c": hello.c, "k": dev_keys.public_key })
             .to_string(),
     )?;
-    let answer = reader.next_matching(600, |f| f.get("t").and_then(Value::as_str) == Some("msg"));
+    // A phone with a wrong proof is never answered, so that wait is short; a real one is waited for on a busy machine.
+    let wait = if bad_proof.is_some() { 600 } else { 3_000 };
+    let answer = reader.next_matching(wait, |f| f.get("t").and_then(Value::as_str) == Some("msg"));
     line.close();
     let answer = answer.ok_or("nothing came")?;
     let said = open_json(
@@ -1918,8 +1920,14 @@ fn pairs_one_phone_per_code_and_none_that_cannot_prove_it_saw_the_code() {
 
     pair_phone(&relay, &url, None).unwrap();
     until(3_000, || pc.settings().devices.len() == 1);
-    let second_try = pair_phone(&relay, &url, None);
-    assert_eq!(second_try.err().as_deref(), Some("refused: pairing-closed"));
+    // The computer takes no second phone from the moment it has the first; the relay hears the code is closed a moment
+    // later, and until then a second phone is let in to the room and gets no answer. It is never paired.
+    let started = std::time::Instant::now();
+    let mut second_try = pair_phone(&relay, &url, None).err();
+    while second_try.as_deref() == Some("nothing came") && started.elapsed().as_secs() < 30 {
+        second_try = pair_phone(&relay, &url, None).err();
+    }
+    assert_eq!(second_try.as_deref(), Some("refused: pairing-closed"));
     assert_eq!(pc.settings().devices.len(), 1);
 
     // A new code opens at the relay a moment after it is made (a person takes seconds to scan it); under a loaded
