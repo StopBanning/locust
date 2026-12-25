@@ -2973,7 +2973,13 @@ fn job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait(){
     let listener=TcpListener::bind("127.0.0.1:0").expect("local GitHub stand-in");
     listener.set_nonblocking(true).unwrap();
     // SAFETY: this isolated child has not started app workers.
-    unsafe{std::env::set_var("LOCUST_GITHUB_API",format!("http://{}",listener.local_addr().unwrap()));}
+    unsafe{
+        let address=format!("http://{}",listener.local_addr().unwrap());
+        std::env::set_var("LOCUST_GITHUB_API",&address);
+        // A configured proxy must not become an alternate bearer
+        // recipient. If used, this stand-in sees a proxy request, not /user.
+        std::env::set_var("ALL_PROXY",&address);
+    }
     let oauth=format!("gho_{}","e".repeat(36)); // made-up token; public-guard: allow
     let expected_token=oauth.clone();
     let (asked,heard)=mpsc::channel();

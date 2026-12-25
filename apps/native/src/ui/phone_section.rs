@@ -5848,6 +5848,18 @@ mod tests {
             });
             result.unwrap()
         };
+        // A stale ticket from a room with no tied account is refused
+        // before any request; the relay's word alone is never proof.
+        relay.push_frame(serde_json::json!({"t":"github","account":false}));
+        pump_until(&mut rt,"account absent",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.github_login.is_none()));
+        let (from,device,keys)=start(99,&oauth);
+        let said=receive(&mut rt,&from,&device,&keys);
+        assert_eq!(said["kind"],"refused");
+        assert_eq!(said["message"],"Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
+        assert!(requests.try_recv().is_err());
+        relay.push_frame(serde_json::json!({"t":"github","account":{"user":42,"login":"octo"}}));
+        pump_until(&mut rt,"account tied again",|s|s.phone_anywhere.as_ref().and_then(|p|p.github_login.as_deref())==Some("octo"));
+
         for (index,status,body,expected) in [
             (0,"200 OK",r#"{"id":42}"#,None),
             (1,"200 OK",r#"{"id":7}"#,Some("Locust on your computer is signed in with a different GitHub account (octo). Sign in as that account.")),

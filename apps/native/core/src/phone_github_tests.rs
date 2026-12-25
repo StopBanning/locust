@@ -53,7 +53,7 @@ fn job229_a_github_user_requires_a_positive_safe_integer_and_2xx(){
     }
     assert_eq!(response("401 Unauthorized","{\"id\":42}",""),None);
     assert_eq!(response("204 No Content","",""),None);
-    let large=format!("{{\"id\":42,\"padding\":\"{}\"}}","x".repeat(MOST));
+    let large=format!("{{\"id\":42}}{}"," ".repeat(MOST));
     assert_eq!(response("200 OK",&large,""),None,"oversized answer is not an identity");
 }
 
@@ -99,4 +99,27 @@ fn job229_a_github_timeout_includes_the_body(){
     let result=answer.recv_timeout(Duration::from_secs(30));
     release.send(()).unwrap();server.join().unwrap();client.join().unwrap();
     assert_eq!(result.expect("the held body must time out before release"),None);
+}
+
+#[test]
+fn job229_a_github_reads_only_the_bounded_prefix_of_an_oversized_body(){
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let url=endpoint(Some(&format!("http://{}",listener.local_addr().unwrap()))).unwrap();
+    let (entered,held)=mpsc::channel();let (release,wait)=mpsc::channel();
+    let server=std::thread::spawn(move||{
+        let mut stream=accept(&listener);
+        read_request(&mut stream);
+        // Advertise more than the cap and hold the remainder. The actual
+        // reader must refuse after cap+1 bytes, before another byte arrives.
+        write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",MOST*2).unwrap();
+        let mut prefix=b"{\"id\":42}".to_vec();prefix.resize(MOST+1,b' ');
+        stream.write_all(&prefix).unwrap();entered.send(()).unwrap();
+        let _=wait.recv();
+    });
+    let (done,answer)=mpsc::channel();
+    let client=std::thread::spawn(move||{let _=done.send(user_at(&token(),&url,Duration::from_secs(60)));});
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    let result=answer.recv_timeout(Duration::from_secs(30));
+    release.send(()).unwrap();server.join().unwrap();client.join().unwrap();
+    assert_eq!(result.expect("the oversized prefix must not wait for the remaining body"),None);
 }
