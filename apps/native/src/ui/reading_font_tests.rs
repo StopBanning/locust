@@ -39,13 +39,6 @@ fn by_key(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref()==Some(key)).unwrap_or_else(|| panic!("no {key} in mounted view"))
 }
 
-fn font_of_words(rt: &rune::Runtime<State>, words: &str) -> Family {
-    let matches:Vec<_>=rt.elements().into_iter().filter(|e| !e.exiting && e.text.as_deref()==Some(words)).collect();
-    assert!(!matches.is_empty(), "not drawn: {words:?}");
-    let e=matches.iter().find(|e| e.text_style.is_some()).unwrap_or_else(|| panic!("no text style for {words:?}"));
-    e.text_style.unwrap().family
-}
-
 fn reading_words(rt: &rune::Runtime<State>, words: &[&str], window: &str) {
     let mut wrong=Vec::new();
     for word in words {
@@ -75,6 +68,7 @@ fn appearance(s: &mut State) {
 
 #[test]
 fn job225_real_font_radios_change_the_open_conversation_and_release_preview_faces() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let f=store();
     let mut s=State::default(); transcript(&mut s);
     s.data=Some(f.1.clone()); s.settings_panel.settings=settings::load(&f.1).unwrap();
@@ -159,6 +153,8 @@ fn thread_reading(){
 #[inline(never)]
 fn beside_reading(){
     let mut s=State::default();crate::scenes::org_beside_scene(&mut s);
+    let owner=s.teammates[0].name.clone();
+    s.beside.as_mut().unwrap().owner_name=Some(owner.clone());
     with_reader(&mut s);
     s.beside.as_mut().unwrap().items=vec![
         ledger::Item::User("Reader fixture beside user".into()),
@@ -166,7 +162,9 @@ fn beside_reading(){
     ];
     let rt=mount(s);
     reading_words(&rt,&["Reader fixture beside user","Reader fixture beside answer"],"beside");
-    assert_eq!(font_of_words(&rt,"Sable"),Family::Sans,"the panel's teammate label stays Figtree");
+    let label=by_key(&rt,"beside-name");
+    assert_eq!(label.text.as_deref(),Some(owner.as_str()),"the panel names the actual teammate");
+    assert_eq!(label.text_style.unwrap().family,Family::Sans,"the panel's teammate label stays Figtree");
 }
 #[inline(never)]
 fn rooms_reading(){
@@ -222,6 +220,7 @@ fn job225_reading_font_walks_the_real_thread_beside_room_compare_and_file_viewer
 /// Use the actual renderer's quads and the atlas alpha bytes they sample.
 fn painted_sample(dark:bool,reading:bool,reply:&'static str,code:&'static str,missing:bool)->(Vec<String>,Vec<Vec<u8>>,(usize,usize)){
     std::thread::Builder::new().stack_size(2*1024*1024).spawn(move||{
+        let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
         let settings=settings::WorkspaceSettings{reply_font:reply.into(),code_font:code.into(),..Default::default()};
         let mut rt=rune::Runtime::with_text((settings,reading,missing),|(s,reading,missing),cx|{
             if *reading {crate::look::configure_fonts(s,false);}
@@ -244,7 +243,17 @@ fn painted_sample(dark:bool,reading:bool,reply:&'static str,code:&'static str,mi
         },(640.0,240.0),rune::Env::new(dark,1.0),rune::text::TextSystem::new(
             if reading {crate::look::BASE_FONTS}else{crate::look::FONTS},crate::look::FAMILIES));
         rt.frame(0.0);
-        let elements=rt.instances.iter().map(|i|format!("{i:?}")).collect::<Vec<_>>();
+        // For the fallback-only witness, a glyph's vertical origin is
+        // still determined by the selected *primary* face's line metrics.
+        // Compare its complete paint after that uniform baseline shift,
+        // not the baseline of an unrelated chosen face. The default
+        // entire-paint comparison below uses the original coordinates.
+        let baseline = if missing { rt.instances.first().map_or(0.0, |i|i.rect[1]) } else {0.0};
+        let elements=rt.instances.iter().map(|i| {
+            let mut glyph=*i;
+            glyph.rect[1]-=baseline;
+            format!("{glyph:?}")
+        }).collect::<Vec<_>>();
         let masks=(0..rt.glyph_atlas_page_count()).map(|n|rt.glyph_atlas_page(n).unwrap().to_vec()).collect::<Vec<_>>();
         (elements,masks,rt.embedded_font_sources())
     }).unwrap().join().unwrap()
@@ -272,7 +281,7 @@ fn job225_default_paint_and_glyph_masks_are_identical_and_other_faces_are_really
     assert!(fallback.1.iter().any(|p|p.iter().any(|&v|v!=0)));
     for reply in ["inter","atkinson"] {
         let missing=painted_sample(true,true,reply,"geist",true);
-        assert_eq!(missing.0,fallback.0,"{reply} did not lay out the fallback glyphs in the existing face");
+        assert_eq!(missing.0,fallback.0,"{reply} did not lay out the fallback glyphs in the existing face, relative to the line baseline");
         assert!(missing.1==fallback.1,"{reply} did not paint the actual fallback glyphs");
     }
 }

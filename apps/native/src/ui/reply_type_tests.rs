@@ -179,6 +179,9 @@ fn a_reply_list_bullet_is_chromiums_round_disc_in_the_marker_colour() {
 // locked scene reply-links drew smaller than the paragraphs around it).
 #[test]
 fn a_paragraph_with_inline_maths_sets_its_words_in_the_replys_paragraph_type() {
+    // The independently measured phrases must use this window's fonts,
+    // not those chosen by another mounted test in this process.
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
     for size in ["standard", "large", "largest"] {
         let font = type_::prose(size);
         let rt = draw("Nothing else moved.\n\nThe width check is $w \\le 1215$, as the window notes say.", true, size);
