@@ -1142,19 +1142,42 @@ fn launch_compare(
     Ok(())
 }
 
+// An engine reply lost after admission is never a refused start. The
+// comparison's operation inode keeps the marker across a panic or restart.
+fn marked_send(
+    operation:&mut locust_core::compare::CompareOperation,key:&str,
+    send:impl FnOnce()->Result<locust_core::engine::Started,String>,
+)->Result<locust_core::engine::Started,String>{
+    operation.begin_send(key)?;
+    let answer=std::panic::catch_unwind(std::panic::AssertUnwindSafe(send));
+    let Ok(answer)=answer else{return Err(locust_core::compare::UNKNOWN_COMPARISON.into())};
+    match answer{
+        Err(error) if crate::send_away::unconfirmed(&error)=>Err(locust_core::compare::UNKNOWN_COMPARISON.into()),
+        Err(error)=>{operation.finish_send(key)?;Err(error)},
+        Ok(started)=>Ok(started),
+    }
+}
+fn unknown_comparison(error:&str)->bool{error==locust_core::compare::UNKNOWN_COMPARISON}
+
 fn create_and_start_columns(
     store: crate::store::Store,
     folder: Option<std::path::PathBuf>,
-    mut input: CreateCompareInput,
+    input: CreateCompareInput,
     teammates: Vec<locust_core::engine::Teammate>,
     initial: bool,
 ) -> Result<FileReceipt, String> {
+    create_and_start_columns_with_engine(store,folder,input,teammates,initial,locust_core::engine_api::api())
+}
+fn create_and_start_columns_with_engine(
+    store:crate::store::Store,folder:Option<PathBuf>,mut input:CreateCompareInput,
+    teammates:Vec<locust_core::engine::Teammate>,initial:bool,engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<FileReceipt,String>{
     let auto_on = auto_is_on(&store);
     (input.changes_in, input.base) = resolve_changes_in(folder.as_deref(), input.changes, None);
     let prompt = input.prompt.clone();
     let cmp_store = locust_core::compare::CompareStore::from_store(&store)
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
-    let (created,_operation)=cmp_store.create_guarded(input)?;
+    let (created,mut operation)=cmp_store.create_guarded(input)?;
     let copy_root = compare_root(&store);
     let mut receipt_problems = Vec::new();
     let mut current = created;
@@ -1220,7 +1243,8 @@ fn create_and_start_columns(
         } else {
             Some(col.route.model.clone())
         };
-        let res = locust_core::engine_api::api().send(
+        let key=format!("start-{}",col.slot.as_str());
+        let res = marked_send(&mut operation,&key,||engine.send(
             native::Send {
                 teammate: tm,
                 conversation: None,
@@ -1245,14 +1269,15 @@ fn create_and_start_columns(
                 }),
                 ..Default::default()
             },
-        );
+        ));
         match res {
             Ok(started) => {
                 match cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
-                    Ok(updated) => current = updated,
+                    Ok(updated) => {current=updated;if let Err(e)=operation.finish_send(&key){receipt_problems.push(e);}},
                     Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
                 }
             }
+            Err(why) if unknown_comparison(&why)=>receipt_problems.push(why),
             Err(why) => {
                 if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, &why) {
                     current = updated;
@@ -1295,24 +1320,39 @@ fn keep_files(
     slot: CompareSlotId,
     initial: bool,
 ) -> Result<Option<FileReceipt>, String> {
+    keep_files_with_engine(store,folder,cmp_id,slot,initial,locust_core::engine_api::api(),false)
+}
+fn keep_files_with_engine(
+    store:crate::store::Store,mut folder:Option<PathBuf>,cmp_id:&str,slot:CompareSlotId,initial:bool,
+    engine:&dyn locust_core::engine_api::EngineApi,from_desk:bool,
+)->Result<Option<FileReceipt>,String>{
     let _operation=locust_core::compare::begin_operation(&store,cmp_id)?;
-    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return Ok(None) };
-    let Ok(Some(cmp)) = cmp_store.get(cmp_id) else { return Ok(None) };
+    let cmp_store=locust_core::compare::CompareStore::from_store(&store)?;
+    let Some(cmp)=cmp_store.get(cmp_id)? else{return Ok(None)};
+    if cmp.rerun_of.is_some(){return Err("A run of your benchmark is a measurement: nothing in it is asked again, kept or added to. Use the comparison it runs again.".into());}
     if cmp.kept.is_some() {
         return Ok(None);
     }
+    if !cmp.slots.iter().any(|col|col.slot==slot&&!col.mission_ids.is_empty()){
+        return Err("That column has nothing to keep yet.".into());
+    }
+    if from_desk {folder=Some(locust_core::desk_compare::checked_project(&store,folder.as_deref(),&cmp)?);}
     // App.tsx:5190–5196, at 3f8b2e0b2: only the other columns' named,
     // active runs. Await each request, even a refusal, before touching the
     // folder or writing Keep. In Native the engine's running IDs include
     // the actual mission ID as well as aliases: match only the recorded IDs.
-    let engine = locust_core::engine_api::api();
+
     // An unanswered ownership read is not evidence that there is nobody
     // writing in these copies. A definite Stop refusal below still does not
     // block Keep, as Electron does.
-    let active = engine.running_now()?;
+    let active = engine.running_missions_now()?;
     for column in cmp.slots.iter().filter(|column| column.slot != slot) {
         for id in active.iter().filter(|id| !id.starts_with("pending:") && column.mission_ids.contains(id)) {
-            let _ = engine.stop(id);
+            // Exact stop, not a conversation anchor which a newer run
+            // may share. A definite refusal still does not block Keep.
+            if let Err(why)=engine.stop_mission(id) && crate::send_away::unconfirmed(&why) {
+                return Err("Stop could not be confirmed. Nothing was kept.".into());
+            }
         }
     }
     let copy_root = compare_root(&store);
@@ -1677,8 +1717,15 @@ fn admit_judge(
     judge_routes: Vec<CompareRoute>, teammates: Vec<locust_core::engine::Teammate>,
     criteria: &str, spoken: HashMap<String, (String, Option<ColumnCheck>)>,
 ) -> Result<Compare, String> {
+    admit_judge_with_engine(store,id,folder,judge_routes,teammates,criteria,spoken,locust_core::engine_api::api())
+}
+fn admit_judge_with_engine(
+    store:&crate::store::Store,id:&str,folder:Option<PathBuf>,judge_routes:Vec<CompareRoute>,
+    teammates:Vec<locust_core::engine::Teammate>,criteria:&str,spoken:HashMap<String,(String,Option<ColumnCheck>)>,
+    engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<Compare,String>{
     const FAIL: &str = "The judge could not be asked. Nothing was started.";
-    let _operation=locust_core::compare::begin_operation(store,id)?;
+    let mut operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
     let criteria_opt = (!criteria.is_empty()).then_some(criteria);
@@ -1762,13 +1809,13 @@ fn admit_judge(
         has_column_instructions(&cmp),
     )?;
 
-    let start_one = |route: &CompareRoute, tm: locust_core::engine::Teammate, key: String| {
+    let mut start_one = |route: &CompareRoute, tm: locust_core::engine::Teammate, key: String,marker:&str| {
         let model_opt = if route.model == "account-default" {
             None
         } else {
             Some(route.model.clone())
         };
-        locust_core::engine_api::api().send(
+        marked_send(&mut operation,marker,||engine.send(
             native::Send {
                 teammate: tm,
                 conversation: None,
@@ -1791,30 +1838,35 @@ fn admit_judge(
                 }),
                 ..Default::default()
             },
-        )
+        ))
     };
 
     let mut teammates = teammates.into_iter();
     let first_route = &judge_routes[0];
-    let first_started = start_one(first_route, teammates.next().ok_or(FAIL)?, format!("judge:{}", cmp.compare_id))?;
+    let first_started = start_one(first_route, teammates.next().ok_or(FAIL)?, format!("judge:{}", cmp.compare_id),"judge-1")?;
 
     let mut panel_members = Vec::new();
+    let mut sent=vec!["judge-1".to_owned()];
+    let mut unknown=false;
     for (idx, (r, tm)) in judge_routes.iter().skip(1).zip(teammates).enumerate() {
-        if let Ok(started) = start_one(r, tm, format!("judge:{}:{}", cmp.compare_id, idx + 2)) {
-            panel_members.push(JudgePanelMember {
-                route: r.clone(),
-                mission_id: started.conversation_id,
-            });
+        let marker=format!("judge-{}",idx+2);
+        match start_one(r,tm,format!("judge:{}:{}",cmp.compare_id,idx+2),&marker){
+            Ok(started)=>{sent.push(marker);panel_members.push(JudgePanelMember{route:r.clone(),mission_id:started.conversation_id});},
+            Err(why) if unknown_comparison(&why)=>unknown=true,
+            Err(_)=>{}
         }
     }
 
-    cmp_store.judge(
+    let judged=cmp_store.judge(
         &cmp.compare_id,
         first_route.clone(),
         &first_started.conversation_id,
         criteria_opt,
         panel_members,
-    )
+    ).map_err(|_|locust_core::compare::admitted_receipt_problem(&first_started.conversation_id))?;
+    for marker in sent{operation.finish_send(&marker)?;}
+    if unknown{return Err(locust_core::compare::UNKNOWN_COMPARISON.into())}
+    Ok(judged)
 }
 
 struct DraftReceipt {
@@ -1853,12 +1905,17 @@ fn admit_draft(
     store: &crate::store::Store, id: &str, tm: locust_core::engine::Teammate,
     route: CompareRoute, folder: Option<PathBuf>,
 ) -> Result<DraftReceipt, String> {
+    admit_draft_with_engine(store,id,tm,route,folder,locust_core::engine_api::api())
+}
+fn admit_draft_with_engine(store:&crate::store::Store,id:&str,tm:locust_core::engine::Teammate,
+    route:CompareRoute,folder:Option<PathBuf>,engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<DraftReceipt,String>{
     const FAIL: &str = "The points could not be drafted. Write them yourself.";
-    let _operation=locust_core::compare::begin_operation(store,id)?;
+    let mut operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
     let prompt = points_draft_request(&cmp.prompt);
-    let started = locust_core::engine_api::api().send(
+    let started = marked_send(&mut operation,"draft",||engine.send(
         native::Send {
             teammate: tm,
             conversation: None,
@@ -1881,8 +1938,9 @@ fn admit_draft(
             }),
             ..Default::default()
         },
-    )?;
+    ))?;
     let compare = cmp_store.add_point_draft(&cmp.compare_id, &started.conversation_id).ok();
+    if compare.is_some(){operation.finish_send("draft")?;}
     Ok(DraftReceipt { compare, mission_id: started.conversation_id })
 }
 
@@ -2267,8 +2325,13 @@ fn send_column_turn(
     conversation: Option<String>,
     origin: Origin,
 ) -> Result<locust_core::engine::Started, String> {
+    send_column_turn_to(locust_core::engine_api::api(),tm,route,prompt,conversation,origin)
+}
+fn send_column_turn_to(engine:&dyn locust_core::engine_api::EngineApi,
+    tm:locust_core::engine::Teammate,route:&CompareRoute,prompt:&str,conversation:Option<String>,origin:Origin,
+)->Result<locust_core::engine::Started,String>{
     let model = (route.model != "account-default").then(|| route.model.clone());
-    locust_core::engine_api::api().send(
+    engine.send(
         native::Send {
             teammate: tm,
             conversation,
@@ -2310,7 +2373,13 @@ fn admit_retry(
     store: &crate::store::Store, id: &str, slot: CompareSlotId, folder: Option<PathBuf>,
     tm: locust_core::engine::Teammate,
 ) -> Result<ColumnReceipt, String> {
-    let _operation=locust_core::compare::begin_operation(store,id)?;
+    admit_retry_with_engine(store,id,slot,folder,tm,locust_core::engine_api::api())
+}
+fn admit_retry_with_engine(
+    store:&crate::store::Store,id:&str,slot:CompareSlotId,folder:Option<PathBuf>,
+    tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<ColumnReceipt,String>{
+    let mut operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That column could not be asked again. Nothing was started.")?;
     let cmp = cmp_store.get(id).map_err(|_| "That column could not be asked again. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
     if cmp.kept.is_some() { return Err("You kept one already; this conversation carries on with it.".into()) }
@@ -2320,9 +2389,17 @@ fn admit_retry(
     let col = cmp.slots.iter().find(|c| c.slot == slot).ok_or("That comparison has no such column.")?;
     let follow_id = if col.mission_ids.len() >= 2 { col.mission_ids.get(col.mission_ids.len()-2).cloned() } else { None };
     let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &compare_root(store), auto_is_on(store));
-    let problem = match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
-        Ok(started) => cmp_store.retry(id, slot, &started.conversation_id).err()
-            .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+    let key=format!("retry-{}",slot.as_str());
+    let prompt=if let Some(last)=col.mission_ids.last(){
+        // Electron index.ts:8128–8135: repeat this column's own latest ask.
+        locust_core::compare::recorded_question(store,last)?
+    }else{cmp.prompt.clone()};
+    let problem = match marked_send(&mut operation,&key,||send_column_turn_to(engine,tm,&col.route,&prompt,follow_id,origin)) {
+        Ok(started) => match cmp_store.retry(id,slot,&started.conversation_id) {
+            Ok(_)=>operation.finish_send(&key).err(),
+            Err(_)=>Some(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+        },
+        Err(why) if unknown_comparison(&why)=>Some(why),
         Err(why) => { let _ = cmp_store.refuse(id, slot, &why); Some(why) }
     };
     Ok(ColumnReceipt { compare: cmp_store.get(id).ok().flatten(), problem })
@@ -2385,7 +2462,7 @@ fn admit_ask(
     mut send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
 ) -> Result<FileReceipt, String> {
     const NOT_ASKED: &str = "The comparison could not be asked. Nothing was started.";
-    let _operation=locust_core::compare::begin_operation(store,id)?;
+    let mut operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| NOT_ASKED)?;
     let cmp = cmp_store.get(id).map_err(|_| NOT_ASKED)?.ok_or("That comparison is no longer here.")?;
     if cmp.kept.is_some() { return Err("You kept one already; this conversation carries on with it.".into()); }
@@ -2403,11 +2480,13 @@ fn admit_ask(
         let tm = teammates.iter().find(|(slot,_)| *slot == col.slot).unwrap().1.clone();
         let follow_id = col.mission_ids.last().cloned();
         let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(store));
-        match send(tm, &col.route, prompt, follow_id, origin) {
+        let key=format!("ask-{}",col.slot.as_str());
+        match marked_send(&mut operation,&key,||send(tm, &col.route, prompt, follow_id, origin)) {
             Ok(started) => match cmp_store.add_turn(id, col.slot, &started.conversation_id) {
-                Ok(saved) => current = saved,
+                Ok(saved) => {current=saved;if let Err(e)=operation.finish_send(&key){receipt_problems.push(e);}},
                 Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
             },
+            Err(why) if unknown_comparison(&why)=>receipt_problems.push(why),
             Err(why) => {
                 let why = if why == "A turn is already running in this conversation." {
                     "This column is still answering. Ask again when it has finished.".to_owned()
@@ -2468,7 +2547,12 @@ fn admit_model(
     store: &crate::store::Store, id: &str, route: CompareRoute, folder: Option<PathBuf>,
     tm: locust_core::engine::Teammate,
 ) -> Result<ColumnReceipt, String> {
-    let _operation=locust_core::compare::begin_operation(store,id)?;
+    admit_model_with_engine(store,id,route,folder,tm,locust_core::engine_api::api())
+}
+fn admit_model_with_engine(store:&crate::store::Store,id:&str,route:CompareRoute,folder:Option<PathBuf>,
+    tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
+)->Result<ColumnReceipt,String>{
+    let mut operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That model could not be asked. Nothing was started.")?;
     let cmp = cmp_store.get(id).map_err(|_| "That model could not be asked. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
     if cmp.rerun_of.is_some() {
@@ -2497,9 +2581,13 @@ fn admit_model(
             }),
             ..Default::default()
         };
-        match send_column_turn(tm, &col.route, &added.prompt, None, origin) {
-            Ok(started) => problem = cmp_store.add_turn(id, col.slot, &started.conversation_id).err()
-                    .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+        let key=format!("add-{}",col.slot.as_str());
+        match marked_send(&mut operation,&key,||send_column_turn_to(engine,tm,&col.route,&added.prompt,None,origin)) {
+            Ok(started)=>problem=match cmp_store.add_turn(id,col.slot,&started.conversation_id){
+                Ok(_)=>operation.finish_send(&key).err(),
+                Err(_)=>Some(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+            },
+            Err(why) if unknown_comparison(&why)=>problem=Some(why),
             Err(why) => { let _ = cmp_store.refuse(id, col.slot, &why); }
         }
     }

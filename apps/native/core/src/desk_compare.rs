@@ -10,7 +10,7 @@ pub const READ_CHANNELS: &[&str]=&["compare:changes","compare:changes-refusal","
 fn refused(message:&str)->DeskValue {
     DeskValue::Json(json!({"ok":false,"error":{"code":"COMPARE_REFUSED","message":message}}))
 }
-fn folder(chosen:Option<&Path>)->Result<PathBuf,String> {
+pub fn folder(chosen:Option<&Path>)->Result<PathBuf,String> {
     chosen.filter(|p|p.is_absolute()).and_then(|p|p.canonicalize().ok()).filter(|p|p.is_dir())
         .ok_or_else(||"Choose the folder your teammates work in first.".into())
 }
@@ -37,6 +37,19 @@ fn recorded_workspace(store:&Store,m:&str)->Result<String,String> {
     Err(WRONG_PROJECT.into())
 }
 
+/// A browser's mutation may not redirect a historical comparison to the
+/// currently chosen project. All admitted column histories must agree.
+pub fn checked_project(store:&Store,chosen:Option<&Path>,cmp:&crate::compare::Compare)->Result<PathBuf,String>{
+    let folder=folder(chosen)?;
+    let workspace=crate::people::workspace_id(&folder);
+    let mut proved=false;
+    for id in cmp.slots.iter().flat_map(|col|col.mission_ids.iter().chain(col.retried.iter())){
+        if recorded_workspace(store,id)?!=workspace{return Err(WRONG_PROJECT.into());}
+        proved=true;
+    }
+    if !proved{return Err(WRONG_PROJECT.into());}
+    Ok(folder)
+}
 /// Check the project behind every nonempty column. Compare records predate
 /// a stored workspace field; the admitted missions' workspaceId is the
 /// existing authoritative receipt. Do not use the selected workspace as a

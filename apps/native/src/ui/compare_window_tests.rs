@@ -1919,6 +1919,8 @@ impl locust_core::engine_api::EngineApi for KeepStopEngine {
         }
         Ok(self.running())
     }
+    fn running_missions_now(&self)->Result<Vec<String>,String>{ self.running_now() }
+    fn stop_mission(&self,id:&str)->Result<String,String>{self.stop(id)}
     fn owns(&self, id: &str) -> bool { self.running().iter().any(|run| run == id) }
     fn stop(&self, id: &str) -> Result<String, String> {
         let saved = locust_core::compare::CompareStore::from_store(&self.store).unwrap()

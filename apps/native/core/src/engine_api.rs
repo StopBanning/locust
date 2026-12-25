@@ -161,6 +161,12 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn running_now(&self) -> Result<Vec<String>, String> {
         Ok(self.running())
     }
+    /// Exact live mission addresses, fresh at the destructive action. An
+    /// older owner/stand-in that knows aliases alone cannot authorize Keep.
+    fn running_missions_now(&self)->Result<Vec<String>,String>{
+        self.running_with_live_missions().1.ok_or_else(||"The engine could not say which missions are still running.".into())
+    }
+
     /// The owner's last ACP initialize answers, not a window's first-loaded disk cache.
     fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()

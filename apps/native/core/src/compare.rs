@@ -904,6 +904,12 @@ pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
 }
 
 
+/// The exact words of a column's last admitted turn, from this profile.
+pub fn recorded_question(store:&Store,id:&str)->Result<String,String>{
+    crate::desk_actions::recorded(store,id).ok().and_then(|row|row["prompt"].as_str().map(str::to_owned))
+        .filter(|prompt|!prompt.trim().is_empty()).ok_or_else(||"Its last ask could not be read, so it cannot be tried again.".into())
+}
+
 /// The receipt has already been admitted by the engine, even if its comparison is now gone.
 pub fn admitted_receipt_problem(mission_id: &str) -> String {
     format!("Conversation {mission_id} started, but Locust could not record it in the comparison.")

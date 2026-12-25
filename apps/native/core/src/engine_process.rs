@@ -525,6 +525,8 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .word(),
         )),
         "running" => Ok(json!(engine.running())),
+        "running-missions" => engine.running_missions_now().map(|ids|json!(ids)),
+
         "running_checks" => Ok(json!(engine.running_checks())),
         "waiting" => Ok(Value::Array(engine.waiting().iter().map(card_json).collect())),
         "decide" => engine
@@ -1648,6 +1650,11 @@ impl EngineApi for Client {
         {
             Err("Locust's engine is not running.".to_string())
         }
+    }
+    fn running_missions_now(&self)->Result<Vec<String>,String>{
+        let answer=self.call(json!({"op":"running-missions"}))?;
+        answer.as_array().and_then(|ids|ids.iter().map(|id|id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect())
+            .ok_or_else(||"The engine could not say which missions are still running.".into())
     }
     fn running_checks(&self) -> Vec<(String, String)> {
         self.reads().map(|r| r.checks.clone()).unwrap_or_default()
