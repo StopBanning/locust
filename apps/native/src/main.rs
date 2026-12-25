@@ -4727,6 +4727,8 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
         AppSpec {
             setup: Some(setup),
             poll: Some(poll),
+            fonts: look::FONTS,
+            families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
             ..AppSpec::new(
                 "Locust — benchmark",
                 (1100.0, 780.0),
@@ -4751,14 +4753,16 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
             view,
         )
     };
-    let app = benchmark_app(spec)
+    // With a conversation it is the window people have, glass included: what stands behind the page costs time too.
+    let real = BENCH_CONVERSATION.get().is_some();
+    let app = if real { main_window_look(App::new(spec)) } else { benchmark_app(spec) }
         .args(Vec::<String>::new())
         .accessory()
         .open_inactive()
         .macos_window(rune::MacWindowOptions::default().level(-1))
         .window_options(rune::WindowOptions {
             click_through: true,
-            ..Default::default()
+            ..if real { window_glass::window_options(std::env::consts::OS) } else { Default::default() }
         });
     let handle = app.handle();
     let mut recorded = false;
