@@ -154,6 +154,7 @@ mod desk_decided_tests;
 #[cfg(test)]
 mod desk_settings_tests;
 pub mod desk_host;
+pub mod desk_history;
 mod voice_desk;
 #[cfg(test)]
 mod desk_host_tests;
