@@ -65,7 +65,7 @@ fn job229_a_github_uses_only_its_own_origin_or_the_named_local_stand_in(){
     assert_eq!(endpoint(Some("http://[::1]:4311")).as_deref(),Some("http://[::1]:4311/user"));
     // The Electron's syntax ignores overrides with a path or whitespace.
     assert_eq!(endpoint(Some("http://127.0.0.1:4311/path")).as_deref(),Some("https://api.github.com/user"));
-    for bad in ["https://outside.invalid","http://api.github.com","https://api.github.com:8080",
+    for bad in ["https://outside.invalid","http://localhost:4311","http://api.github.com","https://api.github.com:8080",
         "http://name@127.0.0.1:4311","http://127.0.0.1:4311?query","http://127.0.0.1:4311#fragment"]{
         assert_eq!(endpoint(Some(bad)),None);
     }

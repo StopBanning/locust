@@ -22,7 +22,7 @@ fn endpoint(named:Option<&str>)->Option<String>{
     let local=match url.host()?{
         url::Host::Ipv4(ip)=>ip.is_loopback(),
         url::Host::Ipv6(ip)=>ip.is_loopback(),
-        url::Host::Domain(name)=>name=="localhost",
+        url::Host::Domain(_)=>false, // literal loopback only, no DNS substitution
     };
     if !own&&!local{return None;}
     Some(format!("{}/user",url.as_str().trim_end_matches('/')))
