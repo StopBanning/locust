@@ -7,7 +7,7 @@
 use crate::desk_host::DeskValue;
 use crate::store::Store;
 use serde_json::{json, Map, Value};
-use std::path::Path;
+use std::{io::ErrorKind, path::Path};
 
 pub const CHANNELS: &[&str] = &[
     "workspace-settings:read", "teammates:list", "groups:list", "rooms:list",
