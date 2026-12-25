@@ -18,13 +18,16 @@ struct Deps{
     applies:AtomicUsize,
     discards:AtomicUsize,
     looks:AtomicUsize,
+    stops:AtomicUsize,
+    comment_answer:Mutex<Option<CommentAnswer>>,
+    stop_hook:Mutex<Option<Hook>>,
     post_hook:Mutex<Option<Hook>>,
     apply_hook:Mutex<Option<Hook>>,
     look_hook:Mutex<Option<Hook>>,
     prepare_hook:Mutex<Option<Hook>>,
 }
 impl Deps{
-    fn new(store:Store)->Arc<Self>{Arc::new(Self{store,posts:AtomicUsize::new(0),applies:AtomicUsize::new(0),discards:AtomicUsize::new(0),looks:AtomicUsize::new(0),post_hook:Mutex::new(None),apply_hook:Mutex::new(None),look_hook:Mutex::new(None),prepare_hook:Mutex::new(None)})}
+    fn new(store:Store)->Arc<Self>{Arc::new(Self{store,posts:AtomicUsize::new(0),applies:AtomicUsize::new(0),discards:AtomicUsize::new(0),looks:AtomicUsize::new(0),stops:AtomicUsize::new(0),comment_answer:Mutex::new(None),stop_hook:Mutex::new(None),post_hook:Mutex::new(None),apply_hook:Mutex::new(None),look_hook:Mutex::new(None),prepare_hook:Mutex::new(None)})}
     fn call(hook:&Mutex<Option<Hook>>){let held=hook.lock().unwrap().take();if let Some(h)=held{h();}}
 }
 impl ScoutDeps for Deps{
@@ -37,7 +40,9 @@ impl ScoutDeps for Deps{
     fn failed_turn(&self,_:&str)->Result<Option<FailedTurn>,String>{Ok(None)}
     fn team(&self)->Result<Vec<ScoutTeammate>,String>{Ok(vec![ScoutTeammate{teammate_id:"tm_fix".into(),name:"Fixture".into(),role:"Fixes".into()}])}
     fn ask(&self,_:&str,_:&str,_:Option<&str>)->AskResult{AskResult::Refused("No provider in fixture.".into())}
-    fn stop(&self,_:&str){}
+    fn stop(&self,_:&str){self.stops.fetch_add(1,Ordering::SeqCst);Self::call(&self.stop_hook);}
+    fn look_status(&self,_:&str)->LookStatus{LookStatus::Running}
+    fn comment_answer(&self,_:&str)->Option<CommentAnswer>{self.comment_answer.lock().unwrap().clone()}
     fn next_free_model(&self,_:&str,_:&[String])->Option<String>{None}
     fn answer_of(&self,_:&str)->AnswerResult{AnswerResult::Failed("Fixture.".into())}
     fn make_teammate(&self,_:&ScoutRoute)->Result<String,String>{Err("No provider in fixture.".into())}
@@ -257,4 +262,96 @@ fn job225_scout_apply_answer_never_lands_on_a_replaced_copy(){
     }));
     assert!(a.apply_fix_checked("fix-fixture",store.root()).is_err());
     assert_eq!(known_fix(&b.state_checked().unwrap()).fix_id(),Some(replacement.as_str()));
+}
+
+#[test]
+fn job225_scout_end_reads_the_other_desktops_exact_new_comment_turn(){
+    let(_tmp,store,da,a,db,b)=fixture();
+    // The ask card was raised before the other desktop acquired its
+    // conversation receipt. Both owners initially see the old card.
+    let seed=json!({"settings":{"on":false},"cards":[
+        {"cardId":"ask-fixture","at":"2026-12-20T12:00:00Z","key":"comment-ask:fixture","urgency":"now","said":"Fixture",
+         "commentAsk":{"id":"fixture-comment","repository":"example/fixture","number":2,"url":"https://github.com/example/fixture/issues/2","message":"Made-up ask."}}
+    ]});
+    store.save_json(SCOUT_FILE,&seed).unwrap();
+    a.state_checked().unwrap();b.state_checked().unwrap();
+    a.sent_comment("ask-fixture","m_fixture_comment","tm_fix");
+    *db.comment_answer.lock().unwrap()=Some(CommentAnswer::Text("The other owner has the answer.".into()));
+    b.on_run_ended("m_fixture_comment");
+    let state=b.state_checked().unwrap();
+    assert_eq!(state.cards.len(),1);
+    assert!(state.cards[0].fact.post.as_ref().unwrap().message.contains("The other owner has the answer."));
+    *da.comment_answer.lock().unwrap()=Some(CommentAnswer::Text("A different old answer.".into()));
+    a.on_run_ended("m_fixture_comment");
+    assert_eq!(a.state_checked().unwrap(),state,"a duplicate end did not replace the first answer");
+}
+
+fn seed_pending(store:&Store,retrying:bool){
+    store.save_json(SCOUT_FILE,&json!({"settings":{"on":true,"teammateId":"tm_scout"},
+        "lookIds":["m_fixture_look"],
+        "cards":[{"cardId":"look-fixture","at":"2026-12-20T12:00:00Z","key":"fixture","urgency":"later","said":"Fixture"}],
+        "pendingLooks":{"m_fixture_look":{"teammateId":"tm_scout","prompt":"Made-up look","cardIds":["look-fixture"],"team":[],
+            "runId":"m_fixture_look","tried":[],"at":"2026-12-20T12:00:00Z","deadlineMs":2000000000000_i64,"stopRequested":false,"retrying":retrying}}
+    })).unwrap();
+}
+
+#[test]
+fn job225_scout_two_ends_contend_for_one_durable_fallback_claim(){
+    let(_tmp,store,da,a,db,b)=fixture();
+    seed_pending(&store,false);
+    a.state_checked().unwrap();b.state_checked().unwrap();
+    let (contending,seen)=mpsc::channel();let (finished,done)=mpsc::channel();
+    // Hold A after its real read/decision, before saving. B sees the old
+    // receipt and reaches the same OS lock. Let it contend until A saves
+    // the claim, then keep A's transport held while B checks the new file.
+    let other=b.clone();
+    BEFORE_SHARED_SCOUT_SAVE.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        std::thread::spawn(move||{
+            crate::shared_write::on_contention_for_test(move||{contending.send(()).unwrap();});
+            other.provider_refused("m_fixture_look","Fixture old answer stopped.");
+            finished.send(()).unwrap();
+        });
+        seen.recv_timeout(std::time::Duration::from_secs(30)).expect("the second real owner waited on the file decision");
+    })));
+    *da.stop_hook.lock().unwrap()=Some(Box::new(move||{
+        done.recv_timeout(std::time::Duration::from_secs(30)).expect("the second owner refused the durably claimed replacement");
+    }));
+    a.provider_refused("m_fixture_look","Fixture old answer stopped.");
+    assert_eq!(da.stops.load(Ordering::SeqCst),1);
+    assert_eq!(db.stops.load(Ordering::SeqCst),0,"the second owner never retries or stops an already claimed answer");
+}
+
+#[test]
+fn job225_scout_reopened_claim_is_unknown_and_never_a_new_fallback_or_stop(){
+    let(_tmp,store,da,a,db,b)=fixture();
+    seed_pending(&store,true);
+    let state=a.state_checked().unwrap();
+    assert!(state.model_said.as_deref().unwrap().contains("not been confirmed"));
+    a.start_checked(15_000).unwrap();
+    b.provider_refused("m_fixture_look","Old failure.");
+    a.on_run_ended("m_fixture_look");
+    assert_eq!(da.stops.load(Ordering::SeqCst),0);
+    assert_eq!(db.stops.load(Ordering::SeqCst),0);
+    assert!(b.state_checked().unwrap().model_said.unwrap().contains("not been confirmed"));
+}
+
+#[test]
+fn job225_closing_a_second_scout_owner_does_not_stop_the_others_saved_look(){
+    let(_tmp,store,_da,a,db,b)=fixture();
+    seed_pending(&store,false);
+    a.state_checked().unwrap();b.start_checked(15_000).unwrap();
+    // B recovered the observed receipt but did not send this mission.
+    b.dispose();
+    let raw:Value=serde_json::from_slice(&fs::read(store.root().join(SCOUT_FILE)).unwrap()).unwrap();
+    assert_eq!(raw["pendingLooks"]["m_fixture_look"]["stopRequested"],false);
+    assert_eq!(db.stops.load(Ordering::SeqCst),0);
+}
+
+#[test]
+fn job225_scout_away_receipt_is_fresh_and_unknown_is_never_an_empty_letter(){
+    let(_tmp,store,_da,a,_db,b)=fixture();
+    a.absorb_saved(&[letter("fixture-away")]).unwrap();
+    assert!(b.away_receipt_checked("example/fixture").unwrap().told.contains(&"fixture-away".to_owned()));
+    fs::write(store.root().join(SCOUT_FILE),b"damaged latest receipt").unwrap();
+    assert!(b.away_receipt_checked("example/fixture").is_err());
 }

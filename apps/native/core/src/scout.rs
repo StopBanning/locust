@@ -255,6 +255,9 @@ struct PendingLook {
     at: DateTime<FixedOffset>,
     deadline_ms: i64,
     stop_requested: bool,
+    // A failed look has one owner of its replacement admission. If that
+    // answer is lost, a reopened desktop must never start it again.
+    retrying: bool,
     expires_handle: Option<u64>,
 }
 
@@ -269,7 +272,8 @@ impl PendingLook {
             "tried": self.tried,
             "at": self.at.to_rfc3339(),
             "deadlineMs": self.deadline_ms,
-            "stopRequested": self.stop_requested
+            "stopRequested": self.stop_requested,
+            "retrying": self.retrying
         })
     }
 
@@ -289,6 +293,7 @@ impl PendingLook {
             at: DateTime::parse_from_rfc3339(value["at"].as_str()?).ok()?,
             deadline_ms: value["deadlineMs"].as_i64()?,
             stop_requested: value["stopRequested"].as_bool().unwrap_or(false),
+            retrying: value["retrying"].as_bool().unwrap_or(false),
             expires_handle: None,
         })
     }
@@ -302,6 +307,7 @@ struct EngineState {
     looking: bool,
     failed_since: Vec<FailedTurn>,
     pending: HashMap<String, PendingLook>,
+    owned_looks: HashSet<String>,
     restored_pending: bool,
     timer_handle: Option<u64>,
     comment_timer_handle: Option<u64>,
@@ -322,6 +328,7 @@ impl EngineState {
             looking: false,
             failed_since: Vec::new(),
             pending: HashMap::new(),
+            owned_looks: HashSet::new(),
             restored_pending: false,
             timer_handle: None,
             comment_timer_handle: None,
@@ -529,7 +536,7 @@ impl Scout {
     fn refresh_reading(&self, mut fresh: Kept) -> Kept {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for card in &mut fresh.cards {
-            let pending = fresh.pending_looks.values().any(|look| look.card_ids.contains(&card.card_id));
+            let pending = fresh.pending_looks.values().any(|look| !look.retrying && look.card_ids.contains(&card.card_id));
             // A newly raised card is shown as reading before the ask has
             // returned its mission address. Preserve that *local* transient
             // bit only while its durable card is still exactly the same.
@@ -549,7 +556,9 @@ impl Scout {
             Ok(kept)=>{
                 let mut fresh=self.refresh_reading(kept);
                 recover_unanswered_posts(&mut fresh);
-                self.state.lock().unwrap_or_else(|e|e.into_inner()).kept=Some(fresh.clone());
+                let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
+                st.save_to_disk=true;
+                st.kept=Some(fresh.clone());
                 Some(fresh)
             }
             Err(_)=>{
@@ -1580,7 +1589,7 @@ impl Scout {
             return Some(self.settle_receipt(&card_ids, None, Some(OFF_SAYS), replacing));
         }
         let deadline_ms = self.deps.now().timestamp_millis().saturating_add(self.deps.answer_wait_ms().min(i64::MAX as u64) as i64);
-        let look = PendingLook { teammate_id, prompt, card_ids, team, run_id, tried, at, deadline_ms, stop_requested: false, expires_handle: None };
+        let look = PendingLook { teammate_id, prompt, card_ids, team, run_id, tried, at, deadline_ms, stop_requested: false, retrying:false, expires_handle: None };
         // The provider answered before the new address was available. Keep
         // that exact address under the shared read/decide/write gate; an
         // end notice arriving just before it lands is reconciled by catch_up.
@@ -1589,8 +1598,13 @@ impl Scout {
                 return Err(OFF_SAYS.into());
             }
             let mut next = current.clone();
-            if let Some(id) = replacing { next.pending_looks.remove(id); }
-            next.pending_looks.insert(mission_id.clone(), look.clone());
+            if let Some(id)=replacing {
+                if !current.pending_looks.get(id).is_some_and(|r|r.retrying){
+                    return Err("Scout's previous look changed.".into());
+                }
+                next.pending_looks.remove(id);
+            }
+            next.pending_looks.insert(mission_id.clone(),look.clone());
             next.look_ids.push(mission_id.clone());
             if next.look_ids.len() > MAX_LOOK_IDS {
                 let start = next.look_ids.len() - MAX_LOOK_IDS;
@@ -1616,6 +1630,7 @@ impl Scout {
                 });
                 return None;
             }
+            st.owned_looks.insert(mission_id.clone());
             st.pending.insert(mission_id.clone(),look);
         }
         // Do not publish an older state after a concurrently delivered end has already settled it.
@@ -1664,7 +1679,7 @@ impl Scout {
     /// On host start and on the feed's ready notice, restore any receipt not yet reconciled.
     pub(crate) fn reconcile_pending(self: &Arc<Self>) {
         if self.disposed.load(Ordering::SeqCst) { return; }
-        let kept = self.load();
+        let Some(kept)=self.current_for_work() else{return;};
         let restore = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.restored_pending { Vec::new() } else {
@@ -1674,6 +1689,7 @@ impl Scout {
         };
         for id in restore {
             let Some(receipt) = kept.pending_looks.get(&id) else { continue };
+            if receipt.retrying {continue;} // an admitted replacement may already have started
             if self.deps.look_status(&id) == LookStatus::Unsupported {
                 // The standalone runner has no durable ledger to reconnect to. Preserve its previous
                 // startup contract; an actual missing or temporarily unreadable ledger is Unknown instead.
@@ -1729,6 +1745,7 @@ impl Scout {
                 runs.extend(kept.pending_looks.iter().filter(|(id, _)| !st.pending.contains_key(*id)).map(|(_, look)| look.run_id.clone()));
                 kept.pending_looks.keys().cloned().collect()
             }).unwrap_or_default();
+            st.owned_looks.clear();
             for (_, look) in st.pending.drain() {
                 if let Some(h) = look.expires_handle {
                     handles.push(h);
@@ -1754,28 +1771,28 @@ impl Scout {
 
     fn gave_up(self: &Arc<Self>, mission_id: &str, why: &str) {
         let removed = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
+            st.owned_looks.remove(mission_id);
             st.pending.remove(mission_id)
         };
-        let Some(look) = removed else { return };
-        if let Some(h) = look.expires_handle {
-            self.scheduler.cancel(h);
-        }
-        if !look.stop_requested {
-            self.deps.stop(&look.run_id);
-        }
-        let is_on = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .kept
-            .as_ref()
-            .is_some_and(|k| k.settings.on);
-        let next = if !self.disposed.load(Ordering::SeqCst) && !look.stop_requested && look.tried.len() < MAX_FALLBACKS && is_on {
-            self.deps.next_free_model(&look.teammate_id, &look.tried)
-        } else {
-            None
-        };
+        let Some(local)=removed else{return;};
+        if let Some(h)=local.expires_handle{self.scheduler.cancel(h);}
+        let mut receipt=None;
+        let claimed=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            let Some(look)=next.pending_looks.get_mut(mission_id).filter(|r|!r.retrying)else{
+                return Err("Scout's look was already settled or its replacement is unconfirmed.".into());
+            };
+            receipt=Some(look.clone());
+            look.retrying=true;
+            Ok(next)
+        },true);
+        let (Ok(state),Some(look))=(claimed,receipt)else{return;};
+        if !look.stop_requested{self.deps.stop(&look.run_id);}
+        let next=if !self.disposed.load(Ordering::SeqCst)&&!look.stop_requested
+            &&look.tried.len()<MAX_FALLBACKS&&state.settings.on{
+            self.deps.next_free_model(&look.teammate_id,&look.tried)
+        }else{None};
         match next {
             None => {
                 let _ = self.settle_receipt(
@@ -1822,6 +1839,10 @@ impl Scout {
     ) -> ScoutState {
         self.mutate(|from| {
             let mut next = from.clone();
+            if !missions.is_empty()&&!missions.iter().any(|id|from.pending_looks.get(*id)
+                .is_some_and(|r|answers.is_none()||!r.retrying)){
+                return next;
+            }
             for id in missions { next.pending_looks.remove(*id); }
             next.cards = from
                 .cards
@@ -1873,6 +1894,7 @@ impl Scout {
             AnswerResult::Text(text) => {
                 let removed = {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.owned_looks.remove(mission_id);
                     st.pending.remove(mission_id)
                 };
                 let Some(look) = removed else { return };
@@ -1958,7 +1980,16 @@ impl Scout {
 
     /// What Scout already told the person, without the clock (the away owner adds it after comparing).
     pub fn away_receipt(&self, repo: &str) -> crate::scout_away::AwayLetter {
-        let st = self.load();
+        Self::away_of(self.load(),repo)
+    }
+
+    pub(crate) fn away_receipt_checked(&self,repo:&str)->Result<crate::scout_away::AwayLetter,String>{
+        let _local=self.write_lock.lock().unwrap_or_else(|e|e.into_inner());
+        Ok(Self::away_of(self.checked_kept()?,repo))
+    }
+
+    fn away_of(st:Kept,repo:&str)->crate::scout_away::AwayLetter{
+
         let mut told = st.seen;
         if told.len() > crate::scout_away::MAX_TOLD {
             told.drain(..told.len() - crate::scout_away::MAX_TOLD);
@@ -2778,7 +2809,8 @@ impl Scout {
             let Some(record)=self::store::checked_receipt(&path,8*1024*1024).map_err(|_|REFUSED)?else{continue;};
             if !record.is_object()
                 || record.get("settings").is_some_and(|v|!v.is_object())
-                || ["cards","notes","prs","applyAttempts"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_array())){
+                || ["cards","notes","prs","applyAttempts"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_array()))
+                || ["pendingLooks","commentTurns"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_object())){
                 return Err(REFUSED.into());
             }
             let mut parsed=Kept::from_json(&record);
@@ -2786,7 +2818,10 @@ impl Scout {
             if record["cards"].as_array().is_some_and(|rows|rows.len()!=parsed.cards.len())
                 || record["prs"].as_array().is_some_and(|rows|rows.len()!=parsed.prs.len())
                 || record["notes"].as_array().is_some_and(|rows|rows.iter().any(|row|!row.is_string()))
-                || record["applyAttempts"].as_array().is_some_and(|rows|rows.iter().any(|row|!row.as_str().is_some_and(self::fix::is_fix_id))){
+                || record["applyAttempts"].as_array().is_some_and(|rows|rows.iter().any(|row|!row.as_str().is_some_and(self::fix::is_fix_id)))
+                || record["pendingLooks"].as_object().is_some_and(|rows|rows.len()!=parsed.pending_looks.len()
+                    || rows.values().any(|row|row.get("retrying").is_some_and(|v|!v.is_boolean())))
+                || record["commentTurns"].as_object().is_some_and(|rows|rows.len()!=parsed.comment_turns.len()){
                 return Err(REFUSED.into());
             }
             return Ok(parsed);
@@ -2799,16 +2834,22 @@ impl Scout {
         self.try_mutate(|latest|Ok(Self::notes_kept(latest,text)),true)
     }
 
-    pub fn provider_refused(self: &Arc<Self>, mission_id: &str, why: &str) {
-        let has = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending
-            .contains_key(mission_id);
-        if has {
-            self.gave_up(mission_id, why);
-        }
+    fn pending_event(&self,mission_id:&str,kept:&Kept)->bool{
+        let mut st=self.state.lock().unwrap_or_else(|e|e.into_inner());
+        let Some(receipt)=kept.pending_looks.get(mission_id).filter(|r|!r.retrying)else{
+            st.owned_looks.remove(mission_id);
+            if let Some(old)=st.pending.remove(mission_id)&&let Some(h)=old.expires_handle{
+                drop(st);self.scheduler.cancel(h);
+            }
+            return false;
+        };
+        st.pending.entry(mission_id.to_owned()).or_insert_with(||receipt.clone());
+        true
+    }
+
+    pub fn provider_refused(self:&Arc<Self>,mission_id:&str,why:&str){
+        let Some(kept)=self.current_for_work() else{return;};
+        if self.pending_event(mission_id,&kept){self.gave_up(mission_id,why);}
     }
 
     pub fn sent_comment(
@@ -2857,7 +2898,7 @@ impl Scout {
     }
 
     pub fn answer_comment(&self, mission_id: &str) -> Option<ScoutState> {
-        let turn = self.load().comment_turns.get(mission_id)?.clone();
+        let turn=self.current_for_work()?.comment_turns.get(mission_id)?.clone();
         let answer = self.deps.comment_answer(mission_id)?;
         let fact = match &answer {
             CommentAnswer::Text(text) => {
@@ -2869,8 +2910,9 @@ impl Scout {
         };
         let at = self.deps.now();
         let card = card_of(fact.clone(), new_card_id(), at, false);
-        let state = self.mutate(|latest| {
-            let mut next = latest.clone();
+        let state=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if latest.comment_turns.get(mission_id)!=Some(&turn){return Ok(next);}
             next.comment_turns.remove(mission_id);
             if !next.seen.contains(&fact.key) {
                 next.cards = with_new_cards(&next.cards, std::slice::from_ref(&card));
@@ -2880,9 +2922,9 @@ impl Scout {
                     next.seen.drain(..start);
                 }
             }
-            next
-        });
-        let was_raised = state.cards.iter().any(|c| c.card_id == card.card_id);
+            Ok(next)
+        },false).ok()?;
+        let was_raised=state.cards.iter().any(|c|c.card_id==card.card_id);
         if was_raised {
             if state.settings.notify
                 && state.settings.on
@@ -2989,17 +3031,11 @@ impl Scout {
 
     pub fn on_run_ended(self: &Arc<Self>, mission_id: &str) {
         self.deps.on_fix_run_ended(mission_id);
-        let is_pending = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending
-            .contains_key(mission_id);
-        if is_pending {
+        let Some(from)=self.current_for_work() else{return;};
+        if self.pending_event(mission_id,&from){
             self.ended(mission_id);
             return;
         }
-        let from = self.load();
         if from.comment_turns.contains_key(mission_id) {
             self.answer_comment(mission_id);
             return;
@@ -3048,7 +3084,8 @@ impl Scout {
         self.disposed.store(true, Ordering::SeqCst);
         let (timer, comment_timer, first, deferred, pending_items, has_fixing) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let pending_items = st.pending.drain().collect::<Vec<_>>();
+            let owned=std::mem::take(&mut st.owned_looks);
+            let pending_items=st.pending.drain().map(|(id,look)|(owned.contains(&id),id,look)).collect::<Vec<_>>();
             (
                 st.timer_handle.take(),
                 st.comment_timer_handle.take(),
@@ -3060,11 +3097,11 @@ impl Scout {
         };
         // This owner is closing, not every owner of the shared profile.
         // Never mark a look added by the other window as being stopped.
-        if !pending_items.is_empty() {
+        if pending_items.iter().any(|(owned,_,_)|*owned) {
             self.mutate(|latest|{
                 let mut next=latest.clone();
-                for (id,_) in &pending_items {
-                    if let Some(receipt)=next.pending_looks.get_mut(id){receipt.stop_requested=true;}
+                for (owned,id,_) in &pending_items {
+                    if *owned&&let Some(receipt)=next.pending_looks.get_mut(id){receipt.stop_requested=true;}
                 }
                 next
             });
@@ -3081,11 +3118,9 @@ impl Scout {
         if let Some(h) = deferred {
             self.scheduler.cancel(h);
         }
-        for (_, look) in pending_items {
-            if let Some(h) = look.expires_handle {
-                self.scheduler.cancel(h);
-            }
-            self.deps.stop(&look.run_id);
+        for (owned,_,look) in pending_items {
+            if let Some(h)=look.expires_handle{self.scheduler.cancel(h);}
+            if owned{self.deps.stop(&look.run_id);}
         }
         if has_fixing {
             self.deps

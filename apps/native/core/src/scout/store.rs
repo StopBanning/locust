@@ -444,7 +444,9 @@ impl Kept {
             cards: self.cards.clone(),
             look_ids: self.look_ids.clone(),
             last_look_at: self.last_look_at.clone(),
-            model_said: self.model_said.clone(),
+            model_said: self.pending_looks.values().any(|r|r.retrying)
+                .then(||"Scout’s next answer has not been confirmed. These cards are in Locust’s words.".into())
+                .or_else(||self.model_said.clone()),
             today: self.today.as_ref().filter(|t| t.day == day).cloned(),
             notes: self.notes.clone(),
         }
