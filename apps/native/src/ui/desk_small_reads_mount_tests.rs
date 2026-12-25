@@ -474,12 +474,13 @@ fn job223_d_browser_update_and_github_versions_are_held_receipts_not_new_checks(
         "https://downloads.example.invalid/up\ndate.deb",
         "https://downloads.example.invalid/ghp_abcdefghijklmnopqrstuvwxyz0123456789/update.deb", // made-up; public-guard: allow
         "relative/update.deb",
+        "https://downloads.example.invalid/github_pat_abcdefghijklmnopqrstuv0123456789/update.deb",
     ];
     for (i,private) in private_urls.iter().enumerate(){
         rt.update(|s,_|{
             s.settings_panel.update=service.state();
             s.settings_panel.update.download_url=Some((*private).into());
-            s.settings_panel.update.message=Some("The update check failed: https://downloads.example.invalid/update.deb?x=synthetic-private; Bearer synthetic-private-message-credential".into());
+            s.settings_panel.update.message=Some("The update check failed: https://downloads.example.invalid/update.deb?x=synthetic-private; Bearer synthetic-private-message-credential and github_pat_abcdefghijklmnopqrstuv0123456789".into());
             s.settings_panel.update.current_version="Bearer synthetic-private-current-credential".into();
             s.settings_panel.update.available_version=Some("Bearer synthetic-private-available-credential".into());
             mirror_desk(s);
@@ -488,7 +489,7 @@ fn job223_d_browser_update_and_github_versions_are_held_receipts_not_new_checks(
         send(8+i as u64,&[&id],json!([call(&id,"app:update-check",json!([]))]));
         let data=job219_read_value(&relay,&browser,&id)["data"].clone();
         assert!(data.get("downloadUrl").is_none(),"unsafe URL is omitted: {private}");
-        assert_eq!(data["message"],"The update check failed: [redacted] Bearer [redacted]");
+        assert_eq!(data["message"],"The update check failed: [redacted] Bearer [redacted] and [secret-shaped text removed]");
         assert_eq!(data["currentVersion"],"Bearer [redacted]");
         assert_eq!(data["availableVersion"],"Bearer [redacted]");
     }
@@ -497,7 +498,7 @@ fn job223_d_browser_update_and_github_versions_are_held_receipts_not_new_checks(
         s.settings_panel.update.message=Some("Read https://downloads.example.invalid/help for details.".into());
         mirror_desk(s);
     });
-    send(16,&["public-msg"],json!([call("public-msg","app:update-check",json!([]))]));
+    send(17,&["public-msg"],json!([call("public-msg","app:update-check",json!([]))]));
     assert_eq!(job219_read_value(&relay,&browser,"public-msg")["data"]["message"],"Read https://downloads.example.invalid/help for details.");
     assert_eq!(count.load(Ordering::SeqCst),1);
 

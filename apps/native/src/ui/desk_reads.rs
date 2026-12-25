@@ -52,8 +52,14 @@ fn public_update_url(raw: &str) -> Option<&str> {
     if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() { return None; }
     if !parsed.username().is_empty() || parsed.password().is_some() { return None; }
     if parsed.query().is_some() || parsed.fragment().is_some() { return None; }
-    if raw.chars().any(char::is_control) || locust_core::secrets::redact_secrets(raw) != raw { return None; }
+    if raw.chars().any(char::is_control) || public_held_scrub(raw) != raw { return None; }
     Some(raw)
+}
+
+fn public_held_scrub(raw: &str) -> String {
+    // The evidence and display scrubbers recognize different shapes
+    // (notably fine-grained GitHub PATs in the latter).
+    locust_core::secrets::scrub_secrets(&locust_core::secrets::redact_secrets(raw)).0
 }
 
 fn public_held_words(raw: &str) -> String {
@@ -64,7 +70,7 @@ fn public_held_words(raw: &str) -> String {
     let public = addresses.replace_all(raw, |caps: &regex::Captures<'_>| {
         public_update_url(&caps[0]).map(str::to_owned).unwrap_or_else(|| "[redacted]".into())
     });
-    locust_core::secrets::redact_secrets(&public)
+    public_held_scrub(&public)
 }
 
 
