@@ -719,7 +719,14 @@ fn held_column_admission(test: &str, add: bool) {
         s.compare.active_id = Some(id.clone());
         s.compare.loaded = true;
         if !add {
-            s.compare.snapshots.get_mut(&format!("{id}_b")).unwrap().failed = true;
+            let mid=format!("{id}_b");
+            s.compare.snapshots.get_mut(&mid).unwrap().failed = true;
+            // Retry quotes its last durable ask (Electron index.ts:8128–8135);
+            // a synthetic drawing alone is not authority to send it again.
+            let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(
+                s.data.as_ref().unwrap(),&mid,"Explain the cause.","opencode/example-free-1",
+                "fixture","opencode",&[],None,&serde_json::Value::Null).unwrap();
+            writer.append("run.failed",serde_json::json!({"message":"Fixture column failed"}),None).unwrap();
         }
     });
     settle(&mut rt);
