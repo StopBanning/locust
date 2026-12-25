@@ -222,7 +222,7 @@ fn queue(store:&Store)->Result<DeskValue,String>{
     // The sealed browser knows only Electron's SavedQueuedMessage. Never
     // strip an uncertain/cloud route and then offer it as a local send.
     let rows=crate::composer::queue_store::read_for_desk(store)?;
-    if rows.iter().any(|r|r.held.is_some()||r.cloud_runtime.is_some()||r.cloud_after.is_some()||r.wait_for.is_some()){
+    if rows.iter().any(|r|r.held.is_some()||r.cloud_runtime.is_some()||r.wait_for.is_some()){
         return Ok(value(json!({"ok":false,"message":"The queue has messages held on this computer. Open Locust there to review them."})));
     }
     let saved:Value=serde_json::from_str(&crate::composer::queue_store::serialize_queued(&rows)?).map_err(|_|"The queued messages could not be read.")?;

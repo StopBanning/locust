@@ -3962,6 +3962,55 @@ mod tests {
     }
 
     #[test]
+    fn job219_desk_queue_and_switch_reads_refuse_unclear_or_unreadable_receipts() {
+        use serde_json::json;
+        use crate::composer::{queue::{QueuedRow,Origin,QUEUE_UNCERTAIN_NOTE},queue_store};
+        let (_root,store)=temp_store("desk-queue");let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+        click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);rt.update(|s,_|{poll_desk(s);});
+        let row=QueuedRow{id:"one".into(),key:"m_fixture".into(),text:"Queued words".into(),origin:Origin::Person,attachments:vec![],issue:None,restored:false,held:None,retry_at:None,tries:None,wait_for:None,cloud_runtime:None,cloud_after:None};
+        queue_store::write_queue(&store,&[row.clone()]).unwrap();
+        store.save_json(locust_core::keep_awake::BACKGROUND_FILE,&json!({"keepRunning":true})).unwrap();
+        desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"queue","channel":"queued-messages:read","args":"[]"},{"kind":"call","id":"switch","channel":"keep-running:get","args":"[]"}]));
+        assert_eq!(job219_read_value(&relay,&browser,"queue"),json!({"ok":true,"rows":[{"id":"one","key":"m_fixture","text":"Queued words"}]}));
+        assert_eq!(job219_read_value(&relay,&browser,"switch"),json!({"keepRunning":true}));
+        let mut held=row.clone();held.held=Some(QUEUE_UNCERTAIN_NOTE.into());
+        queue_store::write_queue(&store,&[held]).unwrap();
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"held","channel":"queued-messages:read","args":"[]"}]));
+        assert_eq!(job219_read_value(&relay,&browser,"held")["ok"],false);
+        let mut cloud=row.clone();cloud.cloud_runtime=Some("codex".into());cloud.cloud_after=Some("m_fixture".into());
+        queue_store::write_queue(&store,&[cloud]).unwrap();
+        desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"cloud","channel":"queued-messages:read","args":"[]"}]));
+        assert_eq!(job219_read_value(&relay,&browser,"cloud")["ok"],false);
+        let mut waits=row.clone();waits.wait_for=Some("m_other".into());
+        queue_store::write_queue(&store,&[waits]).unwrap();
+        desk_frame(&relay,&browser,4,json!([{"kind":"call","id":"waits","channel":"queued-messages:read","args":"[]"}]));
+        assert_eq!(job219_read_value(&relay,&browser,"waits")["ok"],false);
+        queue_store::write_queue(&store,&[row.clone()]).unwrap();queue_store::write_dispatch(&store,&[],&[row]).unwrap();
+        std::fs::write(store.root().join(locust_core::keep_awake::BACKGROUND_FILE),"{broken").unwrap();
+        desk_frame(&relay,&browser,5,json!([{"kind":"call","id":"dispatching","channel":"queued-messages:read","args":"[]"},{"kind":"call","id":"broken","channel":"keep-running:get","args":"[]"}]));
+        assert_eq!(job219_desk_answer(&relay,&browser,"dispatching").unwrap()["ok"],false);
+        assert_eq!(job219_desk_answer(&relay,&browser,"broken").unwrap()["ok"],false);
+        assert!(job219_desk_answer(&relay,&browser,"dispatching").unwrap()["message"].as_str().unwrap().contains("not confirmed"));
+    }
+
+    #[test]
+    fn job219_desk_old_profile_link_cannot_read_after_the_window_replaces_it() {
+        use serde_json::json;
+        let (_root,store)=temp_store("desk-old-profile");let (_next,new_store)=temp_store("desk-new-profile");
+        let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store,&relay));
+        click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);rt.update(|s,_|{poll_desk(s);});
+        desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"old","channel":"teammates:list","args":"[]"}]));
+        assert_eq!(job219_read_value(&relay,&browser,"old")["ok"],true);
+        // The captured old link still exists during profile replacement.
+        rt.update(|s,_|{s.data=Some(new_store);poll_desk(s);});
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"after","channel":"teammates:list","args":"[]"}]));
+        let answer=job219_desk_answer(&relay,&browser,"after").expect("old profile refusal");
+        assert_eq!(answer["ok"],false,"{answer}");assert!(answer["message"].as_str().unwrap().contains("profile changed"));
+    }
+
+    #[test]
     fn the_night_approvals_switch_turns_them_on_and_off_again_through_the_live_link() {
         let (_root, store) = temp_store("night");
         let relay = FakeRelay::new();
