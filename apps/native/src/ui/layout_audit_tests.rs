@@ -27,7 +27,31 @@ fn id(e:&ElementInfo)->String {
     format!("{}:{}:{}",e.key.as_deref().unwrap_or("unkeyed"),e.role,text.chars().take(96).collect::<String>().replace(['\n','\r','\t']," "))
 }
 
-fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32)) {
+// Reviewed exceptions from the first mounted census. Match the actual owner
+// and finding kind, not a numeric allowance. None hides a new route/row fault.
+fn reviewed_exception(kind:&str,e:&ElementInfo,owner:&str,name:&str)->bool {
+    let key=e.key.as_deref().unwrap_or("");let words=e.text.as_deref().unwrap_or("");
+    match kind {
+        "COLUMN_X" => (words=="LOCUST" && owner.ends_with("/home-cover-lockup"))
+            || (key=="titlebar-needs-you" && owner.starts_with("app-window/titlebar/"))
+            || (key.starts_with("home-card-free-") && owner.contains("/home-team-grid/home-card-"))
+            || (["Oct","Nov","Dec"].contains(&words) && owner.contains("/usage-heatmap/"))
+            || (key=="routines-login-words" && owner.ends_with("/routines-tail")),
+        "COLUMN_Y"|"WINDOW_Y" => name.starts_with("kit") && words.starts_with("The window is taking shape. Teammates live on the left"),
+        "WORDS" => words=="1." && e.path.contains("/messages-scroll-area/") && e.path.contains("/i0/"),
+        "WRAPPED_OVERFLOW" => words.contains(LONG_WORD) && e.path.contains("/messages-scroll-area/") && e.path.contains("/ledger-item-"),
+        "CENTRE_HIT" => {
+            let behind_model=owner.ends_with("/model-picker")||owner.contains("/model-picker/model-menu/");
+            let behind_folder=owner.ends_with("/folder-menu/folder-menu-choose");
+            (behind_model && (key=="composer"||key=="composer-box"||key.starts_with("next-step-")||key=="next-steps-start-all"))
+            || (behind_folder && (key=="composer"||key=="composer-box"))
+            || (key=="receipt-details" && owner.ends_with("/plus-menu/plus-attach"))
+        }
+        _=>false,
+    }
+}
+
+fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32))->usize {
     let bounds=[0.,0.,size.0,size.1];
     let elements=rt.elements();let probes=rt.layout_audit();
     let elements_by_path:HashMap<_,_>=elements.iter().map(|e|(e.path.as_str(),e)).collect();
@@ -35,10 +59,10 @@ fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32)) {
     let eligible=|e:&ElementInfo| !e.exiting&&!e.inert&&!e.virtual_extent&&e.opacity>0.01;
     let visible=|e:&ElementInfo| eligible(e)&&area(intersect(e.visible,bounds));
     let all_semantic=|e:&ElementInfo,p:&LayoutAuditProbe|p.pressable||e.text_style.is_some()&&e.text.as_ref().is_some_and(|t|!t.trim().is_empty());
-    let mut seen=HashSet::new();let mut count=0usize;let mut exclusions=0usize;
+    let mut seen=HashSet::new();let mut count=0usize;let mut exclusions=0usize;let mut unknown=0usize;
     let mut report=|kind:&str,e:&ElementInfo,owner:&str,extra:String| {
         let detail=format!("{}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{}",name,variant,kind,id(e),e.path,owner,e.rect,extra);
-        if seen.insert(detail.clone()){eprintln!("LAYOUT_FINDING\t{detail}");count+=1;}
+        if seen.insert(detail.clone()){eprintln!("LAYOUT_FINDING\t{detail}");count+=1; if !reviewed_exception(kind,e,owner,name){unknown+=1;eprintln!("LAYOUT_UNREVIEWED\t{detail}");}}
     };
     let mut semantic=HashSet::new();
     for e in elements.iter().filter(|e|eligible(e)) {
@@ -121,6 +145,7 @@ fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32)) {
     assert!(!probes.is_empty(),"{name}/{variant}: nothing laid out");
     eprintln!("LAYOUT_CASE\t{name}\t{variant}\t{}\t{}\t{count}\t{exclusions}",
         elements.iter().filter(|e|visible(e)).count(),probes.iter().filter(|p|p.pressable).count());
+    unknown
 }
 
 fn lengthen(s:&mut State) {
@@ -228,10 +253,11 @@ fn audit_one(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
     if expected.is_some_and(|key|rt.find(key).is_none()){
         eprintln!("LAYOUT_INACCESSIBLE\t{name}\tfixture did not mount {}",expected.unwrap());return;
     }
-    inspect(&rt,name,"1120-standard",SMALL);
-    rt.set_viewport(WIDE,1.0);settle(&mut rt);inspect(&rt,name,"1240-standard",WIDE);
-    rt.update(|s,_|lengthen(s));settle(&mut rt);inspect(&rt,name,"1240-largest-long",WIDE);
-    rt.set_viewport(SMALL,1.0);settle(&mut rt);inspect(&rt,name,"1120-largest-long",SMALL);
+    let mut unknown=inspect(&rt,name,"1120-standard",SMALL);
+    rt.set_viewport(WIDE,1.0);settle(&mut rt);unknown+=inspect(&rt,name,"1240-standard",WIDE);
+    rt.update(|s,_|lengthen(s));settle(&mut rt);unknown+=inspect(&rt,name,"1240-largest-long",WIDE);
+    rt.set_viewport(SMALL,1.0);settle(&mut rt);unknown+=inspect(&rt,name,"1120-largest-long",SMALL);
+    if std::env::var_os("LOCUST_LAYOUT_DIAGNOSTIC").is_none(){assert_eq!(unknown,0,"{name}: unreviewed mounted layout findings");}
 }
 
 fn named_scenes(shard:usize){
@@ -490,4 +516,27 @@ fn job226_sidebar_title_keeps_a_two_line_name_on_the_css_one_line_row(){
 fn job226_rail_title_keeps_a_two_line_name_on_the_css_one_line_row(){
     let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
     title_fit(rail::flyout_scene,"rail-title-");
+}
+
+#[inline(never)]
+fn print_geometry(fixture:fn(&mut State),scope:&str,owner_prefix:&str){
+    let rt=fit_fixture(fixture,(1215.0,800.0),false);let els=rt.elements();
+    for e in els.iter().filter(|e|!e.exiting && e.key.as_deref().is_some_and(|k|k.starts_with(owner_prefix))) {
+        let prefix=format!("{}/",e.path);
+        if !area(e.visible){continue;}
+        for item in els.iter().filter(|i|!i.exiting&&(i.path==e.path||i.path.starts_with(&prefix))&&i.opacity>0.01) {
+            if !area(item.rect){continue;}
+            let rect=item.rect;
+            let words=item.text.as_deref().unwrap_or("").replace(['\n','\t']," ");
+            let label=item.key.as_deref().unwrap_or("unkeyed");
+            eprintln!("LAYOUT_GEOMETRY\t{scope}:{}:{label}\t{words}\t{:?}",e.key.as_deref().unwrap(),rect);
+        }
+    }
+}
+#[test]
+fn job226_default_picker_sidebar_rail_geometry_manifests(){
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    print_geometry(models_scene,"picker","model-codex-gpt-6-astra");
+    print_geometry(org_sidebar_scene,"sidebar","conversation-title-");
+    print_geometry(rail::flyout_scene,"rail","rail-title-");
 }
