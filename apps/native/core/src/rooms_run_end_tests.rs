@@ -454,6 +454,12 @@ fn job222_desk_room_post_keeps_the_real_owner_and_exact_refusals(){
     assert!(engine.calls.lock().unwrap().is_empty());
     assert!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.is_empty());
     crate::native::set_open_folder(&t.1,&t.0).unwrap();
+    // The recipient's refusal must hold even when the chosen project has
+    // already been proved. A failed workspace check cannot hide this guard.
+    let (blocked,refresh)=desk_post(&t.1,Some(&t.0),&engine,&args(json!([17])));
+    assert!(!refresh);let DeskValue::Json(blocked)=blocked.unwrap() else{panic!("not a refusal")};assert_eq!(blocked["ok"],false);
+    assert!(engine.calls.lock().unwrap().is_empty());
+    assert!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.is_empty());
     crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState{
         path:"fixture-policy".into(),present:true,policy:Default::default(),error:Some("Fixture policy could not be read.".into())
     }));
