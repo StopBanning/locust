@@ -1664,16 +1664,24 @@ pub(super) fn model_picker_for(
             .radius(l.t.px("radius-control"))
             // RoutePicker.tsx:603: `.lc-picker__check`, before the dot.
             .children(ticked.map(|ticked| crate::compare_view::pick_check(l, ticked)))
-            .child(dot)
-            .child(text(label).font(l.ty.control).color(l.c("text-primary")));
+            .child(dot);
+        // .lc-picker__text and .lc-picker__label (shell.css:14276–14294):
+        // the name has at most 60% of the text seat, not of the window or
+        // the row including its dot and tag. Keep the full name for the
+        // row's own tooltip/choice; only its drawing gives way to detail.
+        let mut words = row().grow(1.0).min_w(0.0).gap(10.0).center_y()
+            .child(text(label).font(l.ty.control).color(l.c("text-primary"))
+                .max_w_frac(0.6).truncate().shrink_weight(0.0));
         let spare = col().grow(1.0);
         if plain {
-            r = r.min_h(PICKER_PLAIN_ROW_MIN_H).child(spare);
+            r = r.min_h(PICKER_PLAIN_ROW_MIN_H);
+            words = words.child(spare);
         } else {
             // .lc-picker__detail (shell.css:14296–14304) shrinks and ellipsizes; the tag stays in the row.
-            r = r.child(spare.shrink().min_w(0.0).child(text(detail).font(l.ty.body)
+            words = words.child(spare.shrink().min_w(0.0).child(text(detail).font(l.ty.body)
                 .color(l.c("text-muted")).shrink().truncate()));
         }
+        r = r.child(words);
         if active {
             // Picking what to compare, the route in use is only named (RoutePicker.tsx:523 `!comparing`).
             if ticked.is_none() {
