@@ -432,3 +432,48 @@ fn tells_a_browser_in_the_four_shapes_shared_desk_ts_names() {
     );
     assert_eq!(desk_tell_json(&DeskTell::Taken { by: "browser".into() }), json!({ "kind": "taken", "by": "browser" }));
 }
+
+#[test]
+fn job220_desk_flush_drains_queued_work_without_waiting_behind_held_tell() {
+    use std::sync::{Condvar,mpsc};
+    use std::time::Duration;
+    let gate = Arc::new((Mutex::new(false),Condvar::new()));
+    let (entered, in_tell) = mpsc::channel();
+    let (sent, heard) = mpsc::channel();
+    let hold = gate.clone();
+    let host = Arc::new(DeskHost::new(DeskHostDeps {
+        handlers: Arc::new(Mutex::new(HashMap::new())),
+        window: Arc::new(||None),
+        tell: Arc::new(move |_,items| {
+            if find_answer(items,"one").is_some() {
+                entered.send(()).unwrap();
+                let (lock,cv)=&*hold;
+                let (open,_)=cv.wait_timeout_while(lock.lock().unwrap(),Duration::from_secs(30),|open| !*open).unwrap();
+                assert!(*open,"held desk tell was not released");
+            }
+            sent.send(items.to_vec()).unwrap();
+            true
+        }),
+        cover: Arc::new(|_|{}),
+        hello: Arc::new(||Ok(DeskHelloInfo { version:"1".into(),computer:"Desk".into(),theme:"dark".into() })),
+        waiting: Arc::new(Vec::new),
+        changed: None,
+    }));
+    host.handle("browser",&[DeskAsk::Hello{id:"one".into()}]);
+    let h = host.clone();
+    let first = std::thread::spawn(move || h.flush());
+    in_tell.recv_timeout(Duration::from_secs(30)).unwrap();
+    host.handle("browser",&[DeskAsk::Hello{id:"two".into()}]);
+    let (done,returned)=mpsc::channel();
+    let h = host.clone();
+    let second=std::thread::spawn(move || { h.flush(); done.send(()).unwrap(); });
+    returned.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(heard.try_recv().is_err(),"second response must not pass first held response");
+    *gate.0.lock().unwrap()=true;
+    gate.1.notify_all();
+    let one=heard.recv_timeout(Duration::from_secs(30)).unwrap();
+    let two=heard.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(find_answer(&one,"one").is_some());
+    assert!(find_answer(&two,"two").is_some());
+    first.join().unwrap(); second.join().unwrap();
+}

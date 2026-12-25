@@ -3532,3 +3532,35 @@ fn job220_desk_replaced_browser_drops_old_read_and_queued_action() {
     assert_eq!(old.reply("after")["ok"],true);
     assert!(old.heard.iter().all(|v| !matches!(v["id"].as_str(), Some("oldread" | "oldfirst" | "oldsecond"))), "{:?}",old.heard);
 }
+
+#[test]
+fn job220_desk_forgotten_link_cannot_deliver_old_response_after_retake() {
+    use crate::desk_host::{DeskHandler, DeskValue};
+    let gate = DeskBatchGate::default();
+    let probe = DeskBatchGate::default();
+    let (tx, rx) = mpsc::channel();
+    let mut h = HashMap::<String, DeskHandler>::new();
+    let hold = gate.clone(); let entered = tx.clone();
+    h.insert("mission-history:list".into(), Arc::new(move |_, _| {
+        entered.send("old").unwrap(); hold.wait(); Ok(DeskValue::Json(json!("old")))
+    }));
+    let hold = probe.clone();
+    h.insert("appearance:get".into(), Arc::new(move |_, _| {
+        tx.send("probe").unwrap(); hold.wait(); Ok(DeskValue::Json(json!(true)))
+    }));
+    let f = DeskBatchFixture::new(h);
+    let mut b = f.browser(); b.take();
+    b.send(vec![desk_batch_call("old1","mission-history:list"),desk_batch_call("old2","mission-history:list")]);
+    for _ in 0..2 { assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(),"old"); }
+    let device = b.session.phone.device.clone();
+    f.pc.set_desk(&device,false);
+    assert_eq!(b.receive(|v|v["kind"]=="taken")["by"],"computer");
+    f.pc.set_desk(&device,true);
+    b.take();
+    gate.release();
+    b.send((0..4).map(|i| desk_batch_call(&format!("probe{i}"),"appearance:get")).collect());
+    for _ in 0..4 { assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(),"probe"); }
+    probe.release();
+    for i in 0..4 { assert_eq!(b.reply(&format!("probe{i}"))["ok"],true); }
+    assert!(b.heard.iter().all(|v| !matches!(v["id"].as_str(),Some("old1" | "old2"))),"{:?}",b.heard);
+}
