@@ -357,6 +357,28 @@ fn job226_room_post_counts_and_their_face_index_both_fit_the_line(){
 }
 
 #[test]
+fn job226_long_room_post_counts_are_ellipsized_before_the_face_buttons(){
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut rt=room_window_for_fit(false,false);
+    rt.update(|s,_|{
+        let ids:Vec<_>=s.teammates.iter_mut().map(|t|{
+            t.name=format!("A long made-up teammate name {}",LONG_WORD);
+            t.id.clone()
+        }).collect();
+        s.rooms.rooms[0].posts[0].to=ids;
+    });settle(&mut rt);
+    let els=rt.elements();
+    let counts=els.iter().find(|e|e.key.as_deref()==Some("room-post-time-audit-room-post")).unwrap();
+    let face=els.iter().find(|e|e.key.as_deref()==Some("room-posthead-face-audit-room-post-codec")).unwrap();
+    assert!(counts.rect[2]>0.0&&counts.rect[0]+counts.rect[2]<=face.rect[0]+0.5);
+    let p=rt.layout_audit().into_iter().find(|n|n.path==counts.path).unwrap();
+    let (drawn,space)=p.text_width.expect("counts text layout");
+    assert!(drawn<=space+1.0,"actual elided words remain behind their face index: {drawn} > {space}");
+    assert!(rune::text::measure(counts.text.as_deref().unwrap(),&[],counts.text_style.unwrap(),None).0>space+5.0,
+        "the full text really is longer than the available line");
+}
+
+#[test]
 fn job226_room_answer_long_model_wraps_with_its_own_column(){
     let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
     let rt=room_window_for_fit(true,true);let elements=rt.elements();
@@ -366,6 +388,9 @@ fn job226_room_answer_long_model_wraps_with_its_own_column(){
     let (words,space)=proof.text_width.expect("the recorded route has laid-out words");
     assert!(inside(route.rect,card.rect,true),"the whole model label stays in its own card: {:?} in {:?}",route.rect,card.rect);
     assert!(words<=space+1.0,"the label's actual lines fit its available text: {words} > {space}");
+    let owner=elements.iter().find(|e|e.path.starts_with(&format!("{}/",card.path))&&e.text.as_deref()==Some("Codec")).expect("owner name");
+    assert!(route.rect[1]>=owner.rect[1]+owner.rect[3]-0.5,
+        "the long route is on its own row, not squeezed beside the name: {:?} vs {:?}",route.rect,owner.rect);
     let open=elements.iter().find(|e|e.key.as_deref()==Some("room-answer-open-audit-room-post-codec")).expect("answer Open");
     assert!(inside(open.rect,card.rect,true),"answer action remains in its own column");
     assert!(rt.layout_audit().iter().find(|p|p.path==open.path).unwrap().centre_hits,"the actual centre reaches this answer");
