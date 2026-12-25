@@ -136,8 +136,7 @@ impl TextSystem {
     /// Number and byte count of actual embedded source registrations, not
     /// the binary's unused file-backed font data or the system fallback fonts.
     pub fn embedded_font_sources(&self) -> (usize, usize) {
-        (self.base_fonts.len() + self.extra_fonts.len(),
-         self.base_fonts.iter().map(|b| b.len()).sum::<usize>() + self.extra_fonts.iter().map(|f| f.bytes.len()).sum::<usize>())
+        (self.embedded_faces, self.embedded_bytes)
     }
 
     pub(super) fn set_prose(&mut self, prose: Option<&str>) -> bool {

@@ -156,6 +156,8 @@ pub struct TextSystem {
     families: (String, String),
     base_fonts: Vec<&'static [u8]>,
     extra_fonts: Vec<FontSource>,
+    embedded_faces: usize,
+    embedded_bytes: usize,
     prose: Option<String>,
     /// The `choose_families` change these slots follow.
     chosen: u64,
@@ -275,6 +277,7 @@ impl TextSystem {
         let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
         let list: &[&'static [u8]] = if fonts.is_empty() { DEFAULT_FONTS } else { fonts };
         let mut registered = Vec::new();
+        let (mut embedded_faces, mut embedded_bytes) = (0, 0);
         #[cfg(all(target_arch = "wasm32", feature = "embedded-fonts"))]
         if !fonts.is_empty() {
             for data in DEFAULT_FONTS {
@@ -282,13 +285,20 @@ impl TextSystem {
             }
         }
         for data in list {
-            let mut added: Vec<FamilyId> = collection.register_fonts(Blob::new(Arc::new(*data)), None).into_iter().map(|(id, _)| id).collect();
+            let faces = collection.register_fonts(Blob::new(Arc::new(*data)), None);
+            let count: usize = faces.iter().map(|(_, faces)| faces.len()).sum();
+            embedded_faces += count;
+            if count != 0 { embedded_bytes += data.len(); }
+            let mut added: Vec<FamilyId> = faces.into_iter().map(|(id, _)| id).collect();
             added.sort_unstable();
             registered.extend(added);
         }
         for face in extra {
             let over = face.alias.map(|name| parley::fontique::FontInfoOverride { family_name: Some(name), ..Default::default() });
-            collection.register_fonts(Blob::new(Arc::new(face.bytes)), over);
+            let added = collection.register_fonts(Blob::new(Arc::new(face.bytes)), over);
+            let count: usize = added.iter().map(|(_, faces)| faces.len()).sum();
+            embedded_faces += count;
+            if count != 0 { embedded_bytes += face.bytes.len(); }
         }
         let mut font_files = LoadedFiles::new();
         register_cjk_fallbacks(&mut collection, &mut font_files, &registered, families);
@@ -310,6 +320,7 @@ impl TextSystem {
             families: (families.0.to_owned(), families.1.to_owned()),
             base_fonts: fonts.to_vec(),
             extra_fonts: extra.to_vec(),
+            embedded_faces, embedded_bytes,
             prose: prose.map(str::to_owned),
             chosen: 0,
             language: None,

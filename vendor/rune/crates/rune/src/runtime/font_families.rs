@@ -20,6 +20,10 @@ impl<S: 'static> Runtime<S> {
 
     pub fn prose_font_family(&self) -> &str { self.text.prose_family() }
     pub fn embedded_font_sources(&self) -> (usize, usize) { self.text.embedded_font_sources() }
+    /// The actual alpha mask bytes used by the renderer; useful to compare
+    /// two font configurations without requiring a window or GPU.
+    pub fn glyph_atlas_page(&self, page: usize) -> Option<&[u8]> { self.text.atlas.page_data(page) }
+    pub fn glyph_atlas_page_count(&self) -> usize { self.text.atlas.page_count() }
 
     /// Whether `tx` switches the families.
     pub(super) fn changes_families(&self, tx: &Tx) -> bool {
