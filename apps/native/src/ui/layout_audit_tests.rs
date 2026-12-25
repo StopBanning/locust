@@ -546,3 +546,114 @@ fn job226_default_picker_sidebar_rail_geometry_manifests(){
     print_geometry(org_sidebar_scene,"sidebar","conversation-title-");
     print_geometry(rail::flyout_scene,"rail","rail-title-");
 }
+
+// Job 227 E5: actual retained list rows in the thread, not a measurement of a
+// stand-in marker font. A list crossing 9→10 has to reserve the wider number
+// for both rows; nested number boxes have the same obligation.
+const ORDERED_WITNESS: &str = "1. First list item\n2. Second list item\n\nAn intervening paragraph.\n\n9. Before the next decade\n10. After the next decade\n\n- Outer bullet item\n  1. Nested first item\n  2. Nested second item";
+
+#[inline(never)]
+fn marker_window(reply: &str, mono: &str, size: &str) -> Box<Runtime<State>> {
+    let mut s = State::default();
+    crate::scenes::ledger_scene(&mut s, false, false);
+    let items = vec![
+        ledger::Item::User("A list of things".into()),
+        ledger::Item::Assistant { item_id: "marker-reply".into(), text: ORDERED_WITNESS.into(), r#final: true },
+    ];
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = items.clone();
+    pane.snapshot.items = items;
+    pane.snapshot.running = false;
+    pane.snapshot.live = None;
+    s.flight = None;
+    s.demo = true;
+    s.browser.initialized = true;
+    s.settings_panel.settings.reply_font = reply.into();
+    s.settings_panel.settings.code_font = mono.into();
+    s.settings_panel.settings.reply_size = size.into();
+    let mut rt = Box::new(Runtime::with_text(s, crate::view, (1240.0, 1100.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(look::BASE_FONTS, look::FAMILIES)));
+    settle(&mut rt);
+    rt
+}
+
+fn numbered_item(elements: &[ElementInfo], marker: &str, body: &str) -> (ElementInfo, ElementInfo, ElementInfo) {
+    let ancestors = |index: usize| std::iter::successors(elements[index].parent, |&i| elements[i].parent);
+    let body = elements.iter().position(|e| !e.exiting && e.text.as_deref() == Some(body)).expect("the reply item is mounted");
+    let row = ancestors(body).find(|&i| elements[i].role == "listitem").expect("the text belongs to a list item");
+    let marker = elements.iter().enumerate().find(|(i,e)| !e.exiting && e.text.as_deref() == Some(marker)
+        && ancestors(*i).find(|&i| elements[i].role == "listitem") == Some(row)).expect("the item's own marker").0;
+    let list = ancestors(row).find(|&i| elements[i].role == "list").expect("the containing list");
+    (elements[marker].clone(), elements[body].clone(), elements[list].clone())
+}
+
+fn marker_room(rt: &Runtime<State>, marker: &ElementInfo) -> (f32, f32) {
+    rt.layout_audit().iter().find(|p| p.path == marker.path).and_then(|p| p.text_width).expect("the actual marker's retained text layout")
+}
+
+#[test]
+fn job227_actual_atkinson_markers_fit_the_widest_number_of_each_list() {
+    let _family = rune::text::with_families(look::FAMILIES.0, look::FAMILIES.1);
+    let rt = marker_window("atkinson", "atkinson", "largest");
+    let elements = rt.elements();
+    for ((num1, body1), (num2, body2)) in [
+        (("1.", "First list item"), ("2.", "Second list item")),
+        (("9.", "Before the next decade"), ("10.", "After the next decade")),
+        (("1.", "Nested first item"), ("2.", "Nested second item")),
+    ] {
+        let (a, first, _) = numbered_item(&elements, num1, body1);
+        let (b, second, _) = numbered_item(&elements, num2, body2);
+        let (words_a, room_a) = marker_room(&rt, &a);
+        let (words_b, room_b) = marker_room(&rt, &b);
+        let widest = words_a.max(words_b);
+        assert!(room_a + 0.01 >= widest && room_b + 0.01 >= widest,
+            "{num1}/{num2}: actual Atkinson Mono needs {widest:.2}; allocated widths {room_a:.2}/{room_b:.2}");
+        assert!((a.rect[2] - b.rect[2]).abs() < 0.01, "a list's markers have one common width");
+        for (number, text) in [(a, first), (b, second)] {
+            assert!((number.rect[0] + number.rect[2] - text.rect[0]).abs() < 0.1, "marker box ends at its own item's beginning");
+            assert!((number.rect[1] - text.rect[1]).abs() < 0.1, "marker stays on its own first line");
+        }
+    }
+}
+
+fn glyph_boxes(rt: &Runtime<State>, marker: &ElementInfo, body: &ElementInfo) -> Vec<[f32; 4]> {
+    rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+        && i.rect[0] >= marker.rect[0] - 2.0 && i.rect[0] < body.rect[0] - 0.5
+        && i.rect[1] >= marker.rect[1] && i.rect[1] < marker.rect[1] + marker.rect[3])
+        .map(|i| [i.rect[0] - body.rect[0], i.rect[1] - marker.rect[1], i.rect[2], i.rect[3]]).collect()
+}
+
+// The old marker ends a space before the item. Compare its real glyph instances,
+// not just the nominal padding; the default reply must not shift by a point.
+fn old_marker_glyphs(number: &str, font: rune::TextStyle, indent: f32) -> Vec<[f32; 4]> {
+    let gap = rune::text::measure("x x", &[], font, None).0 - rune::text::measure("xx", &[], font, None).0;
+    let mut rt = Runtime::new((number.to_owned(), font, indent, gap), |(number, font, indent, gap), _| {
+        row().pl(96.0).child(text(number.clone()).font(*font).exact_lines().w(*indent).align(rune::Align::End).pr(*gap).key("original-number"))
+            .child(el().w(1.0).h(font.line_px()).key("original-body"))
+    }, (240.0, 80.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let mark = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("original-number")).unwrap();
+    let body = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("original-body")).unwrap();
+    rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH)
+        .map(|i| [i.rect[0] - body.rect[0], i.rect[1] - mark.rect[1], i.rect[2], i.rect[3]]).collect()
+}
+
+#[test]
+fn job227_default_numbered_item_and_nested_marker_keep_their_old_glyph_and_body_positions() {
+    let _family = rune::text::with_families(look::FAMILIES.0, look::FAMILIES.1);
+    let rt = marker_window("figtree", "geist", "standard");
+    let elements = rt.elements();
+    for (number, body, indent) in [("1.", "First list item", 20.0), ("1.", "Nested first item", 12.0)] {
+        let (mark, body, list) = numbered_item(&elements, number, body);
+        assert!((body.rect[0] - list.rect[0] - indent).abs() < 0.1, "the existing root/nested item indentation remains");
+        let (words, room) = marker_room(&rt, &mark);
+        assert!(room + 0.01 >= words, "the default {number} now has its full marker box, including nested defaults");
+        assert!((mark.rect[0] + mark.rect[2] - body.rect[0]).abs() < 0.1, "the outside marker's right edge is unchanged");
+        let prior = old_marker_glyphs(number, mark.text_style.unwrap(), indent);
+        let actual = glyph_boxes(&rt, &mark, &body);
+        assert_eq!(prior.len(), 2, "both original glyphs were shaped");
+        assert_eq!(actual.len(), 2, "both current glyphs paint beside the item");
+        assert!(prior.iter().zip(&actual).all(|(a,b)| a.iter().zip(b).all(|(a,b)| (a-b).abs() <= 1.0)),
+            "the old and new marker's glyph geometry stays at the same right edge: {prior:?} vs {actual:?}");
+    }
+}
