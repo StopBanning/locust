@@ -595,12 +595,12 @@ fn job227_actual_atkinson_markers_fit_the_widest_number_of_each_list() {
     let _family = rune::text::with_families(look::FAMILIES.0, look::FAMILIES.1);
     let rt = marker_window("atkinson", "atkinson", "largest");
     let elements = rt.elements();
-    for ((num1, body1), (num2, body2)) in [
-        (("1.", "First list item"), ("2.", "Second list item")),
-        (("9.", "Before the next decade"), ("10.", "After the next decade")),
-        (("1.", "Nested first item"), ("2.", "Nested second item")),
+    for ((num1, body1), (num2, body2), indent) in [
+        (("1.", "First list item"), ("2.", "Second list item"), 20.0_f32),
+        (("9.", "Before the next decade"), ("10.", "After the next decade"), 20.0),
+        (("1.", "Nested first item"), ("2.", "Nested second item"), 12.0),
     ] {
-        let (a, first, _) = numbered_item(&elements, num1, body1);
+        let (a, first, list) = numbered_item(&elements, num1, body1);
         let (b, second, _) = numbered_item(&elements, num2, body2);
         let (words_a, room_a) = marker_room(&rt, &a);
         let (words_b, room_b) = marker_room(&rt, &b);
@@ -608,7 +608,15 @@ fn job227_actual_atkinson_markers_fit_the_widest_number_of_each_list() {
         assert!(room_a + 0.01 >= widest && room_b + 0.01 >= widest,
             "{num1}/{num2}: actual Atkinson Mono needs {widest:.2}; allocated widths {room_a:.2}/{room_b:.2}");
         assert!((a.rect[2] - b.rect[2]).abs() < 0.01, "a list's markers have one common width");
+        let font = a.text_style.unwrap();
+        assert_eq!(font.family, rune::Family::Mono, "the actual marker uses the selected code face, not the reply face");
+        let gap = rune::text::measure("x x", &[], font, None).0 - rune::text::measure("xx", &[], font, None).0;
+        let expected = indent.max(widest.ceil() + gap);
+        assert!((a.rect[2] - expected).abs() < 0.1, "the marker width is just the actual widest number and trailing space: {} vs {expected}", a.rect[2]);
         for (number, text) in [(a, first), (b, second)] {
+            assert!((text.rect[0] - list.rect[0] - indent).abs() < 0.1, "the reader's existing item inset is retained");
+            assert!(number.visible[0] <= number.rect[0] + 1.0 && number.visible[0] + number.visible[2] >= number.rect[0] + number.rect[2] - 1.0,
+                "the complete outside marker is horizontally visible in the actual conversation");
             assert!((number.rect[0] + number.rect[2] - text.rect[0]).abs() < 0.1, "marker box ends at its own item's beginning");
             assert!((number.rect[1] - text.rect[1]).abs() < 0.1, "marker stays on its own first line");
         }
