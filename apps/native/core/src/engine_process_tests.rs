@@ -677,3 +677,35 @@ fn job222_b_a_malformed_steering_answer_is_not_a_refusal() {
     worker.join().unwrap();
     assert_eq!(got,answers.map(|(_,given)|given));
 }
+
+#[test]
+fn job223_v2_compare_send_cannot_fall_back_to_an_older_engine(){
+    use std::io::{BufRead,Write};
+    let t=Temp::new();
+    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let owner=std::thread::spawn(move||{
+        let (mut socket,_)=listener.accept().unwrap();
+        let mut line=String::new();BufReader::new(&mut socket).read_line(&mut line).unwrap();
+        let request:Value=serde_json::from_str(&line).unwrap();
+        assert_eq!(request["op"],"compare-send");
+        assert_eq!(request["origin"]["windowSendId"],"compare_send_v2_cmp_fixture_123");
+        writeln!(socket,"{}",json!({"error":"The engine does not know the request compare-send."})).unwrap();
+    });
+    let client=Client::chat_loopback(address);
+    let origin=Origin{window_send_id:Some("compare_send_v2_cmp_fixture_123".into()),..Default::default()};
+    let job=Send{teammate:codec(&t,"ask"),conversation:None,prompt:"Synthetic ask".into(),model:None,effort:None};
+    assert_eq!(client.send(job,origin).unwrap_err(),"The engine does not know the request compare-send.");
+    owner.join().unwrap();
+}
+
+#[test]
+fn job223_real_inprocess_compare_refuses_an_unpermitted_marker_before_native_admission(){
+    let t=Temp::new();let store=t.store();
+    let _hooks=native::hooks::install(store.clone(),fake("success"));
+    let origin=Origin{window_send_id:Some("compare_send_v2_cmp_fixture_123".into()),..Default::default()};
+    let job=Send{teammate:codec(&t,"ask"),conversation:None,prompt:"Synthetic ask".into(),model:None,effort:None};
+    assert_eq!(crate::engine_api::InProcess.send(job,origin).unwrap_err(),crate::compare::UNKNOWN_COMPARISON);
+    let dir=store.ledger_dir().unwrap();
+    assert!(!dir.exists()||std::fs::read_dir(dir).unwrap().next().is_none());
+}
