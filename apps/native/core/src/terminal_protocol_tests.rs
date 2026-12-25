@@ -51,3 +51,37 @@ fn the_real_pty_receives_the_device_report_without_a_window_poll() {
     });
     t.poll().unwrap();
 }
+
+#[test]
+fn mouse_reports_match_xterm_modes_encodings_and_reset_even_when_another_mode_was_current(){
+    use super::{MouseAction as A,MouseEncoding as E,MouseEvent,MouseModifiers,MouseProtocol as P};
+    let (mut p,rx,_pipe)=test_protocol(TerminalColors::default());
+    let event=|action,button|MouseEvent{action,button,cell:[3,4],pixel:[17,31],mods:MouseModifiers{shift:true,alt:false,ctrl:true}};
+    assert!(p.mouse_mode().report(event(A::Press,0)).is_none());
+    p.process(b"\x1b[?9");
+    assert_eq!(p.mouse_mode().protocol,P::Off);
+    p.process(b"h");
+    let mode=p.mouse_mode();
+    assert_eq!(mode.report(event(A::Press,0)).unwrap(),b"\x1b[M #$");
+    assert!(mode.report(event(A::Release,0)).is_none());
+    assert!(mode.report(event(A::WheelDown,0)).is_none());
+    p.process(b"\x1b[?1002;1006h");
+    let mode=p.mouse_mode();
+    assert_eq!(mode.report(event(A::Press,0)).unwrap(),b"\x1b[<20;3;4M");
+    assert_eq!(mode.report(event(A::Drag,0)).unwrap(),b"\x1b[<52;3;4M");
+    assert_eq!(mode.report(event(A::Release,0)).unwrap(),b"\x1b[<20;3;4m");
+    assert!(mode.report(event(A::Move,3)).is_none());
+    assert_eq!(mode.report(event(A::WheelUp,0)).unwrap(),b"\x1b[<84;3;4M");
+    p.process(b"\x1b[?1005h\x1b[?1015h");
+    assert_eq!(p.mouse_mode().encoding,E::Sgr);
+    p.process(b"\x1b[?1003;1016h\x1b[?1016$p");
+    assert_eq!(rx.try_recv().unwrap(),b"\x1b[?1016;1$y");
+    let mode=p.mouse_mode();
+    assert_eq!(mode.report(event(A::Move,3)).unwrap(),b"\x1b[<55;17;31M");
+    // xterm resets the exclusive category even if this is not its active mode.
+    p.process(b"\x1b[?1000l\x1b[?1006l");
+    assert_eq!(p.mouse_mode().protocol,P::Off);
+    assert_eq!(p.mouse_mode().encoding,E::Default);
+    p.process(b"\x1b]0;literal [ ?1003h title\x07\x1bP\x1b[?1003h\x1b\\");
+    assert_eq!(p.mouse_mode().protocol,P::Off);
+}
