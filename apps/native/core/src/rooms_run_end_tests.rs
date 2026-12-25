@@ -340,3 +340,25 @@ fn job222_post_receipt_write_failure_never_starts_the_marked_member_again(){
     assert_eq!(ready.missions["tm_wren"],"m_exact");
     assert!(ready.starting.is_empty());
 }
+
+#[test]
+fn job222_restart_recovers_only_an_unambiguous_exact_marked_receipt(){
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren","tm_booty","tm_unclear"])).unwrap();
+    let post=room_store::add_post(&t.1,&room.room_id,NewPostInput{
+        text:"One question".into(),missions:BTreeMap::new(),queued:ids(&["tm_wren","tm_booty","tm_unclear"]),
+        refused:BTreeMap::new(),to:Vec::new()
+    }).unwrap();
+    for member in ["tm_wren","tm_booty","tm_unclear"]{
+        assert!(room_store::reserve_starting(&t.1,&room.room_id,&post.post_id,member).unwrap());
+    }
+    marked_ledger(&t.1,"m_exact",&room.room_id,&post.post_id,Some("tm_wren"));
+    marked_ledger(&t.1,"m_ambiguous_1",&room.room_id,&post.post_id,Some("tm_booty"));
+    marked_ledger(&t.1,"m_ambiguous_2",&room.room_id,&post.post_id,Some("tm_booty"));
+    resume_after_restart(&t.1);
+    let held=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(held.missions,BTreeMap::from([("tm_wren".into(),"m_exact".into())]));
+    assert_eq!(held.starting,["tm_booty","tm_unclear"]);
+    assert!(held.queued.is_empty());assert!(held.refused.is_empty());
+    on_slot_released(&t.1);
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0],held);
+}

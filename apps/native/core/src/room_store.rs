@@ -1234,6 +1234,8 @@ mod tests {
         assert_eq!(held().starting,["tm_wren"]);
         let raw:Value=serde_json::from_slice(&std::fs::read(t.store.rooms_json_path().unwrap()).unwrap()).unwrap();
         assert_eq!(raw["rooms"][0]["posts"][0]["starting"],json!(["tm_wren"]));
+        assert_eq!(raw["rooms"][0]["posts"][0]["queued"],json!(["tm_booty"]),
+            "an older reader must never see the reserved member as runnable");
         retry_starting(&t.store,&room.room_id,&post.post_id,"tm_wren").unwrap();
         assert_eq!(held().queued,["tm_wren","tm_booty"]);
         assert!(held().starting.is_empty());
