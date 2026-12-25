@@ -300,7 +300,7 @@ pub(crate) fn set_dock_badge(label: &str) {
 /// marked as a template so macOS tints it for a light or dark menu bar. A click opens its menu, as a Mac's do.
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_menu_bar {
-    use crate::menu_bar::{AWAY, DUE, INSTALL, MenuItem, OPEN, QUIT, TrayHost, TrayImage};
+    use crate::menu_bar::{AWAY, DUE, MenuItem, OPEN, QUIT, TrayHost, TrayImage};
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
@@ -309,7 +309,7 @@ pub(crate) mod mac_menu_bar {
     use std::sync::Arc;
 
     /// A pick's tag is its id's place here.
-    const IDS: [&str; 5] = [OPEN, AWAY, DUE, QUIT, INSTALL];
+    const IDS: [&str; 4] = [OPEN, AWAY, DUE, QUIT];
 
     pub struct Picks(Arc<dyn Fn(&str) + Send + Sync>);
 

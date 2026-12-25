@@ -45,7 +45,6 @@ pub const OPEN: &str = "open";
 pub const AWAY: &str = "away";
 pub const DUE: &str = "due";
 pub const QUIT: &str = "quit";
-pub const INSTALL: &str = "install-update";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuItem {
@@ -115,46 +114,24 @@ impl<H: TrayHost + ?Sized> TrayHost for Box<H> {
 /// pointer closes it.
 pub struct MenuBar<H: TrayHost> {
     pub host: H,
-    items: Vec<MenuItem>,
-    shown: Option<Vec<MenuItem>>,
-    update: bool,
+    labels: Option<String>,
 }
 
 impl<H: TrayHost> MenuBar<H> {
     pub fn new(host: H) -> Self {
-        Self { host, items: Vec::new(), shown: None, update: false }
+        Self { host, labels: None }
     }
 
     /// Says the tray's line and, when it changed, its menu. True when the menu was rebuilt.
     pub fn say(&mut self, working_names: &[&str], live_runs: usize, next_due: &str, away: Option<&str>) -> bool {
         self.host.set_tooltip(&tray_line(working_names, live_runs));
-        self.set_base_menu(tray_menu(next_due, away))
-    }
-
-    /// Keep the known routine menu intact even when its worker is still reading.
-    pub fn set_base_menu(&mut self, items: Vec<MenuItem>) -> bool {
-        self.items = items;
-        self.publish()
-    }
-
-    pub fn set_update_offer(&mut self, ready: bool) -> bool {
-        self.update = ready;
-        self.publish()
-    }
-
-    fn publish(&mut self) -> bool {
-        let mut items = self.items.clone();
-        if self.update {
-            let at = items.iter().position(|item| item.id == QUIT).unwrap_or(items.len());
-            items.insert(at, MenuItem {
-                id: INSTALL,
-                label: locust_core::updates::RESTART_AND_INSTALL.into(),
-                enabled: true,
-            });
+        let items = tray_menu(next_due, away);
+        let labels = items.iter().map(|item| item.label.as_str()).collect::<Vec<_>>().join("\n");
+        if self.labels.as_deref() == Some(labels.as_str()) {
+            return false;
         }
-        if self.shown.as_ref() == Some(&items) { return false; }
         self.host.set_menu(&items);
-        self.shown = Some(items);
+        self.labels = Some(labels);
         true
     }
 }
