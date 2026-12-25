@@ -615,7 +615,8 @@ mod tests {
         assert!(write_observed(&store,&merged,&collision,None,&[],false).is_err());
         // An independently owned first row must not be overwritten by a new
         // row reusing its ID, even though the old window never saw the ID.
-        assert!(write_observed(&store,&original,&merged,None,&[],false).is_err());
+        let mut reused=original.clone();reused.push(merged[2].clone());
+        assert!(write_observed(&store,&original,&reused,None,&[],false).is_err());
         // New writes must not repair an unreadable queue as though it were empty.
         let path=queue_path(&store).unwrap();
         std::fs::write(&path,b"{not a list").unwrap();
