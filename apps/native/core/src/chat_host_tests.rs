@@ -855,6 +855,8 @@ fn a_second_locust_cannot_own_the_same_folders_chat_apps() {
     let root = RemoveOnDrop(std::env::temp_dir().join(format!("chat-lease-{:x}", std::process::id())));
     let first = owner_lease(&root.0).expect("the first owner makes the folder and holds it");
     assert!(owner_lease(&root.0).is_none(), "two owners would answer every chat message twice");
+    // As a program being started holds it for a moment.
+    let _copy = first.try_clone().unwrap();
     drop(first);
     assert!(owner_lease(&root.0).is_some(), "the next owner can take over once the first has gone");
 }

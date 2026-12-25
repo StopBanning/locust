@@ -203,15 +203,12 @@ fn a_paragraph_with_inline_maths_sets_its_words_in_the_replys_paragraph_type() {
 
 const GEMINI_REPLY: &str = include_str!("../../tests/fixtures/gemini-reply-fixture.md");
 
+/// Electron draws `<em>` upright at 500 because its prose face had no italic file, and its own note says to give
+/// `font-style: italic` back once one is bundled (shell.css:1476-1503). Figtree's italic has been since (tokens.css:151).
 #[test]
-fn gemini_emphasis_uses_the_same_size_and_upright_weight_as_electron() {
-    // case: ThreadItems.tsx:345–350; shell.css:1504–1508 (upright emphasis at weight 500).
-    let italic = css(".lc-agentline blockquote em", "font-style").unwrap_or_else(|| {
-        SHELL_CSS.split(".lc-agentline blockquote em {").nth(1).unwrap().split('}').next().unwrap()
-            .lines().find_map(|line| line.trim().strip_prefix("font-style: ")).unwrap().trim_end_matches(';').into()
-    });
-    let weight: f32 = css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap();
-    assert_eq!(italic, "normal");
+fn gemini_emphasis_slants_at_the_size_and_weight_of_its_sentence() {
+    // case: ThreadItems.tsx:345–350; shell.css:1500–1503 ("give `<em>` `font-style: italic` back").
+    assert!(SHELL_CSS.contains("If an italic face is ever licensed and bundled"), "Electron's reason for the upright rule");
     let p = Palette::new(true);
     let body = GEMINI_REPLY.lines().find(|line| line.starts_with("*(No existing")).unwrap();
     let clean = rune_kit::markdown::parse(body);
@@ -219,12 +216,12 @@ fn gemini_emphasis_uses_the_same_size_and_upright_weight_as_electron() {
     let font = type_::prose("standard");
     let (a, b, _) = inl.spans.iter().find(|(_,_,mark)| *mark == rune_kit::markdown::Style::Em).unwrap();
     let span = inline_markdown_spans(inl, &p, font).into_iter().find(|mark| mark.start == *a as u32 && mark.end == *b as u32).unwrap();
-    assert_eq!((span.italic,span.weight,span.size), (false,Some(weight),None), "upright emphasis inherits the full prose size");
+    assert_eq!((span.italic,span.weight,span.size), (true,None,None), "emphasis inherits the prose's own size and weight");
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let draw = draw(body, true, "standard");
     let els = draw.elements();
     let line = with_text(&els, &inl.text);
-    eprintln!("Gemini upright note: CSS prose {} pt, Native line height {} pt", font.size, line.rect[3]);
+    eprintln!("Gemini note: CSS prose {} pt, Native line height {} pt", font.size, line.rect[3]);
     let lines = (line.rect[3] / font.line_px()).round();
     assert!((1.0..=2.0).contains(&lines) && (line.rect[3] - lines * font.line_px()).abs() < 0.6, "{:?} vs {}", line.rect, font.line_px());
 }
@@ -279,10 +276,9 @@ fn gemini_fence_badges_and_rules_already_match_their_electron_tokens() {
 }
 
 #[test]
-fn the_mounted_reply_applies_electrons_emphasis_not_synthetic_slant() {
-    // case: shell.css:1504–1518 and ThreadItems.tsx:348–349, through the actual reply style.
+fn the_mounted_reply_draws_emphasis_in_the_faces_own_italic() {
+    // case: shell.css:1500–1503 and ThreadItems.tsx:348–349, through the actual reply style.
     let words = "(No existing system was modified.)";
-    let weight: f32 = css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap();
     let fonts = crate::look::FAMILIES;
     let _scope = rune::text::with_families(fonts.0,fonts.1);
     let mut actual = Runtime::with_text(
@@ -290,16 +286,18 @@ fn the_mounted_reply_applies_electrons_emphasis_not_synthetic_slant() {
         |(s, body, dark), _| reply_markdown_for_tests(s, body, &Palette::new(*dark)),
         (720.0,120.0), Env::new(true,1.0), rune::text::TextSystem::new(crate::look::FONTS, fonts),
     );
-    let mut expected = Runtime::with_text(
-        (State::default(), words.to_owned(), true),
-        |(_,words,dark), _| {
+    let probe = |italic: bool| Runtime::with_text(
+        (words.to_owned(), true, italic),
+        |(words,dark,italic), _| {
             let mut span = rune::Span::new(0,words.len());
-            span.weight = Some(css(".lc-agentline blockquote em", "font-weight").unwrap().parse().unwrap());
+            span.italic = *italic;
             rune::rich(words.clone(), vec![span]).font(type_::prose("standard")).color(Palette::new(*dark).text).exact_lines().w_full()
         }, (720.0,120.0), Env::new(true,1.0), rune::text::TextSystem::new(crate::look::FONTS, fonts),
     );
+    let (mut expected, mut upright) = (probe(true), probe(false));
     actual.frame(0.0);
     expected.frame(0.0);
+    upright.frame(0.0);
     // Ignore parent offsets and keep each glyph's geometry, not just the element's fixed-width rect.
     let glyphs = |instances: &[rune::render::Instance]| {
         let mut rects: Vec<_> = instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH).map(|i| i.rect).collect();
@@ -307,12 +305,13 @@ fn the_mounted_reply_applies_electrons_emphasis_not_synthetic_slant() {
         for r in &mut rects { r[0] -= x; r[1] -= y; }
         rects
     };
-    let (a,b)=(glyphs(&actual.instances),glyphs(&expected.instances));
+    let (a,b,c)=(glyphs(&actual.instances),glyphs(&expected.instances),glyphs(&upright.instances));
     // Subpixel rasterization later in the phrase can differ with the enclosing layout. The
-    // opening "(No" already distinguishes both the bare weight and a synthesized italic.
+    // opening "(No" already tells the italic from the upright.
     assert!(actual.elements().iter().any(|e| e.text.as_deref() == Some(words)), "the entire note is drawn");
     assert_eq!(a.get(..3).expect("the reply paints the opening"), b.get(..3).expect("the probe paints the opening"),
-        "the actual reply's opening has the glyph shapes and spacing of upright {weight}");
+        "the reply's opening has the glyph shapes and spacing of the italic");
+    assert_ne!(b.get(..3), c.get(..3), "the italic is a face of its own, not the upright");
 }
 
 #[test]

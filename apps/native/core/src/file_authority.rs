@@ -109,7 +109,12 @@ pub fn local_path(path: &str) -> bool {
 /// identity is verified before reading; a symlink can never widen them.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadRefusal { Outside, LinkedOut, Missing, NotFile, TooLarge(u64) }
-pub struct CheckedRead { pub path: PathBuf, file: fs::File, pub len: u64 }
+pub struct CheckedRead {
+    pub path: PathBuf,
+    /// Lets go of a lock taken in `locked_bytes` at once, even while a program starting now holds a copy of it.
+    file: crate::shared_write::Locked,
+    pub len: u64,
+}
 impl CheckedRead {
     /// A PDF reading shares the window's source-file lock, without
     /// reopening the pathname. Keep the descriptor alive until its new
@@ -118,14 +123,14 @@ impl CheckedRead {
         if self.len>limit{return Err(ReadRefusal::TooLarge(self.len));}
         self.file.try_lock().map_err(|_|ReadRefusal::Missing)?;
         let mut bytes=Vec::new();
-        (&mut self.file).take(limit+1).read_to_end(&mut bytes).map_err(|_|ReadRefusal::Missing)?;
+        (&mut *self.file).take(limit+1).read_to_end(&mut bytes).map_err(|_|ReadRefusal::Missing)?;
         if bytes.len() as u64>limit{return Err(ReadRefusal::TooLarge(bytes.len() as u64));}
         Ok((self,bytes))
     }
-    pub fn bytes(self, limit: u64) -> Result<Vec<u8>,ReadRefusal> {
+    pub fn bytes(mut self, limit: u64) -> Result<Vec<u8>,ReadRefusal> {
         if self.len>limit {return Err(ReadRefusal::TooLarge(self.len));}
         let mut bytes=Vec::new();
-        self.file.take(limit+1).read_to_end(&mut bytes).map_err(|_|ReadRefusal::Missing)?;
+        (&mut *self.file).take(limit+1).read_to_end(&mut bytes).map_err(|_|ReadRefusal::Missing)?;
         if bytes.len() as u64>limit {return Err(ReadRefusal::TooLarge(bytes.len() as u64));}
         Ok(bytes)
     }
@@ -155,7 +160,7 @@ pub fn checked_read(requested: &str, roots: &[PathBuf], named: impl FnOnce(&Path
     let measured=file.metadata().map_err(|_|ReadRefusal::Missing)?;
     if !measured.is_file(){return Err(ReadRefusal::NotFile);}
     if !opened_here(&file,&real,&roots).map_err(|_|ReadRefusal::LinkedOut)? {return Err(ReadRefusal::LinkedOut);}
-    Ok(CheckedRead{path:real,file,len:measured.len()})
+    Ok(CheckedRead{path:real,file:crate::shared_write::Locked::new(file),len:measured.len()})
 }
 
 // Check where the opened descriptor really landed, not another stat of the
@@ -214,7 +219,10 @@ fn a_file_that_grew_after_it_was_measured_is_refused_whole(){
     std::fs::write(&file,b"1234").unwrap();
     let opened=||checked_read(&file.to_string_lossy(),std::slice::from_ref(&root),|_|false).unwrap();
     let (kept,bytes)=opened().locked_bytes(4).map_err(|e|format!("{e:?}")).unwrap();
-    assert_eq!(bytes,b"1234","as long as the limit is allowed");drop(kept);
+    assert_eq!(bytes,b"1234","as long as the limit is allowed");
+    // A program being started holds a copy for a moment; the paper opens again all the same.
+    let _copy=kept.file.try_clone().unwrap();drop(kept);
+    drop(opened().locked_bytes(4).map_err(|e|format!("{e:?}")).unwrap());
     let (locked,plain)=(opened(),opened());
     std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"56789").unwrap();
     assert_eq!(locked.locked_bytes(4).map(|(_,bytes)|bytes),Err(ReadRefusal::TooLarge(5)));
