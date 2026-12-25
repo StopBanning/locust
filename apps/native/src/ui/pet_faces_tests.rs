@@ -636,3 +636,47 @@ fn job226_a_panicking_atlas_reader_releases_its_worker_slot_and_other_faces_stil
     home_wears(&rt, "scout", &r);
     assert!(rt.state.pet_faces.reads.borrow().is_empty());
 }
+
+#[test]
+fn job226_a_newly_worn_idle_face_asks_for_its_sheet_and_wakes_without_another_input() {
+    let (_scratch, store) = fixture_store();
+    let p = fixture_pet("wake-new-pet");
+    let mut rt = owned_home(&[], Limits::default(), Some(store));
+    let (wake, woke) = std::sync::mpsc::sync_channel(8);
+    *rt.state.pet_faces.waker.borrow_mut() = Some(Arc::new(move || { let _ = wake.try_send(()); }));
+    rt.state.pet_faces.loader = Some(Arc::new(|_, _| Some(fixture_cut(13))));
+    // Codec's card is idle, so only the sheet request should wake this pet lane.
+    rt.update(|s, _| set_worn(s, "codec", Some(p.clone())));
+    rt.frame(0.0);
+    woke.recv_timeout(Duration::from_secs(5)).expect("a newly mounted idle pet wakes the read lane");
+    assert_eq!(rt.state.pet_faces.wanted.borrow().len(), 1, "two visible copies use one request");
+    while woke.try_recv().is_ok() {}
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(woke.try_recv().is_err(), "ordinary redraw of the already requested idle sheet wakes nothing");
+    rt.update(|s, tx| { poll(s, tx); });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        // The answer may be there already, including in the look that asked for it.
+        rt.update_if(|s, tx| poll(s, tx));
+        rt.frame(0.0);
+        if faces::drawn_pet("home-card-face-codec").as_deref() == Some(p.id.as_str()) { break; }
+        woke.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("the loaded sheet did not wake its owner");
+    }
+    home_wears(&rt, "codec", &p);
+}
+
+#[test]
+fn job226_retiring_an_unworn_buddy_sheet_retires_its_classification_too() {
+    let buddy = fixture_pet(locust_core::buddy_moves::CODEX_BUDDY.id);
+    let mut rt = owned_home(&[("codec", buddy.clone())], Limits { sheets: 0, bytes: 0, slots: 128 }, None);
+    let mut cut = fixture_cut(1);
+    cut.4 = true;
+    see_answer(&mut rt, &buddy, cut);
+    home_wears(&rt, "codec", &buddy);
+    assert!(rt.state.pet_faces.other_buddies.borrow().contains(&key_of(&buddy)));
+    rt.update(|s, _| set_worn(s, "codec", None));
+    rt.frame(0.0);
+    assert!(!rt.state.pet_faces.sheets.borrow().contains_key(&key_of(&buddy)));
+    assert!(!rt.state.pet_faces.other_buddies.borrow().contains(&key_of(&buddy)), "the retired sheet leaves no stale classification entry");
+}

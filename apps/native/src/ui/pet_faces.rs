@@ -331,10 +331,14 @@ pub(crate) fn cut_sheet(width: u32, height: u32, rgba: &[u8], rows: u8) -> Vec<(
     out
 }
 
-fn ask_for(faces: &PetFaces, pet: &PetRef, key: &str) {
+fn ask_for(faces: &PetFaces, pet: &PetRef, key: &str, has_store: bool) {
     let mut wanted = faces.wanted.borrow_mut();
     if !wanted.iter().any(|w| key_of(w) == key) {
         wanted.push(pet.clone());
+        drop(wanted);
+        // A view at rest may have no next poll. A newly mounted owner asks exactly once;
+        // the bounded read lane wakes again when it has room. No timer for an idle face.
+        if has_store && let Some(wake) = faces.waker.borrow().as_ref() { wake(); }
     }
 }
 
@@ -344,7 +348,7 @@ pub(crate) fn buddy_uses_own_sheet(s: &State, pet: &PetRef) -> bool {
     let key = key_of(pet);
     faces.own_sheet(&key);
     if !faces.sheets.borrow().contains_key(&key) {
-        ask_for(faces, pet, &key);
+        ask_for(faces, pet, &key, s.data.is_some());
     }
     faces.other_buddies.borrow().contains(&key)
 }
@@ -378,7 +382,7 @@ pub(crate) fn pet_face(
     let sheets = faces.sheets.borrow();
     let Some(sheet) = sheets.get(&key) else {
         drop(sheets);
-        ask_for(faces, pet, &key);
+        ask_for(faces, pet, &key, s.data.is_some());
         return None;
     };
     let Sheet::Ready { cells, rows, tweens, .. } = sheet else { return None };
