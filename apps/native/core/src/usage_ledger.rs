@@ -272,6 +272,20 @@ pub fn usage_turns_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
     usage_turns(store)
 }
 
+/// Paired Team spend, like Electron mission-history.ts spendByTeammate:
+/// each receipt belongs to the owner of that exact mission, not to the
+/// first mission of a conversation which may have since been reassigned.
+pub(crate) fn usage_turns_by_mission_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
+    for dir in [store.root().join("mission-ledger"), electron_ledger(store)] {
+        if !dir_reads_whole(&dir) { return Err(USAGE_READ_FAIL.to_owned()); }
+    }
+    Ok(collect_usage_missions(store)?.into_iter().filter_map(|(id, records)| {
+        let mut turn = usage_turn_of(&id, &records)?.turn;
+        turn.conversation = id;
+        Some(turn)
+    }).collect())
+}
+
 fn dir_reads_whole(dir: &Path) -> bool {
     if !dir.exists() {
         return true;
