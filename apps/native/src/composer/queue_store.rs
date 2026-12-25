@@ -381,6 +381,15 @@ pub(crate) fn write_observed(
     store: &Store, before: &[QueuedRow], after: &[QueuedRow],
     originals: Option<&[QueuedRow]>, returning: &[String], wait: bool,
 ) -> Result<Vec<QueuedRow>, String> {
+    write_observed_with_refusal(store,before,after,originals,returning,&[],wait)
+}
+
+/// A proved refusal of a mid-turn handover returns the original rows in
+/// exactly their prior state. An unknown handover never uses this exception.
+pub(crate) fn write_observed_with_refusal(
+    store: &Store, before: &[QueuedRow], after: &[QueuedRow],
+    originals: Option<&[QueuedRow]>, returning: &[String], refused: &[String], wait: bool,
+) -> Result<Vec<QueuedRow>, String> {
     let _write = store.hold_queue_writes(wait)?;
     let (disk, mut pending) = read_file(store)?;
     let mut merged = merge_observed(&disk, &pending, before, after, returning)?;
@@ -406,7 +415,7 @@ pub(crate) fn write_observed(
     } else {
         for row in &mut merged {
             if returning.contains(&row.id) && pending.iter().any(|r| r.id == row.id) {
-                if row.held.is_none() && row.retry_at.is_none() {
+                if row.held.is_none() && row.retry_at.is_none() && !refused.contains(&row.id) {
                     row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
                 }
                 pending.retain(|r| r.id != row.id);

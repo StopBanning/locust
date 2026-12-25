@@ -326,3 +326,72 @@ fn job211_restored_folders_wait_for_the_engine_and_keep_the_offer_on_an_unknown(
     assert_eq!(locust_core::folders::path_of(&store,&id).unwrap().as_deref(),Some(old));
     assert!(rt.find("restore-folders").is_some());
 }
+
+// The managed, real Send now control uses the same durable reserve as a
+// queued Send. App.tsx:7383–7405,11202–11216 hands the row to the live run;
+// Native preserves an unknown receipt, rather than losing or repeating it.
+#[test]
+fn job222_b_managed_send_now_preserves_unknown_but_not_confirmed_steering() {
+    if !child("job222_b_managed_send_now_preserves_unknown_but_not_confirmed_steering") { return; }
+    use locust_core::mid_turn::Given;
+    let rig=Rig::new(true);
+    for given in [Given::Unknown,Given::Refused,Given::Steered,Given::Already] {
+        let (_temp,store)=crate::org::tests::temp_store();
+        let _hooks=native::hooks::install(store.clone(),None);
+        let mut s=thread_scene();
+        s.data=Some(store.clone());
+        rig.setup(&mut s);
+        let rows=composer::queue_store::saved_queued_messages(&serde_json::json!([
+            {"id":"steer_words","key":ID,"text":"Queued words"}
+        ])).unwrap();
+        composer::write_queue(&store,&rows).unwrap();
+        composer_wiring::begin_queue_for_test(&mut s);
+        let mut rt=Box::new(rune::Runtime::new(s,crate::view,(1440.,1000.),rune::Env::new(true,1.)));
+        let deadline=Instant::now()+LIMIT;
+        let land=|rt:&mut rune::Runtime<State>|{
+            loop {
+                rt.update(|s,tx|{ composer_wiring::poll_queue_io(s,tx); });
+                settle(rt);
+                if !rt.state.queue_io.blocked(){break;}
+                rig.wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("queue receipt wakes");
+            }
+        };
+        land(&mut rt);
+        press(&mut rt,"queued-steer-now");
+        land(&mut rt);
+        match rig.calls.recv_timeout(LIMIT).unwrap(){
+            Call::Steer(id,text,thread)=>{assert_eq!((id.as_str(),text.as_str()),(ID,"Queued words"));assert_ne!(thread,std::thread::current().id());}
+            other=>panic!("{other:?}"),
+        }
+        assert!(composer::read_queue(&store).unwrap().is_empty());
+        assert!(composer::queue_store::read_for_desk(&store).is_err(),"the actual words are reserved before the host call");
+        assert!(composer::queue_store::recover_queue(&store).unwrap().is_empty(),"a live steering receipt cannot be offered by an opening window");
+        type_while_held(&mut rt,"composer");
+        assert!(rig.calls.try_recv().is_err());
+        rig.answers.send(Reply::Steer(given)).unwrap();
+        let until=Instant::now()+LIMIT;
+        loop {
+            let mut answered=false;
+            rt.update(|s,_|answered=composer_wiring::settle_steer(s));
+            if answered {break;}
+            rig.wakes.recv_timeout(until.saturating_duration_since(Instant::now())).expect("steering wakes");
+        }
+        land(&mut rt);
+        let stored=composer::read_queue(&store).unwrap();
+        match given {
+            Given::Unknown=>{
+                assert_eq!(stored[0].text,"Queued words");
+                assert_eq!(stored[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+                assert!(rt.find("queued-steer-now").is_none(),"an unknown word cannot be steered again");
+            }
+            Given::Refused=>{
+                assert_eq!(stored[0].text,"Queued words");
+                assert!(stored[0].held.is_none(),"the proved refusal keeps the prior queue state");
+            }
+            Given::Steered|Given::Already=>assert!(stored.is_empty()),
+        }
+        assert!(composer::queue_store::read_for_desk(&store).is_ok(),"the matched reply clears only its own journal");
+        assert!(words(&rt,"Still typing"));
+        assert!(rig.calls.try_recv().is_err());
+    }
+}

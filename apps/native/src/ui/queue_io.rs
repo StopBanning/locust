@@ -125,6 +125,8 @@ enum Intent {
     },
     ClosingRestore,
     FinishReceipt,
+    Steer { mission: String, text: String, originals: Rows },
+    RestoreSteer { originals: Rows, refused: bool },
     Send {
         row: composer::QueuedRow,
         originals: Rows,
@@ -232,6 +234,12 @@ fn start_edit(s: &mut State) {
                 s.queue_rows.iter().filter(|r| r.key != row.key || !ids.contains(&r.id)).cloned().collect()
             }
             Intent::DeskAppend { .. } => unreachable!("A desk write never queues behind a pending acknowledgement"),
+            Intent::RestoreSteer { originals, .. } => {
+                let mut rows=originals.clone();
+                rows.extend(s.queue_rows.iter().filter(|r| !originals.iter().any(|old|old.id==r.id)).cloned());
+                rows
+            }
+            Intent::Steer { .. } => unreachable!("Steer never queues behind a pending acknowledgment"),
             Intent::FinishReceipt => unreachable!("Receipt cleanup writes immediately"),
             Intent::ClosingRestore => unreachable!("Closing restore writes immediately"),
             Intent::Send { .. } => unreachable!("Send never queues behind a pending acknowledgment"),
@@ -268,7 +276,7 @@ pub(crate) fn desk_append(s:&mut State, workspace:std::path::PathBuf, value:serd
 fn write(s: &mut State, rows: Rows, intent: Intent) {
     let Some(store) = s.data.clone() else { return; };
     let originals = match &intent {
-        Intent::Send { originals, .. } => Some(originals.clone()),
+        Intent::Send { originals, .. } | Intent::Steer { originals, .. } => Some(originals.clone()),
         _ => None,
     };
     let desk=match &intent {
@@ -277,12 +285,16 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
     };
     let before = s.queue_io.observed.clone();
     let returning = s.queue_io.pending_owned.clone();
+    let refused: Vec<String> = match &intent {
+        Intent::RestoreSteer { originals, refused: true } => originals.iter().map(|r|r.id.clone()).collect(),
+        _ => Vec::new(),
+    };
     s.queue_io.writing = Some(intent);
     #[cfg(test)]
     let desk_gate=s.queue_io.desk_gate.clone();
     #[cfg(test)]
     let hook = s.queue_io.write_hook.clone();
-    s.queue_io.answer.request((store, rows, originals,desk,before,returning), move |(store, rows, originals,desk,before,returning)| {
+    s.queue_io.answer.request((store, rows, originals,desk,before,returning,refused), move |(store, rows, originals,desk,before,returning,refused)| {
         if let Some((workspace,before))=desk{
             let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
                 #[cfg(test)]
@@ -309,11 +321,38 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
             let reply = reply.and_then(|()| write(&store, &rows));
             return Answer::Written(rows, reply, lease);
         }
-        match composer::queue_store::write_observed(&store, &before, &rows, originals.as_deref(), &returning, true) {
+        match composer::queue_store::write_observed_with_refusal(&store, &before, &rows, originals.as_deref(), &returning, &refused, true) {
             Ok(saved) => Answer::Written(saved, Ok(()), lease),
             Err(why) => Answer::Written(rows, Err(why), None),
         }
     });
+}
+
+pub(super) fn steer_row(s: &mut State, mission: String, text: String, originals: Rows) -> bool {
+    if s.queue_io.blocked() || s.queue_io.closing || s.steering.is_pending() { return false; }
+    let rest = s.queue_rows.iter().filter(|r|!originals.iter().any(|old|old.id==r.id)).cloned().collect();
+    write(s,rest,Intent::Steer{mission,text,originals});
+    true
+}
+
+pub(super) fn steer_returned(s:&mut State, mut originals: Rows, given: locust_core::mid_turn::Given) {
+    use locust_core::mid_turn::Given;
+    match given {
+        Given::Steered | Given::Already => {
+            finish_known_refusal(s, originals.into_iter().map(|r|r.id).collect());
+        }
+        Given::Refused | Given::Unknown => {
+            let refused = given == Given::Refused;
+            if !refused {
+                for row in &mut originals {
+                    row.held = Some(composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+                }
+            }
+            // Both returns go through the queue worker and the lease remains
+            // live until the restored rows and journal removal land together.
+            defer(s,Intent::RestoreSteer { originals, refused });
+        }
+    }
 }
 
 pub(super) fn send_row(s: &mut State, key: String, mut row: composer::QueuedRow, rest: Rows, forced: bool) {
@@ -371,7 +410,7 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                 }
                 match result {
                     Ok(()) => {
-                        if let Intent::Send { originals, .. } = &intent {
+                        if let Intent::Send { originals, .. } | Intent::Steer { originals, .. } = &intent {
                             let ids: Vec<_> = originals.iter().map(|r|r.id.clone()).collect();
                             s.queue_io.pending_owned.extend(ids.iter().cloned());
                             if let Some(lease) = lease { s.queue_io.dispatch_leases.push((ids,lease)); }
@@ -390,6 +429,11 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                         if let Intent::Rekey { from, to, .. } = &intent {
                             composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, true, None);
                             if s.queue_send_now.as_ref() == Some(to) { s.queue_send_now = None; }
+                        }
+                        if let Intent::Steer { originals, .. } = &intent {
+                            for row in &mut s.queue_rows {
+                                if originals.iter().any(|r|r.id==row.id) { row.held=Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
+                            }
                         }
                         if let Intent::Send { row, .. } = intent
                             && let Some(front) = s.queue_rows.iter_mut().find(|front| front.key == row.key && front.id == row.id)
@@ -481,7 +525,7 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         // A Send whose removal has just landed must not start a turn during shutdown.
         // Put the original rows back through the same bounded background write.
         // Words taken out for Edit would go to a box that is about to close.
-        if let Intent::Send { originals, .. } | Intent::Remove { edit: true, originals, .. } = intent {
+        if let Intent::Send { originals, .. } | Intent::Steer { originals, .. } | Intent::Remove { edit: true, originals, .. } = intent {
             put_back(s, originals);
         }
         return;
@@ -512,6 +556,9 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         // The box moved, was typed in or changed routes while the removal was being saved. Electron's Edit always
         // hands the words back (App.tsx); here they go back where they were queued.
         Intent::Remove { edit: true, originals, .. } => put_back(s, originals),
+        Intent::Steer { mission, text, originals } => {
+            super::start_steering(s,mission,text,originals);
+        }
         Intent::Send { row, originals, draft } => {
             let ids = originals.iter().map(|original| original.id.clone()).collect();
             s.queue_originals = originals;
