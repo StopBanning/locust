@@ -953,7 +953,7 @@ pub(super) fn submit_post(s: &mut State) {
     s.rooms.draft.replace_text("");
     s.rooms.sending = Some(text.clone());
     #[cfg(test)]
-    let stand_in=s.phone_anywhere_link.desk_reads.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone();
+    let stand_in=s.phone_anywhere_link.room_test_engine();
     s.rooms.action_job.request((), move |()| {
         #[cfg(test)]
         let engine:&dyn locust_core::engine_api::EngineApi=match &stand_in{Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api()};

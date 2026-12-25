@@ -398,6 +398,11 @@ pub(crate) fn routine_host(
 
 impl PhoneAnywhereLink {
     #[cfg(test)]
+    pub(super) fn room_test_engine(&self)->Option<Arc<dyn locust_core::engine_api::EngineApi>>{
+        self.desk_reads.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_live(&self) -> bool {
         self.live.is_some()
     }
