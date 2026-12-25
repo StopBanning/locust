@@ -179,13 +179,13 @@ fn rooms_reading(){
     s.rooms.readable=true;
     s.mission_owners.insert("reader-m".into(),id);
     s.ledger_summaries.insert("reader-m".into(),ledger::Summary{mission_id:"reader-m".into(),runtime:"codex".into(),model:"model".into(),created_at:"2026-12-01T10:00:01Z".into(),..Default::default()});
-    s.rooms.transcripts.insert("reader-m".into(),crate::room_screen::RoomTranscriptView{phase:"completed".into(),answer_text:"Reader fixture room answer".into(),started_at:"2026-12-01T10:00:01Z".into(),runtime:"codex".into(),model:"model".into(),..Default::default()});
+    s.rooms.transcripts.insert("reader-m".into(),crate::room_screen::RoomTranscriptView{phase:"completed".into(),answer_text:"## Reader fixture room heading\n\nReader fixture room answer".into(),started_at:"2026-12-01T10:00:01Z".into(),runtime:"codex".into(),model:"model".into(),..Default::default()});
     s.mission_owners.insert("reader-m2".into(),second);
     s.ledger_summaries.insert("reader-m2".into(),ledger::Summary{mission_id:"reader-m2".into(),runtime:"codex".into(),model:"model".into(),created_at:"2026-12-01T10:00:02Z".into(),..Default::default()});
     s.rooms.transcripts.insert("reader-m2".into(),crate::room_screen::RoomTranscriptView{phase:"completed".into(),answer_text:"Reader fixture other room answer".into(),started_at:"2026-12-01T10:00:02Z".into(),runtime:"codex".into(),model:"model".into(),..Default::default()});
     with_reader(&mut s);
     let rt=mount(s);
-    reading_words(&rt,&["Reader fixture room user","Reader fixture room answer","Reader fixture other room answer"],"room");
+    reading_words(&rt,&["Reader fixture room user","Reader fixture room heading","Reader fixture room answer","Reader fixture other room answer"],"room");
 }
 #[inline(never)]
 fn compare_reading(){
