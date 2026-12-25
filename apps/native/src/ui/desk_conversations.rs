@@ -19,14 +19,14 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Changed { Recent, Seen }
+enum Changed { Recent, Org(crate::org::OrgState), Seen }
 #[derive(Default)]
 pub(super) struct Notices {
     changes: Mutex<Vec<(Profile, Changed)>>,
     // Two browser workers cannot put the same native record in and out
     // of the trash simultaneously. This gate does not cover other calls.
     trash: Mutex<()>,
+    organization: Mutex<()>,
 }
 pub(super) type Shared = Arc<Notices>;
 
@@ -88,10 +88,11 @@ fn organize(store: &Store, channel: &str, args: &[DeskValue]) -> Answer {
                 crate::org::settle_mission(store, &mut org, mission, settled)
             }
             _ => unreachable!("registered organization action"),
-        }
+        }?;
+        Ok::<_, String>(org)
     })();
     match result {
-        Ok(()) => changed(json!({"ok":true,"data":{}})),
+        Ok(org) => Answer { value: DeskValue::Json(json!({"ok":true,"data":{}})), changed: Some(Changed::Org(org)) },
         Err(why) if channel == "teammates:pinMission" && why.starts_with("At most") =>
             teammate_failure(&format!("{why}.")),
         Err(_) => teammate_failure(failing),
@@ -341,6 +342,10 @@ pub(super) fn register(handlers: &mut HashMap<String, DeskHandler>, store: Store
             let engine: &dyn EngineApi = match &stand_in { Some(engine) => engine.as_ref(), None => locust_core::engine_api::api() };
             #[cfg(not(test))]
             let engine = locust_core::engine_api::api();
+            // Keep publication of organization receipts ordered with each
+            // browser write; the poll installs only the three changed fields.
+            let _organization = matches!(channel, "teammates:renameMission" | "teammates:pinMission" | "teammates:settleMission")
+                .then(|| notices.organization.lock().unwrap_or_else(|e| e.into_inner()));
             let out = if matches!(channel, "mission:delete" | "mission:restore") {
                 let _trash = notices.trash.lock().unwrap_or_else(|e| e.into_inner());
                 answer(&store, engine, channel, args)?
@@ -365,7 +370,17 @@ pub(super) fn poll(s: &mut State, notices: &Shared) -> bool {
     let mut seen = false;
     for (scope, change) in changes.into_iter().filter(|(scope, _)| scope == &profile) {
         let _ = scope;
-        match change { Changed::Recent => recent = true, Changed::Seen => seen = true }
+        match change {
+            Changed::Recent => recent = true,
+            Changed::Org(org) => {
+                s.org.titles = org.titles;
+                s.org.pins = org.pins;
+                s.org.settled = org.settled;
+                s.org.teammates_org_unreadable = false;
+                recent = true;
+            }
+            Changed::Seen => seen = true,
+        }
     }
     if recent { crate::refresh_recent(s); }
     if seen { s.home.changelog_marked = true; }
