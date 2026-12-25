@@ -2251,3 +2251,7 @@ mod launch_guard_tests;
 #[cfg(test)]
 #[path = "claude_background_journal_tests.rs"]
 mod journal_tests;
+
+#[cfg(test)]
+#[path = "desk_background_tests.rs"]
+mod desk_background_tests;
