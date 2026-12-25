@@ -390,7 +390,7 @@ pub fn wait_open(l: &Look, id: &str, face: Option<El>, title: &str, who: Option<
 /// what it asks, then its buttons (`.lc-boardwait__acts`, 12094-12110) all sit inside it.
 pub fn wait_card(l: &Look, key: String, open: El, said: Vec<El>, acts: Vec<El>) -> El {
     let acts = acts.into_iter().fold(row().w_full().min_w(0.0).gap(l.t.px("space-3")).center_y().flex_wrap(), |acts, act| {
-        acts.child(act.h(BOARD_WAIT_ACT_HEIGHT))
+        acts.child(act.min_h(BOARD_WAIT_ACT_HEIGHT).min_w(0.0).max_w_frac(1.0).shrink())
     });
     said.into_iter()
         .fold(
@@ -424,12 +424,13 @@ pub fn wait_where(l: &Look, id: &str, where_: &str) -> El {
 
 /// `.lc-control.lc-control--boxed` (shell.css:9095-9131) among a waiting card's buttons: Review, Answer, Change it first.
 pub fn wait_boxed(l: &Look, label: &str) -> El {
-    row().px(l.t.px("space-3")).center_y().radius(l.t.px("radius-control"))
+    row().px(l.t.px("space-3")).py(4.0).center_y().radius(l.t.px("radius-control"))
+        .min_w(0.0).max_w_frac(1.0).shrink()
         .fill(l.c("bg-control")).border(1.0, l.c("border-control")).border_layout()
         .hover(l.c("hover-surface")).hover_border(l.c("border-hover"))
         .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
         .role("button").label(label.to_owned())
-        .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")))
+        .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")).min_w(0.0).shrink().wrap_anywhere())
 }
 
 /// BoardScreen.tsx:198–202 and shell.css:12011–12045, 26110–26116: separate ellipses,

@@ -103,3 +103,29 @@ fn job231_unowned_board_card_has_the_small_placeholder_and_body_title() {
     assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
         i.rect.iter().zip(nobody.rect).all(|(a,b)| (*a-b).abs()<0.6)), "actual painted dashed placeholder");
 }
+
+#[test]
+fn job231_board_wait_action_grows_to_hold_words_in_a_narrow_card() {
+    let mut rt = Box::new(rune::Runtime::new(false, |_,_| {
+        let l = crate::look::controls::Look::new(true);
+        col().child(col().w(112.0).child(crate::conversation_board::wait_card(&l,
+            "waiting-card".into(), text("Waiting"), vec![], vec![
+                crate::conversation_board::wait_boxed(&l, "Change it first").key("reply")
+                    .on_press(|held: &mut bool| *held = true),
+                crate::conversation_board::wait_boxed(&l, "Dismiss").key("dismiss")
+            ])))
+    }, (280.0, 400.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let entry = |key| els.iter().find(|e| e.key.as_deref()==Some(key)).unwrap();
+    let reply = entry("reply");
+    let dismiss = entry("dismiss");
+    let card = entry("waiting-card");
+    assert!(reply.rect[3] >= 32.0 && dismiss.rect[3] >= 32.0);
+    assert!(reply.rect[3] > 32.0, "the long label can grow instead of clipping");
+    assert!(dismiss.rect[1] >= reply.rect[1]+reply.rect[3]);
+    assert!(reply.rect[0]+reply.rect[2] <= card.rect[0]+card.rect[2]+0.5);
+    let (x,y) = rt.find("reply").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
+    assert!(rt.state);
+}
