@@ -529,9 +529,7 @@ pub(super) fn in_door_box(s: &State, p: &Palette, local_apps: El) -> El {
 
 fn settings_note(l: &crate::look::controls::Look, words: impl Into<String>) -> El {
     // shell.css:25730–25735 (.lc-settings__note): 12px on 1.42 lines, at most 58ch.
-    let font = type_::LABEL.lh(12.0 * 1.42);
-    text(words.into()).font(font).color(l.c("text-secondary"))
-        .max_w(58.0 * rune::text::measure("0", &[], font, None).0).shrink().wrap()
+    crate::settings_panel::components::setting_lede(l, "", words).shrink()
 }
 
 fn copy_address(s: &State, l: &crate::look::controls::Look, address: String) -> El {

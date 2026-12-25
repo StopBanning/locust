@@ -1404,3 +1404,13 @@ fn a_held_greeting_cannot_start_after_the_dialog_voice_or_profile_changes() {
         assert_eq!(trace.started.load(Ordering::SeqCst), 0, "{change}");
     }
 }
+
+#[test]
+fn job231_d_teammate_title_uses_the_dialog_tracking() {
+    let rt=draw(state(None));
+    let title=info(&rt,"team-dialog-title");
+    assert_eq!(title.text_style.unwrap().tracking,-0.15);
+    let subtitle=info(&rt,"team-dialog-sub");
+    let close=info(&rt,"team-dialog-close");
+    assert!(subtitle.target[0]+subtitle.target[2]<=close.target[0]);
+}

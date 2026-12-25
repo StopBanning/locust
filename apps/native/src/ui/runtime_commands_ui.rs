@@ -461,7 +461,8 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
             .font(type_::BODY.features("'tnum' 1")).color(l.c("text-muted")).wrap());
     }
     // The later .lc-menu--right rule at shell.css:18270–18275 wins over the earlier 300px declaration.
-    let mut menu = col().key("context-ring-menu").w(268.0).max_h(420.0)
+    let max_h = rune::memo::layout_with("app-window", |r| (r[3] * 0.6).min(420.0)).unwrap_or(420.0);
+    let mut menu = col().key("context-ring-menu").w(268.0).max_h(max_h)
         .radius(crate::look::shape::RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU).clip_rounded(crate::look::shape::RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU).fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong")).border_layout()
         .role("menu").label("Context")

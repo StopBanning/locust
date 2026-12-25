@@ -645,6 +645,12 @@ fn turn_automatic(s: &mut State) {
     start(s, Job::Automatic(on));
 }
 
+/// The sole .lc-settingrow in each flat .lc-settingrows group (Screens.tsx:2514–2552,
+/// shell.css:12584–12596 and 25775–25798).
+fn agent_setting_receipt(key: &str) -> El {
+    row().key(key.to_owned()).w_full().min_h(44.0).mt(4.0).py(11.0).gap(16.0).center_y()
+}
+
 /// Below the rows: the switch with its sentence, or -- in a copy that is not the installed Locust -- why there is none.
 fn keep_current(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     let k = &s.agent_updates;
@@ -652,18 +658,16 @@ fn keep_current(s: &State, l: &crate::look::controls::Look) -> Option<El> {
         return None;
     }
     if k.held_here {
-        return Some(text(updates::HELD_HERE_NOTE.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-held-here"));
+        return Some(agent_setting_receipt("agents-held-row")
+            .child(text(updates::HELD_HERE_NOTE.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap().key("agents-held-here")));
     }
     if !k.read {
         return None;
     }
     let on = k.state.automatic;
     Some(
-        row()
-            .w_full()
-            .gap(12.0)
-            .center_y()
-            .child(text(updates::keep_current_note(on).to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap().grow(1.0).shrink().key("agents-keep-current-note"))
+        agent_setting_receipt("agents-keep-current-row")
+            .child(text(updates::keep_current_note(on).to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap().grow(1.0).shrink().key("agents-keep-current-note"))
             .child(crate::look::controls::switch(l, on, "Update Codex CLI and Copilot CLI on their own", s.agent_updates_job.is_pending()).key("agents-keep-current").on_press(turn_automatic)),
     )
 }
@@ -1583,11 +1587,11 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     if !for_home && s.agents_install.started.is_none() && !s.agents_install_job.is_pending()
         && let Some((id, Err(failure))) = &s.agents_install.outcome
     {
-        body = body.child(col().gap(l.t.px("space-2"))
+        body = body.child(agent_setting_receipt("agents-refusal-row").child(col().w_full().gap(l.t.px("space-2"))
             .child(text(format!("{} {}", failure.what, failure.next))
-                .font(type_::BODY).color(l.c("text-primary")).wrap_anywhere()
+                .font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap_anywhere()
                 .role("alert").key("agents-install-refusal"))
-            .children(failure.command.clone().map(|command| copy_line(&l, format!("agents-copy-install-{id}"), command))));
+            .children(failure.command.clone().map(|command| copy_line(&l, format!("agents-copy-install-{id}"), command)))));
     }
     if !deferred.is_empty() {
         let flags: Vec<bool> = deferred.iter().map(|(f, _)| agents::install_command(&f.id).is_some()).collect();
@@ -1638,11 +1642,8 @@ fn settings_runtime_tag(l: &crate::look::controls::Look, id: &str, tag: &str) ->
     if let Some(first) = word.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    let ty = rune::TextStyle { weight: 500.0, ..crate::look::type_::LABEL };
-    row().key(format!("agents-status-{id}")).self_start()
-        .child(el().key(format!("agents-status-dot-{id}")).size(12.0, ty.line_px()).a11y_hidden()
-            .radial_gradient([0.25, 0.55], 3.5, [(0.0, ink), (3.0 / 3.5, ink), (1.0, Color::TRANSPARENT)]))
-        .child(text(word).font(ty).color(ink))
+    crate::look::controls::status_tag(&word, ink, format!("agents-status-dot-{id}"), format!("agents-status-text-{id}"))
+        .key(format!("agents-status-{id}")).self_start()
 }
 
 #[cfg(any(test, feature = "tooling"))]

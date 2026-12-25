@@ -2420,6 +2420,14 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
         }
         menu = menu.child(item);
     }
+    // Composer.tsx:2597–2599, shell.css:18148–18154: the current mode's connector
+    // explanation is a ruled footer, not only a hover word on the launcher.
+    let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
+    if let Some(note) = locust_core::mode_facts::connectors_note(&runtime, current, has_connectors) {
+        menu = menu.child(col().w_full().key("mode-connectors-note").py(l.t.px("space-4")).px(l.t.px("space-5"))
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+            .child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()));
+    }
     menu
 }
 

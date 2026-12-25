@@ -280,3 +280,14 @@ fn assert_compaction_notice(completed: bool) {
         "Electron puts a shield beside the compaction sentence");
     assert_eq!(notice.text_color, Some(crate::look::tokens(true).color("text-muted")));
 }
+
+#[test]
+fn job231_d_context_menu_caps_at_sixty_percent_of_a_short_window() {
+    let mut s=conversation("claude");
+    s.runtime_commands.ring_open=true;
+    let mut rt=rune::Runtime::new(s,|s,_|col().key("app-window").w_full().h_full().children(crate::context_ring::menu(s,&Palette::new(true))),
+        (500.0,240.0),rune::Env::new(true,1.0));
+    rt.frame(0.0);rt.settle_all();rt.frame(1.0);
+    let menu=element(&rt,"context-ring-menu");
+    assert!(menu.target[3]<=144.0+0.5,"{:?}",menu.target);
+}

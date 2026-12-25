@@ -142,6 +142,31 @@ pub(crate) fn ch_width(font: TextStyle,count: f32)->f32 {
     rune::text::advance("0",font)*count
 }
 
+pub(crate) fn status_tag_style() -> TextStyle { TextStyle { weight: 500.0, ..crate::look::type_::LABEL } }
+
+/// The ordinary `.lc-control` and its boxed variant (shell.css:9095–9131,9149–9156).
+/// Unlike .lc-button they use control text and 4×6 padding, not a fixed 30px box.
+pub(crate) fn quiet_control(l: &Look, label: &str, boxed: bool, disabled: bool) -> El {
+    let mut e = row().px(6.0).py(4.0).center_y().radius(l.t.px("radius-control"))
+        .child(text(label.to_owned()).font(l.ty.control)
+            .color(l.c(if disabled { "text-muted" } else { "text-secondary" })));
+    if boxed {
+        e = e.fill(l.c("bg-control")).border(1.0, l.c(if disabled { "border-hairline" } else { "border-control" })).border_layout();
+        if !disabled { e = e.hover_border(l.c("border-hover")); }
+    }
+    if !disabled { e = e.hover(l.c("hover-surface")); }
+    focusable(l, e, label, disabled)
+}
+
+/// Late .lc-tag: shell.css:26142–26175. Keep the radial dot behind a 12px leading seat.
+pub(crate) fn status_tag(words: &str, ink: Color, dot_key: String, text_key: String) -> El {
+    let ty = status_tag_style();
+    row().center_y()
+        .child(el().key(dot_key).size(12.0, ty.line_px()).a11y_hidden()
+            .radial_gradient([0.25, 0.55], 3.5, [(0.0, ink), (3.0 / 3.5, ink), (1.0, Color::TRANSPARENT)]))
+        .child(text(words.to_owned()).key(text_key).font(ty).color(ink))
+}
+
 /// `.lc-primarybutton`: the one filled control in a dialog, ivory on dark and ink on light, 32 high, semibold 14.
 pub fn primary_button(l:&Look,label:&str,disabled:bool)->El{
     primary_button_kind(l,label,disabled,false)

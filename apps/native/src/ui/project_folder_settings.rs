@@ -319,7 +319,7 @@ fn check_row(s: &State, l: &Look, folder: &str) -> El {
         .child(components::note(l, "A command Locust runs in a teammate's folder after a turn that changed files, such as npm test. Only failures that were not there at the last check count. Set here only: a project never chooses its own."))
         .child(row().w_full().gap(l.t.px("space-3")).center_y()
             .child(text_input(&panel.check_command, type_::COMPOSER_CHIP.mono()).key("settings-check-command")
-                .label("Check after edits").h(34.0).px(12.0).py((34.0 - type_::COMPOSER_CHIP.line_px()) * 0.5)
+                .label("Check after edits").h(34.0).px(11.0).py((34.0 - type_::COMPOSER_CHIP.line_px()) * 0.5)
                 .grow(1.0).shrink().min_w(0.0).radius(l.t.px("radius-button")).border(1.0,l.c("border-card"))
                 .fill(l.c("bg-raised")).color(l.c("text-primary")).placeholder("npm test",l.c("text-muted"))
                 .on_edit(|s: &mut State| &mut s.settings_panel.check_command)

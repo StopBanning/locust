@@ -405,3 +405,25 @@ fn a_press_on_the_disabled_send_does_not_start_typing() {
     rt.frame(0.016);
     assert_eq!(rt.cursor(), rune::Cursor::Text);
 }
+
+#[test]
+fn job231_d_mode_menu_connector_note_is_visible_under_the_modes() {
+    let mut s=State::default();
+    crate::mode_menu_scene(&mut s);
+    // Claude's connector note exists even with no configured local server.
+    if let Some(ledger)=s.ledger.as_mut(){ledger.header.runtime=Some("claude".into());}
+    for mate in &mut s.teammates {mate.runtime=Some("claude".into());}
+    s.picks.clear();
+    let mut rt=Runtime::new(s,crate::view,(1219.0,900.0),Env::new(true,1.0));
+    rt.frame(0.0);rt.settle_all();rt.frame(1.0);
+    let all=rt.elements();
+    let foot=find(&all,"mode-connectors-note");
+    let menu=find(&all,"mode-menu");
+    let l=crate::look::controls::Look::new(true);
+    assert!(foot.path.starts_with(&menu.path));
+    assert_eq!(foot.border_width,1.0);
+    let note=all.iter().find(|e|e.path.starts_with(&foot.path)&&e.text.as_deref().is_some_and(|t|t.contains("Your connectors work"))).unwrap();
+    assert_eq!(note.text_color,Some(l.c("text-muted")));
+    assert_eq!(note.text_style.unwrap().size,type_::BODY.size);
+    assert!((note.target[0]-foot.target[0]-12.0).abs()<0.5);
+}

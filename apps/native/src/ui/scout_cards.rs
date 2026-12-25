@@ -961,7 +961,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
             let id_skip = card_id.to_owned();
             btns = btns
                 .child(
-                    controls::button(l, "Apply", Tone::Active, busy)
+                    controls::primary_button(l, "Apply", busy)
                         .role("button")
                         .label("Apply")
                         .key(format!("scout-fix-apply-{card_id}"))
@@ -1442,7 +1442,8 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         } else {
             "Look now"
         };
-        let mut look_btn = controls::button(l, look_label, Tone::Neutral, s.scout.looking)
+        let mut look_btn = controls::ghost_button(l, look_label)
+            .opacity(if s.scout.looking { 0.5 } else { 1.0 }).disabled(s.scout.looking).focusable(!s.scout.looking)
             .role("button")
             .label(look_label)
             .key("scout-watching-look-now");
@@ -2052,6 +2053,10 @@ pub(super) mod tests {
         assert_eq!(receipt.text.as_deref(), Some("looked 12 min ago · nothing needs you"));
         assert_eq!(eye.trace_name, Some("eye"));
         assert_eq!(look.label.as_deref(), Some("Look now"));
+        // ScoutCards.tsx:224; the ghost is 32 high, transparent, border-strong.
+        assert_eq!(look.fill, rune::Color::TRANSPARENT);
+        assert_eq!(look.target[3],32.0);
+        assert_eq!(look.border, Look::new(true).c("border-strong"));
         assert_eq!(eye.parent, heading.parent);
         assert_eq!(heading.parent, receipt.parent);
         assert!(eye.rect[0] < heading.rect[0] && heading.rect[0] < receipt.rect[0] && receipt.rect[0] < look.rect[0]);
