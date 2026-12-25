@@ -272,15 +272,26 @@ fn blocker_ended(s: &mut State, result: ledger::RunEnd) {
 fn an_automatic_send_waits_for_the_blocking_run_but_dispatches_to_the_original_owner() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
+    busy_elsewhere(&mut s);
     let dispatch = refuse(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
-    rt.update(|s, tx| {
-        fresh_waiting(s);
-        drain_queue_after_turn(s, tx);
-    });
+    // Use the actual queue press and wait for its durable acknowledgement.
+    // Writing a raw fixture row behind QueueIo's back bypasses the observed
+    // baseline, making it indistinguishable from a second window's addition.
+    let (x,y)=rt.find("composer").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    rt.paste("Now add tests.");
+    rt.frame(0.016);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    land(&mut rt,&ready);
+    rt.update(|s,tx|drain_queue_after_turn(s,tx));
     assert!(!rt.state.queue_io.writing());
     assert_eq!(pairs(&disk.rows()), [("run_one", "Now add tests.")]);
+    assert_eq!(disk.rows()[0].wait_for.as_deref(),Some("run_other"));
+    assert!(!rt.state.queue_rows[0].restored);
+    assert!(dispatch.try_recv().is_err(),"the busy run has not released this queue");
     rt.update(|s, tx| {
         blocker_ended(s, ledger::RunEnd::Completed);
         drain_queue_after_turn(s, tx);
