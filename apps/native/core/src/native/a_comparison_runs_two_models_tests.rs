@@ -313,7 +313,14 @@ fn job221_comparison_slot_admission_is_never_an_ordinary_queue_destination() {
     let t=Temp::new();
     let store=t.store();
     let _g=hooks::install(store.clone(),codex_commands_hook(&t));
-    wren_with_standing_words(&t);
+    // This address check uses the public roster's checked reader, unlike
+    // the comparison driver's narrower test hook. Supply a complete entry
+    // (not the earlier tests' deliberately minimal standing-words record).
+    store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[{
+        "teammateId":"tm_wren","name":"Wren","role":"Code & Migrations","hue":"lime",
+        "createdAt":"2026-09-05T05:00:00Z","folder":t.0.join("work").canonicalize().unwrap(),
+        "instructions":"Saved standing words.","route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}
+    }],"missionOwners":{},"settings":{}})).unwrap();
     let hold=turns_wait(&t);
     let started=send_from(wren_turn(&t,"Check this fixture.","synthetic-model"),
         column(compare_slot_key(Some("tm_wren"),"cmp_1",CompareSlotId::A),None)).unwrap();
@@ -330,5 +337,6 @@ fn job221_comparison_slot_admission_is_never_an_ordinary_queue_destination() {
     assert!(crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),id).is_err());
     let ordinary=send_from(wren_turn(&t,"Ordinary fixture.","synthetic-model"),Origin::default()).unwrap();
     finished(&ordinary.conversation_id);
-    assert!(crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),ordinary.turn.as_deref().unwrap()).is_ok());
+    let ordinary_address=crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),ordinary.turn.as_deref().unwrap());
+    assert!(ordinary_address.is_ok(),"{ordinary_address:?}");
 }
