@@ -1255,6 +1255,22 @@ impl CompareStore {
         Ok(own)
     }
 
+    /// Startup recovery owns the same gate as a press, but repairing a known
+    /// receipt is not a second press or send. Re-read the row under that gate.
+    pub fn recovery_operation(&self,id:&str)->Result<(CompareOperation,Compare,bool),String>{
+        let store=self.profile.as_ref().ok_or(UNKNOWN_COMPARISON)?;
+        if !valid_compare_id(id){return Err(UNKNOWN_COMPARISON.into());}
+        let gate=crate::shared_write::try_lock_at(store,&store.root().join(OPERATIONS),id)
+            .map_err(|_|OPERATION_BUSY.to_owned())?;
+        let mut operation=CompareOperation::opened(gate,store,id)?;
+        operation.reconcile(store,id)?;
+        let child=self.get(id)?.ok_or(UNKNOWN_COMPARISON)?;
+        let parent=self.get(child.rerun_of.as_deref().ok_or(UNKNOWN_COMPARISON)?)?.ok_or(UNKNOWN_COMPARISON)?;
+        if child.settled||child.kept.is_some()||parent.rerun_of.is_some(){return Err(UNKNOWN_COMPARISON.into());}
+        let linked=parent.reruns.iter().any(|r|r==id);
+        Ok((operation,child,linked))
+    }
+
     fn index_write(&self)->Result<Option<crate::shared_write::Locked>,String>{
         self.profile.as_ref().map(|store|crate::shared_write::lock(store,"compares-write")).transpose()
     }

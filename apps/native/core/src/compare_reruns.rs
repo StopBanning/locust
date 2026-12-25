@@ -49,6 +49,17 @@ pub trait CompareRerunsHost: Send + Sync + 'static {
         Ok(self.judge(compare,route,criteria,panel))
     }
     fn tidy_checked(&self, compare:&Compare, _held:bool)->Result<(),String>{self.tidy(compare);Ok(())}
+    // Legacy stand-ins retain their earlier recovery contract. The native
+    // owner supplies the guarded, fresh receipt road below.
+    fn recover_leftover(&self,store:&CompareStore,compare:&Compare)->Result<Option<Compare>,String>{
+        let mut ids:Vec<_>=compare.slots.iter().flat_map(|c|c.mission_ids.iter().cloned()).collect();
+        if let Some(j)=&compare.judge{
+            ids.extend(j.mission_ids.iter().cloned());ids.extend(j.panel_mission_ids.iter().cloned());
+        }
+        if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
+        self.tidy_checked(compare,false)?;
+        store.settle(&compare.compare_id).map(Some)
+    }
     fn problem(&self, _origin:&str, _why:&str){}
     fn poll_ms(&self) -> u64 {
         3_000
@@ -245,20 +256,7 @@ impl CompareReruns {
             {
                 continue;
             }
-            let mut ids: Vec<String> = compare
-                .slots
-                .iter()
-                .flat_map(|c| c.mission_ids.iter().cloned())
-                .collect();
-            if let Some(j) = &compare.judge {
-                ids.extend(j.mission_ids.iter().cloned());
-                ids.extend(j.panel_mission_ids.iter().cloned());
-            }
-            if !self.host.live_checked(&ids).is_ok_and(|live|live.is_empty()) {
-                continue;
-            }
-            if self.host.tidy_checked(&compare,false).is_err(){continue;}
-            if let Ok(over) = self.store.settle(&compare.compare_id) {
+            if let Ok(Some(over))=self.host.recover_leftover(&self.store,&compare){
                 self.tell(vec![over]);
             }
         }

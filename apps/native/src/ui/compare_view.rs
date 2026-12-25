@@ -325,7 +325,7 @@ pub(super) struct CompareState {
     rerun_start: Latest<((PathBuf,PathBuf),String,Result<(),String>)>,
     rerun_waker: Arc<Mutex<Option<Waker>>>,
     #[cfg(test)]
-    startup_live_read: Option<Box<dyn FnOnce() -> Result<Vec<String>, String> + Send>>,
+    startup_live_read: Option<Box<dyn FnMut() -> Result<Vec<String>, String> + Send>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
     rerun_receipt_problems: Arc<Mutex<Vec<String>>>,
@@ -2197,17 +2197,19 @@ fn request_compares(s: &mut State, recover: bool) {
             if recover {
                 // The ledger can still say a killed run is live. The same
                 // owner that admits turns decides whether any survived.
+                let fresh:Arc<dyn Fn()->Result<Vec<String>,String>+Send+Sync>=Arc::new(running_at_startup);
                 #[cfg(test)]
-                let live = startup_live_read.map_or_else(running_at_startup, |read| read());
-                #[cfg(not(test))]
-                let live = running_at_startup();
-                if let Ok(live) = live {
+                let fresh=if let Some(read)=startup_live_read {
+                    let read=Mutex::new(read);
+                    Arc::new(move || read.lock().unwrap_or_else(|e|e.into_inner())()) as Arc<dyn Fn()->Result<Vec<String>,String>+Send+Sync>
+                }else{fresh};
+                if let Ok(live) = fresh() {
                     let host = Arc::new(NativeRerunsHost {
                         store: store.clone(), cmp_store: cmp_store.clone(),
                         folder: None,
                         progress: Default::default(), dirty: Default::default(),
                         receipt_problems: Default::default(),
-                        recovery_live: Some(live.into_iter().collect()), engine:None, waker:Default::default(),
+                        recovery_live: Some(RecoveryOwner{initial:live.into_iter().collect(),fresh}), engine:None, waker:Default::default(),
                     });
                     CompareReruns::new(cmp_store.clone(), host).settle_leftover();
                 }
@@ -2761,6 +2763,11 @@ pub(super) fn preview_column_page(s: &mut State, slot: CompareSlotId, requested:
     s.compare.problem = None;
 }
 
+struct RecoveryOwner {
+    initial:HashSet<String>,
+    fresh:Arc<dyn Fn()->Result<Vec<String>,String>+Send+Sync>,
+}
+
 struct NativeRerunsHost {
     store: locust_core::store::Store,
     cmp_store: locust_core::compare::CompareStore,
@@ -2768,7 +2775,7 @@ struct NativeRerunsHost {
     progress: Arc<Mutex<Vec<RerunProgress>>>,
     dirty: Arc<AtomicBool>,
     receipt_problems: Arc<Mutex<Vec<String>>>,
-    recovery_live: Option<HashSet<String>>,
+    recovery_live: Option<RecoveryOwner>,
     engine: Option<Arc<dyn locust_core::engine_api::EngineApi>>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
@@ -2847,7 +2854,7 @@ impl CompareRerunsHost for NativeRerunsHost {
     }
     fn live(&self,mission_id:&str)->bool{self.live_checked(&[mission_id.into()]).map_or(true,|ids|!ids.is_empty())}
     fn live_checked(&self,ids:&[String])->Result<Vec<String>,String>{
-        let known=if let Some(live)=&self.recovery_live{live.clone()}else{
+        let known=if let Some(live)=&self.recovery_live{live.initial.clone()}else{
             self.engine().running_missions_now().map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?.into_iter().collect()
         };
         Ok(ids.iter().filter(|id|known.contains(*id)).cloned().collect())
@@ -2885,6 +2892,23 @@ impl CompareRerunsHost for NativeRerunsHost {
         if held{for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,compare,col)?;}}
         self.tidy(compare);
         Ok(())
+    }
+    fn recover_leftover(&self,store:&locust_core::compare::CompareStore,listed:&Compare)->Result<Option<Compare>,String>{
+        let (_operation,compare,linked)=store.recovery_operation(&listed.compare_id)?;
+        let ids:Vec<_>=compare.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
+            .chain(compare.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
+        // A durable linked child has exact admission/column history.
+        // Its earlier snapshot may have omitted a just-repaired run.
+        // An old, unlinked interrupted row retains the pre-existing
+        // Electron startup cleanup (including a killed ledger without end).
+        if linked{
+            let owner=self.recovery_live.as_ref().ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+            if (owner.fresh)()?.iter().any(|id|ids.contains(id)){return Ok(None);}
+            for id in &ids{self.phase_checked(id)?;}
+            for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,&compare,col)?;}
+        }else if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
+        self.tidy(&compare);
+        store.settle(&compare.compare_id).map(Some)
     }
     fn tell(&self,_compares:Vec<Compare>,progress:Vec<RerunProgress>){
         *self.progress.lock().unwrap_or_else(|e|e.into_inner())=progress;
@@ -7627,6 +7651,81 @@ mod compare_startup_recovery_job217_tests {
         recover_after_join(&mut s);
         assert!(!s.compare.startup_recovery, "a later team read is not another start");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job223_startup_repairs_linked_receipt_then_checks_fresh_owner_and_terminal_before_tidying(){
+        use serde_json::json;
+        let root=std::env::temp_dir().join(format!("rerun-repair-{}",locust_core::invariants::unique_nanos()));
+        let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+        let rows=locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let create=|rerun_of|CreateCompareInput{
+            teammate_id:None,prompt:"Read fixture".into(),routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("codex","b")],
+            changes:true,changes_in:Some(ChangesIn::Copy),blind:false,base:None,rerun_of,
+        };
+        let origin=rows.create(create(None)).unwrap();
+        let fixture=|mission:&str,terminal:bool,own_copy:bool|{
+            let (child,mut operation)=rows.create_guarded(create(Some(origin.compare_id.clone()))).unwrap();
+            rows.add_rerun(&origin.compare_id,&child.compare_id).unwrap();
+            let copy=compare_root(&store).join(locust_core::compare::compare_tree_id(&child.compare_id,CompareSlotId::A));
+            std::fs::create_dir_all(&copy).unwrap();
+            std::fs::write(copy.join("retained.txt"),"fixture").unwrap();
+            let marker=operation.begin_send("start-a").unwrap();
+            locust_core::compare::test_marked_admission(&store,&marker,||{
+                let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,mission,"Question","a","fixture","codex",&[],None,
+                    &json!({"windowSendId":marker,"cwd":if own_copy{copy.to_string_lossy()}else{root.to_string_lossy()}})).unwrap();
+                if terminal{writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();}
+                Ok(locust_core::engine::Started{conversation_id:mission.into(),mode:"ask".into(),turn:Some(mission.into())})
+            }).unwrap();
+            drop(operation); // the request answer or index write was lost
+            (child.compare_id,copy)
+        };
+        let (live,live_copy)=fixture("m_repair_live",true,true);
+        let (missing,missing_copy)=fixture("m_repair_missing",false,true);
+        let (ended,ended_copy)=fixture("m_repair_ended",true,true);
+        let (wrong,wrong_copy)=fixture("m_repair_wrong",true,false);
+        let build=||{
+            let mut s=State::default();
+            s.data=Some(store.clone());s.browser.initialized=true;s.home.folder_path=Some(root.to_string_lossy().into_owned());
+            Box::new(rune::Runtime::new(s,crate::view,(1219.0,800.0),rune::Env::new(true,1.0)))
+        };
+        // A lost fresh answer does not authorize deletion, even after
+        // the operation repaired a receipt. A later launch may check.
+        let mut rt=build();let mut first=true;
+        rt.state.compare.startup_live_read=Some(Box::new(move ||{
+            if std::mem::take(&mut first){Ok(vec![])}else{Err("Fixture owner disappeared".into())}
+        }));
+        rt.update(|s,_|{recover_once_joined(s);recover_after_join(s);});
+        rt.update(|s,_|wait_for_compares(s));
+        for (id,copy,mission) in [(&live,&live_copy,"m_repair_live"),(&missing,&missing_copy,"m_repair_missing"),
+            (&ended,&ended_copy,"m_repair_ended"),(&wrong,&wrong_copy,"m_repair_wrong")]{
+            let row=rows.get(id).unwrap().unwrap();
+            assert_eq!(row.slots[0].mission_ids,[mission],"startup repairs the exact lost receipt");
+            assert!(!row.settled&&copy.is_dir(),"unknown fresh owner keeps the copy");
+        }
+        drop(rt);
+        // Lose the end's index write again on a distinct child to prove
+        // that one successful recovery does not require a second launch.
+        let (later,later_copy)=fixture("m_repair_later",true,true);
+        let mut rt=build();
+        let reads=Arc::new(std::sync::atomic::AtomicUsize::new(0));let seen=reads.clone();
+        rt.state.compare.startup_live_read=Some(Box::new(move ||{
+            // The initial read missed the new child; only a fresh read
+            // after reconciliation knows its exact admitted mission.
+            Ok(if seen.fetch_add(1,Ordering::AcqRel)==0{vec![]}else{vec!["m_repair_live".into()]})
+        }));
+        rt.update(|s,_| {recover_once_joined(s);recover_after_join(s);});
+        rt.update(|s,_|wait_for_compares(s));
+        assert!(reads.load(Ordering::Acquire)>=6);
+        for (id,mission) in [(&live,"m_repair_live"),(&missing,"m_repair_missing"),(&ended,"m_repair_ended"),(&wrong,"m_repair_wrong"),(&later,"m_repair_later")]{
+            assert_eq!(rows.get(id).unwrap().unwrap().slots[0].mission_ids,[mission],"startup repairs the exact lost receipt");
+        }
+        assert!(!rows.get(&live).unwrap().unwrap().settled && live_copy.is_dir(),"fresh live answer keeps the copy");
+        assert!(!rows.get(&missing).unwrap().unwrap().settled && missing_copy.is_dir(),"an absent owner is not an end receipt");
+        assert!(!rows.get(&wrong).unwrap().unwrap().settled && wrong_copy.is_dir(),"a changed copy receipt is not authority");
+        assert!(rows.get(&ended).unwrap().unwrap().settled && !ended_copy.exists(),"known completed copy settles");
+        assert!(rows.get(&later).unwrap().unwrap().settled && !later_copy.exists(),"newly repaired completed copy settles in this same startup");
+        drop(rt);let _=std::fs::remove_dir_all(root);
     }
 
     // main/index.ts:8388; compare-reruns.ts:183–196. At launch
