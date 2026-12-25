@@ -95,6 +95,60 @@ fn door_on() -> Option<Arc<DoorEnable>> {
     Some(Arc::new(move || request(locust_core::engine_api::DoorChange::Enabled(true)).map(Some)))
 }
 
+/// index.ts:10952,10978; shared/locust-mcp.ts:10–53. Read the
+/// existing door owner and the window's Claude connector on DeskHost's
+/// request worker. Never open a listener or change/relaunch either app.
+pub(super) fn register_desk_reads(handlers:&mut std::collections::HashMap<String,locust_core::desk_host::DeskHandler>,
+    store:locust_core::store::Store,desk:crate::desk_reads::Shared){
+    use locust_core::{desk_host::DeskValue,engine_api::DoorChange};
+    use serde_json::json;
+    let door=crate::door_request();
+    let claude=connector();
+    let (store_get,desk_get)=(store.clone(),desk.clone());
+    handlers.insert("locust-mcp:get".into(),Arc::new(move|_,args|{
+        if !args.is_empty(){return Err("That request was rejected.".into());}
+        crate::desk_reads::in_scope(&desk_get,&store_get,|_,_,_,_|{
+            let host=door.as_ref().ok_or("Locust could not read its door.")?;
+            let state=host(DoorChange::Read).map_err(|_|"Locust could not read its door.")?;
+            let mut answer=json!({"enabled":state.settings.enabled,"ownMode":state.settings.own_mode});
+            if state.settings.editor_answers{answer["editorAnswers"]=json!(true);}
+            if state.settings.editor_seen{answer["editorSeen"]=json!(true);}
+            if state.settings.conversations{answer["conversations"]=json!(true);}
+            // These strings are constructed by door::setup from the
+            // executable and connection-file name, never its token.
+            if state.settings.enabled {
+                for (name,text) in [("claudeCommand",state.claude_command),("codexConfig",state.codex_config),("openclawCommand",state.openclaw_command)]{
+                    if let Some(text)=text{answer[name]=json!(locust_core::secrets::redact_secrets(&text));}
+                }
+            }
+            if let Some(message)=state.message{answer["message"]=json!(locust_core::secrets::redact_secrets(&message));}
+            Ok(DeskValue::Json(answer))
+        },"locust-mcp:get")
+    }));
+    handlers.insert("locust-mcp:claude-app".into(),Arc::new(move|_,args|{
+        if !args.is_empty(){return Err("That request was rejected.".into());}
+        crate::desk_reads::in_scope(&desk,&store,|_,_,_,_|{
+            let Some(connector)=claude.as_ref()else{return Err("Locust could not read Claude's settings.".into());};
+            // Do not turn a malformed/unreadable marks receipt into
+            // "no restart needed". Nothing here reads a connection file.
+            if let Some(marks)=locust_core::desk_reads::profile_json(&store,"claude-app.json")?{
+                if !marks.is_object()||["changedAt","restartedAt"].iter().any(|key|marks.get(*key).is_some_and(|v|!v.is_i64())){
+                    return Err("Locust could not read Claude's settings.".into());
+                }
+            }
+            let mut answer=match connector.status(){
+                Connection::NoApp=>json!({"kind":"no-app"}),
+                Connection::NotAdded{restart}=>{let mut v=json!({"kind":"not-added"});if restart{v["restart"]=json!(true);}v},
+                Connection::Added{restart,stale}=>{let mut v=json!({"kind":"added"});if restart{v["restart"]=json!(true);}if stale{v["stale"]=json!(true);}v},
+                Connection::Unreadable(message)=>json!({"kind":"unreadable","message":message}),
+                Connection::Taken(message)=>json!({"kind":"taken","message":message}),
+            };
+            if let Some(message)=answer["message"].as_str().map(locust_core::secrets::redact_secrets){answer["message"]=json!(message);}
+            Ok(DeskValue::Json(answer))
+        },"locust-mcp:claude-app")
+    }));
+}
+
 /// Read where Locust stands in the Claude app, as Settings opens.
 pub(super) fn request(s: &mut State) {
     s.claude_app.managed = policy_refuses_add();

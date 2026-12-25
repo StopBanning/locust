@@ -156,3 +156,58 @@ fn job221_browser_connector_list_uses_the_windows_held_reader_not_a_second_probe
     assert_eq!(job219_desk_answer(&relay,&browser,"bad").unwrap()["ok"],false);
     assert_eq!(probes.load(Ordering::SeqCst),1);
 }
+
+#[test]
+fn job222_browser_mcp_reads_only_the_existing_door_and_claude_status(){
+    use serde_json::json;
+    use locust_core::{claude_app::{Connector,Entry},engine_api::DoorChange};
+    let(root,store)=temp_store("desk-mcp");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
+    let config=root.0.join("claude-config.json");
+    std::fs::write(&config,json!({"mcpServers":{"unrelated":{"command":"fixture","env":{"TOKEN":"opaque-fixture"}}}}).to_string()).unwrap();
+    let marks=store.root().join("claude-app.json");
+    let here=std::thread::current().id();
+    let (entered,heard)=std::sync::mpsc::channel();let (release,held)=std::sync::mpsc::channel();
+    let held=std::sync::Mutex::new(Some(held));
+    let available=Arc::new(std::sync::atomic::AtomicBool::new(true));let online=available.clone();
+    let old=crate::TEST_DOOR.with(|host|host.replace(Some(Arc::new(move|change|{
+        assert_eq!(change,DoorChange::Read);assert_ne!(std::thread::current().id(),here);
+        if let Some(wait)=held.lock().unwrap().take(){entered.send(()).unwrap();wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}
+        if !online.load(Ordering::Acquire){return Err("opaque-fixture".into());}
+        Ok(locust_core::door::State{settings:locust_core::door::Settings{enabled:true,own_mode:true,editor_seen:true,..Default::default()},
+            claude_command:Some("fixture setup".into()),codex_config:Some("fixture config".into()),
+            openclaw_command:Some("fixture openclaw".into()),message:None})
+    }))));
+    struct ReturnDoor(Option<crate::DoorRequest>);
+    impl Drop for ReturnDoor{fn drop(&mut self){crate::TEST_DOOR.with(|host|{host.replace(self.0.take());});}}
+    let _return=ReturnDoor(old);
+    crate::claude_app_card::use_connector(Connector{file:Some(config),marks_file:marks.clone(),
+        entry:Entry{command:"fixture".into(),args:vec![]},
+        started_at:Box::new(move||{assert_ne!(std::thread::current().id(),here);None}),
+        relaunch:Some(Box::new(||panic!("a read cannot relaunch Claude"))),now:Box::new(||1000)},Arc::new(||panic!("a read cannot enable the door")));
+    let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store,&relay));
+    rt.update(|s,_|{s.home.folder_path=Some(project.to_string_lossy().into_owned());});
+    click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
+    rt.update(|s,_|mirror_desk(s));let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([
+        {"kind":"call","id":"door","channel":"locust-mcp:get","args":"[]"},
+        {"kind":"call","id":"claude","channel":"locust-mcp:claude-app","args":"[]"}]));
+    heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.frame(0.05);assert!(rt.find("phone-switch").is_some());
+    release.send(()).unwrap();
+    pump_until(&mut rt,"mcp status",|_|job219_desk_answer(&relay,&browser,"door").is_some()&&job219_desk_answer(&relay,&browser,"claude").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"door"),json!({"enabled":true,"ownMode":true,"editorSeen":true,
+        "claudeCommand":"fixture setup","codexConfig":"fixture config","openclawCommand":"fixture openclaw"}));
+    assert_eq!(job219_read_value(&relay,&browser,"claude"),json!({"kind":"not-added"}));
+    available.store(false,Ordering::Release);
+    std::fs::write(&marks,"bad").unwrap();
+    desk_frame(&relay,&browser,2,json!([
+        {"kind":"call","id":"unknown-door","channel":"locust-mcp:get","args":"[]"},
+        {"kind":"call","id":"unknown-claude","channel":"locust-mcp:claude-app","args":"[]"},
+        job219_request("bad-door","locust-mcp:get",json!({"enable":true})),
+        job219_request("bad-claude","locust-mcp:claude-app",json!({"enable":true}))]));
+    pump_until(&mut rt,"read refusals",|_|["unknown-door","unknown-claude","bad-door","bad-claude"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
+    for id in ["unknown-door","unknown-claude","bad-door","bad-claude"]{
+        let v=job219_desk_answer(&relay,&browser,id).unwrap();assert_eq!(v["ok"],false);assert!(!v.to_string().contains("opaque-fixture"));
+    }
+}
