@@ -1488,11 +1488,15 @@ fn job223_checked_scout_keeps_unreadable_state_and_log_instead_of_a_fresh_scout(
     assert!(h.scout.post_checked("missing").is_err());
     assert_eq!(fs::read(&file).unwrap(),b"damaged");
     assert_eq!(fs::read_dir(&h.dir.0).unwrap().count(),1,"checked entry never invokes corrupt recovery");
+    for invalid in [json!([]),json!({"settings":[]}),json!({"cards":"not cards"})]{
+        fs::write(&file,invalid.to_string()).unwrap();assert!(h.scout.state_checked().is_err());
+    }
     fs::write(&file,json!({"settings":{"goal":"held goal"},"cards":[{}]}).to_string()).unwrap();
     assert!(h.scout.state_checked().is_err(),"bad cards cannot be silently replaced with an empty list");
     fs::write(&file,json!({"settings":{"goal":"held goal"}}).to_string()).unwrap();
     assert_eq!(h.scout.state_checked().unwrap().settings.goal.as_deref(),Some("held goal"));
     fs::write(&log,b"damaged").unwrap();assert!(h.scout.log_checked().is_err());
+    fs::write(&log,b"{}").unwrap();assert!(h.scout.log_checked().is_err());
     fs::write(&log,b"[{}]").unwrap();assert!(h.scout.log_checked().is_err());
     fs::write(&log,b"[]").unwrap();assert!(h.scout.log_checked().unwrap().entries.is_empty());
     fs::write(&file,b"broken after a good read").unwrap();

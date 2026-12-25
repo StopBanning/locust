@@ -319,9 +319,11 @@ fn job223_browser_scout_uses_one_checked_owner_and_never_retries_an_uncertain_po
     };
     assert_eq!(ask(&mut rt,"set","scout:set",json!([{"goal":"Watch fixture","everyMinutes":60,"notify":false}]))["ok"],true);
     assert_eq!(job219_read_value(&relay,&browser,"set")["settings"]["everyMinutes"],60);
-    for (i,bad) in [json!({"fixes":{"on":true}}),json!({"teammateId":"t_not_scout"}),json!({"quiet":{"from":8,"to":8}}),json!({"everyMinutes":1}),json!({"watches":{"unknown":true}}),json!({"notify":"yes"})].into_iter().enumerate(){
+    for (i,bad) in [json!({"fixes":{"on":true}}),json!({"teammateId":"t_not_scout"}),json!({"quiet":{"from":8,"to":8}}),json!({"everyMinutes":1}),json!({"watches":{"unknown":true}}),json!({"notify":"yes"}),json!({"goal":123}),json!({"quiet":{"from":99,"to":4}}),json!({"briefAt":23}),json!({"watches":{"github":"yes"}})].into_iter().enumerate(){
         assert_eq!(ask(&mut rt,&format!("invalid-{i}"),"scout:set",json!([bad]))["ok"],false);
     }
+    assert_eq!(ask(&mut rt,"bad-look-args","scout:look",json!([{"folder":other}]))["ok"],false);
+    assert_eq!(ask(&mut rt,"bad-card-id","scout:dismiss",json!(["../outside"]))["ok"],false);
     assert_eq!(ask(&mut rt,"look","scout:look",json!([]))["ok"],true);
     assert_eq!(job219_read_value(&relay,&browser,"look")["settings"]["goal"],"Watch fixture");
     assert_eq!(ask(&mut rt,"tune","scout:tune",json!(["card-tune"]))["ok"],true);
@@ -340,6 +342,7 @@ fn job223_browser_scout_uses_one_checked_owner_and_never_retries_an_uncertain_po
     assert_eq!(ask(&mut rt,"post-again","scout:post",json!(["card-post"]))["ok"],true);
     assert_eq!(posts.load(Ordering::SeqCst),1);
     assert!(Arc::ptr_eq(rt.state.scout.host.as_ref().unwrap(),&host));
+    assert_eq!(ask(&mut rt,"bad-away-arg","scout:away-status",json!([{"check":true}]))["ok"],false);
     assert_eq!(ask(&mut rt,"away","scout:away-status",json!([false]))["ok"],true);
     let away=job219_read_value(&relay,&browser,"away");
     assert_eq!(away["state"],"off");assert!(away.get("key").is_none());assert!(away.get("token").is_none());
@@ -352,4 +355,16 @@ fn job223_browser_scout_uses_one_checked_owner_and_never_retries_an_uncertain_po
     assert_eq!(ask(&mut rt,"bad-post","scout:post",json!(["card-post"]))["ok"],false);
     assert_eq!(posts.load(Ordering::SeqCst),1);
     assert_eq!(std::fs::read(&saved).unwrap(),b"damaged");
+}
+
+#[test]
+fn job223_window_scout_refuses_an_unreadable_record_before_legacy_recovery(){
+    let(_root,store)=temp_store("scout-checked-window");
+    let file=store.root().join("scout.json");std::fs::write(&file,b"damaged").unwrap();
+    let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store,&relay));
+    pump_until(&mut rt,"checked Scout state refusal",|s|s.scout.host.is_some()&&!s.scout.state_job.is_pending()&&s.scout.setting_message.is_some());
+    assert!(rt.state.scout.state.is_none());
+    assert_eq!(std::fs::read(&file).unwrap(),b"damaged");
+    assert!(!std::fs::read_dir(file.parent().unwrap()).unwrap().any(|entry|entry.unwrap().file_name().to_string_lossy().starts_with("scout.json.unreadable")));
+    assert!(rt.state.scout.setting_message.as_deref().unwrap().contains("could not be read"));
 }
