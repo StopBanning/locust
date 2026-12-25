@@ -2783,8 +2783,18 @@ impl NativeRerunsHost {
     fn start_column(&self, compare:&Compare, col:&locust_core::compare::CompareSlot,
         retry:bool,operation:&mut locust_core::compare::CompareOperation)->Result<(),String>{
         let tm=locust_core::desk_compare::teammate(&self.store,compare.teammate_id.as_deref(),&col.route)?;
-        let (copy,origin)=slot_origin_for(compare,col,self.folder.as_deref(),&compare_root(&self.store),auto_is_on(&self.store));
-        if copy.is_none(){return Err("That column's copy could not be read.".into());}
+        let root=compare_root(&self.store);
+        // A retry uses this exact column's durable receipt, not an
+        // existing path of the same name that may have been replaced.
+        if retry { locust_core::desk_compare::checked_copy(&self.store,compare,col)?; }
+        let (copy,origin)=slot_origin_for(compare,col,self.folder.as_deref(),&root,auto_is_on(&self.store));
+        let copy=copy.ok_or("That column's copy could not be read.")?;
+        if compare.changes && compare.changes_in!=Some(ChangesIn::Folder) {
+            let wanted=root.join(locust_core::compare::compare_tree_id(&compare.compare_id,col.slot));
+            if copy!=wanted || !std::fs::symlink_metadata(&copy).is_ok_and(|m|m.is_dir())
+                || copy.canonicalize().ok().and_then(|p|p.parent().map(Path::to_path_buf))!=root.canonicalize().ok()
+            {return Err("That column's copy could not be read.".into());}
+        }
         let marker=format!("{}-{}",if retry{"retry"}else{"start"},col.slot.as_str());
         match marked_send(operation,&marker,|send_marker|send_column_turn_to(self.engine(),tm,&col.route,&compare.prompt,None,
             Origin{window_send_id:Some(send_marker),..origin})){
@@ -2823,6 +2833,7 @@ impl CompareRerunsHost for NativeRerunsHost {
     fn judge_checked(&self,compare:&Compare,route:&CompareRoute,criteria:Option<&str>,panel:&[CompareRoute],
         operation:Option<&mut locust_core::compare::CompareOperation>,stopped:&dyn Fn()->bool)->Result<Option<String>,String>{
         let operation=operation.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+        for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,compare,col)?;}
         let spoken=desk_compare_write::judge_spoken(&self.store,compare,self.engine())?;
         let routes:Vec<_>=std::iter::once(route.clone()).chain(panel.iter().cloned()).collect();
         let teammates=routes.iter().map(|r|locust_core::desk_compare::teammate(&self.store,None,r)).collect::<Result<Vec<_>,_>>()?;
@@ -2858,14 +2869,19 @@ impl CompareRerunsHost for NativeRerunsHost {
         let copy_root=compare_root(&self.store);
         if compare.changes&&compare.changes_in.is_none(){
             let slots:Vec<_>=compare.slots.iter().map(|c|c.slot).collect();
-            // Always use the copy's recorded own repository, never the
-            // folder the person happens to have open now.
-            locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id,&slots,&copy_root);
+            // A running batch owns its original checked project. On
+            // restart only, use the saved worktree's own repository.
+            if self.recovery_live.is_some(){
+                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id,&slots,&copy_root);
+            }else if let Some(folder)=self.folder.as_deref(){
+                discard_compare_worktrees(folder,&compare.compare_id,&slots,&copy_root);
+            }
         }
         let _=remove_compare_copies(&compare.compare_id,&copy_root);
     }
     fn tidy_checked(&self,compare:&Compare,held:bool)->Result<(),String>{
         let _operation=if held{None}else{Some(locust_core::compare::begin_operation(&self.store,&compare.compare_id)?)};
+        if held{for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,compare,col)?;}}
         self.tidy(compare);
         Ok(())
     }
