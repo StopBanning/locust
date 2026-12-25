@@ -148,6 +148,7 @@ pub mod context_usage;
 pub mod claude_context;
 pub mod desk;
 pub mod desk_actions;
+pub mod desk_project;
 #[cfg(test)]
 mod desk_access_tests;
 #[cfg(test)]

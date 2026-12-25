@@ -448,3 +448,27 @@ pub(super) fn register_actions(handlers:&mut HashMap<String,DeskHandler>,store:S
         }));
     }
 }
+
+/// Reuse the project's existing git/link readers on the bounded call lane.
+/// Reads retain their exact generation; an admitted write owns its captured
+/// folder and result, not the next project shown in the desktop.
+pub(super) fn register_projects(handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
+    let project=Arc::new(locust_core::desk_project::ProjectHandlers::default());
+    for &channel in locust_core::desk_project::CHANNELS{
+        let store=store.clone();let shared=shared.clone();let project=project.clone();
+        handlers.insert(channel.into(),Arc::new(move|_,args|{
+            #[cfg(test)]
+            let stand_in={shared.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone()};
+            #[cfg(test)]
+            let engine=stand_in.as_deref().unwrap_or_else(||locust_core::engine_api::api());
+            #[cfg(not(test))]
+            let engine=locust_core::engine_api::api();
+            if matches!(channel,"folder:commit"|"worktrees:land"|"worktrees:resolve"){
+                let chosen=in_scope(&shared,&store,|folder,_,_,_|Ok(folder.map(Path::to_owned)),channel)?;
+                project.answer(&store,chosen.as_deref(),engine,channel,args)
+            }else{
+                in_scope(&shared,&store,|folder,_,_,_|project.answer(&store,folder,engine,channel,args),channel)
+            }
+        }));
+    }
+}

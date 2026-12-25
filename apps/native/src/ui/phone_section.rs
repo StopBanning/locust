@@ -878,6 +878,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     if let Some(store) = s.data.clone() {
         crate::desk_reads::register(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_reads::register_actions(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::desk_reads::register_projects(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_conversations::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_conversations.clone(),link.waker.clone());
         handlers.insert("workspace-settings:change".to_owned(),
             desk_change_settings(store, link.desk_settings.clone(), link.waker.clone()));
@@ -3928,6 +3929,7 @@ mod tests {
     }
 
     include!("desk_action_mount_tests.rs");
+    include!("desk_project_mount_tests.rs");
     include!("desk_conversations_mount_tests.rs");
     include!("desk_live_mount_tests.rs");
 
