@@ -268,6 +268,12 @@ fn owned(view: &View, store: &Store) -> Result<Scope,String> {
         .ok_or_else(||CHANGED.into())
 }
 
+/// The live feed owns this exact profile. Switching it may never send the
+/// old profile's event under the new browser's address.
+pub(super) fn still_owns(shared:&Shared,store:&Store)->bool {
+    owned(&shared.lock().unwrap_or_else(|e|e.into_inner()),store).is_ok()
+}
+
 /// Keep the scope lock out of the work. A delayed old profile/folder
 /// answer may never be sent under a newer project's identity.
 pub(super) fn in_scope<T>(shared: &Shared, store: &Store, work: impl FnOnce(Option<&Path>,bool,Option<&PresentationReads>,Option<DeskValue>) -> Result<T,String>, channel: &str) -> Result<T,String> {

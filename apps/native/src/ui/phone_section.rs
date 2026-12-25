@@ -810,6 +810,51 @@ fn desk_change_settings(store: locust_core::store::Store, pending: Arc<Mutex<Opt
     })
 }
 
+/// The desk's holding page owns one transient event subscription. Starting
+/// it waits for the private feed's handshake on the existing Take call,
+/// before that page can ask for history; taking Locust back only drops a
+/// handle. No window-thread wait and no lock held through connection setup.
+fn desk_live_changed(
+    host: Arc<Mutex<Weak<DeskHost>>>,
+    shared: crate::desk_reads::Shared,
+    store: Option<locust_core::store::Store>,
+) -> Arc<dyn Fn(Option<&str>)+Send+Sync> {
+    let watch:Arc<Mutex<(u64,Option<locust_core::desk_live::Watch>)>>=Arc::new(Mutex::new((0,None)));
+    Arc::new(move|next|{
+        let Some(host)=host.lock().unwrap_or_else(|e|e.into_inner()).upgrade() else{return;};
+        let (active,epoch)=host.live_epoch();
+        if active.as_deref()!=next{return;}
+        // The callback can arrive late behind a Take-back or another Take.
+        // Mark the new epoch before dropping the previous subscription.
+        let old={
+            let mut held=watch.lock().unwrap_or_else(|e|e.into_inner());
+            if held.0>=epoch{return;}
+            held.0=epoch;
+            held.1.take()
+        };
+        drop(old);
+        let (Some(device),Some(store))=(active,store.as_ref()) else{return;};
+        if !crate::desk_reads::still_owns(&shared,store){return;}
+        let weak=Arc::downgrade(&host);
+        let scope=shared.clone();
+        let retained=store.clone();
+        let receiver=device.clone();
+        let deliver=Arc::new(move|update|{
+            if let Some(host)=weak.upgrade().filter(|_|crate::desk_reads::still_owns(&scope,&retained)){
+                host.mirror_persisted_event(&receiver,epoch,update);
+                host.flush();
+            }
+        });
+        match locust_core::desk_live::watch(store.root(),locust_core::engine_api::shared(),deliver) {
+            Ok(next_watch)=>{
+                let mut held=watch.lock().unwrap_or_else(|e|e.into_inner());
+                if held.0==epoch {held.1=Some(next_watch);}
+            }
+            Err(_)=>host.mirror_persisted_event(&device,epoch,None),
+        }
+    })
+}
+
 /// The window's desk host (index.ts `createDeskHost`): told through whichever link is live, its cover drawn by this
 /// window, its reads answered from what this window draws.
 fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Arc<DeskHost> {
@@ -836,6 +881,8 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     let shared = link.shared.clone();
     let covers = link.desk_cover.clone();
     let waker = link.waker.clone();
+    let live_owner=Arc::new(Mutex::new(Weak::<DeskHost>::new()));
+    let live_changed=desk_live_changed(live_owner.clone(),link.desk_reads.clone(),s.data.clone());
     let host = Arc::new(DeskHost::new(DeskHostDeps {
         handlers: Arc::new(Mutex::new(handlers)),
         window: Arc::new(|| {
@@ -867,8 +914,9 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
             })
         }),
         waiting: Arc::new(|| locust_core::engine_api::api().waiting().iter().map(waiting_card).collect()),
-        changed: None,
+        changed: Some(live_changed),
     }));
+    *live_owner.lock().unwrap_or_else(|e|e.into_inner())=Arc::downgrade(&host);
     let back = host.clone();
     s.elsewhere_cover.on_take_back = Some(Arc::new(move || {
         back.take_back();
@@ -3874,6 +3922,7 @@ mod tests {
     }
 
     include!("desk_action_mount_tests.rs");
+    include!("desk_live_mount_tests.rs");
 
     fn job219_desk_answer(relay:&FakeRelay,browser:&DeskBrowser,id:&str)->Option<serde_json::Value>{
         told_desk(relay,browser,0).into_iter().flat_map(|f|f["items"].as_array().cloned().unwrap_or_default())
