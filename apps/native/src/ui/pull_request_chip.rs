@@ -1598,15 +1598,17 @@ mod tests {
         let mut s=State::default();
         s.demo=true;s.browser.initialized=true;
         let pull=PullLinkAddress{owner:"acme".into(),repo:"app".into(),number:42};
-        s.pr.link_watch.show(&[pull.clone()],0,|_|false);
+        s.pr.link_watch.show(&[pull.clone()],10_000,|_|false);
         s.pr.link_watch.finish_read(&pull,Some(LinkedPullRequest{
             state:PullRequestState::Open,checks:PullLinkChecks::Passing,passed:3,failed:0,running:0,total:3
-        }),0,|_|false);
+        }),10_000,|_|false);
         let addr=address();
-        s.pr.issue_watch.show(&[addr.clone()],0,|_|false);
+        s.pr.issue_watch.show(&[addr.clone()],10_000,|_|false);
         s.pr.issue_watch.finish_read(&addr,Some(LinkedIssue{state:IssueLinkState::ClosedNotPlanned,
             title:"A made-up very long tracker title. ".repeat(24)
-        }),0,|_|false);
+        }),10_000,|_|false);
+        assert!(s.pr.link_watch.current(&pull).is_some(),"the held PR receipt is read");
+        assert!(s.pr.issue_watch.current(&addr).is_some(),"the held issue receipt is read");
         s
     }
 
@@ -1623,7 +1625,7 @@ mod tests {
     }
 
     fn own_item(rt:&Runtime<State>,key:&str)->rune::ElementInfo {
-        rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"))
+        rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}: {:?}",rt.elements().iter().filter_map(|e| e.key.as_deref()).collect::<Vec<_>>()))
     }
 
     // ThreadItems.tsx:202–248, shell.css:16413–16485. Actual own turn
