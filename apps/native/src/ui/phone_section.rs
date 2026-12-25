@@ -5916,6 +5916,7 @@ mod tests {
         click_key(&mut rt,"phone-switch");
         pump_until(&mut rt,"the phone link closes while HTTPS is held",|s|
             !s.phone_anywhere_link.phone_busy()&&s.phone_anywhere.as_ref().is_some_and(|p|!p.enabled));
+        assert!(live.github_checks_for_test()>0,"turning off finished while the question was still held");
         let sent_before=sent(&relay,"send");
         reply.send(Some(("200 OK".into(),r#"{"id":42}"#.into()))).unwrap();
         server.join().unwrap();

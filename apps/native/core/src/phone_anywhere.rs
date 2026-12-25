@@ -2447,11 +2447,12 @@ impl PhoneAnywhereInner {
         // The sealed hello is not a persisted request. The sole token copy
         // here is consumed by the one question and dropped before admission.
         let fallback=attempt.clone();
-        if std::thread::Builder::new().name("locust-github-user".into()).spawn(move||{
+        let run=move||{
             let _permit=permit;
             let user=check(&token);drop(token);
             if let Some(this)=weak.upgrade(){this.finish_github_signin(attempt,account,epoch,user);}
-        }).is_err(){fallback.refuse(self,GITHUB_NOT_CHECKED);}
+        };
+        if std::thread::Builder::new().name("locust-github-user".into()).spawn(run).is_err(){fallback.refuse(self,GITHUB_NOT_CHECKED);}
     }
 
     fn finish_github_signin(&self,attempt:GithubArrival,account:(u64,String),epoch:u64,user:Option<u64>){

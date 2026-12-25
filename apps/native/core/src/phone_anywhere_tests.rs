@@ -3045,6 +3045,7 @@ fn job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait(){
         }else{assert_eq!(said["kind"],"paired");}
         until(30_000,||pc.github_checks_for_test()==0);
         assert_eq!(pc.settings().devices.len(),1);
+        assert_eq!(relay.room.lock().unwrap().devices.len(),1,"an older proof must not send even an allow command");
     }
     server.join().unwrap();
     assert!(!std::fs::read_to_string(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap().contains(&oauth),"the bearer token is not saved");
