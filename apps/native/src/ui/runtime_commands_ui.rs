@@ -20,6 +20,8 @@ pub(super) struct Commands {
     pub was_running: bool,
     claude_ready: bool,
     opencode_ready: Option<String>,
+    #[cfg(test)]
+    test_reader: Option<std::sync::Arc<dyn Fn(&locust_core::store::Store,&std::path::Path,bool,Option<&str>,Option<rune::Waker>)->BTreeMap<String,Vec<CommandInfo>>+Send+Sync>>,
     /// The engine's `list_changes` and `catalog_changes` as this window last read them.
     seen_lists: u64,
     seen_catalog: u64,
@@ -52,7 +54,11 @@ pub(super) struct Commands {
 /// its own the first time they are read with it ready (index.ts:6934-6939), and with them the models its picker lists:
 /// once it has, the models are read again (index.ts `models-changed`).
 pub(super) fn poll(s: &mut State) -> bool {
-    poll_with_runtime_reader(s, |store, folder, claude_ready, opencode_ready, wake| {
+    #[cfg(test)]
+    let stand_in=s.runtime_commands.test_reader.clone();
+    poll_with_runtime_reader(s, move |store, folder, claude_ready, opencode_ready, wake| {
+        #[cfg(test)]
+        if let Some(stand_in)=stand_in {return stand_in(store,folder,claude_ready,opencode_ready,wake);}
         // A test's window never starts this computer's Claude Code: its real list would reach every other test in the
         // process, and make them read their models again.
         locust_core::runtime_commands::read_for_window(store, folder, claude_ready && !cfg!(test), if cfg!(test){None}else{opencode_ready}, wake)
