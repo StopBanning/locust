@@ -129,6 +129,8 @@ pub(crate) struct PhoneAnywhereLink {
     /// The current window scope and already-known reads for the browser.
     desk_reads: crate::desk_reads::Shared,
     desk_conversations: crate::desk_conversations::Shared,
+    desk_team: crate::desk_team_ui::Shared,
+    desk_routines: crate::desk_routines::Shared,
     /// The settings as a paired browser's last change left them, for the window to show.
     desk_settings: Arc<Mutex<Option<DeskSettings>>>,
     /// The cover's turns (`cover: coverWindow`), told on the line's thread and drawn on the window's.
@@ -756,6 +758,7 @@ pub(crate) fn mirror_desk(s: &mut State) {
     };
     publish_desk_view(s);
     crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     let Some(device) = host.active() else {
         s.phone_anywhere_link.desk_mirror = DeskMirror::default();
         return;
@@ -870,6 +873,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     if !s.engine_presentation_poll {
         publish_desk_view(s);
         crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     }
     let link = &s.phone_anywhere_link;
     let view = link.desk_view.clone();
@@ -880,6 +884,9 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         crate::desk_reads::register_actions(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_reads::register_projects(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_conversations::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_conversations.clone(),link.waker.clone());
+        crate::desk_team_ui::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
+        crate::desk_team_ui::register_extras(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
+        crate::desk_routines::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_routines.clone());
         handlers.insert("workspace-settings:change".to_owned(),
             desk_change_settings(store, link.desk_settings.clone(), link.waker.clone()));
     }
@@ -936,6 +943,8 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
 fn poll_desk(s: &mut State) -> bool {
     let notices=s.phone_anywhere_link.desk_conversations.clone();
     let changed=crate::desk_conversations::poll(s,&notices);
+    let team=s.phone_anywhere_link.desk_team.clone();
+    let changed=changed|crate::desk_team_ui::poll(s,&team);
     let turns: Vec<bool> = std::mem::take(&mut *s.phone_anywhere_link.desk_cover.lock().unwrap_or_else(|e| e.into_inner()));
     let Some(&covered) = turns.last() else {
         return changed;
@@ -3931,6 +3940,8 @@ mod tests {
     include!("desk_action_mount_tests.rs");
     include!("desk_project_mount_tests.rs");
     include!("desk_conversations_mount_tests.rs");
+    include!("desk_team_mount_tests.rs");
+    include!("desk_routines_mount_tests.rs");
     include!("desk_live_mount_tests.rs");
 
     fn job219_desk_answer(relay:&FakeRelay,browser:&DeskBrowser,id:&str)->Option<serde_json::Value>{

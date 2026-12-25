@@ -13,6 +13,7 @@ enum Land{
     Groups(Option<ListedGroups>),
     Rooms,
     Memory,
+    Roster,
 }
 #[derive(Default)]
 pub(super) struct Notices{landed:Mutex<Vec<(Profile,Land)>>}
@@ -61,7 +62,33 @@ pub(super) fn poll(s:&mut State,notices:&Shared)->bool{
             }
             Land::Rooms=>{crate::room_screen::refresh(s);changed=true;}
             Land::Memory=>{crate::people_panel::refresh_memories(s);changed=true;}
+            Land::Roster if s.team.is_pending() || s.flight.is_some()=>{
+                notices.landed.lock().unwrap_or_else(|e|e.into_inner()).push((scope,Land::Roster));
+            }
+            Land::Roster=>{crate::load_team(s);changed=true;}
         }
     }
     changed
+}
+
+/// Construct the existing reader clients lazily on the call worker, not
+/// when the window is painting/restoring the paired link.
+pub(super) fn register_extras(handlers:&mut HashMap<String,DeskHandler>,store:Store,desk:crate::desk_reads::Shared,notices:Shared,waker:Option<Waker>){
+    let extras=Arc::new(std::sync::OnceLock::<locust_core::desk_team_extra::TeamExtras>::new());
+    for &channel in locust_core::desk_team_extra::CHANNELS{
+        let store=store.clone();let desk=desk.clone();let notices=notices.clone();let waker=waker.clone();let extras=extras.clone();
+        handlers.insert(channel.into(),Arc::new(move|_,args|{
+            if matches!(channel,"teammates:create"|"teammates:update"){
+                let folder=crate::desk_reads::in_scope(&desk,&store,|folder,_,_,_|Ok(folder.map(|f|f.to_owned())),channel)?;
+                let answer=extras.get_or_init(||locust_core::desk_team_extra::TeamExtras::new(store.clone())).answer(folder.as_deref(),channel,args)?;
+                if matches!(&answer,DeskValue::Json(v) if v["ok"]==true){
+                    notices.landed.lock().unwrap_or_else(|e|e.into_inner()).push((Profile::of(&store),Land::Roster));
+                    if let Some(wake)=&waker{wake();}
+                }
+                Ok(answer)
+            }else{
+                crate::desk_reads::in_scope(&desk,&store,|folder,_,_,_|extras.get_or_init(||locust_core::desk_team_extra::TeamExtras::new(store.clone())).answer(folder,channel,args),channel)
+            }
+        }));
+    }
 }

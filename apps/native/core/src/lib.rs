@@ -150,6 +150,7 @@ pub mod desk;
 pub mod desk_actions;
 pub mod desk_project;
 pub mod desk_team;
+pub mod desk_team_extra;
 #[cfg(test)]
 mod desk_access_tests;
 #[cfg(test)]
