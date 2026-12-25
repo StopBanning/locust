@@ -148,6 +148,7 @@ pub mod context_usage;
 pub mod claude_context;
 pub mod desk;
 pub mod desk_actions;
+pub mod desk_recovery;
 pub mod desk_project;
 pub mod desk_team;
 pub mod desk_team_extra;

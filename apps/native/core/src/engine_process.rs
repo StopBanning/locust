@@ -683,6 +683,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             }
             Ok(reads)
         }
+        "undo-recorded-turn" => engine.undo_recorded_turn(&needed(request,"run")?),
         "undo-checkpoint" => engine.undo_checkpoint(Path::new(&needed(request, "folder")?), &needed(request, "mission")?),
         "put-back-checkpoint" => engine.put_back_checkpoint(Path::new(&needed(request, "folder")?), &strings(&request["turns"])),
         "ping" => Ok(Value::from("engine")),
@@ -1852,6 +1853,9 @@ impl EngineApi for Client {
         let (unsaid, carried) = reads.end_attention.as_ref()?;
         if unsaid.iter().any(|id| id == mission) { return None; }
         Some(!carried.iter().any(|id| id == mission))
+    }
+    fn undo_recorded_turn(&self,run:&str)->Result<Value,String>{
+        self.call(json!({"op":"undo-recorded-turn","run":run}))
     }
     fn undo_checkpoint(&self, folder: &Path, mission: &str) -> Result<Value, String> {
         self.call(json!({"op": "undo-checkpoint", "folder": folder, "mission": mission}))

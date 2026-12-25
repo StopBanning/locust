@@ -289,6 +289,10 @@ pub trait EngineApi: std::marker::Send + Sync {
     /// Read bundle's authoritative ending and carried-on mission ids.
     fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { Default::default() }
     /// File restoration must share its running-folder gate with the turn owner.
+    /// Exact recorded run id, no caller-supplied folder.
+    fn undo_recorded_turn(&self,_run:&str)->Result<serde_json::Value,String>{
+        Err("This engine does not know recorded-turn Undo.".into())
+    }
     fn undo_checkpoint(&self, _folder: &std::path::Path, _mission: &str) -> Result<serde_json::Value, String> {
         Err("This engine cannot undo a checkpoint.".into())
     }
@@ -455,6 +459,10 @@ impl EngineApi for InProcess {
     fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { native::take_memory_changes() }
     fn may_tell_of_end(&self, mission: &str) -> Option<bool> { native::may_tell_of_end(mission) }
     fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { native::end_attention_state() }
+    fn undo_recorded_turn(&self,run:&str)->Result<serde_json::Value,String>{
+        let store=native::store().ok_or("Locust's store is not available.")?;
+        crate::desk_recovery::undo_at(&store,run)
+    }
     fn undo_checkpoint(&self, folder: &std::path::Path, mission: &str) -> Result<serde_json::Value, String> {
         let store = native::store().ok_or("Locust's store is not available.")?;
         crate::checkpoints::undo_here(&store, folder, mission).map_err(|e| e.to_string())

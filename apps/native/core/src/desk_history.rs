@@ -27,7 +27,7 @@ fn invalid() -> io::Error { io::Error::other("Unreadable mission ledger") }
 
 /// Native's copy wins over Electron's read-only copy (native::find_ledger).
 /// Symlinks are not mission files; no string sent by the browser is a path.
-fn paths(store: &Store) -> io::Result<(HashMap<String, PathBuf>, HashSet<String>)> {
+pub(crate) fn paths(store: &Store) -> io::Result<(HashMap<String, PathBuf>, HashSet<String>)> {
     let mut found = HashMap::new();
     let native = store.root().join("mission-ledger");
     store.ledger_dir()?;

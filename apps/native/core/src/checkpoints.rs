@@ -661,6 +661,58 @@ pub fn undo_state(store: &Store, workspace: &Path, id: &str) -> UndoState {
     }
 }
 
+/// Browser-facing state (main/index.ts:3442–3452). A missing record is
+/// different from a corrupt/unreadable record or a claimed but unfinished
+/// Undo. The latter cannot be offered again and must not say "none".
+pub fn undo_state_checked(store:&Store,workspace:&Path,id:&str)->io::Result<Value>{
+    let unknown=||io::Error::other("The turn's Undo record could not be read.");
+    fn read(path:&Path)->io::Result<Option<Value>>{
+        let metadata=match fs::symlink_metadata(path){
+            Ok(m) if m.is_file()=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
+            _=>return Err(io::Error::other("The turn's Undo record could not be read.")),
+        };
+        const LIMIT:u64=32*1024*1024;
+        if metadata.len()>LIMIT{return Err(io::Error::other("The turn's Undo record could not be read."));}
+        let mut bytes=Vec::new();fs::File::open(path)?.take(LIMIT+1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64>LIMIT{return Err(io::Error::other("The turn's Undo record could not be read."));}
+        serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other)
+    }
+    let id=valid_id(id)?;
+    let workspace=workspace.canonicalize()?;
+    let dir=base(store,&workspace)?;
+    let record=read(&dir.join("turns").join(format!("{id}.json")))?;
+    let receipt=read(&dir.join("receipts").join(format!("{id}.json")))?;
+    let claimed=match fs::symlink_metadata(dir.join("claims").join(format!("{id}.json"))){
+        Ok(_)=>true,Err(e) if e.kind()==io::ErrorKind::NotFound=>false,Err(_)=>return Err(unknown()),
+    };
+    let Some(record)=record else{
+        if receipt.is_some()||claimed{return Err(unknown());}
+        return Ok(json!({"kind":"none"}));
+    };
+    if record["workspace"].as_str().map(Path::new)!=Some(workspace.as_path())
+        || !record["shared"].is_boolean()
+        || !record["notKept"].as_array().is_some_and(|rows|rows.iter().all(Value::is_string))
+        || !["before","after"].iter().all(|key|record[key].as_object().is_some_and(|rows|rows.values().all(|h|
+            h.as_str().is_some_and(|h|h.len()==64&&h.bytes().all(|b|b.is_ascii_hexdigit())))))
+    {return Err(unknown());}
+    if let Some(receipt)=receipt{return typed_undo_receipt(&receipt);}
+    if claimed{return Err(io::Error::other("Undo was started but its answer was not confirmed. Check the files before asking again."));}
+    if record["shared"]==true{return Ok(json!({"kind":"shared"}));}
+    let files=changed(&record).len();
+    if files==0{Ok(json!({"kind":"none"}))}
+    else{Ok(json!({"kind":"ready","files":files,"notKept":record["notKept"]}))}
+}
+fn typed_undo_receipt(receipt:&Value)->io::Result<Value>{
+    let malformed=||io::Error::other("The turn's Undo receipt could not be read.");
+    let at=receipt["at"].as_str().ok_or_else(||io::Error::other("This Undo receipt did not record its time."))?;
+    if chrono::DateTime::parse_from_rfc3339(at).is_err(){return Err(malformed());}
+    let restored=receipt["restored"].as_array().filter(|a|a.iter().all(Value::is_string)).ok_or_else(malformed)?;
+    let left=receipt["leftAlone"].as_array().ok_or_else(malformed)?;
+    let left=left.iter().map(|row|Some(json!({"path":row["path"].as_str()?,"why":row["why"].as_str()?})))
+        .collect::<Option<Vec<_>>>().ok_or_else(malformed)?;
+    Ok(json!({"kind":"undone","at":at,"restored":restored,"leftAlone":left}))
+}
+
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect()
 }
@@ -716,6 +768,14 @@ pub fn undo(store: &Store, workspace: &Path, id: &str) -> io::Result<Value> {
 }
 
 pub(crate) fn undo_here(store: &Store, workspace: &Path, id: &str) -> io::Result<Value> {
+    undo_impl(store,workspace,id,false)
+}
+/// The browser's typed state is checked under the same undo/folder gate,
+/// not just in an earlier UI read.
+pub(crate) fn undo_here_checked(store:&Store,workspace:&Path,id:&str)->io::Result<Value>{
+    undo_impl(store,workspace,id,true)
+}
+fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>{
     let canonical = workspace.canonicalize()?;
     let workspace = canonical.as_path();
     let _lock = UNDO
@@ -729,13 +789,22 @@ pub(crate) fn undo_here(store: &Store, workspace: &Path, id: &str) -> io::Result
     {
         return Err(io::Error::other("A turn is still running in this folder."));
     }
+    if typed {
+        let state=undo_state_checked(store,workspace,id)?;
+        if state["kind"]!="ready"{return Ok(state);}
+    }
     let dir = base(store, workspace)?;
     let value: Value = serde_json::from_slice(&fs::read(
         dir.join("turns").join(format!("{}.json", valid_id(id)?)),
     )?)?;
     let receipt = dir.join("receipts").join(format!("{id}.json"));
     if receipt.exists() {
-        return serde_json::from_slice(&fs::read(receipt)?).map_err(io::Error::other);
+        let mut saved:Value=serde_json::from_slice(&fs::read(receipt)?)?;
+        if typed{return typed_undo_receipt(&saved);}
+        // Keep the desktop legacy raw result byte shape; the actual
+        // receipt on disk retains its timestamp for typed callers.
+        if let Some(object)=saved.as_object_mut(){object.remove("at");}
+        return Ok(saved);
     }
     if value["shared"] == true {
         return Err(io::Error::other(
@@ -784,14 +853,16 @@ pub(crate) fn undo_here(store: &Store, workspace: &Path, id: &str) -> io::Result
             Err(e) => left.push(json!({"path":p,"why":e.to_string()})),
         }
     }
-    let receipt = json!({"restored":restored,"leftAlone":left});
+    let receipt = json!({"at":crate::ledger_write::now(),"restored":restored,"leftAlone":left});
     save(
         store,
         &dir.join("receipts"),
         &format!("{id}.json"),
         receipt.to_string().as_bytes(),
     )?;
-    Ok(receipt)
+    if typed{return typed_undo_receipt(&receipt);}
+    let mut raw=receipt; raw.as_object_mut().expect("undo receipt object").remove("at");
+    Ok(raw)
 }
 
 /// What putting back the files some turns changed would do (Electron 0.502 `reverseChanges`, 0.512 all or none): the
@@ -965,7 +1036,7 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
     // Each turn's files are back: Undo has nothing to do on it, and the panel shows it undone.
     let dir = base(store, workspace)?;
     for (id, own) in &plan.turns {
-        let receipt = json!({"restored": own, "leftAlone": [], "putBackByEdit": true});
+        let receipt = json!({"at":crate::ledger_write::now(),"restored": own, "leftAlone": [], "putBackByEdit": true});
         if let Err(error) = save(store, &dir.join("receipts"), &format!("{id}.json"), receipt.to_string().as_bytes()) {
             eprintln!("The put-back receipt for {id} was not kept: {error}");
         }

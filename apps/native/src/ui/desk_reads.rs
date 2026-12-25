@@ -413,6 +413,12 @@ fn read_local(store:&Store,workspace:Option<&Path>,made:bool,held:Option<DeskVal
 }
 
 pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
+    {
+        let store=store.clone();let shared=shared.clone();
+        handlers.insert(locust_core::desk_recovery::READ.into(),Arc::new(move|_,args|
+            in_scope(&shared,&store,|_,_,_,_|locust_core::desk_recovery::read(&store,args),locust_core::desk_recovery::READ)));
+    }
+
     for &channel in LOCAL.iter().chain(HISTORY).chain(locust_core::desk_files::CHANNELS).chain(locust_core::desk_reads::CHANNELS).chain(locust_core::desk_compare::READ_CHANNELS) {
         let store=store.clone();let shared=shared.clone();
         handlers.insert(channel.to_owned(),Arc::new(move|_,args|in_scope(&shared,&store,|workspace,made,engine,held|{
@@ -446,6 +452,20 @@ pub(super) fn register_actions(handlers:&mut HashMap<String,DeskHandler>,store:S
             locust_core::commit_draft::desk_answer(&store,scope.workspace.as_deref(),engine,args)
         }));
     }
+    {
+        let store=store.clone();let shared=shared.clone();
+        handlers.insert(locust_core::desk_recovery::UNDO.into(),Arc::new(move|_,args|{
+            owned(&shared.lock().unwrap_or_else(|e|e.into_inner()),&store)?;
+            #[cfg(test)]
+            let stand_in={shared.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone()};
+            #[cfg(test)]
+            let engine=stand_in.as_deref().unwrap_or_else(||locust_core::engine_api::api());
+            #[cfg(not(test))]
+            let engine=locust_core::engine_api::api();
+            locust_core::desk_recovery::act(engine,args)
+        }));
+    }
+
     for &channel in crate::compare_view::DESK_WRITE_CHANNELS {
         let store=store.clone();let shared=shared.clone();
         handlers.insert(channel.to_owned(),Arc::new(move|_,args|{
