@@ -6612,6 +6612,26 @@ mod job222_resume_tests{
         assert_eq!(value["ok"],true);
     }
     #[test]
+    fn job229_resume_window_uses_the_recorded_project_even_if_the_window_moved() {
+        let f=Fixture::new();
+        crate::folders::use_folder(&f.store,&f.folder,&crate::ledger_write::now()).unwrap();
+        let other=f.root.join("other");std::fs::create_dir(&other).unwrap();
+        let path=f.store.write_path("m_resume_source").unwrap();
+        let old=crate::ledger::read_ledger(&path).unwrap();
+        let events=old.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
+        let cp=crate::carry_on::reconcile(&old.records[0]["metadata"],&events,false,"shutdown",2,&crate::ledger_write::now());
+        crate::ledger_write::append_checkpoint(&path,&cp).unwrap();
+        let mut request=f.request("claude");request.folder=other;request.mode="auto".into();
+        let result=resume_recorded_from(&f.store,request,true,&|_|false,|job,origin,prepared|{
+            assert_eq!(origin.folder.as_deref(),Some(f.folder.as_path()));
+            assert_eq!(origin.mode,Some(Mode::Auto)); // ordinary admission still checks the Auto setting
+            assert_eq!(prepared.link["reason"],"route-switch");
+            assert_eq!(job.conversation.as_deref(),Some("m_resume_source"));
+            Err("fixture admission refused".into())
+        }).unwrap();
+        assert_eq!(result["error"]["message"],"The mission could not be resumed. fixture admission refused");
+    }
+    #[test]
     fn job229_resume_window_rechecks_offer_before_checkpoint_and_launch() {
         let f=Fixture::new(); // deliberately stopped, never interrupted by quit
         let path=f.store.write_path("m_resume_source").unwrap();

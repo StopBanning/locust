@@ -416,6 +416,7 @@ sys.stdin.read()
         pump(&mut rt,"the unknown answer",|s|s.flight.is_none());
         settle(&mut rt);
         assert!(texts(&rt).iter().any(|t|t.contains(native::RESUME_UNKNOWN)));
+        assert!(!rt.elements().iter().find(|e|e.key.as_deref()==Some("resume-from-checkpoint")).unwrap().focusable,"the unconfirmed Resume control is disabled");
         let (x,y)=rt.find("resume-from-checkpoint").expect("recoverable source remains drawn");
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
         assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending(), "unknown does not issue a second request");
