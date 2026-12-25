@@ -5660,9 +5660,10 @@ mod teammate_redraw_tests {
         let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
         let team = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","role":"Coding"}]});
         store.save_json("teammates.json", &team).unwrap();
-        let keys = ["reviewing patches", "writing tests"].map(|when| {
+        // The store keeps one lesson per comparison.
+        let keys = [("cmp_patches", "reviewing patches"), ("cmp_tests", "writing tests")].map(|(compare_id, when)| {
             let lesson = locust_core::tune_lesson_store::add(&store, locust_core::tune_lesson_store::NewTuneLesson {
-                teammate_id: "tm_wren", compare_id: "cmp_wren",
+                teammate_id: "tm_wren", compare_id,
                 lesson: &locust_core::tune::TuneLessonDraft {
                     when: when.into(), r#do: "check the callers".into(), because: "a prior tune".into(),
                     confidence: locust_core::tune::TuneLessonConfidence::Low,

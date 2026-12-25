@@ -216,11 +216,13 @@ fn a_picture_written_again_gets_a_new_preview_even_when_the_first_read_caught_it
     while names(&rt).len() < 2 || (small(&rt)[1].rect[2] - SMALL_WIDTHS.0 - 2.0).abs() > 0.5 {
         assert!(Instant::now() < until, "{:?} {:?}", names(&rt), small(&rt).iter().map(|e| e.rect).collect::<Vec<_>>());
         rt.update_if(|s, _| poll_changed(s, now));
-        rt.frame(0.0);
+        rt.frame(0.1); // the previews slide to their new places
         now += 1.0;
         std::thread::yield_now();
     }
     assert_eq!(names(&rt), ["half.png", "shot.png"]);
+    let (half, shot) = (small(&rt)[0].rect, small(&rt)[1].rect);
+    assert!(half[0] + half[2] < shot[0], "side by side: {half:?} {shot:?}");
 }
 
 // a-cloud-turn-says-where-it-ran.test.tsx: a file that is on the cloud computer is offered from nowhere here, even when

@@ -2743,7 +2743,7 @@ pub(super) mod tests {
                         .reduce(f32::max).expect("the heading painted its glyphs")
                 }
                 assert!(!sheet.split_once(title_rule).unwrap().1.split('}').next().unwrap().contains("font-weight:"));
-                let want_size = l.t.px(&v(rule(title_rule, "font-size:")));
+                let want_size = crate::look::reading_size::px("standard");
                 let want_weight: f32 = rule(".lc-scoutcard__kind {", "font-weight:").parse().unwrap();
                 let kind_size = l.t.px(&v(rule(".lc-scoutcard__kind {", "font-size:")));
                 // Use the same installed fonts but lay out independent CSS-weight references. Read

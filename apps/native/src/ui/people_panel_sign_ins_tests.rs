@@ -99,7 +99,8 @@ fn a_refused_removal_says_why_where_it_was_asked_and_nowhere_else() {
         assert_eq!(s.people_panel.error, if on_team { why.as_str() } else { "" });
         assert_eq!(s.status, if on_team { "Ready" } else { why.as_str() });
         assert!(on_team || s.status_tone == StatusTone::Amber);
-        assert!(team_has(&s, "tm_codec"), "a refused removal takes nobody off the roster");
+        let drawn = s.people_panel.team["teammates"].as_array().unwrap();
+        assert!(drawn.iter().any(|mate| mate["teammateId"] == "tm_codec") && s.teammates.iter().any(|mate| mate.id == "tm_codec"), "a refused removal takes nobody off the roster");
     }
 }
 
