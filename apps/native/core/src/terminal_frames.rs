@@ -197,10 +197,12 @@ pub(super) mod tests {
         let data = tx.clone();
         let eofs = Arc::new(AtomicUsize::new(0));
         let eofs_bg = eofs.clone();
+        let (bad, seen_bad) = mpsc::channel();
         read(
             Reads(receive, VecDeque::new()),
             move |bytes| {
                 if bytes == b"bad" {
+                    bad.send(()).unwrap();
                     panic!("boom applying terminal frame");
                 }
                 data.send(Some(bytes.to_vec())).unwrap();
@@ -211,12 +213,12 @@ pub(super) mod tests {
             },
         );
         feed.send(b"bad").unwrap();
-        // Wait past one 16 ms frame window so the bad frame flushes on its own before the next packet.
-        std::thread::sleep(Duration::from_millis(30));
+        // The next packet goes in once the bad frame is being applied: a slow machine would join the two into one.
+        let wait = Duration::from_secs(10);
+        seen_bad.recv_timeout(wait).expect("the bad frame is applied on its own");
         feed.send(b"good").unwrap();
         drop(feed);
 
-        let wait = Duration::from_millis(800);
         assert_eq!(
             rx.recv_timeout(wait).unwrap(),
             Some(b"good".to_vec()),
