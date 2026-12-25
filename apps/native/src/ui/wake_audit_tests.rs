@@ -262,7 +262,8 @@ fn cover_window(with_watch:bool)->Box<Runtime<State>>{
     }
     let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,1600.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     rt.poll=Some(crate::poll);rt.on_key=Some(crate::on_key);
-    rt.set_system_reduced_motion(with_watch);rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    rt.set_system_reduced_motion(with_watch);rt.settle_all();
+    for _ in 0..5 {frame(&mut rt,FRAME);}
     rt
 }
 fn source_count(requests:&[(&str,u32,bool,std::time::Duration)],file:&str)->usize {
@@ -297,11 +298,16 @@ fn job227_visible_scout_receipts_share_one_minute_wake_and_modal_stops_it(){
     assert!(rt.find("scout-watching-receipt").is_some()||rt.find("home-card-watch").is_some(),"actual timed receipt on Home");
     // Normal interval continues under reduced animation motion because these
     // are words about time, not animation. One owner, not one per label.
+    let receipts=|rt:&Runtime<State>|rt.elements().into_iter().filter(|e|matches!(e.key.as_deref(),Some("scout-watching-receipt"|"home-card-watch"))).filter_map(|e|e.text).collect::<Vec<_>>();
+    let before=receipts(&rt);assert!(!before.is_empty());
     let (_,minute)=frame(&mut rt,60.0);
     assert_eq!(source_count(&minute,"scout_cards.rs"),1,"visible receipt clock asks exactly once in a minute");
+    assert_ne!(receipts(&rt),before,"actual words advance to the next minute");
     keyboard_modal(&mut rt);
+    let held=receipts(&rt);
     let (_,covered)=frame(&mut rt,60.0);
     assert_eq!(source_count(&covered,"scout_cards.rs"),0,"a covered receipt does not keep reading time");
+    assert_eq!(receipts(&rt),held,"actual receipt words stand while covered");
 }
 
 #[test]
