@@ -226,8 +226,7 @@ impl RuntimeCommands<'_> {
     }
 
     /// OpenCode's commands, read from a server `opencode` starts (opencode::command's for the folder; `v2` for
-    /// OpenCode 2, which lists none) and kept as Claude Code's are. On the shelf: the window's `/` menu refresh will
-    /// call it, as Electron's `refreshListedCommands('opencode')` does when the window asks for the lists.
+    /// OpenCode 2, which lists none) and kept as Claude Code's are. The window refresh calls it before a run.
     pub fn learn_opencode(&self, opencode: std::process::Command, v2: bool) -> Result<Vec<CommandInfo>, String> {
         let listed = crate::runtime::opencode_commands::read_commands(opencode, v2, crate::runtime::opencode_commands::TIMEOUT)?;
         self.set("opencode", &listed)?;
@@ -266,8 +265,8 @@ pub fn list_changes() -> u64 {
 }
 
 /// The lists the window shows, as it reads them (index.ts:6934-6939, the window's runtime-commands read): the first
-/// read with Claude Code ready here asks it for its own in the background (`refreshListedCommands('claude')`), and with
-/// them the models its picker lists, so both are there for the window's next read.
+/// read with Claude Code ready here asks it for its own list and models in the background. OpenCode's own server list
+/// follows its readiness/version, so the kept commands reach the window without starting a turn.
 pub fn read_for_window(
     store: &Store,
     folder: &std::path::Path,
