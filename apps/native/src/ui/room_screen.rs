@@ -1865,7 +1865,9 @@ fn view_post(
     }
     meta_parts.push(post_headline(&statuses));
 
-    let mut face_strip = row().w_full().gap(6.0).center_y();
+    // shell.css:4533–4548 at 3f8b2e0b2: the counts ellipsize in
+    // the spare width; the face index is flex:none at its own width.
+    let mut face_strip = row().gap(6.0).center_y().shrink_weight(0.0);
     for st in &statuses {
         let a11y = match st.state {
             MemberPostState::NotAsked => format!("{}, not asked", st.name),
@@ -1923,7 +1925,7 @@ fn view_post(
                                 .key(format!("room-post-time-{}", post.post_id))
                                 .font(l.ty.label)
                                 .color(p.muted)
-                                .grow(1.0),
+                                .grow(1.0).min_w(0.0).truncate(),
                         )
                         .child(face_strip),
                 ),
