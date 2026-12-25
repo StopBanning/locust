@@ -344,3 +344,87 @@ fn job227_quiet_receipt_details_and_open_summary_are_keyboard_disclosures(){
     assert!(rt.find("durable-receipt").is_none());
     assert!(rt.find("receipt-details").is_some());
 }
+
+// Composer.tsx:1938–1942,1960–1974. Focus the dangerous controls, but only
+// activate Edit: the words come back, no request to send/stop/remove.
+#[test]
+fn job227_queue_edit_works_by_keyboard_and_dangerous_neighbours_have_seats(){
+    let mut rt=window(composer_queue_scene);
+    let stop=tab_to(&mut rt,"queued-stop-and-send");
+    assert_eq!(stop.label.as_deref(),Some("Stop and send now"));
+    let discard=tab_to(&mut rt,"queued-discard");
+    assert_eq!(discard.label.as_deref(),Some("Discard the queued message"));
+    let edit=tab_to(&mut rt,"queued-edit");
+    assert_eq!(edit.label.as_deref(),Some("Edit"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.draft.text,"Also check the queue strip while this turn runs.");
+    assert!(rt.find("queued-edit").is_none());
+    assert!(rt.state.queue_rows.is_empty());
+}
+
+// PromptRail.tsx:201–209. Actual keyboard mark jumps the real selected
+// question to the viewport's top, using the existing reduced-motion road.
+#[test]
+fn job227_a_prompt_rail_mark_is_tab_reachable_and_space_jumps_to_its_own_bubble(){
+    let mut rt=window(crate::scenes::thread_busy_164_scene::dark);
+    rt.set_system_reduced_motion(true);settle(&mut rt);
+    let port=info(&rt,"messages").rect;
+    rt.update(|_,tx|tx.scroll_to_bottom_instant("messages"));settle(&mut rt);
+    let target="mission_j164_1/ledger-item-0-person-bubble";
+    assert!(info(&rt,target).rect[1]<port[1]-100.0);
+    let mark=tab_to(&mut rt,"prompt-rail-mark-0");
+    assert_eq!(mark.label.as_deref(),Some("Read the release checklist."));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!((info(&rt,target).rect[1]-info(&rt,"messages").rect[1]).abs()<1.5,
+        "the first bubble, not another question, reached the top");
+}
+
+// RoutineDialog.tsx:580–607,644–655: choose a schedule/days in the unsaved
+// editor. Do not Save, Run, create a link, or touch the folder.
+#[test]
+fn job227_routine_schedule_choices_and_days_are_keyboard_controls(){
+    let mut rt=window(routine_fixture);
+    let (x,y)=rt.find("routine-edit-rt_review").expect("the edit opener");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    assert!(rt.find("routine-editor-name").is_some());
+    let daily=tab_to(&mut rt,"routine-schedule-kind-daily");
+    assert_eq!(daily.label.as_deref(),Some("Daily"));
+    assert_eq!(daily.role,"radio");
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("routine-schedule-value-daily").is_some());
+    assert_eq!(rt.state.routines.schedule["kind"],"daily");
+    let weekly=tab_to(&mut rt,"routine-schedule-kind-weekly");
+    assert_eq!(weekly.label.as_deref(),Some("On set days"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("routine-schedule-value-weekly").is_some());
+    let day=tab_to(&mut rt,"routine-schedule-day-6");
+    assert_eq!(day.label.as_deref(),Some("Sat"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.state.routines.schedule["days"].as_array().unwrap().contains(&serde_json::json!(6)));
+    assert!(rt.accessibility_json().to_string().contains("Sat"));
+}
+
+// TitleBar.tsx:38–42: opening the list is safe; never answer its card.
+#[test]
+fn job227_titlebar_needs_you_can_open_its_list_by_keyboard(){
+    let mut rt=window(approval_scene_dark);
+    let chip=tab_to(&mut rt,"titlebar-needs-you");
+    assert!(chip.label.as_deref().is_some_and(|s|s.contains("need")));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("row-menu").is_some());
+    assert_eq!(rt.state.row_menu.as_ref().unwrap().title,"Waiting for you");
+}
+
+// RoutePicker.tsx:617,620–626: both the open picker and its actual typing
+// field have names. The synthetic route catalogue already exists.
+#[test]
+fn job227_model_picker_search_has_its_own_accessible_name(){
+    let mut rt=window(models_scene);
+    let search=tab_to(&mut rt,"model-search");
+    assert_eq!(search.label.as_deref(),Some("Search runtimes and models"));
+    let tree=rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_,n)|n.author_id()==Some("model-picker")&&n.label()==Some("Choose runtime and model")));
+    assert!(tree.nodes.iter().any(|(_,n)|n.author_id()==Some("model-search")&&n.label()==Some("Search runtimes and models")));
+    press_key(&mut rt,Key::Text("x".into()));
+    assert!(rt.state.model_query.text.ends_with('x'));
+}
