@@ -889,6 +889,20 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "Big Brother, confirmed by Colin",
                 "2026-12-11"
             ],
+            [
+                "settings,settings-light",
+                "region:content/Standard. The size a reply has always been set at.",
+                "words",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "*",
+                "region:content/label:Copy code block *",
+                "extra",
+                "Big Brother",
+                "2026-12-25"
+            ],
         ])
     );
     let text = std::fs::read_to_string(Path::new(NATIVE).join("parity/differences.tsv")).unwrap();
