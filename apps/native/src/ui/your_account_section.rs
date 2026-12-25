@@ -156,7 +156,7 @@ fn owner(s: &State, profile: PathBuf) -> AccountOwner {
         locust_core::own_models::secrets(),
         None::<Arc<dyn Fn(&AccountLink) -> Arc<dyn SyncAccountRemote> + Send + Sync>>,
         Arc::new(|| locust_core::engine_api::api().running_now()) as Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>,
-        None,
+        None::<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
     );
     let staged_restore = Arc::new(AtomicBool::new(false));
     let retired = Arc::new(AtomicBool::new(false));
