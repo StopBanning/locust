@@ -555,7 +555,7 @@ pub struct ScoutHostDeps {
     comment_reader: CommentReader,
     state_seq: AtomicU64,
     latest_state: Mutex<Option<ScoutState>>,
-    change_waker:Mutex<Option<Arc<dyn Fn()+Send+Sync>>>,
+    change_waker:Mutex<Option<Arc<dyn Fn()+std::marker::Send+Sync>>>,
     pending_notifications: Mutex<Vec<ScoutCard>>,
     #[cfg(any(test,feature="test-hooks"))]
     held_hook: Mutex<Option<Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+Send+Sync>>>,
@@ -612,7 +612,7 @@ impl ScoutHostDeps {
         self.state_seq.load(Ordering::Acquire)
     }
 
-    pub fn set_change_waker(&self,waker:Arc<dyn Fn()+Send+Sync>){
+    pub fn set_change_waker(&self,waker:Arc<dyn Fn()+std::marker::Send+Sync>){
         *self.change_waker.lock().unwrap_or_else(|e|e.into_inner())=Some(waker);
     }
 
