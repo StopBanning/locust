@@ -490,3 +490,35 @@ fn job228_a_model_row_has_a_named_tab_seat_and_space_selects_only_that_route() {
     assert_eq!(rt.state.picks.get("codec").unwrap().model, "gpt-6-astra");
     assert!(rt.state.flight.is_none());
 }
+
+// SelectionAsk.tsx:62–74,84–97: the floating button is a keyboard
+// action of the selected text, not a new selection. Only insert a quote.
+#[test]
+fn job228_tab_to_ask_preserves_real_selection_and_space_quotes_once() {
+    let mut rt = window(crate::scenes::reply_code_scene);
+    rt.update(|s,_| s.draft.replace_text("Keep the draft"));
+    for _ in 0..20 { rt.frame(0.016); }
+    let prose = "The total now keeps the original price.";
+    let selected = |rt: &Runtime<State>| rt.elements().into_iter().find(|e|
+        e.path.contains("/messages/") && e.text.as_deref()==Some(prose) && !e.exiting
+    ).expect("the actual reply text");
+    let [x,y,w,h] = selected(&rt).rect;
+    let mid = y + h/2.0;
+    rt.pointer_down(x+1.0,mid);rt.frame(0.016);
+    rt.pointer_move(x+w-1.0,mid);rt.frame(0.016);
+    rt.pointer_up(x+w-1.0,mid);rt.frame(0.016);
+    assert_eq!(selected(&rt).selected.as_deref(),Some(prose));
+    assert!(rt.find("selection-ask").is_some());
+    rt.key(Key::Tab.into());rt.frame(0.016);
+    let ask = focused(&rt).expect("the selection's keyboard action");
+    assert_eq!(ask.key.as_deref(),Some("selection-ask"));
+    assert_eq!(ask.label.as_deref(),Some("Ask about this"));
+    assert!(ask.focus_visible);
+    assert_eq!(selected(&rt).selected.as_deref(),Some(prose));
+    rt.key(Key::Text(" ".into()).into());
+    for _ in 0..10 { rt.frame(0.016); }
+    assert_eq!(rt.state.draft.text,format!("> {prose}\n\nKeep the draft"));
+    assert!(rt.find("selection-ask").is_none());
+    assert!(selected(&rt).selected.is_none());
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("composer"));
+}
