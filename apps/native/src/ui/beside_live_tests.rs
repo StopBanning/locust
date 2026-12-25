@@ -277,3 +277,31 @@ fn beside_cloud_source_is_not_a_local_file_without_a_carry_receipt() {
     assert!(rt.state.file_open_hold.is_some(),"no read was requested");
     assert!(rt.state.file_view.is_none());
 }
+
+#[test]
+fn beside_finished_files_card_opens_its_own_working_copy() {
+    let mut record=Record::new();
+    let folder=record.dir.join("copy");
+    let middle=record.dir.join("middle");
+    std::fs::create_dir(&folder).unwrap();std::fs::create_dir(&middle).unwrap();
+    std::fs::write(folder.join("notes.md"),"Only the side copy.").unwrap();
+    std::fs::write(middle.join("notes.md"),"Not the side copy.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":folder});
+    record.event("tool.started",json!({"itemId":"edit","name":"Edit","command":"notes.md","toolKind":"file_change"}));
+    record.event("tool.completed",json!({"itemId":"edit","name":"Edit","command":"notes.md","toolKind":"file_change",
+        "patch":{"text":"diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-before\n+after\n","truncated":false,"added":1,"removed":1}}));
+    record.says("Changed the note.",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    rt.state.teammates[0].folder=Some(middle.to_string_lossy().into_owned());
+    landed(&mut rt,&woke);
+    let open=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="button"&&e.label.as_deref()==Some("Open notes.md")
+        && e.key.as_deref().is_some_and(|key|key.contains("/foot/"))).expect("actual finished file card's Open");
+    let (x,y)=(open.rect[0]+open.rect[2]/2.,open.rect[1]+open.rect[3]/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    let (target,body)=rt.state.file_view.as_ref().expect("the file card opened its viewer");
+    assert_eq!(target.path,"notes.md");
+    assert_eq!(body.as_deref(),Ok("Only the side copy."));
+    assert_eq!(rt.state.file_view_folder.as_ref().unwrap().canonicalize().unwrap(),folder.canonicalize().unwrap());
+}

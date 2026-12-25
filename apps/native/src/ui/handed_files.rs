@@ -454,6 +454,9 @@ pub(super) fn reveal_beside_file(s:&mut State,side:&crate::beside::BesideFiles,p
 pub(super) fn copy_beside_file(s:&mut State,side:&crate::beside::BesideFiles,scope:&str,path:&str){
     if let Some(route)=HandedRoute::capture_beside(s,side,path){
         ask_file_action(s,scope,FileAction::Copy(route,path.to_owned()));
+        // This action belongs to a file-foot/step control rather than the
+        // handed-file pill. The receipt follows that same pressed control.
+        if let Some(job)=s.handed_file_actions.last_mut(){job.copy_key=Some(scope.to_owned());}
     }
 }
 

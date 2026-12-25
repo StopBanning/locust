@@ -645,7 +645,9 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     continue;
                 }
                 let mission=metas.get(user_index.saturating_sub(1)).map(|m|m.mission_id.as_str());
-                let foot=if middle{turn_foot_card(&items[start..index],p,s,&format!("{conversation}/foot/{index}"),mission)}else{None};
+                let foot_scope=format!("{conversation}/foot/{index}");
+                let foot=if let Some(authority)=file_scope(mission){crate::activity_drawers::turn_foot_card_beside(&items[start..index],p,s,&foot_scope,&authority)}
+                    else{turn_foot_card(&items[start..index],p,s,&foot_scope,mission)};
                 let file_count = locust_core::activity_entries::file_count(
                     &trace.changed_paths, if middle{foot_workspace(s)}else{file_scope(mission).and_then(|side|side.folder().map(|p|p.to_string_lossy().into_owned()))}.as_deref(),
                 );
