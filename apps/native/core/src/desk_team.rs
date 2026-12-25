@@ -53,8 +53,8 @@ fn group(store: &Store, channel: &str, asked: &Value) -> Result<Value,String> {
         "groups:instructions" => { groups::set_group_instructions(store, need(asked,"groupId")?, need(asked,"instructions")?)?; }
         "groups:route" => {
             let id = need(asked,"groupId")?;
-            let route = asked.get("route").ok_or("That route could not be read.")?;
-            let route = if route.is_null() { None } else {
+            let route = if let Some(route)=asked.get("route") {
+                if !people::is_teammate_route(route){return Err("That route is not one a mission can start on".into());}
                 let mode = need(route,"mode")?;
                 // A browser must not choose Auto or gain other privileges by
                 // writing a group route. Ordinary admission also checks policy.
@@ -64,7 +64,7 @@ fn group(store: &Store, channel: &str, asked: &Value) -> Result<Value,String> {
                 };
                 Some(groups::GroupRoute{runtime:need(route,"runtime")?.into(),model:need(route,"model")?.into(),
                     mode:mode.into(),account:optional("account")?,effort:optional("effort")?})
-            };
+            }else{None};
             groups::set_group_route(store,id,route)?;
         }
         _ => return Err("That request could not be read.".into()),

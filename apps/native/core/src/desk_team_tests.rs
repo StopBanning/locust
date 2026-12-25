@@ -31,6 +31,8 @@ fn job220_desk_groups_go_through_checked_writers_and_refuse_auto() {
     assert_eq!(held.route.as_ref().unwrap().mode,"ask");
     let denied=asked(&store,None,"groups:route",json!({"groupId":id,"route":{"runtime":"codex","model":"account-default","mode":"auto"}}));
     assert_eq!(denied["ok"],false);assert_eq!(groups::load_groups(&store).unwrap().groups[0],held);
+    assert_eq!(asked(&store,None,"groups:route",json!({"groupId":id})),empty());
+    assert!(groups::load_groups(&store).unwrap().groups[0].route.is_none());
     assert_eq!(asked(&store,None,"groups:remove",json!(id)),empty());
     assert!(groups::load_groups(&store).unwrap().groups.is_empty());
     std::fs::write(store.root().join("groups.json"),"not JSON").unwrap();
@@ -67,6 +69,14 @@ fn job220_desk_memory_uses_host_project_and_checked_history() {
     let row=&added["data"]["memories"][0];
     assert_eq!(row["workspaceId"],people::workspace_id(&folder));assert_eq!(row["by"]["name"],"you");
     let id=row["memoryId"].as_str().unwrap();
+    for _ in 0..2 {
+        let disabled=asked(&store,Some(&folder),"memory:update",json!({"memoryId":id,"enabled":false}));
+        assert_eq!(disabled["data"]["memories"][0]["enabled"],false);
+    }
+    let edited=asked(&store,Some(&folder),"memory:update",json!({"memoryId":id,"text":"Check the plan."}));
+    assert_eq!(edited["data"]["memories"][0]["text"],"Check the plan.");
+    let refused=asked(&store,Some(&folder),"memory:update",json!({"memoryId":id,"text":"Overwrite","enabled":true}));
+    assert_eq!(refused["ok"],false);
     let removed=asked(&store,Some(&folder),"memory:remove",json!(id));
     assert_eq!(removed["ok"],true);assert!(removed["data"]["memories"].as_array().unwrap().is_empty());
     let restored=asked(&store,Some(&folder),"memory:restore",json!(id));
@@ -85,4 +95,17 @@ fn job220_desk_approval_rules_reads_public_shape_not_unknown_empty() {
     std::fs::write(store.root().join("approval-rules.json"),"not JSON").unwrap();
     assert_eq!(read()["ok"],false);
     assert!(read()["rules"].is_null());
+}
+
+#[test]
+fn job220_desk_group_assignment_uses_a_recorded_chain_not_an_invented_id() {
+    let tmp=Temp::make();let store=tmp.store();
+    let group=groups::create_group(&store,"Project").unwrap();
+    assert_eq!(asked(&store,None,"groups:assign",json!({"groupId":group.group_id,"missionId":"m_invented"}))["ok"],false);
+    assert!(groups::load_groups(&store).unwrap().members.is_empty());
+    let _writer=crate::ledger_write::LedgerWriter::create_runtime_with(&store,"m_fixture","Check","model","fixture","codex",&[],None,&json!({"workspaceId":"ws_fixture"})).unwrap();
+    assert_eq!(asked(&store,None,"groups:assign",json!({"groupId":group.group_id,"missionId":"m_fixture"})),empty());
+    assert_eq!(groups::load_groups(&store).unwrap().members["m_fixture"].group_id,group.group_id);
+    assert_eq!(asked(&store,None,"groups:assign",json!({"missionId":"m_fixture"})),empty());
+    assert!(!groups::load_groups(&store).unwrap().members.contains_key("m_fixture"));
 }
