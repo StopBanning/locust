@@ -585,3 +585,22 @@ fn job228_osc_reports_the_actual_drawn_theme_after_a_theme_change() {
     wait_for(&screen,"LIGHT");
     drop(rt);let _=std::fs::remove_dir_all(dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn job228_reporting_drag_and_wheel_go_to_the_program_not_local_scrollback() {
+    let(t,dir)=shell("stty raw -echo; printf '\\033[?1002;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=10 2>/dev/null); c=$(dd bs=1 count=9 2>/dev/null); d=$(dd bs=1 count=10 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<32;4;4M')\" ] && [ \"$c\" = \"$(printf '\\033[<0;4;4m')\" ] && [ \"$d\" = \"$(printf '\\033[<64;4;4M')\" ] && printf 'DRAG AND WHEEL'");
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let (cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+    let point=(x+2.5*cw,y+3.5*ch);let next=(x+3.5*cw,y+3.5*ch);
+    rt.pointer_down(point.0,point.1);rt.frame(0.016);
+    rt.pointer_move(next.0,next.1);rt.frame(0.016);
+    rt.pointer_up(next.0,next.1);rt.frame(0.016);
+    rt.wheel_xy(next.0,next.1,0.,ch*2.);rt.frame(0.016);
+    wait_for(&screen,"DRAG AND WHEEL");
+    assert!(rt.state.terminal.selection.is_none());
+    assert_eq!(crate::invariants::lock(&screen).screen().scrollback(),0);
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
