@@ -261,3 +261,49 @@ fn job227_a_pipe_replacing_a_listed_file_never_blocks_the_copy(){
     worker.join().unwrap();
     assert_eq!(result,vec!["file"]);
 }
+
+#[test]
+#[cfg(unix)]
+fn job227_untrusted_cache_hashes_and_sizes_are_not_copy_authority(){
+    let (_t,s,w)=fixture();
+    let p=w.join("file");let second=w.join("second");
+    fs::write(&p,b"first").unwrap();fs::write(&second,b"different sized file").unwrap();age(&p,old());age(&second,old());
+    drop(take(&s,&w).unwrap());
+    let cache=cache_path(&s,&w);let dir=base(&s,&w).unwrap();
+    let digest=hash(b"first");
+    // Same inode through a local hard link, outside the blob namespace but
+    // still in the isolated checkpoint fixture. Never accept a path as hash.
+    fs::hard_link(dir.join("blobs").join(&digest),dir.join("not-a-blob")).unwrap();
+    drop(take(&s,&w).unwrap()); // refresh the ctime after linking
+    let current:Value=serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    let mut forged=current.clone();forged["file"]["hash"]=json!("../not-a-blob");
+    fs::write(&cache,serde_json::to_vec(&forged).unwrap()).unwrap();
+    metrics::take();let a=take(&s,&w).unwrap();
+    assert_eq!(a.files["file"],digest);assert_eq!(metrics::take().files,1);
+    drop(a);
+    let mut forged:Value=serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    forged["file"]["hash"]=forged["second"]["hash"].clone();
+    forged["file"]["blob"]=forged["second"]["blob"].clone();
+    fs::write(&cache,serde_json::to_vec(&forged).unwrap()).unwrap();
+    metrics::take();let b=take(&s,&w).unwrap();
+    assert_eq!(b.files["file"],digest);assert_eq!(metrics::take().files,1,"metadata for a different sized blob is not proof of these bytes");
+}
+
+#[test]
+#[cfg(unix)]
+fn job227_oversized_cache_is_unknown_and_a_new_copy_is_read(){
+    let (_t,s,w)=fixture();let p=w.join("file");fs::write(&p,b"first").unwrap();age(&p,old());
+    drop(take(&s,&w).unwrap());let cache=cache_path(&s,&w);
+    let bytes=fs::read(&cache).unwrap();
+    // Valid JSON plus whitespace, but past the bounded read.
+    let mut oversized=bytes.clone();oversized.resize(32*1024*1024+1,b' ');
+    fs::write(&cache,oversized).unwrap();
+    metrics::take();drop(take(&s,&w).unwrap());assert_eq!(metrics::take().files,1);
+    let old_row:Value=serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    let row=old_row["file"].clone();
+    let mut large=old_row.as_object().unwrap().clone();
+    for i in 0..MAX_FILES{large.insert(format!("unused_{i}"),row.clone());}
+    fs::write(&cache,serde_json::to_vec(&large).unwrap()).unwrap();
+    metrics::take();drop(take(&s,&w).unwrap());assert_eq!(metrics::take().files,1);
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&cache).unwrap()).unwrap().as_object().unwrap().len(),1);
+}
