@@ -287,3 +287,21 @@ fn refuses_a_second_run_in_the_same_column_while_its_first_is_going() {
     let next = send_from(wren_turn(&t, "Three", "synthetic-model"), column(key, None)).unwrap();
     finished(&next.conversation_id);
 }
+
+#[test]
+fn job221_compare_slot_follow_up_records_its_exact_send_marker_in_the_real_ledger(){
+    let t=Temp::new();
+    let _g=hooks::install(t.store(),codex_commands_hook(&t));
+    wren_with_standing_words(&t);
+    let first=send_from(wren_turn(&t,"First ask.","synthetic-model"),column("compare:fixture:a".into(),None)).unwrap();
+    finished(&first.conversation_id);
+    let mut ask=wren_turn(&t,"Follow-up words.","synthetic-model");
+    ask.conversation=Some(first.conversation_id);
+    let mut origin=column("compare:fixture:a".into(),None);
+    origin.window_send_id=Some("compare_send_fixture_followup".into());
+    let next=send_from(ask,origin).unwrap();
+    let id=next.turn.as_deref().unwrap();
+    finished(id);
+    let recorded=turn_records(id).unwrap();
+    assert_eq!(recorded.metadata["windowSendId"],"compare_send_fixture_followup");
+}
