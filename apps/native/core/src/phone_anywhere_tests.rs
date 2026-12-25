@@ -2836,7 +2836,10 @@ fn come_in(relay: &MemoryRelay, room: &str, pc_key: &str, way: ComeInWay<'_>) ->
 }
 
 fn come_in_until(relay: &MemoryRelay, room:&str,pc_key:&str,way:ComeInWay<'_>,within:Duration)->ComeInResult{
-    let phone = new_pc_keys();
+    come_in_with_keys(relay,room,pc_key,way,within,new_pc_keys())
+}
+
+fn come_in_with_keys(relay:&MemoryRelay,room:&str,pc_key:&str,way:ComeInWay<'_>,within:Duration,phone:crate::relay_crypto::PcKeys)->ComeInResult{
     let device = device_id_of(&phone.public_key);
     let keys = link_keys(&phone.private_key, pc_key, room, LinkSide::Device).unwrap();
     let line = relay.connect_line();
@@ -3064,6 +3067,65 @@ fn job229_a_a_github_allow_answer_after_signout_never_installs_a_browser(){
     assert!(said.get("token").is_none(),"the stale remote hash never becomes a usable browser token");
     until(30_000,||pc.github_checks_for_test()==0);
     assert!(pc.settings().devices.is_empty());
+    pc.dispose();
+}
+
+
+#[test]
+fn job229_a_only_four_distinct_browser_checks_wait_and_no_device_checks_twice(){
+    use crate::relay_crypto::PcKeys;
+    let dir=TempDir::new("locust-github-held-fixture");
+    let relay=MemoryRelay::with_github(Arc::new(|_,_|{}));
+    let (entered,heard)=mpsc::channel();
+    let gate=Arc::new((Mutex::new(false),Condvar::new()));
+    let waiting=gate.clone();
+    let pc=PhoneAnywhere::new(PhoneAnywhereOptions{
+        directory:dir.path().clone(),calls:FakeCalls::new(),relay:Arc::new(||"https://relay.test".into()),
+        refusal:None,changed:None,connect:relay.connector(),now:None,protect_file:Some(Arc::new(|_|Ok(()))),
+        retry_ms:Some(Arc::new(|_|20)),away:None,hooks:None,desk:None,notes:None,
+        github_user:Some(Arc::new(move |_|{
+            entered.send(()).unwrap();
+            let (lock,ready)=&*waiting;
+            let(_guard,_)=ready.wait_timeout_while(lock.lock().unwrap(),Duration::from_secs(60),|ready|!*ready).unwrap();
+            Some(42)
+        })),computer_name:Some(Arc::new(||Some("DESKTOP-1<b>".into()))),mcp:None,
+    });
+    pc.set_enabled(true);until(30_000,||pc.connected());
+    let(room,key)=tie_github(&relay,&pc);
+    let start=|phone:PcKeys|{
+        let ticket=relay.github_ticket(42).1["ticket"].as_str().unwrap().to_owned();
+        let(r,room,key)=(relay.clone(),room.clone(),key.clone());
+        let token=format!("gho_{}","a".repeat(36)); // made-up token
+        std::thread::spawn(move||come_in_with_keys(&r,&room,&key,ComeInWay::Ticket{ticket:&ticket,github:&token},Duration::from_secs(30),phone))
+    };
+    let phone=new_pc_keys();
+    let same=PcKeys{private_key:phone.private_key,public_key:phone.public_key.clone()};
+    let first=start(phone);
+    heard.recv_timeout(Duration::from_secs(30)).unwrap();
+    let duplicate=start(same);
+    // We need an actual terminal refusal while the original remains held;
+    // a guard mutation sends a second maker callback instead. Its child
+    // will time out rather than silently accepting that duplicate.
+    let duplicates=duplicate.join().unwrap();
+    let ComeInResult::Answered{said,..}=duplicates else{panic!("expected sealed duplicate refusal")};
+    assert_eq!(said["kind"],"refused");assert_eq!(said["message"],"Locust on your computer could not check your account with GitHub. Sign in again in a moment.");
+    assert!(heard.try_recv().is_err());
+    let mut waiting=vec![first];
+    for _ in 0..3 {waiting.push(start(new_pc_keys()));heard.recv_timeout(Duration::from_secs(30)).unwrap();}
+    let extra=start(new_pc_keys());
+    let ComeInResult::Answered{said,..}=extra.join().unwrap()else{panic!("expected sealed bounded refusal")};
+    assert_eq!(said["kind"],"refused");
+    assert!(heard.try_recv().is_err());
+    assert_eq!(pc.github_checks_for_test(),4);
+    {
+        let(lock,wake)=&*gate;*lock.lock().unwrap()=true;wake.notify_all();
+    }
+    for browser in waiting{
+        let ComeInResult::Answered{said,..}=browser.join().unwrap()else{panic!("expected paired browser")};
+        assert_eq!(said["kind"],"paired");
+    }
+    until(30_000,||pc.github_checks_for_test()==0);
+    assert_eq!(pc.settings().devices.len(),4);
     pc.dispose();
 }
 
