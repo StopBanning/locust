@@ -374,31 +374,13 @@ pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn set_reply_font(s: &mut State, font: &str) {
-    let result = s.data.as_ref().ok_or_else(|| "Native data folder could not be determined.".to_owned())
-        .and_then(|store| workspace_settings::write_native_font(store, "replyFont", font));
-    match result {
-        Ok(settings) => {
-            s.settings_panel.error.clear();
-            s.settings_panel.settings.reply_font = settings.reply_font;
-        }
-        Err(error) => s.settings_panel.error = error,
-    }
+    write_patch(s, serde_json::json!({"replyFont":font}));
 }
 
 fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
-    let result = s.data.as_ref().ok_or_else(|| "Native data folder could not be determined.".to_owned())
-        .and_then(|store| workspace_settings::write_native_font(store, "codeFont", font));
-    match result {
-        Ok(settings) => {
-            s.settings_panel.error.clear();
-            s.settings_panel.settings.code_font = settings.code_font;
-            apply_code_font(&s.settings_panel.settings.code_font, tx);
-        }
-        Err(error) => s.settings_panel.error = error,
-    }
+    write_patch(s, serde_json::json!({"codeFont":font}));
+    apply_code_font(&s.settings_panel.settings.code_font, tx);
 }
-
-
 
 pub(super) fn apply_theme(s: &mut State, theme: ThemeChoice) {
     s.settings_panel.theme = theme;

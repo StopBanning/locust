@@ -96,6 +96,11 @@ fn run(job: Job) -> Answer {
                 let stored=workspace_settings::load(store)?;
                 if !stored.relay {return Ok(stored);}
             }
+            if let Some(fields)=wanted.as_object().filter(|fields|fields.len()==1) {
+                if let Some((key,value))=fields.iter().next().filter(|(key,_)|matches!(key.as_str(),"replyFont"|"codeFont")) {
+                    return workspace_settings::write_native_font(store,key,value.as_str().unwrap_or(""));
+                }
+            }
             workspace_settings::write_settings(store,&wanted)
         })),
         Work::Appearance { wanted,.. }=>Answer::Appearance(store.and_then(|store|
@@ -138,6 +143,7 @@ fn workspace_value(settings:&workspace_settings::WorkspaceSettings)->Value{
     // The effective face, not a browser's compatibility setting, is
     // needed for rollback and rebasing pending native preferences.
     value["codeFont"]=settings.code_font.clone().into();
+    value["replyFont"]=settings.reply_font.clone().into();
     value
 }
 fn select_keys(values:&Value, keys:&Value)->Value{
@@ -148,11 +154,14 @@ fn merged(settings:&workspace_settings::WorkspaceSettings, patch:&Value)->worksp
     if let (Some(full),Some(patch))=(value.as_object_mut(),patch.as_object()){
         full.extend(patch.clone());
     }
-    workspace_settings::parse_settings(&value)
+    let mut parsed=workspace_settings::parse_settings(&value);
+    parsed.code_font=value["codeFont"].as_str().filter(|v|workspace_settings::CODE_FONTS.contains(v)).unwrap_or("geist").to_owned();
+    parsed.reply_font=value["replyFont"].as_str().filter(|v|workspace_settings::REPLY_FONTS.contains(v)).unwrap_or("figtree").to_owned();
+    parsed
 }
 fn apply_patch(s:&mut State, patch:&Value){
     let settings=merged(&s.settings_panel.settings,patch);
-    s.settings_panel.code_font_refresh|=settings.code_font!=s.settings_panel.settings.code_font;
+    s.settings_panel.code_font_refresh|=settings.code_font!=s.settings_panel.settings.code_font || settings.reply_font!=s.settings_panel.settings.reply_font;
     s.settings_panel.settings=settings;
 }
 
