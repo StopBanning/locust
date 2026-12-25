@@ -25,12 +25,14 @@ pub(super) struct View {
     pub(super) before_read: Option<Arc<dyn Fn(&str)+Send+Sync>>,
     #[cfg(test)]
     pub(super) action_engine: Option<Arc<dyn locust_core::engine_api::EngineApi>>,
+    #[cfg(test)]
+    pub(super) discovery_log: Option<Arc<locust_core::discovery_service::DiscoveryLog>>,
 }
 pub(super) type Shared = Arc<Mutex<View>>;
 
 const LOCAL: &[&str] = &[
     "app:info", "keychain:asking", "login-item:get", "keep-running:get", "stay-awake:get", "scout:state",
-    "runtime-discovery:get", "models:list", "queued-messages:read", "agent-accounts:call",
+    "runtime-discovery:get", "runtime-discovery:log", "models:list", "queued-messages:read", "agent-accounts:call",
     "app:changelog", "runtime:setup", "worktrees:list", "compare:reruns", "runtime-artifacts:list",
     "github-issues:ready", "github-issues:remembered", "runtime-updates:read", "away:since", "background:list",
 ];
@@ -430,6 +432,15 @@ pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,sha
                 return locust_core::desk_history::read(&store,path,engine,channel,args);
             }
             if locust_core::desk_files::CHANNELS.contains(&channel){return locust_core::desk_files::answer(&store,workspace,channel,args);}
+            if channel=="runtime-discovery:log"{
+                if !args.is_empty(){return Err("That request was rejected.".into());}
+                #[cfg(test)]
+                let log=shared.lock().unwrap_or_else(|e|e.into_inner()).discovery_log.clone();
+                #[cfg(not(test))]
+                let log=Some(locust_core::discovery_service::discovery_log());
+                return log.and_then(|l|l.replay()).map(|rows|value(json!(rows)))
+                    .ok_or_else(||"Local runtime discovery could not complete.".into());
+            }
             if LOCAL.contains(&channel) {return read_local(&store,workspace,made,held,channel,args);}
             if locust_core::desk_compare::READ_CHANNELS.contains(&channel){return locust_core::desk_compare::read(&store,workspace,channel,args);}
             locust_core::desk_reads::read(&store,workspace,channel,args)

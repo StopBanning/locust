@@ -1448,6 +1448,35 @@ fn outstanding() -> std::sync::Arc<std::sync::Mutex<std::collections::HashMap<St
 /// The beat between one agent's check starting and the next (index.ts `staggerMs: 70`).
 pub const SWEEP_STAGGER: std::time::Duration = std::time::Duration::from_millis(70);
 
+/// The real narrative is attached before launching any check. Joined
+/// outstanding checks retain their original watcher (Electron index.ts:
+/// 957–975); a late completion may appear after the sweep's finished event.
+fn logged_sweep(machine:&Machine,extra:Vec<SweepCheck>,plan:&SweepPlan,
+    log:std::sync::Arc<crate::discovery_service::DiscoveryLog>,before:&[Found],publish:impl FnOnce(&[Found]))->Vec<Found>{
+    log.start();
+    let extra=extra.into_iter().map(|check|{
+        // Electron emits Antigravity's probe events itself; Apple's
+        // optional helper has no corresponding log row (index.ts:840–865,965–968).
+        if check.id!="antigravity"{return check;}
+        let SweepCheck{id,run,pending}=check;
+        let watch=log.clone();
+        SweepCheck{id,run:Box::new(move|located|{
+            watch.started("antigravity","Antigravity","antigravity");
+            let answer=run(located);
+            if let Some(ref found)=answer{watch.finished("antigravity",found);}
+            answer
+        }),pending}
+    }).collect();
+    let plan=SweepPlan{deadline:plan.deadline,
+        each:EachOptions{watch:Some(log.clone()),..plan.each.clone()},
+        outstanding:plan.outstanding.clone(),late:plan.late.clone()};
+    let settled=sweep(machine,extra,&plan);
+    let answers=keep_what_was_answered(&settled,before);
+    publish(&answers);
+    log.finish(&answers);
+    answers
+}
+
 /// Every agent, checked for real: each one found on PATH (the window adopts the terminal's PATH at launch) is asked
 /// its version, its help and its sign-in check, a beat apart and overlapping, bounded by `FIRST_SCREEN_DEADLINE` so
 /// one slow agent never stalls the first screen. One that answers later is patched into the held answer, and the
@@ -1492,11 +1521,7 @@ pub fn discover_with_deadline(deadline: std::time::Duration) -> Vec<Found> {
         }),
     };
     let before = crate::invariants::lock(&HELD_DISCOVERY).as_ref().map(|h| h.value.clone()).unwrap_or_default();
-    let settled = sweep(&machine, extra, &plan);
-    // An agent the sweep went on without keeps its last definite answer (keepWhatWasAnswered).
-    let answers = keep_what_was_answered(&settled, &before);
-    held_a_sweep(&answers);
-    answers
+    logged_sweep(&machine,extra,&plan,crate::discovery_service::discovery_log(),&before,held_a_sweep)
 }
 
 /// index.ts `answeredLate`: the held answer gets the late one, a start reads it as asked now, and the window is told
@@ -1513,7 +1538,9 @@ fn answered_late(id: &str, found: Option<&Found>) {
 pub fn discover_one_now(id: &str) -> Option<Found> {
     let machine = Machine::this_mac();
     let find = |c: &str| (machine.find)(c);
-    discover_one(id, &machine.seams(&find))
+    let answer=discover_one(id, &machine.seams(&find));
+    if answer.is_some(){crate::discovery_service::discovery_log().reasked(id);}
+    answer
 }
 
 /// The last full sweep's answer, as Electron's `discoveryCache` holds it: what a start reads first.

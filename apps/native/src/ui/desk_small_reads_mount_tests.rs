@@ -211,3 +211,32 @@ fn job222_browser_mcp_reads_only_the_existing_door_and_claude_status(){
         let v=job219_desk_answer(&relay,&browser,id).unwrap();assert_eq!(v["ok"],false);assert!(!v.to_string().contains("opaque-fixture"));
     }
 }
+
+#[test]
+fn job222_browser_discovery_log_reads_ordered_events_without_starting_a_sweep(){
+    use serde_json::json;
+    let(root,store)=temp_store("desk-discovery-log");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
+    let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store,&relay));
+    let log=Arc::new(locust_core::discovery_service::DiscoveryLog::new(Box::new(||1000)));
+    rt.update(|s,_|{s.home.folder_path=Some(project.to_string_lossy().into_owned());
+        s.phone_anywhere_link.desk_reads.lock().unwrap().discovery_log=Some(log.clone());
+    });
+    click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
+    rt.update(|s,_|mirror_desk(s));let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"unknown","channel":"runtime-discovery:log","args":"[]"}]));
+    pump_until(&mut rt,"unknown discovery",|_|job219_desk_answer(&relay,&browser,"unknown").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"unknown").unwrap()["ok"],false);
+    use locust_core::agents::Watch;
+    log.start();log.started("cursor","Cursor","cursor-agent");
+    desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"started","channel":"runtime-discovery:log","args":"[]"}]));
+    pump_until(&mut rt,"started discovery",|_|job219_desk_answer(&relay,&browser,"started").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"started"),json!([
+        {"kind":"started","at":1000},{"kind":"probe.started","id":"cursor","bin":"cursor-agent","product":"Cursor","at":1000}]));
+    log.finish(&[]);let actual=log.replay().unwrap();
+    desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"complete","channel":"runtime-discovery:log","args":"[]"},
+        job219_request("forged","runtime-discovery:log",json!({"restart":true}))]));
+    pump_until(&mut rt,"discovery receipts",|_|job219_desk_answer(&relay,&browser,"complete").is_some()&&job219_desk_answer(&relay,&browser,"forged").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"complete"),json!(actual));
+    assert_eq!(job219_desk_answer(&relay,&browser,"forged").unwrap()["ok"],false);
+}

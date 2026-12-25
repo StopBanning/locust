@@ -159,6 +159,53 @@ impl DiscoveryService {
     }
 }
 
+/// Electron discovery-log.ts:24–63. This is the actual sweep narrative,
+/// not a reconstructed list of finished agents. It is kept for the late
+/// browser reader. A subsequent sweep replaces it; a cached read emits
+/// nothing. A pathological overrun fails closed until the next sweep.
+pub struct DiscoveryLog {
+    now: Box<dyn Fn()->u64+Send+Sync>,
+    held: Mutex<Option<Vec<serde_json::Value>>>,
+}
+const LOG_LIMIT:usize=512;
+impl DiscoveryLog {
+    pub fn new(now:Box<dyn Fn()->u64+Send+Sync>)->Self{Self{now,held:Mutex::new(None)}}
+    pub fn start(&self){
+        *crate::invariants::lock(&self.held)=Some(vec![serde_json::json!({"kind":"started","at":(self.now)()})]);
+    }
+    fn emit(&self,value:serde_json::Value){
+        let mut held=crate::invariants::lock(&self.held);
+        if let Some(rows)=held.as_mut(){
+            if rows.len()>=LOG_LIMIT{*held=None;}else{rows.push(value);}
+        }
+    }
+    pub fn replay(&self)->Option<Vec<serde_json::Value>>{crate::invariants::lock(&self.held).clone()}
+    pub fn finish(&self,answers:&[Found]){
+        use crate::agents::Probe;
+        let ready=answers.iter().filter(|f|f.ready&&f.status==Probe::Ready).count();
+        let needs_you=answers.iter().filter(|f|f.status==Probe::AuthRequired).count();
+        self.emit(serde_json::json!({"kind":"finished","at":(self.now)(),"ready":ready,"needsYou":needs_you}));
+    }
+    pub fn reasked(&self,id:&str){self.emit(serde_json::json!({"kind":"reasked","ids":[id],"at":(self.now)()}));}
+}
+impl crate::agents::Watch for DiscoveryLog {
+    fn started(&self,id:&str,product:&str,bin:&str){
+        self.emit(serde_json::json!({"kind":"probe.started","id":id,"bin":bin,"product":product,"at":(self.now)()}));
+    }
+    fn finished(&self,id:&str,found:&Found){
+        use crate::agents::Probe;
+        let outcome=if !found.installed{"missing"}else{match found.status{Probe::Ready=>"ready",Probe::AuthRequired=>"needs-signin",_=>"error"}};
+        let mut row=serde_json::json!({"kind":"probe.finished","id":id,"at":(self.now)(),"outcome":outcome});
+        if let Some(version)=found.version.as_deref(){
+            row["version"]=serde_json::json!(crate::secrets::redact_secrets(version).chars().take(120).collect::<String>());
+        }
+        self.emit(row);
+    }
+}
+pub fn discovery_log()->Arc<DiscoveryLog>{
+    static LOG:OnceLock<Arc<DiscoveryLog>>=OnceLock::new();
+    LOG.get_or_init(||Arc::new(DiscoveryLog::new(Box::new(now_ms)))).clone()
+}
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }

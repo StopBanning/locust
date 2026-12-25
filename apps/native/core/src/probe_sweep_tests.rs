@@ -676,3 +676,42 @@ fn with_no_cache_everything_is_asked() {
     discover_installed(&m, &EachOptions::default());
     assert!(asked.count("--version") >= 2 * 4, "{:?}", asked.all());
 }
+
+#[test]
+fn job222_discovery_log_records_real_probe_starts_and_late_finishes_in_order(){
+    use crate::discovery_service::DiscoveryLog;
+    let now=Arc::new(std::sync::atomic::AtomicU64::new(10));let clock=now.clone();
+    let log=Arc::new(DiscoveryLog::new(Box::new(move||clock.fetch_add(1,Ordering::SeqCst))));
+    assert!(log.replay().is_none());
+    let machine=machine(nothing,|_,_|panic!("no real CLI"));
+    let plan=SweepPlan{deadline:Duration::from_secs(30),each:EachOptions{only:only(&["cursor"]),..Default::default()},
+        outstanding:Default::default(),late:Arc::new(|_,_|panic!("not late"))};
+    let first=logged_sweep(&machine,vec![],&plan,log.clone(),&[],|_|{
+        let rows=log.replay().unwrap();assert_eq!(rows.last().unwrap()["kind"],"probe.finished");
+    });
+    assert_eq!(first[0].id,"cursor");
+    let rows=log.replay().unwrap();
+    assert_eq!(rows.iter().map(|r|r["kind"].as_str().unwrap()).collect::<Vec<_>>(),["started","probe.started","probe.finished","finished"]);
+    assert_eq!(rows[1]["bin"],"cursor-agent");assert_eq!(rows[1]["id"],"cursor");assert_eq!(rows[2]["outcome"],"missing");
+    log.reasked("cursor");assert_eq!(log.replay().unwrap().last().unwrap()["kind"],"reasked");
+    let (release,wait)=std::sync::mpsc::channel();
+    let (finished,heard)=std::sync::mpsc::channel();
+    let antigravity=SweepCheck{id:"antigravity".into(),pending:Box::new(||pending_found("antigravity","Antigravity")),
+        run:Box::new(move|located|{
+            located();wait.recv_timeout(Duration::from_secs(30)).unwrap();
+            let mut answer=pending_found("antigravity","Antigravity");answer.checking=false;answer.status=Probe::Ready;answer.ready=true;
+            answer.installed=true;Some(answer)
+        })};
+    let plan=SweepPlan{deadline:Duration::ZERO,each:EachOptions{only:Some(HashSet::new()),..Default::default()},
+        outstanding:Default::default(),late:Arc::new(move|id,_|finished.send(id.to_owned()).unwrap())};
+    logged_sweep(&machine,vec![antigravity],&plan,log.clone(),&[],|_|{});
+    let waiting=log.replay().unwrap();
+    assert_eq!(waiting.iter().map(|v|v["kind"].as_str().unwrap()).collect::<Vec<_>>(),["started","probe.started","finished"]);
+    assert_eq!(waiting[1]["id"],"antigravity");
+    release.send(()).unwrap();assert_eq!(heard.recv_timeout(Duration::from_secs(30)).unwrap(),"antigravity");
+    let all=log.replay().unwrap();assert_eq!(all.len(),4);assert_eq!(all[3]["kind"],"probe.finished");assert_eq!(all[3]["outcome"],"ready");
+    assert_eq!(log.replay().unwrap(),all,"reading the log emits nothing");
+    for _ in 0..512{log.reasked("cursor");}
+    assert!(log.replay().is_none(),"an overbound log is unknown, not an empty fake sweep");
+    log.start();assert_eq!(log.replay().unwrap().len(),1);
+}
