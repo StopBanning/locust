@@ -657,3 +657,28 @@ fn job224_queue_edit_hands_back_once_and_releases_its_receipt(){
     drop(rt);
     assert_eq!(composer::queue_store::recover_queue(&disk.1).unwrap().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
 }
+
+#[test]
+fn job224_stop_and_send_cannot_consume_the_next_windows_replacement_row(){
+    let disk=Disk::new(json!([{"id":"old","key":"run_one","text":"Old words."}]));
+    let mut s=disk.state();s.seen_live.push("run_one".into());
+    let (rt,ready)=window(s);let mut rt=Box::new(rt);land(&mut rt,&ready);
+    // The real button arms a stop for the displayed row. This fixture's
+    // running story has no local owned process to stop, so no real host runs.
+    let (x,y)=rt.find("queued-stop-and-send").expect("Stop and send now");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.state.queue_send_now.is_some());
+    let before=disk.rows();let mut next=before[0].clone();next.id="new".into();next.text="New held words.".into();
+    let mut added=before.clone();added.push(next);
+    composer::queue_store::write_observed(&disk.1,&before,&added,None,&[],true).unwrap();
+    // This window still sees only old: a second window has put its words
+    // behind it. Discard uses exactly the old displayed row.
+    let (x,y)=rt.find("queued-discard").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    land(&mut rt,&ready);
+    assert_eq!(rt.state.queue_rows.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["new"]);
+    assert!(rt.state.queue_send_now.is_none(),"the discarded row's Stop and send intent is not transferable");
+    rt.update(|s,tx|{s.seen_live.clear();drain_queue_after_turn(s,tx);});
+    assert!(!rt.state.queue_io.writing(),"no removal or dispatch on behalf of the discarded row");
+    assert_eq!(disk.rows()[0].text,"New held words.");
+}
