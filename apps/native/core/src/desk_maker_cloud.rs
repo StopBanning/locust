@@ -139,6 +139,7 @@ mod tests {
         static N:AtomicU64=AtomicU64::new(0);
         let path=std::env::temp_dir().join(format!("locust-maker-stale-{}-{}",std::process::id(),N.fetch_add(1,Ordering::Relaxed)));
         std::fs::create_dir_all(path.join("electron")).unwrap();
+        std::fs::create_dir_all(path.join("native")).unwrap();
         std::fs::create_dir_all(path.join("project")).unwrap();
         let project=path.join("project").canonicalize().unwrap();
         let store=Store::new(path.join("native"),path.join("electron")).unwrap();
