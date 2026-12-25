@@ -4116,16 +4116,27 @@ mod tests {
     fn job220_a1_saved_phone_creates_no_second_publication_in_its_look() {
         let (_root, store, _) = job219_alert_store("desk-saved-look");
         let relay = FakeRelay::new();
-        let connector = relay.connector();
-        let mut rt = Box::new(headless_window_pending(store, move |link| {
-            link.set_test_relay(connector, "https://relay.test", None);
-        }));
+        let mut s = State::default();
+        s.browser.initialized = true;
+        s.engine = Some(Kind::Native);
+        s.settings_panel.phone = Some(off_wifi());
+        s.data = Some(store);
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+        s.phone_anywhere_link.desk_engine = Some(Arc::new(|| (Vec::new(), Vec::new())));
+        s.phone_anywhere_link.set_test_relay(relay.connector(), "https://relay.test", None);
+        // Do not consume even the first restored receipt before counting.
+        let mut rt = Box::new(rune::Runtime::new(
+            s, |s, _| if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() },
+            (1200.0, 1400.0), rune::Env::new(true, 1.0),
+        ));
+        rt.frame(0.0);
         let end = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             let before = crate::desk_reads::window_work().0;
             poll_once(&mut rt);
             let after = crate::desk_reads::window_work().0;
-            assert_eq!(after - before, usize::from(rt.state.phone_anywhere_link.desk.is_some()),
+            assert_eq!(after - before, rt.state.phone_anywhere_link.desk.is_some() as usize,
                 "saved link construction must not publish before the end of that look");
             if rt.state.phone_anywhere.as_ref().is_some_and(|phone| phone.connected)
                 && !rt.state.phone_anywhere_link.phone_busy() { break; }
