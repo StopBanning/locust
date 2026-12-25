@@ -215,7 +215,7 @@ pub fn flatten_spans(spans: &[Span]) -> Vec<Span> {
             }
             m.italic |= s.italic;
         }
-        // Locust patch: code inside slanted words stays upright, as a page's does. The code faces have no italic of
+        // Locust patch: code inside slanted words stays upright, as Electron's does. The code faces have no italic of
         // their own, and leaning the upright one runs a slash into the edge of its chip.
         if let Some(m) = merged.as_mut().filter(|m| m.mono) { m.italic = false; }
         if let Some(m) = merged {

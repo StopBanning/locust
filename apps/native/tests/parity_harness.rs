@@ -753,8 +753,8 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
                 "region:content/Edited 2 files, created a file",
                 "resized",
-                "Big Brother",
-                "2026-12-19"
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
             ],
             [
                 "thread-end",

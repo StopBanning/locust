@@ -26,8 +26,8 @@ All are under the SIL Open Font License 1.1; the licences sit beside the files (
 The two Geist files were not fetched: 21 Dec 2026, macOS's CoreText read each `.woff2` and its tables were written out
 as TrueType, unchanged but for the file's checksums. All 975 glyphs have the same outline and width as in the `.woff2`.
 
-Not here yet: Anthropic Sans, which Electron uses for a teammate's reply. Electron vendors it from a third party's MIT
-repackage, so its licence is checked before it goes into a binary that ships. Replies use Figtree until then.
+Not here: Anthropic Sans, which Electron uses for a teammate's reply. Electron vendors it from a third party's MIT
+repackage, so its licence is checked before it goes into a binary that ships. Replies are in Figtree by choice (Colin, 11 Dec 2026).
 
 The reply and code fonts to pick were fetched 11 Dec 2026; their licences are `INTER-OFL.txt`, `ATKINSON-NEXT-OFL.txt`,
 `ATKINSON-MONO-OFL.txt`, `JETBRAINS-MONO-OFL.txt` and, for Geist, `GEIST-LICENSE.txt`. None reserves its name. Inter was

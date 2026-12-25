@@ -59,7 +59,8 @@ fn every_reply_face_carries_its_licence() {
             "figtree" => (include_str!("../../assets/fonts/FIGTREE-LICENSE.txt"), "The Figtree Project Authors"),
             "geist" => (include_str!("../../assets/fonts/GEIST-LICENSE.txt"), "Geist"),
             "inter" => (include_str!("../../assets/fonts/INTER-OFL.txt"), "The Inter Project Authors"),
-            _ => (include_str!("../../assets/fonts/ATKINSON-NEXT-OFL.txt"), "Atkinson"),
+            "atkinson" => (include_str!("../../assets/fonts/ATKINSON-NEXT-OFL.txt"), "Atkinson"),
+            other => panic!("{other} is offered for replies and no licence is listed for it"),
         };
         assert!(licence.contains("SIL Open Font License") || licence.contains("SIL OPEN FONT LICENSE"), "{face}");
         assert!(licence.contains(authors), "the licence for {face} is another face's");

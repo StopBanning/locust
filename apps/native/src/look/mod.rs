@@ -6,7 +6,7 @@
 //! builders) or `tokens(dark)` (a named Locust token); a screen never writes a colour, size or radius of its own.
 //!
 //! Fonts: Figtree and Geist Mono, as TrueType copies of the faces Electron ships as `.woff2` (which Rune's text stack
-//! cannot read); see `assets/fonts/README.md`. A reply's Anthropic Sans waits on a licence check.
+//! cannot read); see `assets/fonts/README.md`. A reply is in Figtree too, by choice (Colin, 11 Dec 2026).
 
 pub mod bot_stage;
 pub mod bots;
