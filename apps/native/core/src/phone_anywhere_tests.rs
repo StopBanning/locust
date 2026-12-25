@@ -3314,3 +3314,221 @@ fn a_panicking_note_delivery_never_redelivers_that_note_and_still_collects_later
     );
     pc.dispose();
 }
+
+// A sealed browser frame is the admission boundary, not a serial RPC.
+struct DeskBatchFixture {
+    relay: MemoryRelay,
+    _dir: TempDir,
+    pc: PhoneAnywhere,
+    line: Arc<Mutex<Option<PhoneAnywhere>>>,
+}
+impl DeskBatchFixture {
+    fn new(handlers: HashMap<String, crate::desk_host::DeskHandler>) -> Self {
+        use crate::desk_host::{DeskHelloInfo, DeskHost, DeskHostDeps, DeskSender, DeskWindow, desk_tell_json};
+        let relay = MemoryRelay::new(None);
+        let dir = TempDir::new("locust-desk-220");
+        let line: Arc<Mutex<Option<PhoneAnywhere>>> = Arc::new(Mutex::new(None));
+        let told = line.clone();
+        let host = Arc::new(DeskHost::new(DeskHostDeps {
+            handlers: Arc::new(Mutex::new(handlers)),
+            window: Arc::new(|| Some(DeskWindow { destroyed: false, web_contents: DeskSender {
+                id: 1, main_frame_id: 1, process_id: 1, destroyed: false,
+            }})),
+            tell: Arc::new(move |device, items| {
+                let items: Vec<Value> = items.iter().map(desk_tell_json).collect();
+                told.lock().unwrap().as_ref().is_some_and(|pc| pc.tell_desk(device, &items))
+            }),
+            cover: Arc::new(|_| {}),
+            hello: Arc::new(|| Ok(DeskHelloInfo { version: "1".into(), computer: "Desk".into(), theme: "dark".into() })),
+            waiting: Arc::new(Vec::new),
+            changed: None,
+        }));
+        let pc = make_pc(&relay, dir.path().clone(), FakeCalls::new(), None, None, Some(host), None);
+        *line.lock().unwrap() = Some(pc.clone());
+        pc.set_enabled(true);
+        until(30_000, || pc.settings().connected);
+        Self { relay, _dir: dir, pc, line }
+    }
+    fn browser(&self) -> DeskBatchBrowser {
+        let phone = pair_phone(&self.relay, &self.pc.desk_code().unwrap(), None).unwrap();
+        let session = PhoneSession::open(&self.relay, &phone, 0);
+        DeskBatchBrowser { session, nonce: random_text(9), q: 0, heard: Vec::new() }
+    }
+}
+impl Drop for DeskBatchFixture {
+    fn drop(&mut self) {
+        self.pc.dispose();
+        *self.line.lock().unwrap() = None;
+    }
+}
+struct DeskBatchBrowser {
+    session: PhoneSession,
+    nonce: String,
+    q: u64,
+    heard: Vec<Value>,
+}
+impl DeskBatchBrowser {
+    fn send(&mut self, items: Vec<Value>) {
+        self.q += 1;
+        let phone = &self.session.phone;
+        let boxed = seal_json(&phone.keys.seal, &json!({
+            "v": 1, "kind": "desk", "s": self.nonce, "q": self.q, "t": now_ms(), "items": items,
+        }), &aad_of(&phone.room, &phone.device, Direction::DeviceToPc)).unwrap();
+        self.session.line.send(json!({ "t": "send", "to": "pc", "n": boxed.n, "c": boxed.c }).to_string()).unwrap();
+    }
+    fn receive(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+        let phone = &self.session.phone;
+        loop {
+            if let Some(at) = self.heard.iter().position(&pred) {
+                return self.heard.remove(at);
+            }
+            let f = self.session.reader.next_matching(30_000, |f| f["t"] == "msg").expect("sealed desk reply");
+            let value = open_json(&phone.keys.open, f["n"].as_str().unwrap(), f["c"].as_str().unwrap(),
+                &aad_of(&phone.room, &phone.device, Direction::PcToDevice)).unwrap();
+            assert_eq!(value["kind"], "desk");
+            self.heard.extend(value["items"].as_array().unwrap().iter().cloned());
+        }
+    }
+    fn reply(&mut self, id: &str) -> Value { self.receive(|v| v["id"] == id) }
+    fn take(&mut self) {
+        self.send(vec![json!({"kind":"take","id":"take"})]);
+        assert_eq!(self.reply("take")["ok"], true);
+    }
+}
+fn desk_batch_call(id: &str, channel: &str) -> Value {
+    json!({"kind":"call","id":id,"channel":channel,"args":"[]"})
+}
+#[derive(Clone, Default)]
+struct DeskBatchGate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+impl DeskBatchGate {
+    fn wait(&self) {
+        let (lock, cv) = &*self.0;
+        let (open, _) = cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |open| !*open).unwrap();
+        assert!(*open, "held desk handler was not released");
+    }
+    fn release(&self) {
+        let (lock, cv) = &*self.0;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+}
+#[test]
+fn job220_desk_frame_fast_reads_land_while_history_waits_and_mutations_keep_order() {
+    use crate::desk_host::{DeskHandler, DeskValue};
+    let (entered, next) = mpsc::channel();
+    let history = DeskBatchGate::default();
+    let first = DeskBatchGate::default();
+    let quick = DeskBatchGate::default();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut h = HashMap::<String, DeskHandler>::new();
+    let hold = history.clone(); let tx = entered.clone();
+    h.insert("mission-history:list".into(), Arc::new(move |_, _| {
+        tx.send("history").unwrap(); hold.wait(); Ok(DeskValue::Json(json!("history")))
+    }));
+    let hold = quick.clone(); let tx = entered.clone();
+    h.insert("appearance:get".into(), Arc::new(move |_, _| {
+        tx.send("quick").unwrap(); hold.wait(); Ok(DeskValue::Json(json!("quick")))
+    }));
+    let hold = first.clone(); let tx = entered.clone(); let log = order.clone();
+    h.insert("appearance:set".into(), Arc::new(move |_, _| {
+        log.lock().unwrap().push("first"); tx.send("first").unwrap();
+        hold.wait(); log.lock().unwrap().push("finished first"); Ok(DeskValue::Json(json!(true)))
+    }));
+    let log = order.clone();
+    h.insert("codex-mission:cancel".into(), Arc::new(move |_, _| {
+        log.lock().unwrap().push("second"); Ok(DeskValue::Json(json!(true)))
+    }));
+    let f = DeskBatchFixture::new(h);
+    let mut b = f.browser();
+    b.take();
+    b.send(vec![desk_batch_call("slow", "mission-history:list"),
+        desk_batch_call("first", "appearance:set"), desk_batch_call("second", "codex-mission:cancel"),
+        desk_batch_call("fast", "appearance:get")]);
+    let mut seen = (0..3).map(|_| next.recv_timeout(Duration::from_secs(30)).unwrap()).collect::<Vec<_>>();
+    seen.sort_unstable();
+    assert_eq!(seen, ["first","history","quick"]);
+    // A following hello has answered; the original sealed frame is no longer being handled.
+    b.send(vec![json!({"kind":"hello","id":"probe"})]);
+    assert_eq!(b.reply("probe")["ok"], true);
+    quick.release();
+    assert_eq!(b.reply("fast")["value"], "\"quick\"");
+    assert_eq!(*order.lock().unwrap(), ["first"]);
+    // A settings mutation, not just a Send, is admitted only once even if its answer is lost.
+    b.send(vec![desk_batch_call("first", "appearance:set")]);
+    assert_eq!(b.reply("first")["ok"], false);
+    first.release(); history.release();
+    assert_eq!(b.reply("first")["ok"], true);
+    assert_eq!(b.reply("second")["ok"], true);
+    assert_eq!(b.reply("slow")["ok"], true);
+    assert_eq!(*order.lock().unwrap(), ["first","finished first","second"]);
+}
+#[test]
+fn job220_desk_frame_reuses_four_bounded_read_workers() {
+    use crate::desk_host::{DeskHandler, DeskValue};
+    let gate = DeskBatchGate::default();
+    let hold = gate.clone();
+    let (tx, rx) = mpsc::channel();
+    let mut h = HashMap::<String, DeskHandler>::new();
+    h.insert("mission-history:list".into(), Arc::new(move |_, _| {
+        tx.send(std::thread::current().id()).unwrap(); hold.wait(); Ok(DeskValue::Json(json!(true)))
+    }));
+    let f = DeskBatchFixture::new(h);
+    let mut b = f.browser();
+    b.take();
+    b.send((0..12).map(|i| desk_batch_call(&format!("read{i}"), "mission-history:list")).collect());
+    let mut threads = std::collections::HashSet::new();
+    for _ in 0..4 { assert!(threads.insert(rx.recv_timeout(Duration::from_secs(30)).unwrap())); }
+    gate.release();
+    for _ in 4..12 { threads.insert(rx.recv_timeout(Duration::from_secs(30)).unwrap()); }
+    for i in 0..12 { assert_eq!(b.reply(&format!("read{i}"))["ok"], true); }
+    assert_eq!(threads.len(), 4);
+    b.send(vec![desk_batch_call("later", "mission-history:list")]);
+    assert_eq!(b.reply("later")["ok"], true);
+    assert!(threads.contains(&rx.recv_timeout(Duration::from_secs(30)).unwrap()));
+}
+#[test]
+fn job220_desk_replaced_browser_drops_old_read_and_queued_action() {
+    use crate::desk_host::{DeskHandler, DeskValue};
+    let gate = DeskBatchGate::default();
+    let barrier = DeskBatchGate::default();
+    let (tx, rx) = mpsc::channel();
+    let mut h = HashMap::<String, DeskHandler>::new();
+    let hold = gate.clone(); let entered = tx.clone();
+    h.insert("mission-history:list".into(), Arc::new(move |_, _| {
+        entered.send("read").unwrap(); hold.wait(); Ok(DeskValue::Json(json!("old")))
+    }));
+    let hold = gate.clone(); let entered = tx.clone();
+    h.insert("appearance:set".into(), Arc::new(move |_, _| {
+        entered.send("first").unwrap(); hold.wait(); Ok(DeskValue::Json(json!(true)))
+    }));
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = n.clone();
+    h.insert("codex-mission:cancel".into(), Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Ok(DeskValue::Json(json!(true)))
+    }));
+    let hold = barrier.clone(); let entered = tx.clone();
+    h.insert("appearance:get".into(), Arc::new(move |_, _| {
+        entered.send("barrier").unwrap(); hold.wait(); Ok(DeskValue::Json(json!(true)))
+    }));
+    let f = DeskBatchFixture::new(h);
+    let mut old = f.browser(); old.take();
+    let mut new = f.browser();
+    old.send(vec![desk_batch_call("oldread","mission-history:list"), desk_batch_call("oldfirst","appearance:set"),
+        desk_batch_call("oldsecond","codex-mission:cancel")]);
+    let mut seen = vec![rx.recv_timeout(Duration::from_secs(30)).unwrap(), rx.recv_timeout(Duration::from_secs(30)).unwrap()];
+    seen.sort_unstable(); assert_eq!(seen, ["first","read"]);
+    new.take();
+    assert_eq!(old.receive(|v| v["kind"]=="taken")["by"], "browser");
+    gate.release();
+    new.send(vec![desk_batch_call("newaction","codex-mission:cancel")]);
+    assert_eq!(new.reply("newaction")["ok"], true);
+    new.send((0..4).map(|i| desk_batch_call(&format!("barrier{i}"),"appearance:get")).collect());
+    // Every read worker has moved onto the barrier: the previous history reply has completed.
+    for _ in 0..4 { assert_eq!(rx.recv_timeout(Duration::from_secs(30)).unwrap(), "barrier"); }
+    barrier.release();
+    for i in 0..4 { assert_eq!(new.reply(&format!("barrier{i}"))["ok"], true); }
+    assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst),1);
+    old.send(vec![json!({"kind":"hello","id":"after"})]);
+    assert_eq!(old.reply("after")["ok"],true);
+    assert!(old.heard.iter().all(|v| !matches!(v["id"].as_str(), Some("oldread" | "oldfirst" | "oldsecond"))), "{:?}",old.heard);
+}
