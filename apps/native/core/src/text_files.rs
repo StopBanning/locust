@@ -106,6 +106,25 @@ pub fn read_for_copy(requested: &str, file: &std::path::Path) -> Result<String, 
     read_viewable_text(requested, file)
 }
 
+/// Same read as the handed-file Copy road, with the host's proven roots
+/// and an opened descriptor also used by the browser's file viewer.
+pub fn read_for_copy_checked(requested:&str,file:&std::path::Path,roots:&[std::path::PathBuf])->Result<String,String>{
+    use crate::file_authority::ReadRefusal;
+    if matches!(extension_of(requested).as_str(),"csv"|"tsv"|"xlsx"|"docx"|"pptx"){
+        return Err(ONLY_TEXT_CAN_BE_COPIED.into());
+    }
+    if !is_viewable_text(requested){return Err(NOT_OPENED.into());}
+    crate::file_authority::checked_read(&file.to_string_lossy(),roots,|_|false)
+        .and_then(|f|f.bytes(MAX_TEXT_BYTES))
+        .map(|b|String::from_utf8_lossy(&b).into_owned())
+        .map_err(|e|match e{
+            ReadRefusal::Outside|ReadRefusal::LinkedOut=>"That file is a link to somewhere outside the folder your teammates work in, so Locust will not open it.".into(),
+            ReadRefusal::NotFile=>"That is a folder, not a file.".into(),
+            ReadRefusal::TooLarge(n)=>too_big_to_show(n),
+            ReadRefusal::Missing=>NOT_THERE.into(),
+        })
+}
+
 #[cfg(test)]
 #[path = "text_files_tests.rs"]
 mod tests;

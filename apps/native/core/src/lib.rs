@@ -225,6 +225,8 @@ pub mod mission_export;
 pub mod models;
 pub mod model_lists;
 pub mod named_files;
+pub mod file_authority;
+pub mod desk_files;
 pub mod named_folder;
 pub mod npm_check;
 pub mod native;

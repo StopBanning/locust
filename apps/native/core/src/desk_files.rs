@@ -1,0 +1,269 @@
+//! Browser file reads (Electron index.ts:6763–6766,6855–6858,
+//! 7028–7119). A browser path is only a request against the host's
+//! worked-in folders and recorded handovers; it never creates a new root.
+use crate::{desk_host::DeskValue,file_authority::{self,CheckedRead,ReadRefusal},store::Store};
+use serde_json::{Value,json};
+use std::path::{Path,PathBuf};
+
+pub const CHANNELS:&[&str]=&["workspace:text","workspace:image","pdf:pages"];
+const OUTSIDE:&str="That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.";
+const LINKED:&str="That file is a link to somewhere outside the folder your teammates work in, so Locust will not open it.";
+const UNREADABLE:&str="Locust could not read the folders your teammates work in.";
+
+struct Authority<'a>{store:&'a Store,roots:Vec<PathBuf>,folders:Vec<String>,ledger:Vec<PathBuf>,compare:PathBuf}
+impl<'a> Authority<'a> {
+    fn read(store:&'a Store,workspace:Option<&Path>)->Result<Self,String>{
+        // A malformed roster or folder receipt is not an empty list.
+        let file=crate::desk_reads::profile_json(store,crate::folders::FOLDERS_FILE)?;
+        let mut folders=match file {
+            Some(v) if v["schemaVersion"]==1 && v["folders"].is_array()=>crate::folders::parse_folders(&v).into_iter().map(|f|f.path).collect::<Vec<_>>(),
+            None=>Vec::new(),
+            _=>return Err(UNREADABLE.into()),
+        };
+        let team=crate::people::team_read_only(store)?;
+        folders.extend(crate::native::parse_roster(&team.to_string())?.into_iter().filter_map(|t|t.folder));
+        if let Some(folder)=workspace{folders.push(folder.to_string_lossy().into_owned());}
+        let mut roots=folders.iter().filter(|s|file_authority::local_path(s)).map(PathBuf::from).filter(|p|p.is_absolute()).collect::<Vec<_>>();
+        let compare=crate::compare_copies::compare_root(store);
+        roots.push(compare.clone());
+        let ledger=vec![store.ledger_dir().map_err(|_|UNREADABLE)?,store.electron().join("mission-ledger")];
+        Ok(Self{store,roots,folders,ledger,compare})
+    }
+    fn named(&self,p:&Path)->bool{
+        crate::named_files::named_by_a_teammate(&self.ledger,&p.to_string_lossy(),&self.folders)
+    }
+    fn private(&self,path:&Path)->bool{
+        // Electron's ledgerDirectory is a text-viewer root in the desktop
+        // host. A paired browser must not read raw profile secrets/ledgers;
+        // the public history projection is its route to those records.
+        let under=|p:&Path|p.canonicalize().is_ok_and(|r|file_authority::contains(&r,path));
+        (under(self.store.root())||under(self.store.electron()))&&!under(&self.compare)
+    }
+    fn folder(&self,folder:&Path)->Option<PathBuf>{
+        if !folder.is_absolute()||!file_authority::local_path(&folder.to_string_lossy())||!self.roots.iter().any(|r|file_authority::contains(r,folder)){return None;}
+        let real=folder.canonicalize().ok()?;
+        (real.is_dir()&&!self.private(&real)&&self.roots.iter().any(|r|r.canonicalize().is_ok_and(|r|file_authority::contains(&r,&real)))).then_some(real)
+    }
+    fn checked(&self,requested:&str,roots:&[PathBuf],can_be_named:bool)->Result<CheckedRead,ReadRefusal>{
+        let read=file_authority::checked_read(requested,roots,|path|can_be_named&&self.named(path))?;
+        if self.private(&read.path){return Err(ReadRefusal::Outside);}
+        Ok(read)
+    }
+}
+fn no(message:impl Into<String>)->Value{json!({"ok":false,"message":message.into()})}
+fn str_arg(v:&DeskValue)->Option<&str>{match v{DeskValue::Json(Value::String(s))=>Some(s),_=>None}}
+fn text_error(e:ReadRefusal,ext:&str)->Value{
+    use ReadRefusal::*;
+    no(match e{
+        Outside=>OUTSIDE.into(),LinkedOut=>LINKED.into(),Missing=>crate::text_files::NOT_THERE.into(),
+        NotFile=>"That is a folder, not a file.".into(),
+        TooLarge(n) if matches!(ext,"csv"|"tsv"|"xlsx")=>format!("That spreadsheet is {}KB, too big to show here. Save a copy and open it in Excel or Sheets.",(n as f64/1024.0).round()),
+        TooLarge(n) if matches!(ext,"docx"|"pptx")=>format!("That file is {}MB, too big to show here. Save a copy and open it in {}.",(n as f64/(1024.0*1024.0)).round(),if ext=="pptx"{"PowerPoint"}else{"Word"}),
+        TooLarge(n)=>crate::text_files::too_big_to_show(n),
+    })
+}
+fn image_error(e:ReadRefusal,pdf:bool)->Value{
+    use ReadRefusal::*;
+    no(match e{Outside|LinkedOut=>"Outside the workspace.",NotFile=>"Not a file.",TooLarge(_)=>if pdf{"Too large for Locust to draw."}else{"Too large to preview."},Missing=>if pdf{"Locust could not read that PDF."}else{"Could not be read."}})
+}
+pub fn answer(store:&Store,workspace:Option<&Path>,channel:&str,args:&[DeskValue])->Result<DeskValue,String>{
+    if !CHANNELS.contains(&channel){return Err("Locust on your computer does not know that call.".into());}
+    let asked=args.first().and_then(str_arg).filter(|s|!s.is_empty());
+    let Some(asked)=asked else{return Ok(DeskValue::Json(no(if channel=="workspace:text"{"There is no file to open."}else{"No path."})));};
+    // Validate the request's shape, never expand a URL or user-supplied root.
+    let folder=match args.get(1){
+        None|Some(DeskValue::Undefined)|Some(DeskValue::Json(Value::Null))=>workspace,
+        Some(v)=>str_arg(v).map(Path::new),
+    };
+    if (channel=="workspace:text"&&args.len()!=1)||args.len()>2{return Ok(DeskValue::Json(no("That request was rejected.")));}
+    let authority=Authority::read(store,workspace)?;
+    let v=if channel=="workspace:text"{read_text(&authority,asked)}
+    else{
+        let Some(folder)=folder.and_then(|f|authority.folder(f))else{return Ok(DeskValue::Json(no("No workspace.")));};
+        let pdf=channel=="pdf:pages";
+        let media=crate::image_files::image_media_type(asked);
+        if pdf&&!crate::pdf::is_pdf_path(asked){return Ok(DeskValue::Json(no("Not a PDF.")));}
+        if !pdf&&media.is_none(){return Ok(DeskValue::Json(no("Not an image this app draws.")));}
+        if !file_authority::local_path(asked){return Ok(DeskValue::Json(no(if pdf{"Not a local file."}else{"Not a local image."})));}
+        let path=folder.join(asked);
+        let roots=[folder.clone()];
+        match authority.checked(&path.to_string_lossy(),&roots,!pdf){
+            Err(e)=>image_error(e,pdf),
+            Ok(file) if pdf=>pdf_pages(&authority,&folder,file),
+            Ok(file)=>{
+                let path=file.path.clone();
+                match file.bytes(crate::image_files::MAX_PREVIEW_BYTES){
+                    Ok(bytes)=>{
+                        let mut encoded=crate::relay_crypto::to_base64url(&bytes).replace('-',"+").replace('_',"/");
+                        while encoded.len()%4!=0{encoded.push('=');}
+                        json!({"ok":true,"path":path,"dataUrl":format!("data:{};base64,{}",media.unwrap(),encoded)})
+                    },
+                    Err(e)=>image_error(e,false),
+                }
+            }
+        }
+    };
+    Ok(DeskValue::Json(v))
+}
+fn read_text(a:&Authority<'_>,asked:&str)->Value{
+    let ext=crate::text_files::extension_of(asked);
+    let sheet=matches!(ext.as_str(),"csv"|"tsv"|"xlsx");
+    let office=matches!(ext.as_str(),"docx"|"pptx");
+    if !sheet&&!office&&!crate::text_files::is_viewable_text(asked){return no(crate::text_files::NOT_OPENED);}
+    let limit=if sheet{8*1024*1024}else if office{crate::office::MAX_OFFICE_FILE_BYTES}else{crate::text_files::MAX_TEXT_BYTES};
+    let bytes=match a.checked(asked,&a.roots,true).and_then(|f|f.bytes(limit)){
+        Ok(bytes)=>bytes,Err(e)=>return text_error(e,&ext),
+    };
+    if office{return match crate::office::read_office(&bytes,&ext){
+        Ok(document)=>json!({"ok":true,"path":asked,"text":"","mode":"document","document":document_json(document)}),Err(why)=>no(why),
+    };}
+    let text=String::from_utf8_lossy(&bytes);
+    if sheet{
+        let name=asked.rsplit(['/', '\\']).next().unwrap_or(asked);
+        let book=if ext=="xlsx"{crate::office::read_xlsx(&bytes)}else{Ok(crate::office::read_csv(name,&text,ext=="tsv"))};
+        return match book{Ok(book)=>json!({"ok":true,"path":asked,"text":"","mode":"table","workbook":workbook_json(book)}),Err(why)=>no(why)};
+    }
+    json!({"ok":true,"path":asked,"text":text,"mode":match crate::text_files::viewer_mode(asked){crate::text_files::ViewerMode::Markdown=>"markdown",_=>"code"}})
+}
+fn workbook_json(b:crate::office::Workbook)->Value{
+    use crate::office::SheetCellKind::*;
+    json!({"sheets":b.sheets.into_iter().map(|s|json!({"name":s.name,"rows":s.rows.into_iter().map(|r|r.into_iter().map(|c|json!({"text":c.text,"kind":match c.kind{Text=>"text",Number=>"number",Formula=>"formula",Boolean=>"boolean",Error=>"error"}})).collect::<Vec<_>>()).collect::<Vec<_>>(),"moreRows":s.more_rows,"moreColumns":s.more_columns})).collect::<Vec<_>>(),"moreSheets":b.more_sheets})
+}
+fn document_json(d:crate::office::OfficeDocument)->Value{
+    use crate::office::{DocumentBlock::*,DocumentKind};
+    json!({"kind":match d.kind{DocumentKind::Word=>"word",DocumentKind::Slides=>"slides"},"more":d.more,"blocks":d.blocks.into_iter().map(|b|match b{
+        Heading{level,text}=>json!({"kind":"heading","level":level,"text":text}),Paragraph{text}=>json!({"kind":"paragraph","text":text}),Item{depth,text}=>json!({"kind":"item","depth":depth,"text":text}),Table{rows}=>json!({"kind":"table","rows":rows}),Slide{number,title}=>{let mut v=json!({"kind":"slide","number":number});if let Some(title)=title{v["title"]=json!(title);}v}
+    }).collect::<Vec<_>>()})
+}
+
+/// Reuse an attachment reading already prepared by the window. Never
+/// accept arbitrary paths in its receipt. A freshly requested PDF needs a
+/// safe cache writer (the existing reader reopens/writes by pathname).
+fn pdf_pages(a:&Authority<'_>,folder:&Path,file:CheckedRead)->Value{
+    use sha2::{Digest,Sha256};
+    let failed=||no("Locust could not read that PDF.");
+    let name=match file.path.file_name().and_then(|s|s.to_str()){Some(n)=>n.to_owned(),None=>return failed()};
+    let bytes=match file.bytes(crate::pdf::MAX_PDF_BYTES){Ok(b)=>b,Err(e)=>return image_error(e,true)};
+    let digest=format!("{:x}",Sha256::digest(&bytes));
+    let dir=format!("{}/{name}-pages",crate::attachments::ATTACHMENT_DIR);
+    let record=folder.join(&dir).join("locust-reading.json");
+    let roots=[folder.to_owned()];
+    let Ok(receipt)=a.checked(&record.to_string_lossy(),&roots,false).and_then(|f|f.bytes(256*1024))else{return failed();};
+    let Ok(v)=serde_json::from_slice::<Value>(&receipt)else{return failed();};
+    if v["digest"]!=digest{return failed();}
+    let r=&v["readable"];
+    let Some(pages)=r["pages"].as_u64()else{return failed();};
+    let Some(pictures)=r["pictures"].as_array()else{return failed();};
+    if pictures.len()>crate::pdf::MAX_PICTURES||pictures.len() as u64>pages{return failed();}
+    for (i,picture) in pictures.iter().enumerate(){
+        let expected=format!("{dir}/{}",crate::pdf::picture_name(i+1));
+        if picture!=&json!(expected)||a.checked(&folder.join(expected).to_string_lossy(),&roots,false).is_err(){return failed();}
+    }
+    let mut answer=json!({"ok":true,"pages":pages,"pictures":pictures});
+    if let Some(text)=r["text"].as_str(){
+        let expected=format!("{}/{name}.txt",crate::attachments::ATTACHMENT_DIR);
+        if text!=expected||a.checked(&folder.join(expected).to_string_lossy(),&roots,false).is_err(){return failed();}
+        answer["text"]=json!(text);
+    }else if !r["text"].is_null(){return failed();}
+    answer
+}
+
+#[cfg(all(test,any(target_os="macos",target_os="linux")))]
+mod tests{
+    use super::*;
+    struct Fixture{root:PathBuf,store:Store,folder:PathBuf}
+    impl Fixture{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("locust-desk-files-{}",crate::invariants::unique_nanos()));
+            let folder=root.join("project");std::fs::create_dir_all(&folder).unwrap();
+            let folder=folder.canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("electron")).unwrap();
+            let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+            Self{root,store,folder}
+        }
+        fn ask(&self,channel:&str,args:Vec<Value>)->Result<Value,String>{
+            answer(&self.store,Some(&self.folder),channel,&args.into_iter().map(DeskValue::Json).collect::<Vec<_>>()).map(|v|v.to_json_lossy())
+        }
+    }
+    impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
+    #[test]
+    fn job221_desk_files_real_text_image_and_sheet_shapes(){
+        let f=Fixture::new();
+        let md=f.folder.join("note.md");std::fs::write(&md,"# Words\n").unwrap();
+        let png=f.folder.join("pic.png");std::fs::write(&png,[0xfb,0xff,0x00,0x10]).unwrap();
+        let csv=f.folder.join("sheet.csv");std::fs::write(&csv,"a,b\n1,2").unwrap();
+        assert_eq!(f.ask("workspace:text",vec![json!(md)]).unwrap(),json!({"ok":true,"path":md,"mode":"markdown","text":"# Words\n"}));
+        assert_eq!(f.ask("workspace:image",vec![json!("pic.png")]).unwrap(),json!({"ok":true,"path":png,"dataUrl":"data:image/png;base64,+/8AEA=="}));
+        let table=f.ask("workspace:text",vec![json!(csv)]).unwrap();
+        assert_eq!(table["mode"],"table");
+        assert_eq!(table["workbook"]["sheets"][0]["rows"][0][1],json!({"text":"b","kind":"text"}));
+        assert_eq!(f.ask("workspace:image",vec![json!("note.svg")]).unwrap()["ok"],false);
+        assert_eq!(f.ask("workspace:image",vec![json!("https://example.invalid/pic.png")]).unwrap()["message"],"Not a local image.");
+    }
+    #[test]
+    fn job221_desk_files_never_widen_roots_or_follow_outbound_links(){
+        let f=Fixture::new();
+        let outside=f.root.join("outside.txt");std::fs::write(&outside,"private").unwrap();
+        std::fs::write(f.root.join("outside.png"),"private").unwrap();
+        std::fs::write(f.folder.join("inside.txt"),"ok").unwrap();
+        std::os::unix::fs::symlink(&outside,f.folder.join("linked.txt")).unwrap();
+        std::os::unix::fs::symlink(f.root.join("outside.png"),f.folder.join("linked.png")).unwrap();
+        assert_eq!(f.ask("workspace:text",vec![json!(outside)]).unwrap()["message"],OUTSIDE);
+        assert_eq!(f.ask("workspace:text",vec![json!(f.folder.join("linked.txt"))]).unwrap()["message"],LINKED);
+        assert_eq!(f.ask("workspace:image",vec![json!("linked.png")]).unwrap()["message"],"Outside the workspace.");
+        assert_eq!(f.ask("workspace:image",vec![json!("outside.png"),json!(f.root)]).unwrap()["message"],"No workspace.");
+        assert_eq!(f.ask("workspace:text",vec![json!("inside.txt")]).unwrap()["ok"],false);
+        assert_eq!(f.ask("workspace:image",vec![json!("pic.png"),json!(f.folder),json!("extra")]).unwrap()["ok"],false);
+        assert!(crate::text_files::read_for_copy_checked("linked.txt",&f.folder.join("linked.txt"),&[f.folder.clone()]).is_err());
+    }
+    #[test]
+    fn job221_desk_files_unreadable_authority_is_not_an_empty_receipt_and_sizes_are_bounded(){
+        let f=Fixture::new();
+        let large=f.folder.join("large.txt");let file=std::fs::File::create(&large).unwrap();file.set_len(crate::text_files::MAX_TEXT_BYTES+1).unwrap();
+        let v=f.ask("workspace:text",vec![json!(large)]).unwrap();
+        assert_eq!(v["ok"],false);assert!(v["message"].as_str().unwrap().contains("too big"));
+        let image=f.folder.join("huge.png");std::fs::File::create(&image).unwrap().set_len(crate::image_files::MAX_PREVIEW_BYTES+1).unwrap();
+        assert_eq!(f.ask("workspace:image",vec![json!(image)]).unwrap()["message"],"Too large to preview.");
+        let receipt=f.store.root().join(crate::folders::FOLDERS_FILE);std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+        std::fs::write(&receipt,"bad").unwrap();
+        assert!(f.ask("workspace:text",vec![json!(large)]).is_err());
+        std::fs::write(&receipt,r#"{"schemaVersion":9,"folders":[]}"#).unwrap();
+        assert!(f.ask("workspace:text",vec![json!(large)]).is_err());
+    }
+    #[test]
+    fn job221_desk_pdf_only_returns_its_own_verified_cached_pages(){
+        use sha2::{Digest,Sha256};
+        let f=Fixture::new();
+        let pdf=f.folder.join("report.pdf");std::fs::write(&pdf,"fake PDF bytes").unwrap();
+        let pages=f.folder.join(".locust/attachments/report.pdf-pages");std::fs::create_dir_all(&pages).unwrap();
+        let picture=pages.join(crate::pdf::picture_name(1));std::fs::write(&picture,"fake PNG bytes").unwrap();
+        let relative=picture.strip_prefix(&f.folder).unwrap().to_string_lossy();
+        let record=pages.join("locust-reading.json");
+        let v=json!({"digest":format!("{:x}",Sha256::digest(b"fake PDF bytes")),"readable":{"pages":1,"pictures":[relative],"text":null}});
+        std::fs::write(&record,v.to_string()).unwrap();
+        assert_eq!(f.ask("pdf:pages",vec![json!(pdf)]).unwrap(),json!({"ok":true,"pages":1,"pictures":[relative]}));
+        let outside=f.root.join("secret.png");std::fs::write(&outside,"private").unwrap();
+        std::fs::remove_file(&picture).unwrap();std::os::unix::fs::symlink(&outside,&picture).unwrap();
+        assert_eq!(f.ask("pdf:pages",vec![json!(pdf)]).unwrap()["ok"],false);
+        std::fs::remove_file(&picture).unwrap();std::fs::write(&picture,"fake PNG").unwrap();
+        let mut wrong=v.clone();wrong["readable"]["pictures"][0]=json!(outside);std::fs::write(&record,wrong.to_string()).unwrap();
+        assert_eq!(f.ask("pdf:pages",vec![json!(pdf)]).unwrap()["ok"],false);
+        std::fs::write(&record,v.to_string()).unwrap();std::fs::write(&pdf,"changed").unwrap();
+        assert_eq!(f.ask("pdf:pages",vec![json!(pdf)]).unwrap()["ok"],false);
+    }
+    #[test]
+    fn job221_desk_folder_diff_skips_untracked_outbound_symlink_but_window_keeps_it(){
+        let f=Fixture::new();
+        let git=|args:&[&str]|assert!(std::process::Command::new("git").args(args).current_dir(&f.folder).status().unwrap().success());
+        git(&["init","-q"]);git(&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-q","--allow-empty","-m","Base"]);
+        std::fs::write(f.folder.join("ok.txt"),"shown in diff").unwrap();
+        let outside=f.root.join("secret.txt");std::fs::write(&outside,"NEVER EXPORTED").unwrap();
+        std::os::unix::fs::symlink(&outside,f.folder.join("link.txt")).unwrap();
+        let local=crate::changes::read(&f.folder,None).unwrap();
+        assert!(local.raw.contains("NEVER EXPORTED"));
+        let v=crate::desk_project::ProjectHandlers::default().answer(&f.store,Some(&f.folder),&crate::engine_api::InProcess,"folder:diff",&[]).unwrap().to_json_lossy();
+        assert_eq!(v["kind"],"diff");assert!(v["text"].as_str().unwrap().contains("shown in diff"));
+        assert!(!v["text"].as_str().unwrap().contains("NEVER EXPORTED"));
+        assert_eq!(crate::desk_project::ProjectHandlers::default().answer(&f.store,Some(&f.folder),&crate::engine_api::InProcess,"folder:diff",&[DeskValue::Json(json!("--all"))]).unwrap().to_json_lossy(),json!({"kind":"none","why":"not-a-repository"}));
+    }
+}

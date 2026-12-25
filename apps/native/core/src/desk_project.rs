@@ -6,7 +6,7 @@ use crate::{desk_host::DeskValue, engine_api::EngineApi, folder_commit::{self, C
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::Arc};
 
-pub const CHANNELS: &[&str] = &["workspace:files", "folder:repository", "folder:changes", "folder:commit", "folder:pull-request", "github:pull-link", "github:issue-link", "worktrees:review", "worktrees:turn-diff", "worktrees:land-preview", "worktrees:land", "worktrees:resolve"];
+pub const CHANNELS: &[&str] = &["workspace:files", "folder:repository", "folder:changes", "folder:diff", "folder:commit", "folder:pull-request", "github:pull-link", "github:issue-link", "worktrees:review", "worktrees:turn-diff", "worktrees:land-preview", "worktrees:land", "worktrees:resolve"];
 
 struct SharedNetwork(Arc<dyn Network>);
 impl Network for SharedNetwork {
@@ -61,6 +61,21 @@ impl ProjectHandlers {
             }
             "folder:repository" => return Ok(optional(folder.as_deref().and_then(crate::changes::repository).map(Value::Bool))),
             "folder:pull-request" => return Ok(optional(folder.as_deref().and_then(|f|self.commits.pull_request(f)).map(public_pull))),
+            "folder:diff" => {
+                // index.ts:3588–3591: only an optional 40–64 digit
+                // lowercase commit SHA, never arbitrary git arguments.
+                let sha=match args {
+                    []|[DeskValue::Undefined]=>None,
+                    [DeskValue::Json(Value::String(s))] if (40..=64).contains(&s.len()) && s.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))=>Some(s.as_str()),
+                    _=>return Ok(DeskValue::Json(not_repo())),
+                };
+                match folder.and_then(|f|crate::changes::read_for_browser(&f,sha).ok()) {
+                    Some(d) if d.raw.is_empty()&&d.commits.is_empty()=>json!({"kind":"none","why":"clean"}),
+                    Some(d)=>json!({"kind":"diff","base":d.base,"branch":d.branch,"text":d.raw,"truncated":d.truncated,"showing":d.showing,
+                        "commits":d.commits.iter().filter_map(|(sha,subject)|d.commit_details.get(sha).map(|c|json!({"sha":sha,"short":c.short,"subject":subject,"author":c.author,"at":c.at}))).collect::<Vec<_>>()}),
+                    None=>not_repo(),
+                }
+            }
             "folder:changes" => folder.map(|f|public_changes(self.commits.changes(&f))).unwrap_or_else(not_repo),
             // index.ts:3618–3625: the shown list is mandatory, and binds
             // the commit to the list the person saw. Then is not a command.

@@ -61,9 +61,9 @@ impl HandedRoute {
     fn resolve(&self, asked: Asked) -> Result<(PathBuf, Vec<PathBuf>), String> {
         let named = |file: &Path| locust_core::named_files::named_by_a_teammate(
             &locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &self.folders);
-        match crate::file_menu::decide_teammate_file(&self.on_disk, &self.roots, named) {
+        match locust_core::file_authority::decide_teammate_file(&self.on_disk, &self.roots, named) {
             crate::file_menu::RevealDecision::Ok { path, named } => {
-                let read_roots = crate::file_menu::read_roots(&path, named, &self.roots);
+                let read_roots = locust_core::file_authority::read_roots(&path, named, &self.roots);
                 Ok((path, read_roots))
             }
             refused => Err(match (asked, refused) {
@@ -183,7 +183,12 @@ fn ask_file_action(s: &mut State, scope: &str, action: FileAction) {
                     if !crate::file_menu::inside_on_disk(&file, &roots) {
                         return Err(LINKED_OUT.into());
                     }
-                    locust_core::text_files::read_for_copy(&path, &file).map(Some)
+                    // The same checked descriptor as a paired browser:
+                    // a late parent-directory link change cannot widen it.
+                    #[cfg(any(target_os="macos",target_os="linux"))]
+                    { locust_core::text_files::read_for_copy_checked(&path, &file, &roots).map(Some) }
+                    #[cfg(not(any(target_os="macos",target_os="linux")))]
+                    { locust_core::text_files::read_for_copy(&path, &file).map(Some) }
                 }
             }
         })).unwrap_or_else(|_| Err(CANNOT_REACH.into()))
