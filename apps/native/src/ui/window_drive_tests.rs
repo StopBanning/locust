@@ -3778,9 +3778,19 @@ fn job224_quit_asks_when_an_outside_admission_has_not_reached_the_running_list()
     assert!(asked&&not_quitting,"the window must ask, instead of quitting while the outside admission is unknown");
     assert!(detail.contains("could not check whether a teammate is still working"),"{detail}");
     click(&mut rt,"quit-guard-cancel");
+    assert!(!rt.state.quit_guard.open,"Cancel dismissed the first, unknown question");
+    assert!(rt.find("quit-guard-cancel").is_none(),"the first question is out of the live tree");
     assert!(!rt.state.quit_guard.quit_requested);
+    let named=locust_core::engine_api::api().quit_running_now().expect("the owner now knows the admitted run");
+    assert!(named.contains(&started.conversation_id),"the same outside run is still registered: {named:?}");
     rt.key(quit);
-    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !rt.state.quit_guard.open{
+        rt.frame(0.05);
+        rt.update_if(crate::quit_guard_dialog::poll_close);
+        assert!(std::time::Instant::now()<until,"the second real Cmd+Q did not open its fresh question");
+        std::thread::yield_now();
+    }
     settle(&mut rt);
     assert_eq!(rt.state.quit_guard.message,"Codec is still working.");
     assert!(rt.find("quit-guard-cancel").is_some());
