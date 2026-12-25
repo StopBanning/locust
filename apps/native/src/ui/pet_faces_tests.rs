@@ -333,6 +333,9 @@ fn owned_home(pets: &[(&str, PetRef)], limits: Limits, store: Option<locust_core
 }
 
 fn see_answer(rt: &mut rune::Runtime<State>, pet: &PetRef, cut: Cells) {
+    // The stand-in worker has taken its request. The root rebuild may ask again for
+    // any other face; this poll tests only the receipt, not the real disk loader.
+    rt.state.pet_faces.wanted.borrow_mut().clear();
     rt.state.pet_faces.tx.send((rt.state.pet_faces.generation.get(), key_of(pet), Some(cut))).unwrap();
     rt.update(|s, tx| { poll(s, tx); });
     rt.frame(0.0);
@@ -359,6 +362,7 @@ fn job226_worn_sheets_keep_their_cells_and_running_clock_under_other_face_pressu
         let cell = rt.state.pet_faces.paint.borrow()[slot].cell.unwrap();
         let sheets = rt.state.pet_faces.sheets.borrow();
         let Sheet::Ready { cells, .. } = &sheets[&key_of(&first)] else { panic!("worn sheet missing") };
+        cells[&cell].wait().expect("the drawn cell has its pixels");
         (cell, cells[&cell].id())
     };
     let running = locust_core::pets::pet_row(PetState::Running);
@@ -489,10 +493,10 @@ fn job226_old_sheet_receipt_cannot_land_after_the_profile_or_its_face_has_gone()
         s.pet_faces.tx.send((new, key_of(&p), Some(fixture_cut(3)))).unwrap();
     });
     rt.update(|s, tx| { poll(s, tx); });
+    assert!(!rt.state.pet_faces.owners.borrow().sheets.contains_key(&key_of(&q)), "an idle poll retires the absent owner record too");
     rt.frame(0.0);
     home_wears(&rt, "argon", &p);
     assert!(!rt.state.pet_faces.sheets.borrow().contains_key(&key_of(&q)), "a late receipt cannot retain a sheet for a face that left");
-    assert!(!rt.state.pet_faces.owners.borrow().sheets.contains_key(&key_of(&q)), "an idle poll retires the absent owner record too");
 }
 
 #[test]
@@ -543,7 +547,9 @@ fn job226_at_most_two_sheet_reads_while_other_visible_faces_wait_for_their_own_r
     rt.update(|s, tx| { poll(s, tx); });
     assert_eq!(rt.state.pet_faces.reads.borrow().len(), 2, "old profile workers still occupy their slots until they answer");
     assert_eq!(rt.state.pet_faces.wanted.borrow().len(), 3, "all new profile faces are queued, not started beside the old reads");
+    while woke.try_recv().is_ok() {}
     drop(release); // permit the workers to answer, even if an assertion failed
+    woke.recv_timeout(Duration::from_secs(5)).expect("the held reader wakes the window without an input");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         rt.update(|s, tx| { poll(s, tx); });
