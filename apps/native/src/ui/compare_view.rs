@@ -2894,6 +2894,12 @@ impl RerunOwner {
         let operation=locust_core::compare::begin_operation(store,id)?;
         let cmp=self.host.cmp_store.get(id)?.ok_or("That comparison is no longer here.")?;
         if let Some(why)=locust_core::compare::rerun_refusal_of(&cmp){return Err(why.into());}
+        for child in &cmp.reruns {
+            let previous=self.host.cmp_store.get(child)?.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+            if previous.rerun_of.as_deref()!=Some(id) || !previous.settled {
+                return Err(locust_core::compare::UNKNOWN_COMPARISON.into());
+            }
+        }
         let folder=locust_core::desk_compare::checked_project(store,chosen,&cmp)?;
         let host=Arc::new(NativeRerunsHost{store:store.clone(),cmp_store:self.host.cmp_store.clone(),
             folder:Some(folder),progress:self.host.progress.clone(),dirty:self.host.dirty.clone(),

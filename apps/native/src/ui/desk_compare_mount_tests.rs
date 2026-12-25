@@ -423,5 +423,10 @@ fn job223_browser_rerun_unknown_live_or_admission_never_becomes_finished_or_retr
             assert_eq!(engine.sends.lock().unwrap().len(),4);
             assert!(matches!(locust_core::compare::begin_operation(&store,&child.compare_id),Err(e) if e==locust_core::compare::UNKNOWN_COMPARISON));
         }else{assert_eq!(engine.sends.lock().unwrap().len(),5);}
+        *engine.live.lock().unwrap()=Ok(vec![]);
+        let count=engine.sends.lock().unwrap().len();
+        let repeat=compare_call(&mut rt,&relay,&browser,5,"compare:rerun",json!([origin,1,false]));
+        assert_eq!(repeat["ok"],false,"an unsettled prior measurement is still held: {repeat}");
+        assert_eq!(engine.sends.lock().unwrap().len(),count);
     }
 }
