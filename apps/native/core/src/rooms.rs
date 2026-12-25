@@ -163,6 +163,9 @@ fn mission_record(store: &Store, mission_id: &str) -> Option<MissionOutcomeRecor
 }
 
 fn classify_send_error(error: &str) -> StartMemberOutcome {
+    if crate::desk_actions::unknown(error) {
+        return StartMemberOutcome::Unknown;
+    }
     if error == native::too_many_live() {
         return StartMemberOutcome::NoSlot;
     }
@@ -313,6 +316,32 @@ pub fn start_room_member(
     }
 }
 
+/// The one durable transition around BOTH initial posts and drained
+/// members. The in-process claim handles early ends; rooms.json also
+/// protects a second process or a restarted engine. Only a known Busy or
+/// NoSlot returns the member to the runnable queue.
+fn attempt_member(
+    store:&Store,room:&PublicRoom,member:&str,post:&RoomPost,
+    start:impl FnOnce(&Store,&PublicRoom,&str,&RoomPost)->(StartMemberOutcome,String),
+)->(StartMemberOutcome,String){
+    match room_store::reserve_starting(store,&room.room_id,&post.post_id,member) {
+        Ok(true)=>{},
+        Ok(false)=>return (StartMemberOutcome::Unknown,member.to_owned()),
+        // Nothing was asked if the reservation could not be written.
+        Err(_)=>return (StartMemberOutcome::Busy,member.to_owned()),
+    }
+    let (outcome,name)=start(store,room,member,post);
+    if matches!(&outcome,StartMemberOutcome::Started{mission_id} if !crate::ledger::safe_id(mission_id)){
+        return (StartMemberOutcome::Unknown,name);
+    }
+    if matches!(outcome,StartMemberOutcome::Busy|StartMemberOutcome::NoSlot) {
+        if room_store::retry_starting(store,&room.room_id,&post.post_id,member).is_err() {
+            return (StartMemberOutcome::Unknown,name);
+        }
+    }
+    (outcome,name)
+}
+
 /// Post to a room: write the post immediately with asked members queued, then start as many as fit.
 pub fn post_to_room(
     store: &Store,
@@ -367,9 +396,9 @@ fn post_and_start(
                 if !crate::room_tasks::still_queued(std::slice::from_ref(&fresh_room), room_id, &added.post_id, &teammate_id) {
                     return Ok::<_, String>(None);
                 }
-                let (outcome, name) = start(store, &fresh_room, &teammate_id, &added);
+                let (outcome, name) = attempt_member(store,&fresh_room,&teammate_id,&added,|store,room,member,post|start(store,room,member,post));
                 match &outcome {
-                    StartMemberOutcome::NoSlot | StartMemberOutcome::Busy => {}
+                    StartMemberOutcome::NoSlot | StartMemberOutcome::Busy | StartMemberOutcome::Unknown => {}
                     StartMemberOutcome::Refused { message } => {
                         let _ =
                             room_store::refuse_queued(store, room_id, &added.post_id, &teammate_id, message);
@@ -487,7 +516,7 @@ impl RoomTasksHost for NativeRoomHost<'_> {
         if let Some(recovered) = startup_receipt(self.store, room, post, teammate_id) {
             return recovered;
         }
-        start_room_member(self.store, room, teammate_id, post).0
+        attempt_member(self.store,room,teammate_id,post,start_room_member).0
     }
     fn mark_start_queued(
         &self,
@@ -531,13 +560,15 @@ impl RoomTasksHost for NativeRoomHost<'_> {
 /// mission has a header, it must not be started again merely because its
 /// post receipt did not land before the owner died. Older headers name the
 /// post but not the member; the saved owner may identify it. Never guess.
-type RoomReceipts = BTreeMap<(String, String), Vec<(String, Option<String>)>>;
+// Third field: whether the owner is the header's exact roomMemberId,
+ // rather than a legacy roster fallback. Marked reservations need the first.
+type RoomReceipts = BTreeMap<(String, String), Vec<(String, Option<String>, bool)>>;
 const UNKNOWN_START: &str = "Locust could not confirm which room member started before it closed. Nothing was started again.";
 
 fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, String> {
     use std::io::{BufRead, Read};
     let wanted: std::collections::HashSet<_> = rooms.iter()
-        .flat_map(|room| room.posts.iter().filter(|post| !post.queued.is_empty())
+        .flat_map(|room| room.posts.iter().filter(|post| !post.queued.is_empty() || !post.starting.is_empty())
             .map(|post| (room.room_id.clone(), post.post_id.clone())))
         .collect();
     let mut receipts = RoomReceipts::new();
@@ -545,7 +576,7 @@ fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, St
     // Every conversation that can be read is read: a file's time follows the clock and a restored backup, so an old one
     // is no proof that a waiting post did not start it (the dot, job 203). Age only excuses a DAMAGED file, so one from
     // long before the oldest waiting post does not refuse every member. A second's room for coarse file times.
-    let oldest = rooms.iter().flat_map(|room| &room.posts).filter(|post| !post.queued.is_empty())
+    let oldest = rooms.iter().flat_map(|room| &room.posts).filter(|post| !post.queued.is_empty() || !post.starting.is_empty())
         .map(|post| chrono::DateTime::parse_from_rfc3339(&post.at).ok())
         .try_fold(None::<std::time::SystemTime>, |oldest, at| {
             let at = std::time::SystemTime::from(at?);
@@ -589,10 +620,10 @@ fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, St
             if !wanted.contains(&key) { continue; }
             let mission = metadata["missionId"].as_str().filter(|id| crate::ledger::safe_id(id))
                 .ok_or(UNKNOWN_START)?.to_owned();
-            let owner = metadata["roomMemberId"].as_str().filter(|id| crate::ledger::safe_id(id))
-                .map(str::to_owned).or_else(|| owners.get(&mission).cloned());
+            let exact = metadata["roomMemberId"].as_str().filter(|id| crate::ledger::safe_id(id));
+            let owner = exact.map(str::to_owned).or_else(|| owners.get(&mission).cloned());
             let list = receipts.entry(key).or_default();
-            let receipt = (mission, owner);
+            let receipt = (mission, owner, exact.is_some());
             if !list.contains(&receipt) { list.push(receipt); }
         }
     }
@@ -601,17 +632,49 @@ fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, St
 
 fn recovered_receipt(receipts: &RoomReceipts, room: &PublicRoom, post: &RoomPost, member: &str) -> Option<StartMemberOutcome> {
     let known = receipts.get(&(room.room_id.clone(), post.post_id.clone()))?;
-    let mut matching = known.iter().filter(|(mission, owner)| {
+    let mut matching = known.iter().filter(|(mission, owner, _)| {
         !post.missions.values().any(|id| id == mission) && owner.as_deref() == Some(member)
     });
-    if let Some((mission, _)) = matching.next() {
+    if let Some((mission, _, _)) = matching.next() {
         if matching.next().is_none() {
             return Some(StartMemberOutcome::Started { mission_id: mission.clone() });
         }
         return Some(StartMemberOutcome::Refused { message: UNKNOWN_START.into() });
     }
-    known.iter().any(|(mission, owner)| owner.is_none() && !post.missions.values().any(|id| id == mission))
+    known.iter().any(|(mission, owner, _)| owner.is_none() && !post.missions.values().any(|id| id == mission))
         .then(|| StartMemberOutcome::Refused { message: UNKNOWN_START.into() })
+}
+
+/// A durable reservation is evidence an attempt COULD have happened.
+/// No missing or ambiguous receipt proves otherwise. Only this member ID,
+/// on this room and post, with one unambiguous mission, clears it.
+fn exact_marked_receipt(receipts:&RoomReceipts,room:&PublicRoom,post:&RoomPost,member:&str)->Option<String>{
+    let known=receipts.get(&(room.room_id.clone(),post.post_id.clone()))?;
+    let mut exact=known.iter().filter(|(mission,owner,marked)|*marked&&owner.as_deref()==Some(member)
+        && !post.missions.values().any(|id|id==mission)).map(|(mission,_,_)|mission);
+    let mission=exact.next()?.clone();
+    if exact.any(|other|other!=&mission){return None;}
+    Some(mission)
+}
+
+fn reconcile_starting_from(store:&Store,rooms:&[PublicRoom],receipts:&RoomReceipts){
+    for room in rooms{
+        for post in &room.posts{
+            for member in &post.starting{
+                if let Some(mission)=exact_marked_receipt(receipts,room,post,member){
+                    let _=room_store::settle_starting(store,&room.room_id,&post.post_id,member,&mission);
+                }
+            }
+        }
+    }
+}
+/// Existing end/startup wakes only; no timer or new reader. A successful
+/// save whose reply was lost can be reconciled by the ledger on the next
+/// existing wake, while a damaged or absent receipt leaves the mark.
+fn reconcile_starting(store:&Store){
+    let Ok(rooms)=room_store::list(store) else{return};
+    if !rooms.iter().any(|room|room.posts.iter().any(|post|!post.starting.is_empty())){return;}
+    if let Ok(receipts)=room_receipts(store,&rooms){reconcile_starting_from(store,&rooms,&receipts);}
 }
 
 type StartupReceiptKey = (std::path::PathBuf, String, String, String);
@@ -654,6 +717,7 @@ pub(crate) fn resume_after_restart(store: &Store) {
     let recovering = reserve_owner_startup(store.root());
     let Ok(rooms) = room_store::list(store) else { return; };
     let receipts = room_receipts(store, &rooms);
+    if let Ok(known)=&receipts {reconcile_starting_from(store,&rooms,known);}
     let mut repairs = Vec::new();
     for room in &rooms {
         for post in &room.posts {
@@ -690,12 +754,14 @@ pub(crate) fn resume_after_restart(store: &Store) {
 
 /// A side's slot is shared by rooms; its reply is not.
 pub fn on_slot_released(store: &Store) {
+    reconcile_starting(store);
     let host = NativeRoomHost { store };
     room_tasks::on_slot_released(&host);
 }
 
 /// Called from `native.rs` when any non-side run finishes (`roomTasks.onRunEnded`).
 pub fn on_run_ended(store: &Store, mission_id: &str) {
+    reconcile_starting(store);
     let host = NativeRoomHost { store };
     room_tasks::on_run_ended(&host, mission_id);
 }

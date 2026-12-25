@@ -1758,6 +1758,7 @@ fn view_post(
     let mut statuses: Vec<PostMemberStatus> = Vec::with_capacity(room.teammate_ids.len());
     let mut answers: Vec<BuiltAnswer<'_>> = Vec::new();
     let mut queued_names: Vec<String> = Vec::new();
+    let mut starting_names: Vec<String> = Vec::new();
     let mut absent: Vec<AbsentMember> = Vec::new();
     let mut refused_members: Vec<RefusedMember> = Vec::new();
 
@@ -1817,6 +1818,9 @@ fn view_post(
                 model_line: roster_model_line(tm, tr),
                 elapsed_s,
             });
+        } else if post.starting.contains(member_id) {
+            starting_names.push(name.clone());
+            statuses.push(PostMemberStatus { teammate_id:member_id.clone(), name, state:MemberPostState::Absent });
         } else if post.queued.contains(member_id) {
             queued_names.push(name.clone());
             statuses.push(PostMemberStatus {
@@ -1972,6 +1976,10 @@ fn view_post(
         );
     }
 
+    if !starting_names.is_empty(){
+        post_el=post_el.child(text(format!("{}: {}",starting_names.join(", "),locust_core::room_store::START_UNCONFIRMED))
+            .key(format!("room-post-unconfirmed-{}",post.post_id)).font(l.ty.label).color(p.amber).wrap());
+    }
     if let Some(line) = absent_line(&absent) {
         post_el = post_el.child(
             text(line)
@@ -3203,7 +3211,7 @@ mod tests {
                     post_id: "post".into(), text: "Two approaches".into(),
                     at: "2026-09-27T05:01:00.000Z".into(),
                     missions: BTreeMap::from([("tm_wren".into(), "first".into()), ("tm_pip".into(), "second".into())]),
-                    queued: vec![], refused: BTreeMap::new(), to: vec![],
+                    queued: vec![], starting: Vec::new(), refused: BTreeMap::new(), to: vec![],
                 }], tasks: vec![],
             };
             let mut rt = render_room_texts(room, vec![tm("tm_wren", "Wren"), tm("tm_pip", "Pip")],
@@ -3316,6 +3324,7 @@ mod tests {
                 at: "2026-09-27T11:58:00.000Z".into(),
                 missions: BTreeMap::from([("tm_pip".into(), "m_whole".into())]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3401,7 +3410,7 @@ mod tests {
                 post_id: "jump".into(), text: "Two arguments".into(),
                 at: "2026-09-27T05:01:00.000Z".into(),
                 missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
-                queued: vec![], refused: BTreeMap::new(), to: vec![],
+                queued: vec![], starting: Vec::new(), refused: BTreeMap::new(), to: vec![],
             }], tasks: vec![],
         };
         let long = (0..40).map(|i| format!("A paragraph of the answer, point {i}.")).collect::<Vec<_>>().join("\n\n");
@@ -3450,6 +3459,7 @@ mod tests {
                     ("tm_pip".into(), "m2".into()),
                 ]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3554,6 +3564,7 @@ mod tests {
                     at: "2026-09-26T05:01:00.000Z".into(),
                     missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
                     queued: Vec::new(),
+                    starting: Vec::new(),
                     refused: BTreeMap::new(),
                     to: Vec::new(),
                 },
@@ -3563,6 +3574,7 @@ mod tests {
                     at: "2026-09-26T05:02:00.000Z".into(),
                     missions: BTreeMap::from([("tm_wren".into(), "m3".into())]),
                     queued: Vec::new(),
+                    starting: Vec::new(),
                     refused: BTreeMap::new(),
                     to: vec!["tm_wren".into()],
                 },
@@ -3656,6 +3668,7 @@ mod tests {
                 at: "2026-09-05T05:00:00.000Z".into(),
                 missions,
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3716,6 +3729,7 @@ mod tests {
                 at: "2026-09-27T11:58:00.000Z".into(),
                 missions: BTreeMap::new(),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],
@@ -3753,6 +3767,7 @@ mod tests {
             at: (*at).into(),
             missions: BTreeMap::new(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: BTreeMap::new(),
             to: Vec::new(),
         }).collect();
@@ -3820,6 +3835,7 @@ mod tests {
                 at: "2026-09-27T05:01:00.000Z".into(),
                 missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
                 queued: Vec::new(),
+                starting: Vec::new(),
                 refused: BTreeMap::new(),
                 to: Vec::new(),
             }],

@@ -276,3 +276,67 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
     let room = room_store::get(&t.1, &room.room_id).unwrap().unwrap();
     assert!(room.posts[0].missions.contains_key("tm_wren"), "the child actually executed the startup");
 }
+
+// A made-up exact first record, with the same origin fields written by
+// native.rs before a real room turn's runtime starts.
+fn marked_ledger(store:&Store,id:&str,room:&str,post:&str,member:Option<&str>) {
+    let mut metadata=json!({"missionId":id,"startedBy":{"kind":"room","roomId":room,"postId":post}});
+    if let Some(member)=member{metadata["roomMemberId"]=json!(member);}
+    let dir=store.ledger_dir().unwrap();std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.jsonl")),format!("{}\n",json!({"recordType":"mission.created","metadata":metadata}))).unwrap();
+}
+
+#[test]
+fn job222_post_and_start_keeps_a_lost_answer_out_of_the_drain_and_restart(){
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren"])).unwrap();
+    let posted=post_and_start(&t.1,&room.room_id,"Question",None,|store,room,who,post|{
+        let kept=room_store::get(store,&room.room_id).unwrap().unwrap().posts.remove(0);
+        assert_eq!(kept.starting,[who]);assert!(kept.queued.is_empty());
+        assert_eq!(kept.post_id,post.post_id);
+        (classify_send_error("Locust's engine did not answer: fixture"),who.into())
+    }).unwrap();
+    assert_eq!(posted.post.starting,["tm_wren"]);assert!(posted.post.queued.is_empty());
+    assert!(posted.post.refused.is_empty());
+    on_slot_released(&t.1);resume_after_restart(&t.1);on_slot_released(&t.1);
+    let kept=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(kept.starting,["tm_wren"]);assert!(kept.missions.is_empty());
+    // Legacy roster ownership is not enough for a marked member.
+    marked_ledger(&t.1,"m_old",&room.room_id,&kept.post_id,None);
+    t.1.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[],"missionOwners":{"m_old":"tm_wren"}})).unwrap();
+    on_slot_released(&t.1);
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
+    // Wrong post/room and wrong member are not receipts for this reservation.
+    marked_ledger(&t.1,"m_wrong_member",&room.room_id,&kept.post_id,Some("tm_booty"));
+    marked_ledger(&t.1,"m_wrong_room","room_other",&kept.post_id,Some("tm_wren"));
+    on_slot_released(&t.1);
+    assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
+    marked_ledger(&t.1,"m_exact",&room.room_id,&kept.post_id,Some("tm_wren"));
+    on_slot_released(&t.1);
+    let known=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert!(known.starting.is_empty());assert!(known.queued.is_empty());
+    assert_eq!(known.missions["tm_wren"],"m_exact");
+}
+
+#[test]
+fn job222_post_receipt_write_failure_never_starts_the_marked_member_again(){
+    let t=temp();let room=room_store::create(&t.1,"Room",&ids(&["tm_wren"])).unwrap();
+    let path=t.1.rooms_json_path().unwrap();
+    let bytes=std::cell::RefCell::new(Vec::new());
+    let answer=post_and_start(&t.1,&room.room_id,"Ask once",None,|store,room,who,post|{
+        marked_ledger(store,"m_exact",&room.room_id,&post.post_id,Some(who));
+        // Fail exactly the post-start save: keep the already-reserved
+        // on-disk bytes so a later reader sees what survived.
+        *bytes.borrow_mut()=std::fs::read(&path).unwrap();
+        std::fs::write(&path,b"damaged before receipt write").unwrap();
+        (StartMemberOutcome::Started{mission_id:"m_exact".into()},who.into())
+    });
+    assert!(answer.is_err());
+    std::fs::write(&path,bytes.into_inner()).unwrap();
+    let held=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(held.starting,["tm_wren"]);assert!(held.queued.is_empty());
+    // The real drain reconciles the exact header rather than asking again.
+    on_slot_released(&t.1);
+    let ready=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
+    assert_eq!(ready.missions["tm_wren"],"m_exact");
+    assert!(ready.starting.is_empty());
+}

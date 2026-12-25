@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "rooms": [{
+    "roomId": "room_fixture",
+    "name": "Compatibility fixture",
+    "teammateIds": ["tm_wren", "tm_booty"],
+    "createdAt": "2026-01-01T00:00:00Z",
+    "tasks": [],
+    "posts": [
+      {
+        "postId": "post_legacy",
+        "text": "Legacy waiting words",
+        "at": "2026-01-01T00:00:00Z",
+        "missions": {"tm_wren": "m_existing"},
+        "queued": ["tm_booty"]
+      },
+      {
+        "postId": "post_marked",
+        "text": "Marked waiting words",
+        "at": "2026-01-01T00:01:00Z",
+        "missions": {},
+        "queued": ["tm_booty"],
+        "starting": ["tm_wren"],
+        "refused": {"tm_wren": "Locust could not confirm whether this teammate started. Nothing was started again."}
+      }
+    ]
+  }]
+}

@@ -44,6 +44,10 @@ pub struct RoomPost {
     pub at: String,
     pub missions: BTreeMap<String, String>,
     pub queued: Vec<String>,
+    /// Durably taken out of the runnable queue before asking the engine.
+    /// Absence in an old file means no reservation. A marked member is
+    /// never retried until a definite Busy or NoSlot gives its place back.
+    pub starting: Vec<String>,
     pub refused: BTreeMap<String, String>,
     pub to: Vec<String>,
 }
@@ -256,13 +260,28 @@ fn parsed_post(value: &Value) -> Option<RoomPost> {
         }
         missions.insert(tid.clone(), mid_str.to_owned());
     }
+    let starting = match obj.get("starting") {
+        None => Vec::new(),
+        Some(raw) => {
+            let items = raw.as_array()?;
+            let mut seen = HashSet::new();
+            let mut kept = Vec::new();
+            for item in items {
+                let id = item.as_str().filter(|id| safe_id(id))?;
+                if !seen.insert(id) || missions.contains_key(id) { return None; }
+                kept.push(id.to_owned());
+            }
+            if kept.len()>MAX_ROOM_TEAMMATES {return None;}
+            kept
+        }
+    };
     let queued: Vec<String> = obj
         .get("queued")
         .and_then(|v| v.as_array())
         .into_iter()
         .flatten()
         .filter_map(|v| v.as_str())
-        .filter(|id| safe_id(id) && !missions.contains_key(*id))
+        .filter(|id| safe_id(id) && !missions.contains_key(*id) && !starting.iter().any(|held|held==*id))
         .map(str::to_owned)
         .collect();
     let mut refused = BTreeMap::new();
@@ -276,6 +295,7 @@ fn parsed_post(value: &Value) -> Option<RoomPost> {
             }
         }
     }
+    for member in &starting { refused.remove(member); }
     let mut to = Vec::new();
     let mut to_seen = HashSet::new();
     if let Some(to_arr) = obj.get("to").and_then(|v| v.as_array()) {
@@ -294,6 +314,7 @@ fn parsed_post(value: &Value) -> Option<RoomPost> {
         at: at.to_owned(),
         missions,
         queued,
+        starting,
         refused,
         to,
     })
@@ -363,16 +384,38 @@ pub fn parsed_file(text: &str) -> Result<StoredRoomsFile, String> {
     let mut rooms = Vec::new();
     let mut seen = HashSet::new();
     for entry in raw_rooms {
+        // A malformed historical row may be skipped as in Electron. A row
+        // containing a reservation cannot: a later save would erase the
+        // only evidence that its start may already have happened.
+        let marked = entry.get("posts").and_then(Value::as_array).is_some_and(|posts|
+            posts.iter().any(|p|p.get("starting").is_some()));
         let Some(room) = parsed_room(entry) else {
+            if marked {return Err(UNREADABLE.into());}
             continue;
         };
+        if marked {
+            let raw_marked=entry["posts"].as_array().unwrap().iter().filter(|p|p.get("starting").is_some()).collect::<Vec<_>>();
+            for raw in raw_marked {
+                let recorded=parsed_post(raw).ok_or(UNREADABLE)?;
+                if !room.posts.iter().any(|post|post==&recorded){return Err(UNREADABLE.into());}
+            }
+        }
         if !seen.insert(room.room_id.clone()) {
+            if marked || rooms.iter().any(|held:&PublicRoom|held.room_id==room.room_id&&held.posts.iter().any(|p|!p.starting.is_empty())){
+                return Err(UNREADABLE.into());
+            }
             continue;
         }
-        rooms.push(room);
-        if rooms.len() >= MAX_ROOMS {
-            break;
+        if rooms.len()>=MAX_ROOMS {
+            if marked {return Err(UNREADABLE.into());}
+            continue;
         }
+        if marked {
+            for post in room.posts.iter().filter(|post|!post.starting.is_empty()){
+                if room.posts.iter().filter(|p|p.post_id==post.post_id).count()!=1 {return Err(UNREADABLE.into());}
+            }
+        }
+        rooms.push(room);
     }
     Ok(StoredRoomsFile {
         schema_version: SCHEMA_VERSION,
@@ -401,7 +444,8 @@ fn task_to_json(t: &RoomTask) -> Value {
     Value::Object(obj)
 }
 
-fn post_to_json(p: &RoomPost) -> Value {
+pub const START_UNCONFIRMED:&str = "Locust could not confirm whether this teammate started. Nothing was started again.";
+pub(crate) fn post_to_json(p: &RoomPost) -> Value {
     let mut obj = Map::new();
     obj.insert("postId".into(), Value::String(p.post_id.clone()));
     obj.insert("text".into(), Value::String(p.text.clone()));
@@ -418,10 +462,15 @@ fn post_to_json(p: &RoomPost) -> Value {
             Value::Array(p.queued.iter().cloned().map(Value::String).collect()),
         );
     }
-    if !p.refused.is_empty() {
+    if !p.refused.is_empty() || !p.starting.is_empty() {
         let mut refused = Map::new();
         for (k, v) in &p.refused {
             refused.insert(k.clone(), Value::String(v.clone()));
+        }
+        // Electron has no unknown state. Its ordinary reason line can
+        // carry this truthful uncertainty without making the row queued.
+        for member in &p.starting {
+            refused.insert(member.clone(),json!(START_UNCONFIRMED));
         }
         obj.insert("refused".into(), Value::Object(refused));
     }
@@ -448,7 +497,13 @@ pub(crate) fn room_to_json(r: &PublicRoom) -> Value {
 fn file_to_json(f: &StoredRoomsFile) -> Value {
     json!({
         "schemaVersion": f.schema_version,
-        "rooms": f.rooms.iter().map(room_to_json).collect::<Vec<_>>(),
+        "rooms": f.rooms.iter().map(|room|{
+            let mut out=room_to_json(room);
+            for (post,encoded) in room.posts.iter().zip(out["posts"].as_array_mut().unwrap()) {
+                if !post.starting.is_empty() { encoded["starting"]=json!(post.starting); }
+            }
+            out
+        }).collect::<Vec<_>>(),
     })
 }
 
@@ -482,7 +537,7 @@ fn bounded_body(file: &StoredRoomsFile, limit: usize) -> Result<String, String> 
         return Ok(body);
     }
     let mut oldest: Vec<_> = file.rooms.iter().enumerate().flat_map(|(room, entry)| {
-        entry.posts.iter().enumerate().map(move |(post, item)| (&item.at, room, post))
+        entry.posts.iter().enumerate().filter(|(_,item)|item.starting.is_empty()).map(move |(post, item)| (&item.at, room, post))
     }).collect();
     oldest.sort_unstable();
     let candidate = |drop: usize| {
@@ -715,16 +770,52 @@ pub fn add_post(store: &Store, room_id: &str, post: NewPostInput) -> Result<Room
         at: now_iso(),
         missions,
         queued,
+        starting: Vec::new(),
         refused,
         to,
     };
     room.posts.push(added.clone());
-    if room.posts.len() > MAX_ROOM_POSTS {
-        let drop_count = room.posts.len() - MAX_ROOM_POSTS;
-        room.posts.drain(..drop_count);
+    while room.posts.len() > MAX_ROOM_POSTS {
+        let Some(index)=room.posts.iter().position(|post|post.post_id!=added.post_id && post.starting.is_empty()) else{
+            return Err("The room is full of posts whose starts could not be confirmed. Nothing was posted.".into());
+        };
+        room.posts.remove(index);
     }
     write_locked(store, &file)?;
     Ok(added)
+}
+
+/// A reservation is written before the call that could launch a member.
+/// Moving it OUT of queued also protects an older reader which does not
+/// know the optional starting field. No call across the file lock.
+pub(crate) fn reserve_starting(store:&Store,room_id:&str,post_id:&str,member:&str)->Result<bool,String>{
+    let _lock=crate::shared_write::lock(store,"rooms.json")?;
+    let mut file=read_locked(store)?;
+    let Some(post)=file.rooms.iter_mut().find(|r|r.room_id==room_id)
+        .and_then(|room|room.posts.iter_mut().find(|post|post.post_id==post_id)) else{return Ok(false)};
+    if post.missions.contains_key(member) || post.starting.iter().any(|id|id==member)
+        || !post.queued.iter().any(|id|id==member){return Ok(false);}
+    post.queued.retain(|id|id!=member);
+    post.starting.push(member.to_owned());
+    write_locked(store,&file)?;
+    Ok(true)
+}
+
+/// Busy/NoSlot is a definite no-start answer. Nothing else puts a marked
+/// member back in the queue. Preserve roster order for the next drain.
+pub(crate) fn retry_starting(store:&Store,room_id:&str,post_id:&str,member:&str)->Result<(),String>{
+    let _lock=crate::shared_write::lock(store,"rooms.json")?;
+    let mut file=read_locked(store)?;
+    let Some(room)=file.rooms.iter_mut().find(|r|r.room_id==room_id) else{return Ok(())};
+    let order=room.teammate_ids.clone();
+    let Some(post)=room.posts.iter_mut().find(|post|post.post_id==post_id) else{return Ok(())};
+    if !post.starting.iter().any(|id|id==member){return Ok(());}
+    post.starting.retain(|id|id!=member);
+    if !post.queued.iter().any(|id|id==member) && !post.missions.contains_key(member){
+        post.queued.push(member.to_owned());
+        post.queued.sort_by_key(|id|order.iter().position(|member|member==id).unwrap_or(usize::MAX));
+    }
+    write_locked(store,&file)
 }
 
 pub fn refuse_queued(
@@ -745,10 +836,25 @@ pub fn refuse_queued(
     let Some(post) = room.posts.iter_mut().find(|p| p.post_id == post_id) else {
         return write_locked(store, &file);
     };
+    if post.missions.contains_key(teammate_id){return Ok(());}
     post.queued.retain(|id| id != teammate_id);
+    post.starting.retain(|id|id!=teammate_id);
     post.refused
         .insert(teammate_id.to_owned(), slice_utf16_max(message, 200));
     write_locked(store, &file)
+}
+
+pub(crate) fn settle_starting(store:&Store,room_id:&str,post_id:&str,member:&str,mission:&str)->Result<(),String>{
+    if !safe_id(member)||!safe_id(mission){return Err(UNREADABLE.into());}
+    let _lock=crate::shared_write::lock(store,"rooms.json")?;
+    let mut file=read_locked(store)?;
+    let Some(post)=file.rooms.iter_mut().find(|room|room.room_id==room_id)
+        .and_then(|room|room.posts.iter_mut().find(|post|post.post_id==post_id)) else{return Ok(())};
+    if !post.starting.iter().any(|id|id==member){return Ok(());}
+    if post.missions.contains_key(member)||post.missions.values().any(|id|id==mission){return Err(UNREADABLE.into());}
+    post.starting.retain(|id|id!=member);
+    post.missions.insert(member.to_owned(),mission.to_owned());
+    write_locked(store,&file)
 }
 
 pub fn start_queued(
@@ -767,7 +873,15 @@ pub fn start_queued(
         return Ok(());
     };
     if let Some(post) = room.posts.iter_mut().find(|p| p.post_id == post_id) {
+        if let Some(existing)=post.missions.get(teammate_id){
+            if existing==mission_id{return Ok(());}
+            return Err("The room already records a different start for that teammate.".into());
+        }
+        if post.missions.values().any(|known|known==mission_id){
+            return Err("That room turn is already recorded for another teammate.".into());
+        }
         post.queued.retain(|id| id != teammate_id);
+        post.starting.retain(|id|id!=teammate_id);
         post.missions
             .insert(teammate_id.to_owned(), mission_id.to_owned());
     }
@@ -1076,6 +1190,93 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    // Electron room-store.ts:203–240,286–306. The optional field is
+    // backward compatible, and is OUT of queued for an older reader.
+    #[test]
+    fn job222_starting_fixture_roundtrips_legacy_and_marked_posts_without_queueing_them(){
+        let raw=include_str!("fixtures/room_starting_compat.json");
+        let file=parsed_file(raw).unwrap();
+        let posts=&file.rooms[0].posts;
+        assert_eq!(posts[0].queued,["tm_booty"]);
+        assert!(posts[0].starting.is_empty());
+        assert_eq!(posts[1].queued,["tm_booty"]);
+        assert_eq!(posts[1].starting,["tm_wren"]);
+        assert!(posts[1].refused.is_empty(),"unknown is not a recorded refusal");
+        assert_eq!(file_to_json(&file),serde_json::from_str::<Value>(raw).unwrap());
+        let public=room_to_json(&file.rooms[0]);
+        assert!(public["posts"][1].get("starting").is_none());
+        assert_eq!(public["posts"][1]["refused"]["tm_wren"],START_UNCONFIRMED);
+        let mut damaged:Value=serde_json::from_str(raw).unwrap();
+        damaged["rooms"][0]["posts"][1]["starting"]=json!("not an array");
+        assert!(parsed_file(&damaged.to_string()).is_err());
+        let mut protected=file.clone();
+        protected.rooms[0].posts.remove(0);
+        // A byte cap cannot trim away the one unresolved admission.
+        assert!(bounded_body(&protected,1).is_err());
+        let limit=serde_json::to_string_pretty(&file_to_json(&protected)).unwrap().len()+1;
+        let kept=parsed_file(&bounded_body(&file,limit).unwrap()).unwrap();
+        assert_eq!(kept.rooms[0].posts[0].post_id,"post_marked");
+        assert_eq!(kept.rooms[0].posts[0].starting,["tm_wren"]);
+    }
+
+    #[test]
+    fn job222_reservation_is_persisted_before_start_and_only_known_answers_release_it(){
+        let t=TempStore::new("starting-transition");
+        let room=create(&t.store,"Room",&["tm_wren".into(),"tm_booty".into()]).unwrap();
+        let post=add_post(&t.store,&room.room_id,NewPostInput{
+            text:"Question".into(),missions:BTreeMap::new(),queued:vec!["tm_wren".into(),"tm_booty".into()],
+            refused:BTreeMap::new(),to:Vec::new(),
+        }).unwrap();
+        let held=||get(&t.store,&room.room_id).unwrap().unwrap().posts.remove(0);
+        assert!(reserve_starting(&t.store,&room.room_id,&post.post_id,"tm_wren").unwrap());
+        assert!(!reserve_starting(&t.store,&room.room_id,&post.post_id,"tm_wren").unwrap());
+        assert_eq!(held().queued,["tm_booty"]);
+        assert_eq!(held().starting,["tm_wren"]);
+        let raw:Value=serde_json::from_slice(&std::fs::read(t.store.rooms_json_path().unwrap()).unwrap()).unwrap();
+        assert_eq!(raw["rooms"][0]["posts"][0]["starting"],json!(["tm_wren"]));
+        retry_starting(&t.store,&room.room_id,&post.post_id,"tm_wren").unwrap();
+        assert_eq!(held().queued,["tm_wren","tm_booty"]);
+        assert!(held().starting.is_empty());
+        assert!(reserve_starting(&t.store,&room.room_id,&post.post_id,"tm_wren").unwrap());
+        start_queued(&t.store,&room.room_id,&post.post_id,"tm_wren","m_exact").unwrap();
+        assert_eq!(held().missions["tm_wren"],"m_exact");
+        assert!(held().starting.is_empty());
+        assert!(start_queued(&t.store,&room.room_id,&post.post_id,"tm_wren","m_different").is_err());
+        assert!(reserve_starting(&t.store,&room.room_id,&post.post_id,"tm_booty").unwrap());
+        refuse_queued(&t.store,&room.room_id,&post.post_id,"tm_booty","A definite refusal.").unwrap();
+        assert_eq!(held().refused["tm_booty"],"A definite refusal.");
+        assert!(held().starting.is_empty());
+        assert!(held().queued.is_empty());
+    }
+
+    // A real second process must see the reservation rather than its own
+    // process-local room-task claim. The first process has already saved it.
+    #[test]
+    fn job222_another_process_cannot_reserve_a_marked_member(){
+        const CHILD:&str="LOCUST_TEST_ROOM_STARTING_SECOND_PROCESS";
+        if let Some(root)=std::env::var_os(CHILD){
+            let root=PathBuf::from(root);
+            let store=Store::new(root.join("root"),root.join("electron")).unwrap();
+            let room=list(&store).unwrap().remove(0);
+            let post=&room.posts[0];
+            assert_eq!(post.starting,["tm_wren"]);
+            assert!(!reserve_starting(&store,&room.room_id,&post.post_id,"tm_wren").unwrap());
+            assert!(post.queued.is_empty());
+            return;
+        }
+        let t=TempStore::new("starting-other-process");
+        let room=create(&t.store,"Room",&["tm_wren".into()]).unwrap();
+        let post=add_post(&t.store,&room.room_id,NewPostInput{
+            text:"Question".into(),missions:BTreeMap::new(),queued:vec!["tm_wren".into()],refused:BTreeMap::new(),to:Vec::new()
+        }).unwrap();
+        assert!(reserve_starting(&t.store,&room.room_id,&post.post_id,"tm_wren").unwrap());
+        let status=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","room_store::tests::job222_another_process_cannot_reserve_a_marked_member","--nocapture"])
+            .env(CHILD,&t.dir).output().unwrap();
+        assert!(status.status.success(),"{}",String::from_utf8_lossy(&status.stderr));
+        assert!(String::from_utf8_lossy(&status.stdout).contains("1 passed"),"child did not run its witness");
+    }
+
     struct TempStore {
         dir: PathBuf,
         store: Store,
@@ -1155,7 +1356,7 @@ mod tests {
                 room.posts.push(RoomPost {
                     post_id: format!("post_seed_{i:02}_{n:02}"),
                     text: text.clone(), at: at.into(), missions: BTreeMap::new(),
-                    queued: Vec::new(), refused: BTreeMap::new(), to: Vec::new(),
+                    queued: Vec::new(), starting: Vec::new(), refused: BTreeMap::new(), to: Vec::new(),
                 });
             }
             file.rooms.push(room);

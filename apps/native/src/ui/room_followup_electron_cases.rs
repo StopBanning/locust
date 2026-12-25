@@ -10,7 +10,7 @@ fn fixture_post(id: &str, runs: &[(&str, &str)], to: &[&str]) -> RoomPost {
     RoomPost {
         post_id: id.into(), text: "A fruit each.".into(), at: "2026-09-26T05:01:00.000Z".into(),
         missions: runs.iter().map(|&(id, run)| (id.into(), run.into())).collect(),
-        queued: Vec::new(), refused: BTreeMap::new(), to: to.iter().map(|id| (*id).into()).collect(),
+        queued: Vec::new(), starting: Vec::new(), refused: BTreeMap::new(), to: to.iter().map(|id| (*id).into()).collect(),
     }
 }
 fn fixture(

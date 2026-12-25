@@ -44,6 +44,7 @@ fn release() -> PublicRoom {
             at: "2026-09-23T04:31:00.000Z".into(),
             missions: [("tm_wren".to_owned(), "mission_wren".to_owned()), ("tm_booty".to_owned(), "mission_booty".to_owned())].into(),
             queued: Vec::new(),
+            starting: Vec::new(),
             refused: Default::default(),
             to: Vec::new(),
         }],

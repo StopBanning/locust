@@ -93,6 +93,7 @@ fn base_post() -> RoomPost {
             ("tm_gem".into(), "m_gem1".into()),
         ]),
         queued: Vec::new(),
+        starting: Vec::new(),
         refused: BTreeMap::new(),
         to: Vec::new(),
     }
@@ -467,6 +468,7 @@ fn shows_its_time_because_otherwise_it_reads_as_inserted_into_the_past() {
         at: "2026-09-11T10:00:02.500Z".into(),
         missions: BTreeMap::new(),
         queued: Vec::new(),
+        starting: Vec::new(),
         refused: BTreeMap::new(),
         to: Vec::new(),
     };
