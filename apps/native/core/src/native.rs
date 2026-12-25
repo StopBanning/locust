@@ -2721,7 +2721,7 @@ impl Drop for ResumeClaim{
 }
 pub fn resume_recorded(request:ResumeRequest)->Result<Value,String>{
     let store=store().ok_or("Native data folder could not be determined.")?;
-    resume_recorded_with(&store,request,&|m|owns(m),|job,origin,prepared|send_inner_with_place(job,origin,None,None,Some(prepared)))
+    resume_recorded_with(&store,request,&|m|owns(m),|job,origin,prepared|send_inner_with_place(job,origin,None,None,Some(prepared),false))
 }
 fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)->bool,
     start:impl FnOnce(Send,Origin,&ResumePrepared)->Result<Started,String>)->Result<Value,String>{
@@ -3568,7 +3568,7 @@ pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
 }
 
 fn send_inner(job: Send, origin: Origin, handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
-    send_inner_with_place(job, origin, handoff, None, None)
+    send_inner_with_place(job, origin, handoff, None, None, false)
 }
 
 /// An explicitly addressed cloud send never falls through to the local
@@ -3582,7 +3582,7 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
         return Err(CloudDispatchError::RuntimeStartFailed { message: crate::cloud_service::OFF_REASON.into() });
     }
     let mut cloud_error = None;
-    send_inner_with_place(job, origin, None, Some(&mut cloud_error), None)
+    send_inner_with_place(job, origin, None, Some(&mut cloud_error), None, false)
         .map_err(|message| cloud_error.unwrap_or(CloudDispatchError::RuntimeStartFailed { message }))
 }
 
@@ -3590,7 +3590,7 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
 #[path = "native/cloud_native.rs"]
 mod cloud_native;
 
-fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>) -> Result<Started, String> {
+fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>, panel_prompt: bool) -> Result<Started, String> {
     let cloud = cloud_error.is_some();
     if CLOSING.load(Ordering::SeqCst) {
         return Err(SHUTTING_DOWN.into());
@@ -3598,7 +3598,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // codex-mission.ts validPrompt: refused before anything is read, started or recorded.
     let is_panel = origin.slot.is_some()
         && crate::panel_runs::is_hidden(origin.started_by.as_ref().and_then(|v| v["kind"].as_str()));
-    if is_panel {
+    if is_panel && panel_prompt {
         if !prompt_within(&job.prompt, MAX_PANEL_PROMPT_LENGTH) { return Err(PANEL_PROMPT_TOO_LONG.into()); }
     } else if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
@@ -5308,14 +5308,14 @@ fn run_panel(teammate: &Teammate, folder: &Path, prompt: &str, kind: &str, of: &
     let runtime = teammate.runtime.clone().unwrap_or_else(|| "codex".into());
     let model = teammate.model.clone().filter(|m| !m.is_empty() && m != "account-default");
     let slot = format!("{kind}:{of}");
-    let started = send_from(Send {
+    let started = send_inner_with_place(Send {
         teammate: nobody(Some(runtime.clone()), model.clone()),
         conversation: None, prompt: prompt.to_owned(), model, effort,
     }, Origin {
         mode: Some(Mode::Ask), runtime: Some(runtime), account: Some(teammate.account.clone()),
         folder: Some(folder.to_owned()), slot: Some(SlotOrigin { key: slot, cwd: Some(folder.to_owned()), ..Default::default() }),
         started_by: Some(json!({"kind":kind})), ..Default::default()
-    }).map_err(|why| {
+    }, None, None, None, true).map_err(|why| {
         if why == "A turn is already running in this conversation." {
             if kind == "walkthrough" {"It is being walked through already.".into()} else {"A message is being written already.".into()}
         } else { why }

@@ -23,7 +23,10 @@ fn safe_id(id: &str) -> bool {
 /// A spend turn needs its first metadata and completion, plus the last clock in file order.
 /// Even an unfinished turn takes its date from ordinary message/tool records.
 fn usage_turn_lines(path: &Path) -> Option<Vec<Value>> {
-    let file = fs::File::open(path).ok()?;
+    usage_records(fs::File::open(path).ok()?, false)
+}
+
+fn usage_records(file: fs::File, strict: bool) -> Option<Vec<Value>> {
     let mut reader = BufReader::new(file.take(MAX_FILE + 1));
     let mut line = String::new();
     let mut total = 0;
@@ -36,7 +39,11 @@ fn usage_turn_lines(path: &Path) -> Option<Vec<Value>> {
         if size == 0 { break; }
         total += size as u64;
         if total > MAX_FILE { return None; }
-        let Ok(record) = serde_json::from_str::<Value>(&line) else { continue };
+        if line.trim().is_empty() { continue; }
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            if strict { return None; }
+            continue;
+        };
         if let Some(at) = turn_clock(&record) {
             last = Some(json!({"event":{"occurredAt":at}}));
         }
@@ -264,8 +271,7 @@ pub fn usage_turns(store: &Store) -> Result<Vec<UsageTurn>, String> {
 /// read whole (a file that will not open, is too large, or holds a line that is not JSON). An organization's cap is
 /// checked on every receipt or not at all: a damaged file must not drop its spending from the month.
 pub fn usage_turns_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
-    records_read_whole(store, Links::Followed)?;
-    usage_turns(store)
+    Ok(resolve_conversations(readable_usage(store, Links::Followed)?.into_iter().filter_map(|(id,records)| usage_turn_of(&id,&records)).collect()))
 }
 
 /// Whether a linked ledger folder, or a record that is not a plain file, may be read. The computer's own spending limits
@@ -276,21 +282,73 @@ enum Links {
     Refused,
 }
 
-fn records_read_whole(store: &Store, links: Links) -> Result<(), String> {
-    for dir in [store.root().join("mission-ledger"), electron_ledger(store)] {
-        if (links == Links::Refused && !dir_holds_plain_records(&dir)) || !dir_reads_whole(&dir) {
-            return Err(USAGE_READ_FAIL.to_owned());
+// Check and read the *same* descriptor. A separate validation pass could
+// validate a plain file, then follow a replacement link or silently skip a
+// malformed record when the usage projection reopened its pathname.
+fn readable_usage(store: &Store, links: Links) -> Result<Vec<(String, Vec<Value>)>, String> {
+    let mut unique = HashMap::new();
+    for dir in [electron_ledger(store), store.root().join("mission-ledger")] {
+        let meta = match fs::symlink_metadata(&dir) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err(USAGE_READ_FAIL.into()),
+        };
+        if links == Links::Refused && !meta.is_dir() { return Err(USAGE_READ_FAIL.into()); }
+        // A dangling linked ledger is not a missing directory.
+        let real = dir.canonicalize().map_err(|_| USAGE_READ_FAIL.to_owned())?;
+        if links == Links::Refused {
+            let parent = dir.parent().ok_or(USAGE_READ_FAIL)?.canonicalize().map_err(|_| USAGE_READ_FAIL.to_owned())?;
+            if real != parent.join("mission-ledger") { return Err(USAGE_READ_FAIL.into()); }
+        }
+        let entries = fs::read_dir(&dir).map_err(|_| USAGE_READ_FAIL.to_owned())?;
+        for entry in entries {
+            let entry = entry.map_err(|_| USAGE_READ_FAIL.to_owned())?;
+            let path = entry.path();
+            if !is_record(&path) { continue; }
+            let id = path.file_stem().and_then(|s| s.to_str()).ok_or(USAGE_READ_FAIL)?;
+            let file = readable_file(&path, &real, links)?;
+            let records = usage_records(file, true).ok_or(USAGE_READ_FAIL)?;
+            unique.insert(id.to_owned(), records);
         }
     }
-    Ok(())
+    Ok(unique.into_iter().collect())
+}
+
+fn readable_file(path: &Path, root: &Path, links: Links) -> Result<fs::File,String> {
+    let fail = |_| USAGE_READ_FAIL.to_owned();
+    // Local caps can follow a person's links, but never consume a FIFO,
+    // device or unreadable record. The browser follows no ledger link.
+    let meta = if links == Links::Refused { fs::symlink_metadata(path) } else { fs::metadata(path) }.map_err(fail)?;
+    if !meta.is_file() { return Err(USAGE_READ_FAIL.into()); }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | if links == Links::Refused {libc::O_NOFOLLOW} else {0});
+    }
+    #[cfg(test)]
+    BEFORE_USAGE_OPEN.with(|slot| if let Some(hook) = slot.borrow_mut().take() { hook(); });
+    let file = options.open(path).map_err(fail)?;
+    if !file.metadata().map_err(fail)?.is_file() { return Err(USAGE_READ_FAIL.into()); }
+    if links == Links::Refused {
+        let expected = root.join(path.file_name().ok_or(USAGE_READ_FAIL)?);
+        if !crate::file_authority::opened_here(&file,&expected,&[root.to_owned()]).map_err(fail)? {
+            return Err(USAGE_READ_FAIL.into());
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_USAGE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
 /// Paired Team spend, like Electron mission-history.ts spendByTeammate:
 /// each receipt belongs to the owner of that exact mission, not to the
 /// first mission of a conversation which may have since been reassigned.
 pub(crate) fn usage_turns_by_mission_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
-    records_read_whole(store, Links::Refused)?;
-    Ok(collect_usage_missions(store)?.into_iter().filter_map(|(id, records)| {
+    Ok(readable_usage(store, Links::Refused)?.into_iter().filter_map(|(id, records)| {
         let mut turn = usage_turn_of(&id, &records)?.turn;
         turn.conversation = id;
         Some(turn)
@@ -299,41 +357,6 @@ pub(crate) fn usage_turns_by_mission_readable(store: &Store) -> Result<Vec<Usage
 
 fn is_record(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("jsonl") && path.file_stem().and_then(|s| s.to_str()).is_some_and(safe_id)
-}
-
-/// The ledger folder is itself a folder, not a link to one, and every record in it is a plain file.
-fn dir_holds_plain_records(dir: &Path) -> bool {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() => {},
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
-        _ => return false,
-    }
-    fs::read_dir(dir).is_ok_and(|mut entries| {
-        entries.all(|entry| entry.is_ok_and(|entry| !is_record(&entry.path()) || entry.file_type().is_ok_and(|kind| kind.is_file())))
-    })
-}
-
-fn dir_reads_whole(dir: &Path) -> bool {
-    if !dir.exists() {
-        return true;
-    }
-    let Ok(entries) = fs::read_dir(dir) else { return false };
-    for entry in entries {
-        let Ok(entry) = entry else { return false };
-        let path = entry.path();
-        if !is_record(&path) {
-            continue;
-        }
-        let mut buf = String::new();
-        let read = fs::File::open(&path).and_then(|f| f.take(MAX_FILE + 1).read_to_string(&mut buf));
-        if read.is_err() || buf.len() as u64 > MAX_FILE {
-            return false;
-        }
-        if buf.lines().map(str::trim).filter(|l| !l.is_empty()).any(|l| serde_json::from_str::<Value>(l).is_err()) {
-            return false;
-        }
-    }
-    true
 }
 
 /// USAGE CARRIED FROM ANOTHER COMPUTER (usage-carried.ts, 0.849): a numbers-only file in Locust's data folder, one turn
@@ -423,8 +446,7 @@ pub fn usage_turns_with_carried(store: &Store) -> Result<Vec<UsageTurn>, String>
 /// empty one. Use the same strict ledger read as policy spending, and the
 /// ordinary carried-turn parser (malformed *rows* are ignored by Electron).
 pub fn usage_turns_with_carried_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
-    records_read_whole(store, Links::Refused)?;
-    let mut turns = usage_turns(store)?;
+    let mut turns = resolve_conversations(readable_usage(store, Links::Refused)?.into_iter().filter_map(|(id,records)| usage_turn_of(&id,&records)).collect());
     let mut folders = vec![store.electron().to_path_buf()];
     if store.root() != store.electron() {
         folders.push(store.root().to_path_buf());
@@ -436,7 +458,10 @@ pub fn usage_turns_with_carried_readable(store: &Store) -> Result<Vec<UsageTurn>
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             _ => return Err(USAGE_READ_FAIL.into()),
         }
-        let text = fs::read_to_string(&path).map_err(|_| USAGE_READ_FAIL.to_owned())?;
+        let real = folder.canonicalize().map_err(|_| USAGE_READ_FAIL.to_owned())?;
+        let mut text = String::new();
+        readable_file(&path,&real,Links::Refused)?.take(MAX_FILE + 1).read_to_string(&mut text).map_err(|_| USAGE_READ_FAIL.to_owned())?;
+        if text.len() as u64 > MAX_FILE { return Err(USAGE_READ_FAIL.into()); }
         turns.extend(carried_usage_from_text(&text));
     }
     Ok(turns)

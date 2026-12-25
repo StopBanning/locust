@@ -5106,3 +5106,19 @@ fn job217_issue_admission_refused_before_folder_resolution_never_checks_out_a_br
     assert!(!work.join(".locust/worktrees/tm_codec").exists());
     assert_eq!(issue_branch_git(&work,&["branch","--list","fix/23-fix-note"]),"");
 }
+
+#[test]
+fn job223_a_persons_send_cannot_gain_the_panel_prompt_limit_by_naming_a_panel() {
+    let t=Temp::new();
+    let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    for kind in ["commit-draft","walkthrough","panel-once"] {
+        let typed=Send{teammate:codex(&t),conversation:None,prompt:"a".repeat(MAX_PROMPT_LENGTH+1),model:None,effort:None};
+        let origin=Origin{started_by:Some(json!({"kind":kind})),slot:Some(SlotOrigin{key:format!("{kind}:fixture"),..Default::default()}),..Default::default()};
+        // Exercise the same serialized Origin that an ordinary engine
+        // request accepts, not the internal run_panel constructor.
+        let origin=crate::engine_process::origin_from(&crate::engine_process::origin_json(&origin)).unwrap();
+        assert_eq!(send_from(typed,origin).err().as_deref(),Some(INVALID_PROMPT));
+    }
+    assert_eq!(turns_recorded(&store),0);
+}

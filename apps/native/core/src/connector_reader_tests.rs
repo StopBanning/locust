@@ -312,3 +312,13 @@ fn job221_connector_cli_nonzero_is_not_an_empty_receipt() {
     assert_eq!(read_answer(GhAnswer{exit:Exit::Code(1),stdout:String::new(),stderr:"fixture failure".into()}),None);
     assert_eq!(read_answer(GhAnswer{exit:Exit::Code(0),stdout:"fixture".into(),stderr:String::new()}),Some(Read::Text("fixture".into())));
 }
+
+#[test]
+fn job223_browser_connector_never_uses_a_malformed_address_as_a_public_host() {
+    let listing="Fixture: https://private%40opaque.invalid/mcp - Connected\nOther: https://example.invalid/mcp - Connected";
+    let reader=Reader::new(Box::new(move |_|Some(Read::Text(listing.into()))),Box::new(||1000));
+    let answer=reader.desk_list();
+    assert_eq!(answer["data"]["connectors"][0]["location"],"a program on this computer");
+    assert_eq!(answer["data"]["connectors"][1]["location"],"https://example.invalid/mcp");
+    assert!(!answer.to_string().contains("private%40opaque"));
+}

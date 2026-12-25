@@ -193,9 +193,17 @@ impl Reader {
         let scrub=crate::secrets::redact_secrets;
         let mut connectors=Vec::new();
         for row in rows{
-            let public=url::Url::parse(&row.location).is_ok_and(|url|matches!(url.scheme(),"http"|"https")&&url.username().is_empty()
-                &&url.password().is_none()&&url.query().is_none()&&url.fragment().is_none())&&scrub(&row.location)==row.location;
-            let location=if public{row.location.clone()}else{scrub(&where_it_lives(&row.location))};
+            let url=url::Url::parse(&row.location).ok().filter(|url|matches!(url.scheme(),"http"|"https"));
+            let public=url.as_ref().is_some_and(|url|url.username().is_empty()
+                &&url.password().is_none()&&url.query().is_none()&&url.fragment().is_none())
+                &&scrub(&row.location)==row.location;
+            // A malformed address is not a command we may reveal. Do not split
+            // arbitrary text on raw punctuation: a hostname comes only from a
+            // parsed HTTP(S) URL, with no user information.
+            let location=if public{row.location.clone()}else{
+                url.as_ref().and_then(|url|url.host_str()).map(scrub)
+                    .unwrap_or_else(||"a program on this computer".into())
+            };
             let status=match row.status{
                 Status::Connected=>"connected",Status::NeedsAuth=>"needs-auth",Status::Failed=>"failed",
                 Status::TimedOut=>"timed-out",Status::Unreadable=>"unreadable"
