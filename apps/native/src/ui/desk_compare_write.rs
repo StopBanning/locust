@@ -112,7 +112,7 @@ pub(super) fn judge_spoken(store:&crate::store::Store,cmp:&Compare,engine:&dyn E
     Ok(spoken)
 }
 fn draft_answer(store:&crate::store::Store,engine:&dyn EngineApi,receipt:DraftReceipt)->Result<Value,String>{
-    let DraftReceipt{mission_id,compare,operation:_operation}=receipt;
+    let DraftReceipt{mission_id,compare,mut operation}=receipt;
     if compare.is_none(){return Err(locust_core::compare::admitted_receipt_problem(&mission_id));}
     // The Electron IPC resolves with the points, not a started id. Its
     // bounded one-second wait (index.ts:8440–8449) belongs to this worker,
@@ -120,8 +120,11 @@ fn draft_answer(store:&crate::store::Store,engine:&dyn EngineApi,receipt:DraftRe
     for waited in 0..=240{
         let live=engine.running_missions_now().map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?;
         if !live.contains(&mission_id){
-            let snap=desk_compare::snapshot(store,&mission_id).map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?;
-            if snap.run_end.is_none(){return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}
+            // The owner is finished even if its record was removed.
+            // Finish the durable draft marker, not another admission.
+            operation.finish_send("draft")?;
+            let snap=desk_compare::snapshot(store,&mission_id).map_err(|_|DRAFT_UNREADABLE)?;
+            if snap.run_end.is_none(){return Err(DRAFT_UNREADABLE.into());}
             let points=drafted_points(&snapshot_final_text(&snap));
             if points.is_empty(){return Err("It wrote no points. Write them yourself, or pick another model.".into());}
             return Ok(json!({"ok":true,"points":points}));

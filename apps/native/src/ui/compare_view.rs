@@ -1936,6 +1936,7 @@ struct DraftReceipt {
 const DRAFT_WAIT:std::time::Duration=std::time::Duration::from_secs(240);
 const DRAFT_TOO_LONG:&str="It took too long to draft them. Write the points yourself, or pick another model.";
 const DRAFT_UNREADABLE:&str="The recorded points could not be read. Write them yourself, or pick another model.";
+const DRAFT_STOP_UNKNOWN:&str="Locust could not confirm whether the draft stopped. It will not start another one while this is unknown.";
 struct DraftWait{
     scope:(PathBuf,PathBuf),
     deadline:Instant,
@@ -2062,6 +2063,7 @@ fn finish_draft_in_window(s:&mut State,answer:Result<Vec<String>,String>){
             Err(why)=>s.compare.draft_problem=Some((compare_id,why)),
         }
     }
+    if s.compare.problem.as_deref()==Some(DRAFT_STOP_UNKNOWN){s.compare.problem=None;}
     s.compare.drafting=false;s.compare.draft_mission_id=None;s.compare.draft_operation=None;s.compare.draft_wait=None;
 }
 fn reset_draft_on_profile_change(s:&mut State)->bool{
@@ -2084,6 +2086,7 @@ fn resolve_draft(s:&mut State,terminal:Option<Result<Vec<String>,String>>,timed_
         return;
     };
     let engine=locust_core::engine_api::api();
+    let past_deadline=s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent);
     let job=s.compare.file_work.sibling().own_workers();
     let here=store.clone();
     job.request((),move|()|{
@@ -2092,7 +2095,7 @@ fn resolve_draft(s:&mut State,terminal:Option<Result<Vec<String>,String>>,timed_
             if timed_out{let _=engine.stop_mission(&mission);}
             match engine.running_missions_now(){
                 Ok(ids) if !ids.contains(&mission)=>{
-                    answer=Some(Err(if timed_out{DRAFT_TOO_LONG}else{DRAFT_UNREADABLE}.into()));
+                    answer=Some(Err(if past_deadline{DRAFT_TOO_LONG}else{DRAFT_UNREADABLE}.into()));
                 },
                 Ok(_)=>return Ok(DraftResolution{operation:Some(operation),answer:None,uncertain:false}),
                 Err(_)=>return Ok(DraftResolution{operation:Some(operation),answer:None,uncertain:true}),
@@ -2125,7 +2128,7 @@ fn poll_admissions(s: &mut State) -> bool {
                     s.compare.draft_operation=receipt.operation;
                     if let Some(answer)=receipt.answer{finish_draft_in_window(s,answer);}
                     else if receipt.uncertain && s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent){
-                        s.compare.problem=Some("Locust could not confirm whether the draft stopped. It will not start another one while this is unknown.".into());
+                        s.compare.problem=Some(DRAFT_STOP_UNKNOWN.into());
                     }
                 },
                 Some(Err(why))=>finish_draft_in_window(s,Err(why)),
@@ -3211,12 +3214,13 @@ pub(super) fn poll(s: &mut State) -> bool {
     let load_mission = |s: &State, id: &str| s.compare.ledger_reader.get(id).cloned();
 
     if let Some(draft_id)=s.compare.draft_mission_id.clone(){
-        let terminal=load_mission(s,&draft_id).filter(|snap|!snap.running).map(|snap|{
+        let real_admission=s.compare.draft_wait.is_some();
+        let terminal=load_mission(s,&draft_id).filter(|snap|!snap.running&&(!real_admission||snap.run_end.is_some())).map(|snap|{
             let pts=drafted_points(&snapshot_final_text(&snap));
             if pts.is_empty(){Err("It wrote no points. Write them yourself, or pick another model.".into())}else{Ok(pts)}
         });
         if terminal.is_some(){
-            resolve_draft(s,terminal,false);changed=true;
+            if s.compare.draft_resolution.is_none(){resolve_draft(s,terminal,false);changed=true;}
         }else if let Some(wait)=s.compare.draft_wait.as_mut(){
             let known=s.engine_presentation_known.then(||s.engine_presentation.as_ref()).flatten()
                 .and_then(|reads|reads.live_mission_ids.as_ref()).map(|ids|ids.contains(&draft_id));
@@ -5070,6 +5074,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     draft = draft.role("status")
                         .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
                         .child(text(format!("{name} is drafting the points from your question…")).font(type_::LABEL).color(l.c("text-muted")));
+                    if s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent){
+                        let busy=s.compare.draft_resolution.is_some();
+                        let mut check=crate::look::controls::button(&l,"Check the draft",crate::look::controls::Tone::Neutral,busy)
+                            .key("compare-check-draft").help("Ask the engine whether this draft has ended. Nothing is started again.");
+                        if !busy{check=check.on_press(|s:&mut State|resolve_draft(s,None,false));}
+                        draft=draft.child(check);
+                    }
                 } else {
                     let mut link = compare_note_link(&l, "compare-draft-points", "Draft the points", !s.compare.drafting);
                     if !s.compare.drafting {
