@@ -73,13 +73,14 @@ fn changes(store:&Store,chosen:Option<&Path>,args:&[DeskValue])->Result<DeskValu
     Ok(DeskValue::Json(json!({"ok":true,"data":{"columns":columns}})))
 }
 
+fn in_place(chosen:Option<&Path>,limits:Option<crate::routine_copy::Limits>)->Result<DeskValue,String>{
+    let folder=folder(chosen)?;
+    Ok(DeskValue::Json(json!(!compare_copies::is_git_repo(&folder)&&compare_copies::copy_refusal(&folder,limits).is_some())))
+}
 pub fn read(store:&Store,chosen:Option<&Path>,channel:&str,args:&[DeskValue])->Result<DeskValue,String>{
     match channel {
         "compare:changes-refusal" if args.is_empty()=>Ok(DeskValue::Undefined),
-        "compare:in-place" if args.is_empty()=>{
-            let folder=folder(chosen)?;
-            Ok(DeskValue::Json(json!(!compare_copies::is_git_repo(&folder)&&compare_copies::copy_refusal(&folder,None).is_some())))
-        },
+        "compare:in-place" if args.is_empty()=>in_place(chosen,None),
         "compare:changes"=>Ok(changes(store,chosen,args).unwrap_or_else(|error|refused(&error))),
         _=>Err("That is not a comparison read.".into()),
     }

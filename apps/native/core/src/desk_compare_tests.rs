@@ -72,4 +72,11 @@ fn job220_desk_compare_in_place_uses_the_current_folder_and_changes_refusal_is_u
     assert!(matches!(read(&f.store,Some(&f.folder),"compare:changes-refusal",&[]),Ok(DeskValue::Undefined)));
     assert_eq!(read(&f.store,Some(&f.folder),"compare:in-place",&[]).unwrap().to_json_lossy(),false);
     assert!(read(&f.store,None,"compare:in-place",&[]).is_err());
+    // Exercise the actual size probe with tiny limits, rather than writing
+    // a 300 MB fixture or contacting any repository service.
+    std::fs::write(f.folder.join("too-large.txt"),"12345678").unwrap();
+    let limits=crate::routine_copy::Limits{files:1,bytes:2};
+    assert_eq!(in_place(Some(&f.folder),Some(limits)).unwrap().to_json_lossy(),true);
+    assert!(std::process::Command::new("git").args(["init","-q"]).current_dir(&f.folder).status().unwrap().success());
+    assert_eq!(in_place(Some(&f.folder),Some(limits)).unwrap().to_json_lossy(),false);
 }
