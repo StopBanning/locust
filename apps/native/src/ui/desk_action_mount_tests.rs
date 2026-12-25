@@ -200,3 +200,20 @@ fn job219_desk_actions_mount_unknown_stop_is_not_replayed_in_a_new_frame() {
     pump_until(&mut rt,"duplicate call refusal",|_|told_desk(&relay,&browser,0).iter().flat_map(|f|f["items"].as_array().into_iter().flatten()).any(|v|v["kind"]=="res"&&v["id"]=="lost-stop"&&v["refused"]==true));
     assert_eq!(*engine.calls.lock().unwrap(),vec![BrowserAction::Stop("m_paired_desk_turn".into())]);
 }
+
+#[test]
+fn job219_desk_actions_mount_old_profile_cannot_act() {
+    use serde_json::json;
+    let (root,store)=temp_store("desk-actions-old-profile");let (_other,new_store)=temp_store("desk-actions-new-profile");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();
+    let relay=FakeRelay::new();let engine=BrowserEngine::new(store.clone());
+    let mut rt=job219_browser_action_window(store,&relay,engine.clone(),&project);
+    let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take"}]));
+    pump_until(&mut rt,"active old link",|s|s.elsewhere_cover.covered);
+    rt.update(|s,_|{s.data=Some(new_store);poll_desk(s);});
+    desk_frame(&relay,&browser,2,json!([job219_request("wrong-profile-stop","codex-mission:cancel",json!({"runId":"run_m_paired_desk_turn"}))]));
+    pump_until(&mut rt,"refused old link action",|_|job219_desk_answer(&relay,&browser,"wrong-profile-stop").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"wrong-profile-stop").unwrap()["ok"],false);
+    assert!(engine.calls.lock().unwrap().is_empty(),"the old profile must not reach the engine");
+}
