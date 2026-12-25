@@ -113,15 +113,19 @@ pub(crate) fn thread_note(words: &str, p: &Palette) -> El {
 
 /// The same note round words of its own, for one that ends in a button.
 pub(crate) fn thread_note_of(said: El, p: &Palette) -> El {
-    let l = crate::look::controls::Look::of(p);
-    row()
-        .max_w(640.0)
-        .py(2.0)
-        .pl(10.0)
-        .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-button"))
-        .border_layout()
-        .role("note")
-        .child(said.shrink())
+    thread_note_rule(said,p,false)
+}
+fn thread_note_rule(said:El,p:&Palette,dashed:bool)->El{
+    let l=crate::look::controls::Look::of(p);
+    // Rune's dashed border is a whole ring, not a per-side rule. Give
+    // the dashed note the identical transparent two-point layout edge;
+    // paint the dashed rule only in its two-point strip, never around
+    // the note's other three sides.
+    let rule=dashed.then(||el().key("group-leave-dashed-rule").w(2.0).pin(Some(0.0),Some(0.0),None,Some(0.0))
+        .border(2.0,l.c("border-button")).border_dash(6.0,4.0).a11y_hidden());
+    row().max_w(640.0).py(2.0).pl(10.0)
+        .border_sides([0.0,0.0,0.0,2.0],if dashed{Color::TRANSPARENT}else{l.c("border-button")})
+        .border_layout().role("note").children(rule).child(said.shrink())
 }
 
 /// First turn's origin, displayed with the shown run's own mode. Electron
@@ -2035,12 +2039,8 @@ fn emit_group_lines_at(
 ) -> El {
     for (idx, leaving) in leavings.iter().enumerate().filter(|(_, l)| pred(l.before_turn)) {
         messages = messages.child(
-            thread_note(&format!(
-                "{}'s instructions no longer apply from here",
-                leaving.group_name
-            ),p).border_dash(6.0,4.0).mt(12.0)
-            .key(format!("group-leaving-{idx}"))
-           ,
+            thread_note_rule(text(format!("{}'s instructions no longer apply from here",leaving.group_name))
+                .font(type_::BODY).color(p.muted).wrap(),p,true).mt(12.0).key(format!("group-leaving-{idx}")),
         );
     }
     let l=crate::look::controls::Look::of(p);
