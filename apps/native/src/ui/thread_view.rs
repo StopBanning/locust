@@ -738,7 +738,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 && s.at_dismissed.as_deref() != Some(s.draft.text.as_str()))
         { composer_stack = apart(|| {
             let mut menu = col()
-                .key("at-menu")
+                .key("at-menu").role("listbox").label("Files")
                 .w_full()
                 .max_h(220.0)
                 .scroll(ScrollSpec {
@@ -793,9 +793,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                     col()
                                         .gap(2.0)
                                         .child(text(title).font(type_::LABEL).color(p.text))
-                                        .child(text(detail).font(type_::LABEL).color(p.muted)),
+                                        .child(text(detail.clone()).font(type_::LABEL).color(p.muted)),
                                 )
                                 .key(format!("tag-choice-{id}"))
+                                .role("option").label(format!("@{name}: {detail}")).focusable(true).focus_selected(active)
                                 .help(tag_title)
                                 // Composer.tsx:949–954,963–980: the clicked completion closes
                                 // and the next typing belongs to the message field.
@@ -836,6 +837,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         menu = menu.child(
                             el().w_full()
                                 .key(format!("file-completion-{index}"))
+                                .role("option").label(path.clone()).focusable(true).focus_selected(active)
                                 .help(path.clone())
                                 .padding(6.0)
                                 .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
