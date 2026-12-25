@@ -300,3 +300,7 @@ pub(crate) fn serve(root:&Path,mut stream:std::os::unix::net::UnixStream,reader:
     drop(registration);
     let _=close.shutdown(std::net::Shutdown::Both);
 }
+
+#[cfg(test)]
+#[path="desk_live_tests.rs"]
+mod tests;

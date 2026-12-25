@@ -1,0 +1,135 @@
+use super::*;
+use crate::{engine_api::PresentationReads, ledger_write::LedgerWriter, store::Store};
+use std::time::Duration;
+
+struct Fixture {
+    root:PathBuf,
+    store:Store,
+    project:PathBuf,
+}
+impl Fixture {
+    fn new()->Self{
+        let root=std::env::temp_dir().join(format!("locust-desk-live-{}",crate::invariants::unique_nanos()));
+        let own=root.join("native");let electron=root.join("electron");let project=root.join("project");
+        for path in [&own,&electron,&project]{std::fs::create_dir_all(path).unwrap();}
+        let store=Store::with_codex(own,electron,vec![]).unwrap();
+        Self{root,store,project}
+    }
+    fn writer(&self,id:&str)->LedgerWriter{
+        LedgerWriter::create_runtime_with(&self.store,id,"A fixture message","account-default","codex","codex",&[],None,
+            &json!({"workspaceId":crate::people::workspace_id(&self.project)})).unwrap()
+    }
+    fn history(&self,id:&str)->DeskValue{
+        let reads=PresentationReads{live_mission_ids:Some(vec![id.into()]),..Default::default()};
+        crate::desk_history::read(&self.store,&self.project,Some(&reads),"mission-history:list",&[]).unwrap()
+    }
+}
+impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
+
+fn word(writer:&mut LedgerWriter,text:&str,final_:bool){
+    writer.append("message.delta",json!({"itemId":"reply","operation":"append","text":text,"final":final_,
+        "evidence":{"redacted":true,"raw":{"private":"not a public event field"}}}),None).unwrap();
+}
+fn received(rx:&Receiver<Value>)->Value{rx.recv_timeout(Duration::from_secs(30)).unwrap()}
+fn text_of(history:&DeskValue)->String{
+    let value=history.to_json_lossy();
+    value["data"]["missions"][0]["events"].as_array().unwrap().iter()
+        .filter(|e|e["type"]=="message.delta").filter_map(|e|e["payload"]["text"].as_str()).collect()
+}
+
+#[test]
+fn job220_live_feed_publishes_only_the_written_public_events_in_turn_order(){
+    let f=Fixture::new();
+    let (_sub,rx)=subscribe(f.store.root());
+    let mut writer=f.writer("m_live");
+    writer.append("run.started",json!({"runtimeThreadId":"fixture"}),None).unwrap();
+    word(&mut writer,"One ",false);
+    writer.append("tool.started",json!({"itemId":"tool","toolKind":"command","name":"Read"}),None).unwrap();
+    writer.append("tool.completed",json!({"itemId":"tool","toolKind":"command","name":"Read","output":"A result"}),None).unwrap();
+    word(&mut writer,"two",true);
+    writer.append("run.completed",json!({"usage":{},"process":{"exitCode":0}}),None).unwrap();
+    let events:Vec<_>=(0..6).map(|_|received(&rx)).collect();
+    assert_eq!(events.iter().map(|v|v["event"]["type"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["run.started","message.delta","tool.started","tool.completed","message.delta","run.completed"]);
+    assert_eq!(events.iter().map(|v|v["event"]["sequence"].as_u64().unwrap()).collect::<Vec<_>>(),[1,2,3,4,5,6]);
+    assert_eq!(events[1]["event"]["payload"]["text"],"One ");
+    assert_eq!(events[4]["event"]["payload"]["text"],"two");
+    assert!(!events[1].to_string().contains("not a public event field"));
+    assert_eq!(text_of(&f.history("m_live")),"One two");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn job220_new_browser_history_cut_keeps_the_whole_reply_exactly_once_after_coming_back(){
+    let f=Fixture::new();
+    let (old,old_rx)=subscribe(f.store.root());
+    let mut writer=f.writer("m_live");
+    word(&mut writer,"First ",false);
+    assert_eq!(received(&old_rx)["event"]["payload"]["text"],"First ");
+    drop(old);
+    word(&mut writer,"during absence ",false);
+    // The later browser first opens from its durable history. This intentionally
+    // races its history read with two incoming fragments.
+    let (_new,new_rx)=subscribe(f.store.root());
+    let mut page=Delivery::default();
+    page.take(Some("fresh-browser"));
+    word(&mut writer,"already in history ",false);
+    assert!(page.event(received(&new_rx)).is_none());
+    let cut=f.history("m_live");
+    assert_eq!(text_of(&cut),"First during absence already in history ");
+    word(&mut writer,"and after",true);
+    assert!(page.event(received(&new_rx)).is_none());
+    let after=page.history("fresh-browser","mission-history:list",&cut).unwrap();
+    assert_eq!(after.len(),1);
+    assert_eq!(after[0]["event"]["sequence"],4);
+    // Electron's messageFragments appends this delta to that joined text.
+    assert_eq!(format!("{}{}",text_of(&cut),after[0]["event"]["payload"]["text"].as_str().unwrap()),
+        "First during absence already in history and after");
+    assert!(page.event(after[0].clone()).is_none());
+    writer.append("run.completed",json!({"usage":{}}),None).unwrap();
+    assert_eq!(page.event(received(&new_rx)).unwrap()["event"]["type"],"run.completed");
+}
+
+#[test]
+fn job220_slow_live_browser_does_not_hold_the_ledger_writer_or_replay_a_partial_batch(){
+    let f=Fixture::new();
+    let (sub,_rx)=subscribe(f.store.root());
+    let mut writer=f.writer("m_live");
+    for _ in 0..=FEED_ITEMS {word(&mut writer,"x",false);}
+    assert!(sub.lost.load(Ordering::Acquire),"a full feed cannot keep more records");
+    let history=f.history("m_live");
+    assert_eq!(history.to_json_lossy()["data"]["missions"][0]["eventCount"],FEED_ITEMS+1);
+    assert_eq!(text_of(&history),"x".repeat(FEED_ITEMS+1));
+    assert!(crate::invariants::lock(&FEEDS).get(f.store.root()).is_none());
+}
+
+#[test]
+fn job220_history_fence_never_offers_a_stale_devices_buffer_or_overflow_as_success(){
+    let mut page=Delivery::default();
+    let update=|seq|json!({"kind":"event","missionId":"m_live","runId":"run_m_live","event":{
+        "missionId":"m_live","runId":"run_m_live","sequence":seq,"type":"message.delta","payload":{"text":"one"}}});
+    let history=DeskValue::Json(json!({"ok":true,"data":{"missions":[{"missionId":"m_live","eventCount":1,"digest":"known","events":[]}]}}));
+    page.take(Some("old"));
+    assert!(page.event(update(1)).is_none());
+    page.take(Some("new"));
+    assert!(page.history("old","mission-history:list",&history).unwrap().is_empty());
+    assert!(page.event(update(2)).is_none());
+    assert_eq!(page.history("new","mission-history:list",&history).unwrap(),vec![update(2)]);
+    page.take(Some("new"));
+    for n in 0..=PENDING_ITEMS{assert!(page.event(update(n+1)).is_none());}
+    assert!(page.history("new","mission-history:list",&history).is_err());
+    page.take(None);
+    assert!(page.event(update(3)).is_none());
+}
+
+#[test]
+fn job220_unwritten_record_never_reaches_the_browser(){
+    let f=Fixture::new();
+    let (_sub,rx)=subscribe(f.store.root());
+    let mut writer=f.writer("m_live");
+    let bad=writer.append("message.delta",json!({"itemId":"reply","operation":"not_an_operation","text":"not recorded","final":true}),None);
+    assert!(bad.is_err());
+    assert!(rx.try_recv().is_err());
+    word(&mut writer,"Written",true);
+    assert_eq!(received(&rx)["event"]["payload"]["text"],"Written");
+}
