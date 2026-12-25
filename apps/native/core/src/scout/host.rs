@@ -1235,6 +1235,9 @@ impl ScoutDeps for ScoutHostDeps {
         self.init_fixes(None).apply(fix_id)
     }
 
+    fn fix_apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
+        self.init_fixes(None).apply_in(fix_id,folder)
+    }
     fn fix_discard(&self, fix_id: &str) {
         self.init_fixes(None).discard(fix_id);
     }
@@ -1438,6 +1441,9 @@ pub struct ScoutHost {
 }
 
 impl ScoutHost {
+    pub fn matches_store(&self,store:&Store)->bool{
+        self.store.root()==store.root()&&self.store.electron()==store.electron()
+    }
     pub fn start(store: Store) -> Self {
         let deps = ScoutHostDeps::new(store.clone());
         let scout = Scout::new(deps.clone());

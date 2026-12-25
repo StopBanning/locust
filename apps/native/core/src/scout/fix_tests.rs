@@ -1114,3 +1114,25 @@ fn a_panicking_fix_prepare_clears_busy_slot_and_marks_the_card_unfixed() {
     });
     wait_until(|| matches!(check_card(&scout).and_then(|c| c.fix), Some(ScoutFix::Ready { .. })));
 }
+
+#[test]
+fn job223_checked_scout_fix_keeps_only_the_recorded_canonical_folder(){
+    let top=TempDir::new();
+    let first=top.path().join("first");let second=top.path().join("second");
+    fs::create_dir(&first).unwrap();fs::create_dir(&second).unwrap();
+    fs::write(first.join("answer.txt"),"old").unwrap();fs::write(second.join("answer.txt"),"old").unwrap();
+    let copies=crate::routine_copy::RoutineCopies::new(top.path().join("copies"));
+    let id=new_fix_id();
+    let copy=copies.make(&id,&first).unwrap();fs::write(copy.join("answer.txt"),"new").unwrap();
+    assert!(copies.keep_in(&id,&second).is_err());
+    assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"old");
+    assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
+    #[cfg(unix)]{
+        fs::remove_file(first.join("answer.txt")).unwrap();std::os::unix::fs::symlink(second.join("answer.txt"),first.join("answer.txt")).unwrap();
+        assert!(copies.keep_in(&id,&first).is_err());
+        assert_eq!(fs::read_to_string(second.join("answer.txt")).unwrap(),"old");
+        fs::remove_file(first.join("answer.txt")).unwrap();fs::write(first.join("answer.txt"),"old").unwrap();
+    }
+    assert_eq!(copies.keep_in(&id,&first).unwrap(),crate::routine_copy::BringIn::Brought(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"new");
+}

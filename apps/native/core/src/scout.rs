@@ -203,6 +203,10 @@ pub trait ScoutDeps: Send + Sync {
     fn fix_apply(&self, _fix_id: &str) -> FixApplyResult {
         FixApplyResult::Gone
     }
+    /// Apply only to the folder named by this checked action.
+    fn fix_apply_in(&self,_fix_id:&str,_folder:&std::path::Path)->Result<FixApplyResult,String>{
+        Err("The fix's folder could not be checked.".into())
+    }
     fn fix_discard(&self, _fix_id: &str) {}
     fn fix_stop(&self, _why: &str) {}
     fn on_fix_run_ended(&self, _mission_id: &str) {}
@@ -1850,6 +1854,29 @@ impl Scout {
         }
     }
 
+    /// The mounted owner must not invoke the legacy recovery that treats
+    /// a damaged receipt as a fresh Scout. Seed the exact checked bytes
+    /// when this is its first read; keep in-memory work already admitted.
+    pub fn state_checked(&self)->Result<ScoutState,String>{
+        let checked=self.checked_kept()?;
+        let mut state=self.state.lock().unwrap_or_else(|e|e.into_inner());
+        if state.kept.is_none(){state.kept=Some(checked);state.save_to_disk=true;}
+        Ok(state.kept.as_ref().expect("checked Scout receipt").state(self.deps.now()))
+    }
+
+    pub fn start_checked(self:&Arc<Self>,first_look_ms:u64)->Result<(),String>{
+        self.state_checked()?;self.start(first_look_ms);Ok(())
+    }
+
+    pub fn look_checked(self:&Arc<Self>)->Result<ScoutState,String>{self.state_checked()?;Ok(self.look())}
+    pub fn dismiss_checked(&self,id:&str,how:Option<ScoutOutcome>)->Result<ScoutState,String>{
+        self.state_checked()?;Ok(self.dismiss(id,how))
+    }
+    pub fn tune_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;Ok(self.tune(id))}
+    pub fn skip_fix_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;Ok(self.skip_fix(id))}
+    pub fn fix_again_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;Ok(self.fix_again(id))}
+    pub fn post_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;self.post(id)}
+
     pub fn state(&self) -> ScoutState {
         self.load().state(self.deps.now())
     }
@@ -2027,6 +2054,31 @@ impl Scout {
         Ok(state)
     }
 
+    pub fn log_checked(&self)->Result<ScoutLogSnapshot,String>{
+        const BAD:&str="Scout’s look record could not be read.";
+        self.state_checked()?;
+        let path=match self.deps.files(){
+            ScoutFiles::Store(store)=>store.root().join(SCOUT_LOG_FILE),
+            ScoutFiles::Paths{log_file,..}=>log_file.ok_or(BAD)?,
+        };
+        let entries=match fs::symlink_metadata(&path){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Vec::new(),
+            Ok(meta) if meta.is_file()&&meta.len()<=8*1024*1024=>{
+                let raw=fs::read_to_string(&path).map_err(|_|BAD)?;
+                let value:Value=serde_json::from_str(&raw).map_err(|_|BAD)?;
+                let count=value.as_array().ok_or(BAD)?.len();
+                let entries=crate::scout::log::scout_log_from(&value);
+                if entries.len()!=count{return Err(BAD.into());}
+                entries
+            }
+            _=>return Err(BAD.into()),
+        };
+        let mut state=self.state.lock().unwrap_or_else(|e|e.into_inner());
+        if state.look_log.is_none(){state.look_log=Some(entries);state.log_to_disk=true;}
+        let entries=state.look_log.clone().unwrap_or_default();drop(state);
+        Ok(ScoutLogSnapshot{entries,held:self.held_in_log()})
+    }
+
     pub fn log(&self) -> ScoutLogSnapshot {
         ScoutLogSnapshot {
             entries: self.load_log(),
@@ -2154,6 +2206,7 @@ impl Scout {
 
     /// The Settings switch must not appear to save a change the profile refused.
     pub fn set_from_settings(self: &Arc<Self>, change: &ScoutChange) -> Result<ScoutState, String> {
+        self.state_checked()?;
         self.set_settings(change, true)
     }
 
@@ -2426,6 +2479,15 @@ impl Scout {
     /// A ready fix into the folder (0.828, scout-fix.ts), beside the person's own edits; refused
     /// where they changed the same files.
     pub fn apply_fix(&self, card_id: &str) -> ScoutState {
+        self.apply_fix_with(card_id,|id|Ok(self.deps.fix_apply(id))).unwrap_or_else(|_|self.state())
+    }
+
+    pub fn apply_fix_checked(&self,card_id:&str,folder:&std::path::Path)->Result<ScoutState,String>{
+        self.state_checked()?;
+        self.apply_fix_with(card_id,|id|self.deps.fix_apply_in(id,folder))
+    }
+
+    fn apply_fix_with(&self,card_id:&str,bring:impl FnOnce(&str)->Result<FixApplyResult,String>)->Result<ScoutState,String>{
         let from = self.load();
         let card = from.cards.iter().find(|one| one.card_id == card_id);
         let Some(ScoutFix::Ready {
@@ -2435,15 +2497,15 @@ impl Scout {
             ..
         }) = card.and_then(|c| c.fix.as_ref())
         else {
-            return self.state();
+            return Ok(self.state());
         };
         if !self.deps.has_fixes() {
-            return self.state();
+            return Ok(self.state());
         }
         let fix_id = fix_id.clone();
         let name = name.clone();
         let mission_id = mission_id.clone();
-        let brought = self.deps.fix_apply(&fix_id);
+        let brought = bring(&fix_id)?;
         // Special cases (`scout.ts:1102, 1104, 1106`): map BringIn variants onto applied/stale/unfixed.
         let next_fix = match brought {
             FixApplyResult::Brought(files) => ScoutFix::Applied { files },
@@ -2465,7 +2527,7 @@ impl Scout {
             },
         };
         let applied = matches!(next_fix, ScoutFix::Applied { .. });
-        self.mutate(|latest| {
+        Ok(self.mutate(|latest| {
             let mut next = latest.clone();
             for one in &mut next.cards {
                 if one.card_id == card_id {
@@ -2476,7 +2538,7 @@ impl Scout {
                 }
             }
             next
-        })
+        }))
     }
 
     /// The fix set aside: its copy goes, and the card stays as Locust wrote it.
@@ -2613,15 +2675,18 @@ impl Scout {
     /// Browser and Settings writes share the existing kept state and file
     /// owner, but cannot turn a damaged saved record into an empty one.
     /// Check before load(): its legacy recovery renames damaged files.
-    fn local_record_readable(&self)->Result<(),String> {
+    fn checked_kept(&self)->Result<Kept,String> {
         const REFUSED:&str="Scout’s record could not be read. Nothing was changed.";
         let files=self.deps.files();
-        let native=files.scout_path().map_err(|_|REFUSED)?;
+        let native=match &files{
+            ScoutFiles::Store(store)=>store.root().join(SCOUT_FILE),
+            ScoutFiles::Paths{file,..}=>file.clone(),
+        };
         let mut paths=vec![native];if let Some(electron)=files.electron_scout_path(){paths.push(electron);}
         for path in paths{
             match fs::symlink_metadata(&path) {
                 Err(error) if error.kind()==std::io::ErrorKind::NotFound=>continue,
-                Ok(meta) if meta.is_file()=>{},
+                Ok(meta) if meta.is_file()&&meta.len()<=8*1024*1024=>{},
                 _=>return Err(REFUSED.into()),
             }
             let raw=fs::read_to_string(&path).map_err(|_|REFUSED)?;
@@ -2631,13 +2696,17 @@ impl Scout {
                 || ["cards","notes","prs"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_array())){
                 return Err(REFUSED.into());
             }
-            return Ok(());
+            let parsed=Kept::from_json(&record);
+            if record["cards"].as_array().is_some_and(|rows|!rows.is_empty()&&parsed.cards.is_empty()){
+                return Err(REFUSED.into());
+            }
+            return Ok(parsed);
         }
-        Ok(())
+        Ok(Kept::default())
     }
 
     pub fn save_notes_checked(&self,text:&str)->Result<ScoutState,String>{
-        self.local_record_readable()?;
+        self.state_checked()?;
         self.try_mutate(|latest|Ok(Self::notes_kept(latest,text)),true)
     }
 
@@ -2744,7 +2813,7 @@ impl Scout {
     }
 
     pub fn edit_post_checked(&self,card_id:&str,message:&str)->Result<ScoutState,String>{
-        self.local_record_readable()?;
+        self.state_checked()?;
         self.edit_post_with(card_id,message,true)
     }
 

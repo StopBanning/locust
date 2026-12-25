@@ -4225,7 +4225,7 @@ mod tests {
         // No late host notification can mask the one staged worker answer.
         let seq = rt.state.scout.host.as_ref().unwrap().deps.state_seq();
         rt.state.scout.state_seq = seq;
-        rt.state.scout.state_job.request((), move |_| after);
+        rt.state.scout.state_job.request((), move |_| Ok(after));
         let end = std::time::Instant::now() + Duration::from_secs(30);
         while rt.state.scout.state_job.is_pending() {
             assert!(std::time::Instant::now() < end, "the late Scout reading settles");

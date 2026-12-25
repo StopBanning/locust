@@ -582,6 +582,16 @@ impl ScoutFixes {
         }
     }
 
+    pub fn apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
+        if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
+        let copies=self.deps.copies();
+        Ok(match copies.keep_in(fix_id,folder)?{
+            BringIn::Brought(files)=>{let _=copies.discard(fix_id);FixApplyResult::Brought(files)},
+            BringIn::YourChanges(files)=>FixApplyResult::YourChanges(files),
+            BringIn::Nothing=>FixApplyResult::Nothing,
+        })
+    }
+
     pub fn discard(&self, fix_id: &str) {
         if is_fix_id(fix_id) {
             let _ = self.deps.copies().discard(fix_id);

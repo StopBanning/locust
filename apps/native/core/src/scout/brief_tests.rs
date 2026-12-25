@@ -1471,3 +1471,31 @@ fn unreadable_scout_path_keeps_the_in_memory_change_only() {
     assert_eq!(h.scout.state().settings.goal.as_deref(), Some("Watch the Mac build."));
     assert_eq!(fs::read(file.join("inside.txt")).unwrap(), b"kept");
 }
+
+#[test]
+fn job223_checked_scout_keeps_unreadable_state_and_log_instead_of_a_fresh_scout(){
+    let h=Harness::new("checked-scout",local_dt(2026,10,22,14,0,0));
+    let file=h.dir.0.join("scout.json");let log=h.dir.0.join("scout-looks.json");
+    fs::write(&file,b"damaged").unwrap();
+    assert!(h.scout.state_checked().is_err());
+    assert!(h.scout.start_checked(0).is_err());
+    assert!(h.scout.look_checked().is_err());
+    assert!(h.scout.set_from_settings(&ScoutChange{goal:Some("new goal".into()),..Default::default()}).is_err());
+    assert!(h.scout.dismiss_checked("missing",None).is_err());
+    assert!(h.scout.tune_checked("missing").is_err());
+    assert!(h.scout.skip_fix_checked("missing").is_err());
+    assert!(h.scout.fix_again_checked("missing").is_err());
+    assert!(h.scout.post_checked("missing").is_err());
+    assert_eq!(fs::read(&file).unwrap(),b"damaged");
+    assert_eq!(fs::read_dir(&h.dir.0).unwrap().count(),1,"checked entry never invokes corrupt recovery");
+    fs::write(&file,json!({"settings":{"goal":"held goal"},"cards":[{}]}).to_string()).unwrap();
+    assert!(h.scout.state_checked().is_err(),"bad cards cannot be silently replaced with an empty list");
+    fs::write(&file,json!({"settings":{"goal":"held goal"}}).to_string()).unwrap();
+    assert_eq!(h.scout.state_checked().unwrap().settings.goal.as_deref(),Some("held goal"));
+    fs::write(&log,b"damaged").unwrap();assert!(h.scout.log_checked().is_err());
+    fs::write(&log,b"[{}]").unwrap();assert!(h.scout.log_checked().is_err());
+    fs::write(&log,b"[]").unwrap();assert!(h.scout.log_checked().unwrap().entries.is_empty());
+    fs::write(&file,b"broken after a good read").unwrap();
+    assert!(h.scout.state_checked().is_err());
+    assert_eq!(h.scout.state().settings.goal.as_deref(),Some("held goal"));
+}

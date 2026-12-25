@@ -258,6 +258,19 @@ impl RoutineCopies {
     /// has since changed any of those same files (`bringInCopy`).
     pub fn keep(&self, routine_id: &str) -> Result<BringIn, String> {
         let folder = self.source(routine_id).ok_or("Where this copy came from is not recorded, so it cannot be kept.")?;
+        self.keep_at(routine_id,folder,false)
+    }
+
+    pub(crate) fn keep_in(&self,routine_id:&str,expected:&Path)->Result<BringIn,String>{
+        let folder=expected.canonicalize().map_err(|_|"The folder could not be read.")?;
+        let recorded=self.source(routine_id).ok_or("Where this copy came from is not recorded, so it cannot be kept.")?;
+        // The receipt names the exact canonical source when make() runs.
+        // A replaced symlink or a different project does not grant writes.
+        if recorded!=folder||!folder.is_dir(){return Err("That fix was prepared for another folder. Nothing was changed.".into());}
+        self.keep_at(routine_id,folder,true)
+    }
+
+    fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool)->Result<BringIn,String>{
         let before: BTreeMap<String, String> =
             serde_json::from_str(&fs::read_to_string(self.manifest(routine_id)?).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let CopyChanges { changed, deleted } = self.changes(routine_id)?;
@@ -270,7 +283,14 @@ impl RoutineCopies {
             if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
                 return Err("A copy named a file outside the folder.".into());
             }
-            Ok(parts.iter().fold(folder.clone(), |at, p| at.join(p)))
+            let mut joined=folder.clone();
+            for part in parts{
+                joined.push(part);
+                if checked&&std::fs::symlink_metadata(&joined).is_ok_and(|m|m.file_type().is_symlink()){
+                    return Err("The fix named a link outside the checked folder. Nothing was changed.".into());
+                }
+            }
+            Ok(joined)
         };
         let mut yours = Vec::new();
         for path in &touched {
