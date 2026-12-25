@@ -217,3 +217,76 @@ fn the_header_pr_can_draw_while_the_first_turn_is_still_being_opened() {
     assert_eq!(el(&rt, "pr-chip-number").text.as_deref(), Some("#42"));
     assert!(rt.find("pr-watch-toggle").is_some());
 }
+
+#[test]
+fn job223_watch_restart_keeps_bound_and_old_rows_without_using_the_current_desktop_folder() {
+    let root=std::env::temp_dir().join(format!("locust-pr-watch-{}",locust_core::invariants::unique_nanos()));
+    let store=locust_core::store::Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+    let bound=root.join("original");
+    let old=root.join("old");
+    let current=root.join("current");
+    store.save_json(WATCHED_FILE,&serde_json::json!([{"url":URL,"folder":bound},OTHER_URL])).unwrap();
+    let mut s=Box::new(State::default());
+    s.data=Some(store.clone());
+    s.home.folder_path=Some(current.to_string_lossy().into_owned());
+    // Nonexistent fixture folders cannot reach gh; the first read is
+    // deliberately unknown, while the saved watch still remains armed.
+    assert!(!bound.exists()&&!current.exists()&&!old.exists());
+    load_watched_if_needed(&mut s);
+    assert_eq!(s.pr.watched_urls,[URL,OTHER_URL]);
+    assert_eq!(s.pr.watch_target.lock().unwrap().folders.get(URL),Some(&bound));
+    assert!(s.pr.watch.watching(URL));
+    assert!(!s.pr.watch.watching(OTHER_URL),"legacy unbound row waits until its own URL is shown");
+    assert!(s.pr.watch.timer_armed());
+    assert!(set_watched(&mut s,&current,URL,false).is_err());
+    assert!(s.pr.watch.watching(URL));
+    set_watched(&mut s,&bound,URL,false).unwrap();
+    assert_eq!(locust_core::desk_reads::profile_json(&store,WATCHED_FILE).unwrap(),Some(serde_json::json!([OTHER_URL])));
+    assert!(!s.pr.watch.timer_armed());
+    // Replacing the profile with an unreadable watch list never accepts an
+    // empty list or reuses the old watch's generation.
+    let bad=locust_core::store::Store::with_codex(root.join("bad"),root.join("electron2"),vec![]).unwrap();
+    bad.save_json(WATCHED_FILE,&serde_json::json!({"damaged":true})).unwrap();
+    s.data=Some(bad.clone());
+    load_watched_if_needed(&mut s);
+    assert!(set_watched(&mut s,&bound,URL,true).is_err());
+    assert_eq!(locust_core::desk_reads::profile_json(&bad,WATCHED_FILE).unwrap(),Some(serde_json::json!({"damaged":true})));
+    let _=std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn job223_watch_landing_rechecks_the_window_project_and_profile_generation() {
+    let root=std::env::temp_dir().join(format!("locust-pr-landing-{}",locust_core::invariants::unique_nanos()));
+    let store=locust_core::store::Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+    let original=root.join("original");let replacement=root.join("replacement");
+    let mut s=Box::new(State::default());
+    s.data=Some(store.clone());
+    s.home.folder_path=Some(original.to_string_lossy().into_owned());
+    load_watched_if_needed(&mut s);
+    let desk=crate::desk_reads::Shared::default();
+    crate::desk_reads::publish(&s,&desk);
+    let generation=crate::desk_reads::scope_stamp(&desk,&store).unwrap();
+    let enqueue=|s:&State,gen| {
+        let (answer,received)=channel();
+        s.pr.browser_watch.lock().unwrap().push(BrowserWatchCall{
+            store:store.clone(),folder:original.clone(),generation:gen,desk:desk.clone(),url:URL.into(),on:true,
+            admitted:Arc::new(std::sync::atomic::AtomicU8::new(0)),answer});
+        received
+    };
+    // The proof worker has already answered. A local project move before
+    // its queued receipt lands has no authority to apply that old press.
+    let received=enqueue(&s,generation);
+    s.home.folder_path=Some(replacement.to_string_lossy().into_owned());
+    assert!(!poll_browser_watch(&mut s));
+    assert!(received.recv().unwrap().is_err());
+    assert!(!s.pr.watch.watching(URL));
+    // Returning to the same path is not the same generation.
+    crate::desk_reads::publish(&s,&desk);
+    s.home.folder_path=Some(original.to_string_lossy().into_owned());
+    crate::desk_reads::publish(&s,&desk);
+    let received=enqueue(&s,generation);
+    assert!(!poll_browser_watch(&mut s));
+    assert!(received.recv().unwrap().is_err());
+    assert!(!s.pr.watch.watching(URL));
+    let _=std::fs::remove_dir_all(root);
+}
