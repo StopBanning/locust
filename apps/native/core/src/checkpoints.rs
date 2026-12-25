@@ -1079,6 +1079,7 @@ pub fn plan_put_back(store: &Store, workspace: &Path, turns: &[String]) -> io::R
 fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String])->io::Result<PutBackPlan>{
     let mut chains: BTreeMap<String, Vec<(String, Option<String>, Option<String>)>> = BTreeMap::new();
     let mut plan = PutBackPlan::default();
+    let mut undone = Vec::new();
     for id in turns {
         if valid_id(id).is_err() {
             plan.cannot.push((id.clone(), "it is not a reply of this folder".into()));
@@ -1088,7 +1089,7 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
             Ok(state)=>state,
             Err(why)=>{plan.cannot.push((format!("a reply ({id})"),why.to_string()));continue;}
         };
-        if state.receipt.is_some(){continue;}
+        if state.receipt.is_some(){undone.push(id);continue;}
         if state.claimed{plan.cannot.push((format!("a reply ({id})"),retention::CLAIMED.into()));continue;}
         let Some(value)=state.record else{
             plan.cannot.push((format!("a reply ({id})"),"no record of what it changed was kept".into()));
@@ -1140,7 +1141,8 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
         }
     }
     plan.files = plan.steps.iter().map(|s| s.path.clone()).collect();
-    for id in turns {
+    // One already undone keeps its own claim and receipt: a second claim is refused, and nothing would go back.
+    for id in turns.iter().filter(|id| !undone.contains(id)) {
         let own: Vec<String> = plan.steps.iter().map(|s| s.path.clone()).filter(|p| changed_by(&dir, id, p)).collect();
         if !own.is_empty() {
             plan.turns.push((id.clone(), own));
