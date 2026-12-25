@@ -1902,6 +1902,12 @@ pub fn running_ids() -> Vec<String> {
     with_running(|m| m.keys().cloned().collect())
 }
 
+/// The same run-register look names the stop aliases and each turn itself.
+/// Browser history's liveMissionIds is the latter, never its old anchor.
+pub(crate) fn running_with_live_mission_ids() -> (Vec<String>, Vec<String>) {
+    with_running(|m| (m.keys().cloned().collect(), running_turn_ids(m)))
+}
+
 /// The folder Locust has open: Electron's last workspace, read only.
 pub fn open_folder() -> Option<PathBuf> {
     workspace_folder(store()?.electron())

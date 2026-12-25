@@ -397,6 +397,7 @@ fn known(args: &[DeskValue]) -> Option<&Map<String, Value>> {
 }
 
 fn list(store: &Store, workspace: &Path, presentation: &PresentationReads, args: &[DeskValue]) -> io::Result<DeskValue> {
+    let live = presentation.live_mission_ids.as_ref().ok_or_else(invalid)?;
     let paths = paths(store)?;
     let peers = messages(store);
     let mut files = Vec::with_capacity(paths.len());
@@ -456,7 +457,7 @@ fn list(store: &Store, workspace: &Path, presentation: &PresentationReads, args:
         }
     }
     let mut seen_live = HashSet::new();
-    let live: Vec<_> = presentation.running.iter().filter(|id| seen_live.insert(*id)).collect();
+    let live: Vec<_> = live.iter().filter(|id| seen_live.insert(*id)).collect();
     let mut data = json!({"missions":rows,
         "currentWorkspaceId":crate::people::workspace_id(workspace),"issueCount":issues,"unreadableCount":unreadable,
         "limitedRuntimes":crate::limits::limited_runtimes_from(&recent_readings),

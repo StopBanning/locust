@@ -22,6 +22,9 @@ use std::sync::{Arc, OnceLock};
 #[derive(Default)]
 pub struct PresentationReads {
     pub running: Vec<String>,
+    /// Actual named turns, not their stop aliases. Older owners have no
+    /// answer for browser history; None is not evidence that no turns run.
+    pub live_mission_ids: Option<Vec<String>>,
     pub mid_turn: Vec<String>,
     pub checks: Vec<(String, String)>,
     pub waiting: Vec<Request>,
@@ -58,7 +61,8 @@ impl PresentationReads {
         if self.fingerprint != 0 && other.fingerprint != 0 {
             return self.fingerprint == other.fingerprint && self.mid_turn == other.mid_turn;
         }
-        self.running == other.running && self.mid_turn == other.mid_turn && self.checks == other.checks
+        self.running == other.running && self.live_mission_ids == other.live_mission_ids
+            && self.mid_turn == other.mid_turn && self.checks == other.checks
             && self.chat_changes == other.chat_changes && self.cloud_revision == other.cloud_revision && self.start_labels == other.start_labels
             && self.end_attention == other.end_attention && self.ledger_failures == other.ledger_failures
             && self.waiting.len() == other.waiting.len()
@@ -75,8 +79,9 @@ impl PresentationReads {
     /// whose read methods take short memory locks, never perform transport I/O.
     /// Not the default implementation for arbitrary EngineApi implementations.
     pub fn from_local(engine: &dyn EngineApi) -> Arc<Self> {
+        let (running, live_mission_ids) = engine.running_with_live_missions();
         Arc::new(Self {
-            running: engine.running(), mid_turn: engine.taking_mid_turn(),
+            running, live_mission_ids, mid_turn: engine.taking_mid_turn(),
             checks: engine.running_checks(), waiting: engine.waiting(),
             // ACP has its own accessor; its local store may load/save on disk.
             chat_changes: engine.chat_changes(), cloud_revision: engine.cloud_revision(), acp_capabilities: Default::default(),
@@ -142,6 +147,11 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn start_label(&self, _id: &str) -> Option<String> { None }
     /// The conversations with a running turn.
     fn running(&self) -> Vec<String>;
+    /// One presentation read. A stand-in or old owner that knows only stop
+    /// aliases must not give those names as the actual live turns.
+    fn running_with_live_missions(&self) -> (Vec<String>, Option<Vec<String>>) {
+        (self.running(), None)
+    }
     /// An authoritative reading for destructive actions, not a cached rendering snapshot.
     fn running_now(&self) -> Result<Vec<String>, String> {
         Ok(self.running())
@@ -323,6 +333,10 @@ impl EngineApi for InProcess {
     fn start_label(&self, id: &str) -> Option<String> { crate::start_timing::live_label(id) }
     fn running(&self) -> Vec<String> {
         native::running_ids()
+    }
+    fn running_with_live_missions(&self) -> (Vec<String>, Option<Vec<String>>) {
+        let (running, live) = native::running_with_live_mission_ids();
+        (running, Some(live))
     }
     fn running_checks(&self) -> Vec<(String, String)> {
         native::running_checks()

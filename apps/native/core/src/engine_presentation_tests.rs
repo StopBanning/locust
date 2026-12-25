@@ -212,3 +212,20 @@ fn job217_the_ledger_failure_receipt_is_distinct_from_an_unknown_answer() {
     let (bad, _) = decode_reads(&json!({"running":[], "ledger_failures":"wrong"}));
     assert!(bad.ledger_failures.is_none());
 }
+
+// The existing reader is the only owner of this presentation field. Its
+// content (including known-empty vs old/unknown) decides the same key.
+#[test]
+fn job219_live_mission_ids_are_an_optional_exact_field_on_the_existing_read() {
+    let (old, _) = decode_reads(&json!({"running":["anchor","tip"]}));
+    assert!(old.live_mission_ids.is_none());
+    let (known, _) = decode_reads(&json!({"running":["anchor","tip"],"live_mission_ids":["tip"]}));
+    assert_eq!(known.live_mission_ids, Some(vec!["tip".into()]));
+    assert!(!known.same_presentation(&old));
+    let (malformed, _) = decode_reads(&json!({"running":["anchor","tip"],"live_mission_ids":["tip",42]}));
+    assert!(malformed.live_mission_ids.is_none(), "a malformed field isn't a partial known answer");
+    let (empty, _) = decode_reads(&json!({"running":["anchor","tip"],"live_mission_ids":[]}));
+    assert_eq!(empty.live_mission_ids, Some(Vec::<String>::new()));
+    assert!(!empty.same_presentation(&old));
+    assert!(!known.same_presentation(&empty));
+}

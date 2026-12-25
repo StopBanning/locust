@@ -627,7 +627,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         // Everything a window reads, in one answer (its client's reader asks this twice a second).
         "reads" => {
             if let Some(away) = request["chatAway"].as_bool() { engine.chat_away(away); }
-            let running = engine.running();
+            let (running, live_mission_ids) = engine.running_with_live_missions();
             let (unsaid, carried) = engine.end_attention_state();
             let mut reads = json!({
             "running": running,
@@ -643,6 +643,9 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "start_labels": engine.start_labels(),
             });
             attach_cloud_revision(&mut reads, engine.cloud_revision());
+            if let Some(live) = live_mission_ids {
+                reads["live_mission_ids"] = json!(live);
+            }
             if let Some(failures) = engine.ledger_failures() {
                 reads["ledger_failures"] = json!(failures);
             }
@@ -967,7 +970,7 @@ impl Clone for Reads {
     fn clone(&self) -> Self {
         WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
         Self {
-            running: self.running.clone(), mid_turn: self.mid_turn.clone(),
+            running: self.running.clone(), live_mission_ids: self.live_mission_ids.clone(), mid_turn: self.mid_turn.clone(),
             checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, cloud_revision: self.cloud_revision, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
             ledger_failures: self.ledger_failures.clone(),
@@ -1069,9 +1072,16 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     let ledger_failures: Option<std::collections::BTreeMap<String, String>> = v.get("ledger_failures")
         .and_then(|field| serde_json::from_value(field.clone()).ok());
     ledger_failures.hash(&mut fingerprint);
+    // An older owner's running list included its stop aliases, not exact
+    // named missions. Missing or malformed is unknown, not an empty list.
+    let live_mission_ids: Option<Vec<String>> = v.get("live_mission_ids").and_then(Value::as_array)
+        .and_then(|ids| ids.iter().map(|id| id.as_str().filter(|id| crate::ledger::safe_id(id)).map(str::to_owned)).collect());
+    let mut live_key = live_mission_ids.clone();
+    if let Some(ids) = &mut live_key { ids.sort(); }
+    live_key.hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
-        running: strings(&v["running"]),
+        running: strings(&v["running"]), live_mission_ids,
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {

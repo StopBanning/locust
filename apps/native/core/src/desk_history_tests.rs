@@ -50,6 +50,10 @@ impl Drop for Fixture {
     fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
 }
 
+fn known_empty() -> PresentationReads {
+    PresentationReads { live_mission_ids: Some(Vec::new()), ..Default::default() }
+}
+
 fn message(writer: &mut LedgerWriter, item: &str, text: &str, final_: bool, operation: &str) {
     writer.append("message.delta", json!({"itemId":item,"operation":operation,"text":text,"final":final_,
         "evidence":{"runtimeEventType":"fixture","redacted":true}}), None).unwrap();
@@ -146,7 +150,11 @@ fn job219_desk_history_the_window_keeps_a_digest_only_until_that_record_moves() 
     let f = Fixture::new();
     let mut writer = f.writer("m_digest", &Value::Null, None);
     message(&mut writer, "reply", "First", false, "append");
-    let p = PresentationReads { running: vec!["m_digest".into(), "m_digest".into()], ..Default::default() };
+    let p = PresentationReads {
+        running: vec!["m_old_anchor".into(), "m_digest".into(), "m_side_slot".into()],
+        live_mission_ids: Some(vec!["m_digest".into(), "m_digest".into()]),
+        ..Default::default()
+    };
     let initial = f.page(&p, &[]);
     let m = &initial["data"]["missions"][0];
     assert_eq!(initial["ok"], true);
@@ -170,9 +178,11 @@ fn job219_desk_history_an_unknown_owner_unreadable_store_or_bad_id_is_refused() 
     let f = Fixture::new();
     let writer = f.writer("m_one", &Value::Null, None);
     drop(writer);
-    let known = PresentationReads::default();
+    let known = known_empty();
     let unknown = f.answer(None, "mission-history:list", &[]);
     assert_eq!(unknown, unavailable(true).to_json_lossy(), "unknown live state cannot pretend runs ended");
+    let old = PresentationReads { running: vec!["m_one".into()], ..Default::default() };
+    assert_eq!(f.page(&old, &[]), unavailable(true).to_json_lossy(), "an older engine's aliases are not a known live list");
     assert_eq!(f.one("../outside"), unavailable(false).to_json_lossy());
     fs::rename(f.store.root().join("mission-ledger"), f.root.join("held")).unwrap();
     fs::write(f.store.root().join("mission-ledger"), "not a folder").unwrap();
@@ -200,7 +210,7 @@ fn job219_desk_history_keeps_every_listed_identity_when_the_transcripts_exceed_b
         }
         writer.append("run.completed", json!({"usage":{"usd":0.25},"process":{"exitCode":0}}), None).unwrap();
     }
-    let page = f.page(&PresentationReads::default(), &[]);
+    let page = f.page(&known_empty(), &[]);
     assert_eq!(page["ok"], true, "{page}");
     let rows = page["data"]["missions"].as_array().unwrap();
     assert_eq!(rows.len(), 22);
@@ -222,7 +232,7 @@ fn job219_desk_history_native_copy_wins_and_a_mismatched_filename_never_names_an
     message(&mut writer, "reply", "Later in Native", true, "replace");
     drop(writer);
     fs::copy(f.file("m_copy"), f.file("wrong_id")).unwrap();
-    let page = f.page(&PresentationReads::default(), &[]);
+    let page = f.page(&known_empty(), &[]);
     assert_eq!(page["data"]["missions"].as_array().unwrap().len(), 1);
     assert_eq!(page["data"]["unreadableCount"], 1);
     assert_eq!(page["data"]["missions"][0]["events"][0]["payload"]["text"], "Later in Native");
@@ -329,7 +339,7 @@ fn job219_desk_history_at_most_twenty_small_records_have_their_events() {
         let mut writer = f.writer(&format!("m_small_{i:02}"), &Value::Null, None);
         message(&mut writer, "reply", "Small text", true, "replace");
     }
-    let answer = f.page(&PresentationReads::default(), &[]);
+    let answer = f.page(&known_empty(), &[]);
     let rows = answer["data"]["missions"].as_array().unwrap();
     assert_eq!(rows.len(), 22);
     assert_eq!(rows.iter().filter(|r| r.get("digest").is_some()).count(), 20);
@@ -365,7 +375,7 @@ fn job219_desk_history_caps_the_list_and_keeps_the_bounded_ancestor_chain() {
     for i in 0..2_000 {
         write(&format!("m_{i:04}"), (i == 1_999).then_some("old_219"), false);
     }
-    let answer = f.page(&PresentationReads::default(), &[]);
+    let answer = f.page(&known_empty(), &[]);
     assert_eq!(answer["ok"], true);
     let data = &answer["data"];
     assert_eq!(data["listedMissions"], 2_000);
@@ -391,7 +401,7 @@ fn job219_desk_history_an_external_file_link_is_not_a_mission_record() {
     data["metadata"]["runId"] = json!("run_m_link");
     fs::write(&outside, format!("{data}\n")).unwrap();
     std::os::unix::fs::symlink(&outside, f.file("m_link")).unwrap();
-    let page = f.page(&PresentationReads::default(), &[]);
+    let page = f.page(&known_empty(), &[]);
     assert_eq!(page["ok"], true);
     assert_eq!(page["data"]["missions"].as_array().unwrap().len(), 1);
     assert_eq!(f.one("m_link"), unavailable(false).to_json_lossy());
