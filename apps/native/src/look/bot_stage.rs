@@ -1121,6 +1121,7 @@ impl BotStage {
             slot.last_step_s = now;
             if !visible {
                 slot.life.moments.stop(); slot.life.beats.stop();
+                slot.pull = None;
                 slot.hovered = false; slot.hover_started_s = None;
                 slot.hover_noticed_s = None; slot.hover_until_s = None;
             }
