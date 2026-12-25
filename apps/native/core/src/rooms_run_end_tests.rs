@@ -302,7 +302,15 @@ fn job222_post_and_start_keeps_a_lost_answer_out_of_the_drain_and_restart(){
     assert_eq!(kept.starting,["tm_wren"]);assert!(kept.missions.is_empty());
     // Legacy roster ownership is not enough for a marked member.
     marked_ledger(&t.1,"m_old",&room.room_id,&kept.post_id,None);
-    t.1.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[],"missionOwners":{"m_old":"tm_wren"}})).unwrap();
+    job222_roster(&t.1);
+    crate::people::assign_mission(&t.1,"tm_wren","m_old").unwrap();
+    assert_eq!(crate::people::mission_owners(&t.1).unwrap().get("m_old").map(String::as_str),Some("tm_wren"));
+    // Make sure the old-style receipt is actually a usable roster fallback
+    // on this exact room/post: only the marked-member guard can reject it.
+    let snapshot=room_store::list(&t.1).unwrap();
+    let receipts=room_receipts(&t.1,&snapshot).unwrap();
+    assert_eq!(receipts[&(room.room_id.clone(),kept.post_id.clone())],
+        vec![("m_old".into(),Some("tm_wren".into()),false)]);
     on_slot_released(&t.1);
     assert_eq!(room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts[0].starting,["tm_wren"]);
     // Wrong post/room and wrong member are not receipts for this reservation.

@@ -1213,6 +1213,14 @@ mod tests {
         protected.rooms[0].posts.remove(0);
         // A byte cap cannot trim away the one unresolved admission.
         assert!(bounded_body(&protected,1).is_err());
+        // Prove the held post alone is what prevents a fitting write. An
+        // empty room really fits; clearing its starting post would fit too.
+        let mut without_held=protected.clone();
+        without_held.rooms[0].posts.clear();
+        let empty_len=serde_json::to_string_pretty(&file_to_json(&without_held)).unwrap().len()+1;
+        assert!(bounded_body(&without_held,empty_len).is_ok());
+        assert!(serde_json::to_string_pretty(&file_to_json(&protected)).unwrap().len()>=empty_len);
+        assert!(bounded_body(&protected,empty_len).is_err(),"a fitting empty room is not permission to trim a held admission");
         let limit=serde_json::to_string_pretty(&file_to_json(&protected)).unwrap().len()+1;
         let kept=parsed_file(&bounded_body(&file,limit).unwrap()).unwrap();
         assert_eq!(kept.rooms[0].posts[0].post_id,"post_marked");
