@@ -163,6 +163,14 @@ impl<S: 'static> Measurement<'_, S> {
         root
     }
 
+    /// The root view can declare a different embedded font selection before
+    /// constructing its tree. Use that selection before any layout/flattening.
+    fn follow_view_fonts(&mut self) {
+        if self.text.follow_chosen() {
+            self.layout.mark_all_dirty();
+        }
+    }
+
     /// The app's view, or with the playground attached, the view it composes (the bar, or the
     /// playground around its stage).
     fn root_view(&self, cx: &mut Cx<S>) -> El {
@@ -380,13 +388,14 @@ impl<S: 'static> Measurement<'_, S> {
         let memo = crate::memo::enter(std::mem::take(self.memo), self.env, self.system_accent, self.system_reduced_motion, crate::theme::blends_srgb(), self.chrome_bits(), cx.caret.clone(), cx.layout.clone());
         let view_time = crate::frame::profile::Scope::new(crate::frame::profile::Phase::View);
         #[cfg(not(feature = "hot"))]
-        let mut root = { let root = self.root_view(&mut cx); self.build_tree(root, tx, force_all) };
+        let mut root = { let root = self.root_view(&mut cx); self.follow_view_fonts(); self.build_tree(root, tx, force_all) };
         // Index-built rows run the app's closures in `build_tree`, so a patch's panic there
         // falls back like one in the view.
         #[cfg(feature = "hot")]
         let (mut root, memo) = {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let root = self.root_view(&mut cx);
+                self.follow_view_fonts();
                 self.build_tree(root, tx, force_all)
             })) {
                 Ok(root) => (root, memo),
@@ -400,6 +409,7 @@ impl<S: 'static> Measurement<'_, S> {
                     cx = fresh_cx(self);
                     let memo = crate::memo::enter(emptied, self.env, self.system_accent, self.system_reduced_motion, crate::theme::blends_srgb(), self.chrome_bits(), cx.caret.clone(), cx.layout.clone());
                     let root = crate::hot::original_only(|| self.root_view(&mut cx));
+                    self.follow_view_fonts();
                     (crate::hot::original_only(|| self.build_tree(root, tx, force_all)), memo)
                 }
             }

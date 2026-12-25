@@ -18,6 +18,9 @@ impl<S: 'static> Runtime<S> {
         self.text.families()
     }
 
+    pub fn prose_font_family(&self) -> &str { self.text.prose_family() }
+    pub fn embedded_font_sources(&self) -> (usize, usize) { self.text.embedded_font_sources() }
+
     /// Whether `tx` switches the families.
     pub(super) fn changes_families(&self, tx: &Tx) -> bool {
         tx.font_families.as_ref().is_some_and(|(sans, mono)| self.text.families() != (sans.as_str(), mono.as_str()))

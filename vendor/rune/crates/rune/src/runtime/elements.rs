@@ -37,6 +37,8 @@ pub struct ElementInfo {
     pub border: Color,
     pub border_width: f32,
     pub text_color: Option<Color>,
+    /// Font role of this actual text run, when it has one.
+    pub text_style: Option<TextStyle>,
     pub hover: f32,
     pub press: f32,
     pub moving: bool,
@@ -327,6 +329,7 @@ impl<S: 'static> Runtime<S> {
                     fill: self.color(n.id, P_FILL, n.vis.fill),
                     border: self.color(n.id, P_BORDER, n.vis.border),
                     border_width: n.vis.border_width,
+                    text_style: n.text.as_ref().map(|t| t.style),
                     text_color: n.text.as_ref().map(|t| t.color).or(n.vis.icon.map(|(_, c)| c)).map(|c| self.color(n.id, P_TEXT, c)),
                     hover: if n.focus.highlight.is_some() && self.highlight_visible(i) { 1.0 }
                         else { self.scene.get(n.id, P_HOVER).unwrap_or(0.0) },
@@ -368,7 +371,7 @@ impl<S: 'static> Runtime<S> {
                 focusable: false, focused: false, focus_visible: false, inert: true, exiting: false,
                 key: Some(path.clone()), path, role: "text", label: None, text: None,
                 rect: [r.x, r.y, r.w, r.h], target: [t.x, t.y, t.w, t.h],
-                opacity: f.source_alpha, scale: 1.0, blur: 0.0, radius: 0.0, fill: Color::TRANSPARENT, border: Color::TRANSPARENT, border_width: 0.0, text_color: None,
+                opacity: f.source_alpha, scale: 1.0, blur: 0.0, radius: 0.0, fill: Color::TRANSPARENT, border: Color::TRANSPARENT, border_width: 0.0, text_color: None, text_style: None,
                 hover: 0.0, press: 0.0, moving: true, parent: None,
                 visible: [r.x.max(c[0]), r.y.max(c[1]), (r.edges()[2].min(c[2]) - r.x.max(c[0])).max(0.0),
                     (r.edges()[3].min(c[3]) - r.y.max(c[1])).max(0.0)],
