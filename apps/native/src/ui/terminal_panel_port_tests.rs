@@ -604,3 +604,19 @@ fn job228_reporting_drag_and_wheel_go_to_the_program_not_local_scrollback() {
     assert_eq!(crate::invariants::lock(&screen).screen().scrollback(),0);
     drop(rt);let _=std::fs::remove_dir_all(dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn job228_mouse_release_outside_the_grid_reaches_the_program_at_the_clamped_corner() {
+    let(t,dir)=shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=9 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<0;1;1m')\" ] && printf 'OUTSIDE RELEASE'");
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let(cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+    rt.pointer_down(x+2.5*cw,y+3.5*ch);rt.frame(0.016);
+    rt.pointer_move(x-20.,y-20.);rt.frame(0.016);
+    rt.pointer_up(x-20.,y-20.);rt.frame(0.016);
+    wait_for(&screen,"OUTSIDE RELEASE");
+    assert!(rt.state.terminal.selection.is_none());
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}

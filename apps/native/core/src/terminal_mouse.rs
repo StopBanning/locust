@@ -35,7 +35,7 @@ impl MouseMode {
             code|=u8::from(event.mods.shift)*4|u8::from(event.mods.alt)*8|u8::from(event.mods.ctrl)*16;
         }
         let [x,y]=if self.encoding==E::Pixels{event.pixel}else{event.cell};
-        if x==0||y==0{return None}
+        if self.encoding!=E::Pixels&&(x==0||y==0){return None}
         if self.encoding==E::Default{
             // xterm suppresses values outside its single-byte coordinates.
             if x>223||y>223{return None}

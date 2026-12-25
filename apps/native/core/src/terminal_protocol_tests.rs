@@ -78,6 +78,8 @@ fn mouse_reports_match_xterm_modes_encodings_and_reset_even_when_another_mode_wa
     assert_eq!(rx.try_recv().unwrap(),b"\x1b[?1016;1$y");
     let mode=p.mouse_mode();
     assert_eq!(mode.report(event(A::Move,3)).unwrap(),b"\x1b[<55;17;31M");
+    let mut corner=event(A::Move,3);corner.pixel=[0,0];
+    assert_eq!(mode.report(corner).unwrap(),b"\x1b[<55;0;0M","the pixel origin is zero, not one");
     // xterm resets the exclusive category even if this is not its active mode.
     p.process(b"\x1b[?1000l\x1b[?1006l");
     assert_eq!(p.mouse_mode().protocol,P::Off);

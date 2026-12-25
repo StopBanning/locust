@@ -1079,16 +1079,26 @@ fn force_selection(mods:rune::Mods)->bool {
 fn mouse_send(s:&mut State,point:[f32;2],cell_w:f32,cell_h:f32,action:terminal::MouseAction,button:u8,mods:rune::Mods){
     use terminal::{MouseAction as A, MouseEvent,MouseModifiers};
     let Some(t)=s.terminal.tabs.get_mut(s.terminal.active)else{return};
-    let local=[point[0]-s.terminal.origin[0],point[1]-s.terminal.origin[1]];
+    let mut local=[point[0]-s.terminal.origin[0],point[1]-s.terminal.origin[1]];
     let (rows,cols,mode)={
         let parser=crate::invariants::lock(&t.screen);
         let (r,c)=parser.screen().size();
         (r.get(),c.get(),parser.mouse_mode())
     };
-    if local[0]<0.||local[1]<0.||local[0]>=f32::from(cols)*cell_w||local[1]>=f32::from(rows)*cell_h{return}
+    let width=f32::from(cols)*cell_w;
+    let height=f32::from(rows)*cell_h;
+    // xterm 6 MouseService.ts:29–40 clamps document-level drag/release
+    // to the edges of the real canvas, so a release outside cannot strand
+    // a button in the program. Leave new presses outside the grid alone.
+    if matches!(action,A::Drag|A::Release) {
+        local[0]=local[0].clamp(0.,(width-1.).max(0.));
+        local[1]=local[1].clamp(0.,(height-1.).max(0.));
+    } else if local[0]<0.||local[1]<0.||local[0]>=width||local[1]>=height{return}
     let event=MouseEvent{action,button,
         cell:[(local[0]/cell_w).floor() as u16+1,(local[1]/cell_h).floor() as u16+1],
-        pixel:[local[0].floor() as u16+1,local[1].floor() as u16+1],
+        // CoreMouseService.ts:289–291 increments cells only; SGR pixel
+        // coordinates remain MouseService's zero-based floor.
+        pixel:[local[0].floor() as u16,local[1].floor() as u16],
         mods:MouseModifiers{shift:mods.shift,alt:mods.alt,ctrl:mods.ctrl}};
     let Some(packet)=mode.report(event)else{return};
     if matches!(action,A::Drag|A::Move)&&s.terminal.last_mouse.as_ref().is_some_and(|(screen,old)|std::sync::Arc::ptr_eq(screen,&t.screen)&&old==&packet){return}
