@@ -152,3 +152,101 @@ fn job227_keyboard_sweep_panels(){
     mount("group-settings",|s|{org_sidebar_scene(s);if let Some(group)=s.org.groups.first(){let id=group.group_id.clone();group_settings_dialog::open(s,&id);}},None);
     mount("folder-confirmation",|s|{team_scene(s);s.home.folder_path=Some("/".into());folder_confirmation::hold_send(s);},None);
 }
+
+
+#[inline(never)]
+fn window(fixture: fn(&mut State))->Box<Runtime<State>> {
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut s=State::default();fixture(&mut s);
+    s.demo=true;s.browser.initialized=true;s.reduced_motion.set(true);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.,800.),Env::new(true,1.),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.on_key=Some(crate::on_key);rt.set_tab_visits_controls(true);settle(&mut rt);rt
+}
+fn press_key(rt:&mut Runtime<State>,key:Key){rt.key(key.into());settle(rt);}
+fn focused(rt:&Runtime<State>)->Option<rune::ElementInfo>{rt.elements().into_iter().find(|e|e.focused&&!e.exiting)}
+fn tab_to(rt:&mut Runtime<State>,name:&str)->rune::ElementInfo {
+    for _ in 0..120 {
+        if let Some(e)=focused(rt)&&e.key.as_deref()==Some(name)&&e.focus_visible{return e;}
+        press_key(rt,Key::Tab);
+    }
+    panic!("Tab never reached {name}, last {:?}",focused(rt).map(|e|e.path));
+}
+fn info(rt:&Runtime<State>,key:&str)->rune::ElementInfo {
+    rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"))
+}
+
+// ChangesPanel.tsx:338–353 renders a folder as an ordinary named button.
+#[test]
+fn job227_a_changes_folder_has_a_named_keyboard_disclosure_in_the_full_page(){
+    let mut rt=window(changes_panel::scene);
+    let key="changes-tree-folder-src/";
+    let folder=tab_to(&mut rt,key);
+    assert_eq!(folder.role,"button");assert_eq!(folder.label.as_deref(),Some("Folder src"));
+    assert_eq!(folder.expanded,Some(true));
+    assert!(rt.accessibility_json().to_string().contains("Folder src"));
+    assert!(rt.find("changes-tree-file-0").is_some());
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(info(&rt,key).expanded,Some(false));
+    assert!(rt.find("changes-tree-file-0").is_none(),"only the folder's rows were folded");
+    assert!(info(&rt,key).focused && info(&rt,key).focus_visible);
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(info(&rt,key).expanded,Some(true));
+    assert!(rt.find("changes-tree-file-0").is_some());
+}
+
+// ThreadItems.tsx:446–452 has a plain code block, unlike Native's additional
+// copy control. Native's existing code action must have its own name and Tab
+// road (CopyButton.tsx:41–46 names the subject of other copy controls).
+#[test]
+fn job227_a_code_blocks_own_copy_is_named_tab_reachable_and_copies_only_code(){
+    let mut rt=window(reply_code_scene);
+    let board=rune::clipboard::memory();rt.use_clipboard(&board);
+    let code=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|k.starts_with("reply-code-copy-"))).expect("code block's own copy");
+    let key=code.key.unwrap();
+    let chosen=tab_to(&mut rt,&key);
+    assert_eq!(chosen.role,"button");assert!(chosen.focus_visible);
+    assert!(chosen.label.as_deref().is_some_and(|label|label.starts_with("Copy code block ")));
+    assert!(rt.accessibility_json().to_string().contains(chosen.label.as_deref().unwrap()));
+    press_key(&mut rt,Key::Text(" ".into()));
+    let got=board.text().expect("the block's own copy put bytes on the memory clipboard");
+    assert!(got.starts_with("const total = items.reduce("));
+    assert!(got.contains("keep every character"));
+    assert!(!got.contains("The total now keeps the original price."));
+}
+
+// Actual shortcut opens a harmless nested modal. No activation of a palette
+// action, account, filesystem, Send, or other external effect.
+#[test]
+fn job227_nested_dialog_escape_restores_the_frontmost_opener_then_the_original_field(){
+    let mut rt=window(ledger_transcript_scene);
+    tab_to(&mut rt,"composer");
+    let shortcut=|rt:&mut Runtime<State>,key:char|{
+        rt.key(KeyEvent{key:Key::Command(key),mods:rune::Mods{cmd:true,ctrl:!cfg!(target_os="macos"),..Default::default()}});
+        settle(rt);
+    };
+    shortcut(&mut rt,'/');
+    assert!(rt.find("dialog-scrim-keyboard-sheet").is_some());
+    tab_to(&mut rt,"keyboard-close");
+    shortcut(&mut rt,'k');
+    assert!(rt.find("dialog-scrim-palette").is_some());
+    // While this top modal exists, no background control has an AX focus
+    // or press action; Tab only walks the actual palette's controls.
+    let audit=rt.keyboard_audit();
+    for row in audit.iter().filter(|row|!flag(row,"allowed")){
+        assert!(!flag(row,"ax_click")&&!flag(row,"ax_focus")&&row["tab"].is_null(),
+            "control behind the modal leaked: {}",words(row,"path"));
+    }
+    for _ in 0..8 {
+        press_key(&mut rt,Key::Tab);
+        let after=focused(&rt).expect("the palette always has a focused control");
+        assert!(after.path.contains("dialog-scrim-palette/"),"Tab left the palette: {}",after.path);
+        assert!(after.focus_visible);
+    }
+    press_key(&mut rt,Key::Escape);
+    assert!(rt.find("dialog-scrim-palette").is_none());
+    assert!(rt.find("dialog-scrim-keyboard-sheet").is_some(),"Escape closes only the frontmost dialog");
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("keyboard-close"));
+    press_key(&mut rt,Key::Escape);
+    assert!(rt.find("dialog-scrim-keyboard-sheet").is_none());
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("composer"));
+}
