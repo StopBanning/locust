@@ -15,7 +15,8 @@
 //  1. bundles apps/desktop's own renderer as it was at the referee commit (REFEREE below) with esbuild, behind a
 //     made-up `window.desktop`: the real desktopApiOver (shared/desktop-api.ts) over a fake ipcRenderer that answers each call from the scene's
 //     state below -- the Rust scene's teammates, conversations and settings, never a real profile;
-//  2. opens it in an Electron BrowserWindow with show:false (never on screen), 1215x800 at scale 1 as the Rust
+//  2. opens it in an Electron BrowserWindow with show:false (never on screen), with parity/decided.css laid over its
+//     styles, 1215x800 at scale 1 as the Rust
 //     pictures are, puts the window where the scene is (a click or two, as a person would) and captures the page into
 //     pictures/electron/NAME.png;
 //  3. renders the Rust side with the release binary's headless scene mode, which only a build with the test tooling
@@ -40,7 +41,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { KEYED, REGISTER_PATH, compareFolder, deadRowWarnings, readRegister } from './parity-compare.mjs'
+import { DECIDED_PATH, KEYED, REGISTER_PATH, compareFolder, decidedMark, deadRowWarnings, readRegister } from './parity-compare.mjs'
 import { GEMINI_REFEREE, GEMINI_SCENES } from './electron-gemini-referee.mjs'
 
 // CSSOM serializes generated text as a CSS string, which can still contain CSS escapes.
@@ -133,6 +134,8 @@ if (geminiReply && (!option('--out') || (!args.includes('--no-sheets') && !optio
  * --referee <checkout> may stand in for the archive when that checkout is at exactly this commit.
  */
 const REFEREE = '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f'
+/** The looks Colin or Big Brother decided to differ, over the referee's own styles (parity/decided.css). */
+const DECIDED = await readFile(DECIDED_PATH, 'utf8')
 async function loadReferee(REFEREE, referee) {
   if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
     throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
@@ -627,6 +630,9 @@ if (replay) {
 } else if (scene.turn === 'quiet') {
   // Match scenes.rs: both the quiet events and the renderer's elapsed label use a fixture clock.
   (${freezeDate.toString()})(1795910400000)
+} else if (scene.go?.includes('team')) {
+  // The day scenes.rs's people_scene reads its ages on, or every "3 weeks ago" here would grow with the calendar.
+  (${freezeDate.toString()})(1796083200000)
 }
 const HUES = ['lime', 'blue', 'violet', 'clay', 'teal', 'butter', 'rose', 'slate', 'pearl', 'indigo', 'coral']
 const hueFor = (id) => { const s = seedAvatar(id + '#hue'); return HUES[(s.headwear * 12 + s.accessory * 4 + s.mouth) % HUES.length] }
@@ -1288,6 +1294,7 @@ async function main() {
     const win = new BrowserWindow({ show: false, width: W, height: scene.command ? 800 : H, useContentSize: true, paintWhenInitiallyHidden: true, backgroundColor: scene.theme === 'light' ? '#f3f2ee' : '#090a0c', webPreferences: { backgroundThrottling: false, ...(${geminiReply} && process.platform === 'linux' ? { offscreen: true } : {}) } })
     win.webContents.on('console-message', (e) => { if (e.level === 'error') process.stderr.write('[' + name + '] ' + String(e.message).slice(0, process.env.REF_LONG ? 4000 : 300) + '\\n') })
     await win.loadFile(${JSON.stringify(join(work, 'page', 'index.html'))}, { query: { scene: name } })
+    await win.webContents.insertCSS(${JSON.stringify(DECIDED)})
     await sleep(2500)
     const steps = []
     if (REPLAY_ID) {
@@ -1390,7 +1397,7 @@ async function main() {
     if (ELEMENTS_DIR && !scene.crop) {
       const ground = JSON.stringify(scene.theme === 'light' ? '#f3f2ee' : '#090a0c')
       const dump = await win.webContents.executeJavaScript('(() => { const parsePseudoContent = ' + parsePseudoContent.toString() + '; const placePseudoText = ' + placePseudoText.toString() + '; return (' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ') })()')
-      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(sourceCommit)}, ...dump }, null, 1))
+      writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(sourceCommit)}, decided: ${JSON.stringify(decidedMark(DECIDED))}, ...dump }, null, 1))
     }
     if (scene.command) {
       const command = JSON.stringify('!' + scene.command)

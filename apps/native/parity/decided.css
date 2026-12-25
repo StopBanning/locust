@@ -1,0 +1,19 @@
+/*
+ * Looks decided to differ from Electron, laid over the referee when its pictures and element dumps are drawn
+ * (scripts/electron-refs.mjs), so the compare still measures Rust to the pixel there. A row in differences.tsv can only
+ * say "do not look here"; use this file when the decision has a size or a colour, and a row when it has neither.
+ *
+ * LANES NEVER WRITE HERE, as in differences.tsv: a rule is added only with a decision by Colin or Big Brother, whose
+ * date it carries, and parity-ratchet.mjs refuses a change without PARITY_REGISTER_APPROVED naming it.
+ */
+
+/* Decided by Colin, 2026-12-25 (KNOWN-DIFFERENCES rows 23 to 25): a reply's words are one size larger on a closer line, the
+   person's own message is set the same, a closed step line is one under them, and inline code has no outline. */
+:root { --lc-text-prose: 16px !important; }
+:root[data-replysize='large'] { --lc-text-prose: 18px !important; }
+:root[data-replysize='largest'] { --lc-text-prose: 20px !important; }
+.lc-agentline p { line-height: 1.4 !important; }
+.lc-bubble { font-size: var(--lc-text-prose) !important; line-height: 1.4 !important; }
+.lc-steps__line { font-size: calc(var(--lc-text-prose) - 1px) !important; line-height: calc(var(--lc-text-prose) * 1.4) !important; }
+.lc-code--inline { padding: 1px 4px !important; border: 0 !important; background: color-mix(in srgb, var(--lc-text-primary) 9%, transparent) !important; }
+:root[data-theme='light'] .lc-code--inline { background: color-mix(in srgb, var(--lc-text-primary) 6%, transparent) !important; }
