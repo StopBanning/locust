@@ -322,7 +322,7 @@ pub(super) struct CompareState {
     pub(super) reruns: Option<Arc<CompareReruns>>,
     rerun_scope: Option<(PathBuf,PathBuf)>,
     rerun_owner: Option<RerunOwner>,
-    rerun_start: Latest<(String,Result<(),String>)>,
+    rerun_start: Latest<((PathBuf,PathBuf),String,Result<(),String>)>,
     rerun_waker: Arc<Mutex<Option<Waker>>>,
     #[cfg(test)]
     startup_live_read: Option<Box<dyn FnOnce() -> Result<Vec<String>, String> + Send>>,
@@ -2778,7 +2778,8 @@ impl NativeRerunsHost {
     }
     fn wake(&self){
         self.dirty.store(true,Ordering::Release);
-        if let Some(waker)=self.waker.lock().unwrap_or_else(|e|e.into_inner()).as_ref(){waker();}
+        let waker=self.waker.lock().unwrap_or_else(|e|e.into_inner()).clone();
+        if let Some(waker)=waker{waker();}
     }
     fn start_column(&self, compare:&Compare, col:&locust_core::compare::CompareSlot,
         retry:bool,operation:&mut locust_core::compare::CompareOperation)->Result<(),String>{
@@ -2969,8 +2970,9 @@ pub(super) fn start_benchmark_rerun(s:&mut State,times:usize){
     let Some(owner)=ensure_reruns(s) else{return};
     s.compare.benchmark_problem=None;
     s.compare.rerun_start.request((store,folder,id,times,owner),|(store,folder,id,times,owner)|{
+        let scope=(store.root().to_owned(),store.electron().to_owned());
         let answer=owner.start(&store,Some(&folder),&id,times,false,None).map(|_|());
-        (id,answer)
+        (scope,id,answer)
     });
 }
 
@@ -3019,8 +3021,10 @@ pub(super) fn desk_rerun(store:&crate::store::Store,chosen:Option<&Path>,owner:O
 pub(super) fn poll(s: &mut State) -> bool {
     let _=ensure_reruns(s);
     let mut admissions = poll_admissions(s);
-    if let Some((id,result))=s.compare.rerun_start.take(){
-        if let Err(why)=result{s.compare.benchmark_problem=Some((id,why));}
+    if let Some((scope,id,result))=s.compare.rerun_start.take(){
+        if compare_list_scope(s).as_ref()==Some(&scope) && let Err(why)=result{
+            s.compare.benchmark_problem=Some((id,why));
+        }
         admissions=true;
     }
     // The copy receipt's check stands for its hold, then goes: its press asked a wake for the end, and this poll is

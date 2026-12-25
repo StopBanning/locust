@@ -176,7 +176,7 @@ pub(super) fn publish(s: &State, shared: &Shared) {
         value(json!({"ok":true,"data":data}))
     });
     let progress = s.compare.rerun_progress.lock().unwrap_or_else(|e|e.into_inner());
-    held.reruns.set(s.compare.reruns.as_ref().map(|_| &*progress), |progress| {
+    held.reruns.set(crate::compare_view::desk_rerun_owner(s).map(|_| &*progress), |progress| {
         let rows: Vec<_> = progress.iter().map(|row| {
             let mut v = json!({"originId":row.origin_id,"run":row.run,"of":row.of,"step":row.step.as_str()});
             if let Some(id) = &row.compare_id { v["compareId"] = json!(id); }
