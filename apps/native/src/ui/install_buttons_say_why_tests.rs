@@ -147,7 +147,9 @@ fn offers_the_other_agents_behind_a_press_while_none_of_them_can_help() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
-    assert!(words(&rt).contains("needs a Cursor account"), "{}", words(&rt));
+    let need=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("agents-home-need-cursor")).unwrap();
+    assert_eq!(need.help.as_deref(), Some("ready to install · needs a Cursor account"));
+    assert!(!words(&rt).contains("needs a Cursor account"), "FirstLaunch.tsx:758–779 keeps the detail on hover");
 }
 
 #[test]
@@ -163,8 +165,11 @@ fn offers_an_agent_nobody_has_added_yet_as_ready_to_install_never_as_not_install
 #[test]
 fn shows_every_agent_again_the_moment_one_of_them_works() {
     // case: shows every agent again the moment one of them works
-    let warm = words(&panel(1, false));
-    assert!(warm.contains("needs a Cursor account"), "{warm}");
+    let rt=panel(1,false);
+    let warm=words(&rt);
+    let need=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("agents-home-need-cursor")).unwrap();
+    assert_eq!(need.help.as_deref(), Some("ready to install · needs a Cursor account"));
+    assert!(!warm.contains("needs a Cursor account"), "FirstLaunch.tsx:758–779 shows the state, not the account detail");
     assert!(!warm.contains("Locust can drive"), "{warm}");
 }
 
