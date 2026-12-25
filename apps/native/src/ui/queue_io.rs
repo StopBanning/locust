@@ -276,13 +276,14 @@ pub(crate) fn desk_append(s:&mut State, workspace:std::path::PathBuf, value:serd
 fn write(s: &mut State, rows: Rows, intent: Intent) {
     let Some(store) = s.data.clone() else { return; };
     let originals = match &intent {
-        Intent::Send { originals, .. } | Intent::Steer { originals, .. } => Some(originals.clone()),
+        Intent::Send { originals, .. } | Intent::Steer { originals, .. } | Intent::Remove { edit:true,originals,.. } => Some(originals.clone()),
         _ => None,
     };
     let desk=match &intent {
         Intent::DeskAppend{workspace,before,..}=>Some((workspace.clone(),before.clone())),
         _=>None,
     };
+    let editing=matches!(&intent,Intent::Remove{edit:true,..});
     let before = s.queue_io.observed.clone();
     let returning = s.queue_io.pending_owned.clone();
     let refused: Vec<String> = match &intent {
@@ -294,7 +295,7 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
     let desk_gate=s.queue_io.desk_gate.clone();
     #[cfg(test)]
     let hook = s.queue_io.write_hook.clone();
-    s.queue_io.answer.request((store, rows, originals,desk,before,returning,refused), move |(store, rows, originals,desk,before,returning,refused)| {
+    s.queue_io.answer.request((store, rows, originals,desk,before,returning,refused,editing), move |(store, rows, originals,desk,before,returning,refused,editing)| {
         if let Some((workspace,before))=desk{
             let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
                 #[cfg(test)]
@@ -321,7 +322,7 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
             let reply = reply.and_then(|()| write(&store, &rows));
             return Answer::Written(rows, reply, lease);
         }
-        match composer::queue_store::write_observed_with_refusal(&store, &before, &rows, originals.as_deref(), &returning, &refused, true) {
+        match composer::queue_store::write_observed_kind(&store, &before, &rows, originals.as_deref(), &returning, &refused, true,editing) {
             Ok(saved) => Answer::Written(saved, Ok(()), lease),
             Err(why) => Answer::Written(rows, Err(why), None),
         }
@@ -410,7 +411,7 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                 }
                 match result {
                     Ok(()) => {
-                        if let Intent::Send { originals, .. } | Intent::Steer { originals, .. } = &intent {
+                        if let Intent::Send { originals, .. } | Intent::Steer { originals, .. } | Intent::Remove {edit:true,originals,..} = &intent {
                             let ids: Vec<_> = originals.iter().map(|r|r.id.clone()).collect();
                             s.queue_io.pending_owned.extend(ids.iter().cloned());
                             if let Some(lease) = lease { s.queue_io.dispatch_leases.push((ids,lease)); }
@@ -546,10 +547,11 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
                 steer_queued_now(s);
             }
         }
-        Intent::Remove { row, edit, draft, .. } if draft.matches(s) => {
+        Intent::Remove { row, edit, draft, originals } if draft.matches(s) => {
             if edit {
                 s.draft.replace_text(row.text);
                 s.attached = row.attachments;
+                finish_known_refusal(s,originals.into_iter().map(|original|original.id).collect());
             }
             s.off_the_queue = edit;
         }

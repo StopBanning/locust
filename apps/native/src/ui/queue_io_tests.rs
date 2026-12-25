@@ -634,7 +634,7 @@ fn job224_queue_edit_killed_before_its_handback_keeps_the_original_words_held(){
     assert_eq!(reopened.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","two","other"]);
     assert_eq!(reopened[0].text,"First words.");assert_eq!(reopened[0].attachments,["note.txt"]);
     assert_eq!(reopened[1].text,"Second words.");
-    assert!(reopened[..2].iter().all(|r|r.restored&&r.held.as_deref()==Some(composer::queue::QUEUE_UNCERTAIN_NOTE)));
+    assert!(reopened[..2].iter().all(|r|r.restored&&r.held.as_deref()==Some(composer::queue::QUEUE_EDIT_RECOVERY_NOTE)));
 }
 
 #[test]

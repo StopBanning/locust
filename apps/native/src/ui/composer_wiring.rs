@@ -1409,7 +1409,7 @@ const APP_QUEUE_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 pub(super) fn steerable_now(s: &State) -> Option<String> {
     if crate::cloud_window::selected_agent(s).is_some()
         || queue_front(s).is_some_and(|r| r.cloud_runtime.is_some()
-            || r.held.as_deref()==Some(composer::queue::QUEUE_UNCERTAIN_NOTE)) { return None; }
+            || matches!(r.held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE|composer::queue::QUEUE_EDIT_RECOVERY_NOTE))) { return None; }
     let pane = s.ledger.as_ref().filter(|pane| pane.snapshot.running)?;
     if pane.conversation.conversation_id.is_none() || pane.conversation.conversation_id != queue_key_now(s) {
         return None;

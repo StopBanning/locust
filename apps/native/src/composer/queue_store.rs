@@ -132,8 +132,8 @@ pub fn saved_queued_messages(value: &serde_json::Value) -> Result<Vec<QueuedRow>
                 attachments,
                 issue: saved_issue(row.get("issue")),
                 restored: true,
-                held: (row.get("uncertainStart") == Some(&serde_json::Value::Bool(true)))
-                    .then(|| crate::composer::queue::QUEUE_UNCERTAIN_NOTE.to_owned()),
+                held: if row.get("uncertainStart")==Some(&serde_json::Value::Bool(true)){Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.to_owned())}
+                    else if row.get("unfinishedEdit")==Some(&serde_json::Value::Bool(true)){Some(crate::composer::queue::QUEUE_EDIT_RECOVERY_NOTE.to_owned())}else{None},
                 retry_at: None,
                 wait_for: row.get("waitFor").and_then(|v| v.as_str()).filter(|s| {
                     !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
@@ -166,6 +166,7 @@ pub fn serialize_queued(rows: &[QueuedRow]) -> Result<String, String> {
             if r.held.as_deref() == Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE) {
                 obj["uncertainStart"] = serde_json::json!(true);
             }
+            if r.held.as_deref()==Some(crate::composer::queue::QUEUE_EDIT_RECOVERY_NOTE){obj["unfinishedEdit"]=serde_json::json!(true);}
             if let Some(runtime) = &r.cloud_runtime { obj["cloudRuntime"] = serde_json::json!(runtime); }
             if let Some(after) = &r.cloud_after { obj["cloudAfter"] = serde_json::json!(after); }
             if let Some(wait_for) = &r.wait_for {
@@ -218,7 +219,7 @@ pub fn read_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
 /// ordinary local queued message. Reading the file does not recover or write it.
 pub(crate) fn read_for_desk(store: &Store) -> Result<Vec<QueuedRow>, String> {
     let (rows, dispatches)=read_file(store)?;
-    if !dispatches.is_empty(){return Err("The queue has a message whose send was not confirmed. Open Locust on your computer to review it.".into());}
+    if !dispatches.is_empty(){return Err(if dispatches.iter().all(|r|r.held.as_deref()==Some(crate::composer::queue::QUEUE_EDIT_RECOVERY_NOTE)){"The queue has an unfinished edit. Open Locust on your computer to review it."}else{"The queue has a message whose send was not confirmed. Open Locust on your computer to review it."}.into());}
     Ok(rows)
 }
 
@@ -244,7 +245,7 @@ pub(crate) fn recover_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
     if recovered.is_empty() { return Ok(rows); }
     rows.retain(|row| !recovered.iter().any(|entry| entry.id == row.id));
     for row in &mut recovered {
-        row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+        if row.held.as_deref()!=Some(crate::composer::queue::QUEUE_EDIT_RECOVERY_NOTE){row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());}
     }
     recovered.append(&mut rows);
     write_file(store, &recovered, &pending)?;
@@ -390,6 +391,15 @@ pub(crate) fn write_observed_with_refusal(
     store: &Store, before: &[QueuedRow], after: &[QueuedRow],
     originals: Option<&[QueuedRow]>, returning: &[String], refused: &[String], wait: bool,
 ) -> Result<Vec<QueuedRow>, String> {
+    write_observed_kind(store,before,after,originals,returning,refused,wait,false)
+}
+
+/// A queue Edit reserves the untouched source rows too, but its receipt says
+/// edit, not send: no provider was ever called for this handback.
+pub(crate) fn write_observed_kind(
+    store:&Store,before:&[QueuedRow],after:&[QueuedRow],originals:Option<&[QueuedRow]>,
+    returning:&[String],refused:&[String],wait:bool,editing:bool,
+)->Result<Vec<QueuedRow>,String>{
     let _write = store.hold_queue_writes(wait)?;
     let (disk, mut pending) = read_file(store)?;
     let mut merged = merge_observed(&disk, &pending, before, after, returning)?;
@@ -410,7 +420,10 @@ pub(crate) fn write_observed_with_refusal(
             {
                 return Err(QUEUE_CHANGED.into());
             }
-            pending.push(original.clone());
+            let mut reserved=original.clone();
+            if editing&&reserved.held.as_deref()!=Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE){reserved.held=Some(crate::composer::queue::QUEUE_EDIT_RECOVERY_NOTE.into());}
+            if !editing&&reserved.held.as_deref()==Some(crate::composer::queue::QUEUE_EDIT_RECOVERY_NOTE){reserved.held=Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());}
+            pending.push(reserved);
         }
     } else {
         for row in &mut merged {

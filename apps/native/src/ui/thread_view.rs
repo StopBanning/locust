@@ -926,12 +926,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         }),
                 );
             }
+            let edit_key=key.clone();let edit_id=queued_id.clone();
             actions = actions
                 .child(
                     el().padding(6.0)
                         .child(text(composer::EDIT_LABEL).font(type_::LABEL).color(p.text))
-                        .on_press(|s: &mut State| {
-                            unqueue(s, true);
+                        .on_press(move |s: &mut State| {
+                            if queue_front(s).is_some_and(|held| held.key==edit_key&&held.id==edit_id){unqueue(s, true);}
                         }),
                 )
                 .child(
