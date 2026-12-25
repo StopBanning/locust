@@ -216,3 +216,45 @@ fn job225_a_new_scout_owner_never_discards_the_other_owners_live_preparation(){
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn job225_scout_copy_is_not_discarded_when_the_card_write_cannot_land(){
+    // Each control has its own fixture because the held save is made
+    // unknowable by replacing its destination with a directory.
+    for action in ["skip","dismiss","again"]{
+        let(_tmp,store,da,a,_db,_b)=fixture();
+        if action=="again"{
+            let path=store.root().join(SCOUT_FILE);
+            let mut seed:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            seed["cards"][1]["fix"]["state"]=json!("stale");
+            store.save_json(SCOUT_FILE,&seed).unwrap();
+        }
+        let path=store.root().join(SCOUT_FILE);
+        BEFORE_SHARED_SCOUT_SAVE.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+            fs::remove_file(&path).unwrap();fs::create_dir(&path).unwrap();
+        })));
+        let result=match action{
+            "skip"=>a.skip_fix_checked("fix-fixture"),
+            "dismiss"=>a.dismiss_checked("fix-fixture",None),
+            _=>a.fix_again_checked("fix-fixture"),
+        };
+        assert!(result.is_err(),"{action} did not save its changed card");
+        assert_eq!(da.discards.load(Ordering::SeqCst),0,"{action} discarded a copy without its receipt");
+    }
+}
+
+#[test]
+fn job225_scout_apply_answer_never_lands_on_a_replaced_copy(){
+    let(_tmp,store,da,a,_db,b)=fixture();
+    let other_store=store.clone();let replacement=new_fix_id();let next_id=replacement.clone();
+    *da.apply_hook.lock().unwrap()=Some(Box::new(move||{
+        // A profile repair can replace the card outside the Scout writer.
+        // The late Apply's file result must not rewrite this new identity.
+        let path=other_store.root().join(SCOUT_FILE);
+        let mut value:Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        value["cards"][1]["fix"]["fixId"]=json!(next_id);
+        other_store.save_json(SCOUT_FILE,&value).unwrap();
+    }));
+    assert!(a.apply_fix_checked("fix-fixture",store.root()).is_err());
+    assert_eq!(known_fix(&b.state_checked().unwrap()).fix_id(),Some(replacement.as_str()));
+}

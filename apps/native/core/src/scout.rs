@@ -1332,7 +1332,7 @@ impl Scout {
             let next_mark = gathered.folder_mark;
             let next_check = gathered.last_check;
             let next_comments = gathered.next_comments;
-            let quiet = self.mutate(|latest| {
+            let quiet = self.try_mutate(|latest| {
                 let mut next = latest.clone();
                 next.folder_mark = next_mark;
                 next.last_check = next_check;
@@ -1358,8 +1358,9 @@ impl Scout {
                         &gathered.repeated,
                     )
                 });
-                next
-            });
+                Ok(next)
+            },false);
+            let Ok(quiet)=quiet else{return self.state();};
             write_log(&[]);
             return quiet;
         }
@@ -1420,20 +1421,18 @@ impl Scout {
             let Ok(gate)=self.checked_fix_action() else{return self.state();};
             Some(gate)
         };
-        let Some(fresh)=self.current_for_work() else{return self.state();};
-        let outdated_cards:Vec<ScoutCard>=fresh.cards.iter().filter(|c|
-            observed_outdated.contains(&c.card_id) &&
-            !c.fix.as_ref().and_then(ScoutFix::fix_id).is_some_and(|id|fresh.apply_attempts.contains(id))
-        ).cloned().collect();
-        let outdated_ids:HashSet<String>=outdated_cards.iter().map(|c|c.card_id.clone()).collect();
-        self.let_go_of(&outdated_cards,"The check passes again, so the fix stopped.");
+        let mut outdated_cards=Vec::new();
         let next_prs = gathered.prs;
         let next_mark = gathered.folder_mark;
         let next_check = gathered.last_check;
         let next_comments = gathered.next_comments;
         let facts_for_log = facts.clone();
-        let state = self.mutate(|latest| {
+        let state = self.try_mutate(|latest| {
             let mut next = latest.clone();
+            outdated_cards=latest.cards.iter().filter(|c|observed_outdated.contains(&c.card_id)
+                && !c.fix.as_ref().and_then(ScoutFix::fix_id).is_some_and(|id|latest.apply_attempts.contains(id)))
+                .cloned().collect();
+            let outdated_ids:HashSet<_>=outdated_cards.iter().map(|c|c.card_id.as_str()).collect();
             next.folder_mark = next_mark;
             next.last_check = next_check;
             if let Some(comments) = next_comments {
@@ -1446,7 +1445,7 @@ impl Scout {
             let filtered_existing: Vec<ScoutCard> = latest
                 .cards
                 .iter()
-                .filter(|c| !outdated_ids.contains(&c.card_id))
+                .filter(|c| !outdated_ids.contains(c.card_id.as_str()))
                 .cloned()
                 .collect();
             let new_cards:Vec<_>=cards.iter().filter(|c|!latest.seen.contains(&c.fact.key)).cloned().collect();
@@ -1476,8 +1475,10 @@ impl Scout {
                     &gathered.repeated,
                 )
             });
-            next
-        });
+            Ok(next)
+        },false);
+        let Ok(state)=state else{return self.state();};
+        self.let_go_of(&outdated_cards,"The check passes again, so the fix stopped.");
         drop(action);
         let cards:Vec<_>=cards.into_iter().filter(|c|state.cards.iter().any(|saved|saved.card_id==c.card_id)).collect();
         let facts_for_log:Vec<_>=facts_for_log.into_iter().filter(|f|cards.iter().any(|c|c.fact.key==f.key)).collect();
@@ -1930,12 +1931,12 @@ impl Scout {
     pub fn dismiss_checked(&self,id:&str,how:Option<ScoutOutcome>)->Result<ScoutState,String>{
         self.state_checked()?;
         let _action=self.checked_fix_action()?;
-        self.state_checked()?;Ok(self.dismiss(id,how))
+        self.dismiss_saved(id,how,true)
     }
-    pub fn tune_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.tune(id))}
-    pub fn skip_fix_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.skip_fix(id))}
-    pub fn fix_again_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.fix_again(id))}
-    pub fn post_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;self.post(id)}
+    pub fn tune_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.tune_saved(id,true)}
+    pub fn skip_fix_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.skip_fix_saved(id,true)}
+    pub fn fix_again_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.fix_again_saved(id,true)}
+    pub fn post_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;let _action=self.checked_fix_action()?;self.post(id)}
 
     /// A refused/lost GitHub response leaves the durable attempted card and
     /// its failure for the window to display, not a retryable blank draft.
@@ -2176,14 +2177,15 @@ impl Scout {
             && let Ok(_action)=self.checked_fix_action()
             && let Some(current)=self.current_for_work()
         {
-            let stopped:Vec<_>=current.cards.into_iter().filter(|c|matches!(c.fix,Some(ScoutFix::Preparing{..}))).collect();
-            self.let_go_of(&stopped, "Locust closed while the fix was being prepared.");
-            self.mutate(|latest| {
+            let observed:Vec<_>=current.cards.into_iter().filter(|c|matches!(c.fix,Some(ScoutFix::Preparing{..}))).collect();
+            let mut stopped=Vec::new();
+            if self.try_mutate(|latest| {
                 let mut next = latest.clone();
                 for card in &mut next.cards {
                     if let Some(ScoutFix::Preparing { name, .. }) = &card.fix
-                        && stopped.iter().any(|was|was.card_id==card.card_id&&was.fix==card.fix)
+                        && observed.iter().any(|was|was.card_id==card.card_id&&was.fix==card.fix)
                     {
+                        stopped.push(card.clone());
                         card.fix = Some(ScoutFix::Unfixed {
                             name: name.clone(),
                             why: "Locust closed while it was being prepared.".into(),
@@ -2191,8 +2193,8 @@ impl Scout {
                         });
                     }
                 }
-                next
-            });
+                Ok(next)
+            },false).is_ok(){self.let_go_of(&stopped,"Locust closed while the fix was being prepared.");}
         }
         let pending_comment_turns: Vec<String> = from.comment_turns.keys().cloned().collect();
         for mission_id in pending_comment_turns {
@@ -2260,27 +2262,29 @@ impl Scout {
         self.set_settings(change, true)
     }
 
+    fn change_kept(latest:&Kept,change:&ScoutChange,at:&str)->Kept{
+        let mut next=latest.clone();
+        let preserved_id=latest.settings.teammate_id.clone();
+        next.settings=apply_settings_change(&latest.settings,change);
+        next.settings.teammate_id=preserved_id;
+        if next.settings.on && next.settings.watches.comments
+            && (!latest.settings.watches.comments||next.comments.is_none()){
+            next.comments=Some(CommentWatch::at(at));
+        }
+        next
+    }
+
     fn set_settings(self: &Arc<Self>, change: &ScoutChange, must_write: bool) -> Result<ScoutState, String> {
-        let before = self.load().settings;
-        let at = iso_string(self.deps.now());
-        let change_kept = |latest: &Kept| {
-            let mut next = latest.clone();
-            let preserved_id = latest.settings.teammate_id.clone();
-            next.settings = apply_settings_change(&latest.settings, change);
-            next.settings.teammate_id = preserved_id;
-            if next.settings.on
-                && next.settings.watches.comments
-                && (!latest.settings.watches.comments || next.comments.is_none())
-            {
-                next.comments = Some(CommentWatch::at(&at));
-            }
-            next
-        };
-        let state = if must_write {
-            self.try_mutate(|latest| Ok(change_kept(latest)), true)?
-        } else {
-            self.mutate(change_kept)
-        };
+        let at=iso_string(self.deps.now());
+        let mut before=None;
+        let state=self.try_mutate(|latest| {
+            before=Some(latest.settings.clone());
+            Ok(Self::change_kept(latest,change,&at))
+        },must_write)?;
+        self.settings_effects(before.expect("saved Scout change has a previous setting"),state)
+    }
+
+    fn settings_effects(self:&Arc<Self>,before:ScoutSettings,state:ScoutState)->Result<ScoutState,String>{
         if before.watches.comments && !state.settings.watches.comments {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.held_comments.clear();
@@ -2650,124 +2654,104 @@ impl Scout {
 
     /// The fix set aside: its copy goes, and the card stays as Locust wrote it.
     pub fn skip_fix(&self, card_id: &str) -> ScoutState {
-        let from = self.load();
-        let Some(card) = from.cards.into_iter().find(|one| one.card_id == card_id) else {
-            return self.state();
-        };
-        match card.fix {
-            None | Some(ScoutFix::Preparing { .. }) => self.state(),
-            Some(_) => {
-                let id = card.card_id.clone();
-                self.let_go_of(&[card], "Skipped.");
-                self.fix_of(&id, None, None)
-            }
-        }
+        self.skip_fix_saved(card_id,false).unwrap_or_else(|_|self.state())
     }
 
-    /// Prepared again from the folder as it is now: after it could not be applied, could not be
-    /// made, or was held.
+    fn skip_fix_saved(&self,card_id:&str,must_write:bool)->Result<ScoutState,String>{
+        let mut discarded=None;
+        let state=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if let Some(card)=next.cards.iter_mut().find(|c| c.card_id==card_id)
+                && !matches!(card.fix,None|Some(ScoutFix::Preparing{..})){
+                discarded=Some(card.clone());
+                card.fix=None;
+            }
+            Ok(next)
+        },must_write)?;
+        if let Some(card)=discarded{self.let_go_of(&[card],"Skipped.");}
+        Ok(state)
+    }
+
+    /// Prepared again from the folder as it is now: after it could not be
+    /// applied, could not be made, or was held.
     pub fn fix_again(self: &Arc<Self>, card_id: &str) -> ScoutState {
-        let from = self.load();
-        let Some(card) = from.cards.into_iter().find(|one| one.card_id == card_id) else {
-            return self.state();
-        };
-        if !matches!(
-            card.fix,
-            Some(ScoutFix::Stale { .. } | ScoutFix::Unfixed { .. } | ScoutFix::Held { .. })
-        ) {
-            return self.state();
-        }
-        let id = card.card_id.clone();
-        self.let_go_of(&[card], "Prepared again.");
-        self.fix_of(&id, None, None);
-        self.prepare_fix(&id);
-        self.state()
+        self.fix_again_saved(card_id,false).unwrap_or_else(|_|self.state())
     }
 
-    pub fn dismiss(&self, card_id: &str, how: Option<ScoutOutcome>) -> ScoutState {
-        let doomed: Vec<ScoutCard> = self
-            .load()
-            .cards
-            .into_iter()
-            .filter(|c| c.card_id == card_id)
-            .collect();
-        self.let_go_of(&doomed, "The card was dismissed, so the fix stopped.");
-        self.mutate(|latest| {
-            let card = latest.cards.iter().find(|one| one.card_id == card_id);
-            let mut next = latest.clone();
-            next.cards.retain(|one| one.card_id != card_id);
-            let Some(card) = card else { return next };
-            let Some(watch) = watch_of_key(&card.fact.key) else {
-                return next;
-            };
-            let Some(week) = next.week.as_mut() else {
-                return next;
-            };
-            let tz = *self.deps.now().offset();
-            let card_day = DateTime::parse_from_rfc3339(&card.at)
-                .map(|d| scout_day(d.with_timezone(&tz)))
-                .unwrap_or_default();
-            if card_day < week.from {
-                return next;
+    fn fix_again_saved(self:&Arc<Self>,card_id:&str,must_write:bool)->Result<ScoutState,String>{
+        let mut discarded=None;
+        self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if let Some(card)=next.cards.iter_mut().find(|c|c.card_id==card_id)
+                && matches!(card.fix,Some(ScoutFix::Stale{..}|ScoutFix::Unfixed{..}|ScoutFix::Held{..})){
+                discarded=Some(card.clone());
+                card.fix=None;
             }
-            let outcome = how.unwrap_or(ScoutOutcome::Dismissed);
-            match outcome {
-                ScoutOutcome::Dismissed => {
-                    week.watch_mut(watch).dismissed += 1;
-                    week.dismissed += 1;
-                }
-                ScoutOutcome::Sent => {
-                    week.watch_mut(watch).used += 1;
-                    week.sent += 1;
-                }
-                ScoutOutcome::Changed => {
-                    week.watch_mut(watch).used += 1;
-                    week.changed += 1;
-                }
-            }
-            next
-        })
+            Ok(next)
+        },must_write)?;
+        if let Some(card)=discarded{
+            self.let_go_of(&[card],"Prepared again.");
+            self.prepare_fix(card_id);
+        }
+        Ok(self.state())
     }
 
-    pub fn tune(self: &Arc<Self>, card_id: &str) -> ScoutState {
-        let suggested = self
-            .load()
-            .cards
-            .into_iter()
-            .find(|c| c.card_id == card_id)
-            .and_then(|c| c.fact.tune);
-        if let Some(tune) = suggested {
-            if let Some(watch_off) = tune.watch_off {
-                let patch = match watch_off {
-                    ScoutWatchKey::Github => types::ScoutWatchesPatch {
-                        github: Some(false),
-                        ..Default::default()
-                    },
-                    ScoutWatchKey::Teammates => types::ScoutWatchesPatch {
-                        teammates: Some(false),
-                        ..Default::default()
-                    },
-                    ScoutWatchKey::Check => types::ScoutWatchesPatch {
-                        check: Some(false),
-                        ..Default::default()
-                    },
-                };
-                self.set(&ScoutChange {
-                    watches: Some(patch),
-                    ..Default::default()
-                });
-            } else if let Some(every) = tune.every_minutes {
-                self.set(&ScoutChange {
-                    every_minutes: Some(every),
-                    ..Default::default()
-                });
+    pub fn dismiss(&self,card_id:&str,how:Option<ScoutOutcome>)->ScoutState{
+        self.dismiss_saved(card_id,how,false).unwrap_or_else(|_|self.state())
+    }
+
+    fn dismiss_saved(&self,card_id:&str,how:Option<ScoutOutcome>,must_write:bool)->Result<ScoutState,String>{
+        let mut removed=None;
+        let state=self.try_mutate(|latest| {
+            let mut next=latest.clone();
+            let Some(card)=latest.cards.iter().find(|c|c.card_id==card_id)else{return Ok(next);};
+            removed=Some(card.clone());
+            next.cards.retain(|one|one.card_id!=card_id);
+            let Some(watch)=watch_of_key(&card.fact.key) else{return Ok(next);};
+            let Some(week)=next.week.as_mut()else{return Ok(next);};
+            let tz=*self.deps.now().offset();
+            let card_day=DateTime::parse_from_rfc3339(&card.at)
+                .map(|d|scout_day(d.with_timezone(&tz))).unwrap_or_default();
+            if card_day<week.from{return Ok(next);}
+            match how.unwrap_or(ScoutOutcome::Dismissed){
+                ScoutOutcome::Dismissed=>{week.watch_mut(watch).dismissed+=1;week.dismissed+=1;}
+                ScoutOutcome::Sent=>{week.watch_mut(watch).used+=1;week.sent+=1;}
+                ScoutOutcome::Changed=>{week.watch_mut(watch).used+=1;week.changed+=1;}
             }
-        }
-        self.mutate(|latest| {
-            let mut next = latest.clone();
-            next.cards.retain(|c| c.card_id != card_id);
-            next
-        })
+            Ok(next)
+        },must_write)?;
+        if let Some(card)=removed{self.let_go_of(&[card],"The card was dismissed, so the fix stopped.");}
+        Ok(state)
+    }
+
+    pub fn tune(self:&Arc<Self>,card_id:&str)->ScoutState{
+        self.tune_saved(card_id,false).unwrap_or_else(|_|self.state())
+    }
+
+    fn tune_saved(self:&Arc<Self>,card_id:&str,must_write:bool)->Result<ScoutState,String>{
+        let at=iso_string(self.deps.now());
+        let mut before=None;
+        let state=self.try_mutate(|latest|{
+            let mut next=latest.clone();
+            if let Some(tune)=latest.cards.iter().find(|c|c.card_id==card_id).and_then(|c|c.fact.tune.as_ref()){
+                let change=if let Some(watch_off)=tune.watch_off{
+                    let mut watches=types::ScoutWatchesPatch::default();
+                    match watch_off{
+                        ScoutWatchKey::Github=>watches.github=Some(false),
+                        ScoutWatchKey::Teammates=>watches.teammates=Some(false),
+                        ScoutWatchKey::Check=>watches.check=Some(false),
+                    }
+                    Some(ScoutChange{watches:Some(watches),..Default::default()})
+                }else{tune.every_minutes.map(|every|ScoutChange{every_minutes:Some(every),..Default::default()})};
+                if let Some(change)=change{
+                    before=Some(latest.settings.clone());
+                    next=Self::change_kept(latest,&change,&at);
+                }
+            }
+            next.cards.retain(|c|c.card_id!=card_id);
+            Ok(next)
+        },must_write)?;
+        if let Some(before)=before{self.settings_effects(before,state)}else{Ok(state)}
     }
 
     fn notes_kept(latest:&Kept, text:&str)->Kept {
