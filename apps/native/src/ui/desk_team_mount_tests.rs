@@ -46,3 +46,25 @@ fn job220_desk_team_actions_are_registered_and_use_the_actual_profile_once() {
         .any(|v|v["kind"]=="res"&&v["id"]=="create"&&v["refused"]==true));
     assert_eq!(locust_core::groups::load_groups(&store).unwrap().groups.len(),1);
 }
+
+#[test]
+fn job220_d3_extra_team_registration_reaches_the_checked_writer(){
+    use serde_json::json;
+    let(root,store)=temp_store("desk-team-extra");let project=root.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+    rt.update(|s,_|s.home.folder_path=Some(project.to_string_lossy().into_owned()));
+    click_key(&mut rt,"phone-switch");
+    pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
+    rt.update(|s,_|mirror_desk(s));
+    let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take-team"}]));
+    pump_until(&mut rt,"cover",|s|s.elsewhere_cover.covered);
+    let create=json!({"name":"Fixture","hue":locust_core::native::HUES[0],"role":locust_core::native::ROLES[0]});
+    desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"create-extra","channel":"teammates:create","args":json!([create]).to_string()}]));
+    pump_until(&mut rt,"checked create answered",|_|job219_desk_answer(&relay,&browser,"create-extra").is_some());
+    let answer=job219_read_value(&relay,&browser,"create-extra");
+    assert_eq!(answer["ok"],true,"{answer}");
+    assert_eq!(answer["data"]["teammate"]["name"],"Fixture");
+    assert_eq!(locust_core::people::team(&store).unwrap()["teammates"][0]["name"],"Fixture");
+}
