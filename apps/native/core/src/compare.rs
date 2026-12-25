@@ -1056,6 +1056,7 @@ impl CompareOperation {
                 if settled.is_none(){settled=Some(Settled::NeverStarted);}
                 continue;
             };
+            if let Some(gate)=admission.as_mut(){gate.revoke(&marker)?;}
             drop(admission);
             if !live{
                 self.finish_send(&key)?;
@@ -1153,10 +1154,12 @@ pub fn acknowledge_unknown(store:&Store,id:&str)->Result<Compare,String>{
         Err(why) if why==UNKNOWN_COMPARISON=>{},
         Err(why)=>return Err(why),
     }
+    #[cfg(test)]
+    ON_ACK_RECONCILED.with(|hook|{if let Some(hook)=hook.borrow_mut().take(){hook();}});
     let pending=operation.pending.clone();
     // Establish every pending item is truly unresolved before dropping any.
     // Even the person's choice cannot interrupt a live gated engine call.
-    let admission=AdmissionGate::open(store,id)?;
+    let mut admission=AdmissionGate::open(store,id)?;
     for marker in pending.values(){
         if matches!(admission.states.get(marker),Some(AdmissionState::Started(_))){
             return Err(UNKNOWN_COMPARISON.into());
@@ -1165,9 +1168,21 @@ pub fn acknowledge_unknown(store:&Store,id:&str)->Result<Compare,String>{
             return Err(UNKNOWN_COMPARISON.into());
         }
     }
+    // Keep the preflight gate through ALL revocations. If a delayed
+    // request arrives between this scan and journal completion, its
+    // permission is already gone.
+    for marker in pending.values(){admission.revoke(marker)?;}
     drop(admission);
+    #[cfg(test)]
+    ON_ACK_REVOKED.with(|hook|{if let Some(hook)=hook.borrow_mut().take(){hook();}});
     for key in pending.keys(){operation.finish_send(key)?;}
     comparisons.get(id)?.ok_or_else(||UNKNOWN_COMPARISON.into())
+}
+
+#[cfg(test)]
+thread_local!{
+    static ON_ACK_RECONCILED:std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+    static ON_ACK_REVOKED:std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
 /// The exact words of a column's last admitted turn, from this profile.

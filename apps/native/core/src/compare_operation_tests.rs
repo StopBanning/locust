@@ -306,3 +306,21 @@ fn job223_person_can_reopen_old_unknown_without_an_automatic_send_but_not_while_
     assert!(old.starts_with("compare_send_1_"));
     assert_eq!(store.get(&compare.compare_id).unwrap().unwrap(),saved);
 }
+
+#[test]
+fn job223_acknowledgement_revokes_before_the_delayed_engine_can_enter(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut op)=store.create_guarded(input()).unwrap();
+    let marker=op.begin_send("start-a").unwrap();drop(op);
+    let dir=f.store.ledger_dir().unwrap();std::fs::create_dir_all(&dir).unwrap();
+    let dirty=dir.join("m_unreadable.jsonl");std::fs::write(&dirty,b"damaged header").unwrap();
+    // The first reconciliation sees unreadable evidence; it cannot revoke
+    // on that read. The person's explicit worker then sees a repaired file.
+    ON_ACK_RECONCILED.with(|hook|*hook.borrow_mut()=Some(Box::new(move||std::fs::remove_file(dirty).unwrap())));
+    let profile=f.store.clone();
+    ON_ACK_REVOKED.with(|hook|*hook.borrow_mut()=Some(Box::new(move||{
+        assert!(with_marked_admission(&profile,&marker,||panic!("delayed admission entered between scan and journal completion")).is_err());
+    })));
+    assert!(acknowledge_unknown(&f.store,&compare.compare_id).is_ok());
+    assert!(begin_operation(&f.store,&compare.compare_id).is_ok());
+}
