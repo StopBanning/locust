@@ -237,7 +237,7 @@ fn start_edit(s: &mut State) {
 /// The phone's request worker asks the queue's existing window owner,
 /// never a second writer with its own mutable row list. The Electron
 /// replace shape does not distinguish an Edit/Delete from a send removal.
-pub(super) fn desk_append(s:&mut State, workspace:std::path::PathBuf, value:serde_json::Value,
+pub(crate) fn desk_append(s:&mut State, workspace:std::path::PathBuf, value:serde_json::Value,
     answer:std::sync::mpsc::Sender<Result<serde_json::Value,String>>) -> bool {
     let unavailable=|answer:std::sync::mpsc::Sender<_>,why:&str|{
         let _=answer.send(Ok(serde_json::json!({"ok":false,"message":why})));false
