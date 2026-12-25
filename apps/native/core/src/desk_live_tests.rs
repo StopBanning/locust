@@ -171,3 +171,117 @@ fn job220_pending_history_is_byte_bounded_as_well_as_item_bounded(){
     let empty=DeskValue::Json(json!({"ok":true,"data":{"missions":[]}}));
     assert!(page.history("browser","mission-history:list",&empty).is_err());
 }
+
+fn host_with_history(handler:crate::desk_host::DeskHandler,tell:impl Fn(&str,&[crate::desk_host::DeskTell])->bool+Send+Sync+'static)->crate::desk_host::DeskHost{
+    use crate::desk_host::{DeskHost,DeskHostDeps,DeskWindow,DeskSender,DeskHelloInfo};
+    DeskHost::new(DeskHostDeps{
+        handlers:Arc::new(Mutex::new(HashMap::from([("mission-history:list".into(),handler)]))),
+        window:Arc::new(||Some(DeskWindow{destroyed:false,web_contents:DeskSender{id:1,main_frame_id:1,process_id:1,destroyed:false}})),
+        tell:Arc::new(tell),cover:Arc::new(|_|{}),hello:Arc::new(||Ok(DeskHelloInfo{
+            version:"fixture".into(),computer:"fixture".into(),theme:"dark".into()})),
+        waiting:Arc::new(Vec::new),changed:None,
+    })
+}
+fn update(seq:u64)->Value{
+    json!({"kind":"event","runId":"run_m_live","missionId":"m_live","event":{
+        "runId":"run_m_live","missionId":"m_live","sequence":seq,"type":"message.delta","payload":{"text":"one"}}})
+}
+fn page_at(seq:u64)->DeskValue{
+    DeskValue::Json(json!({"ok":true,"data":{"missions":[{"missionId":"m_live","eventCount":seq,"digest":"known","events":[]}]}}))
+}
+fn call(id:&str)->crate::desk_host::DeskAsk{
+    crate::desk_host::DeskAsk::Call{id:id.into(),channel:"mission-history:list".into(),args:"[]".into()}
+}
+fn take(host:&crate::desk_host::DeskHost,id:&str)->u64{
+    host.handle("browser",&[crate::desk_host::DeskAsk::Take{id:id.into()}]);
+    host.live_epoch().1
+}
+fn event_sequence(tells:&[crate::desk_host::DeskTell])->Vec<u64>{
+    tells.iter().filter_map(|item|match item{
+        crate::desk_host::DeskTell::Ev{channel,args} if channel=="codex-mission:update"=>
+            serde_json::from_str::<Value>(args).ok().and_then(|v|v[0]["event"]["sequence"].as_u64()),
+        _=>None,
+    }).collect()
+}
+
+#[test]
+fn job220_real_host_puts_the_history_reply_before_its_live_events_and_drops_old_page_callbacks(){
+    use crate::desk_host::DeskTell;
+    let sent=Arc::new(Mutex::new(Vec::new()));
+    let copy=sent.clone();
+    let host=host_with_history(Arc::new(|_,_|Ok(page_at(1))),move|_,items|{copy.lock().unwrap().extend_from_slice(items);true});
+    let old=take(&host,"take-old");
+    host.mirror_persisted_event("browser",old,Some(update(1)));
+    host.mirror_persisted_event("browser",old,Some(update(2)));
+    host.handle("browser",&[call("old-history")]);host.flush();
+    let first=sent.lock().unwrap().clone();
+    assert_eq!(event_sequence(&first),[2]);
+    let answer=first.iter().position(|x|matches!(x,DeskTell::ResOk{id,..} if id=="old-history")).unwrap();
+    let event=first.iter().position(|x|matches!(x,DeskTell::Ev{..})).unwrap();
+    assert!(answer<event);
+    sent.lock().unwrap().clear();
+    let new=take(&host,"take-new");
+    assert_ne!(old,new);
+    host.mirror_persisted_event("browser",old,Some(update(5)));
+    host.mirror_persisted_event("elsewhere",new,Some(update(6)));
+    host.mirror_persisted_event("browser",new,Some(update(3)));
+    host.handle("browser",&[call("new-history")]);host.flush();
+    assert_eq!(event_sequence(&sent.lock().unwrap()),[3]);
+}
+
+#[test]
+fn job220_old_history_worker_cannot_move_a_same_pairings_fresh_page_cut(){
+    use crate::desk_host::DeskTell;
+    let (entered,heard)=mpsc::channel();
+    let (release,wait)=mpsc::channel();
+    let gate=Mutex::new(Some(wait));
+    let sent=Arc::new(Mutex::new(Vec::new()));let copy=sent.clone();
+    let host=host_with_history(Arc::new(move|_,_|{
+        let waiting=gate.lock().unwrap().take();
+        if let Some(wait)=waiting{entered.send(()).unwrap();wait.recv_timeout(Duration::from_secs(30)).unwrap();Ok(page_at(1))}
+        else{Ok(page_at(2))}
+    }),move|_,items|{copy.lock().unwrap().extend_from_slice(items);true});
+    take(&host,"old-take");host.flush();
+    std::thread::scope(|scope|{
+        let job=scope.spawn(||{host.handle("browser",&[call("old-read")]);host.flush();});
+        heard.recv_timeout(Duration::from_secs(30)).unwrap();
+        let fresh=take(&host,"fresh-take");
+        host.mirror_persisted_event("browser",fresh,Some(update(2)));
+        host.mirror_persisted_event("browser",fresh,Some(update(3)));
+        release.send(()).unwrap();job.join().unwrap();
+    });
+    assert!(event_sequence(&sent.lock().unwrap()).is_empty(),"the old answer is not this page's cut");
+    host.handle("browser",&[call("fresh-read")]);host.flush();
+    let all=sent.lock().unwrap();
+    assert_eq!(event_sequence(&all),[3]);
+    let answer=all.iter().position(|t|matches!(t,DeskTell::ResOk{id,..} if id=="fresh-read")).unwrap();
+    let event=all.iter().position(|t|matches!(t,DeskTell::Ev{..})).unwrap();
+    assert!(answer<event);
+}
+
+#[test]
+fn job220_full_or_failed_live_delivery_requires_a_fresh_history_instead_of_replaying(){
+    use crate::desk_host::DeskTell;
+    let sent=Arc::new(Mutex::new(Vec::new()));let copy=sent.clone();
+    let fail=Arc::new(AtomicBool::new(false));let bad=fail.clone();
+    let host=host_with_history(Arc::new(|_,_|Ok(page_at(0))),move|_,items|{
+        copy.lock().unwrap().extend_from_slice(items);!bad.load(Ordering::Acquire)
+    });
+    let epoch=take(&host,"start");
+    host.handle("browser",&[call("first-history")]);host.flush();
+    for seq in 1..=513{host.mirror_persisted_event("browser",epoch,Some(update(seq)));}
+    host.flush();
+    assert!(event_sequence(&sent.lock().unwrap()).is_empty(),"a partial live batch is not a recovery ledger");
+    host.handle("browser",&[call("after-overflow")]);host.flush();
+    assert!(sent.lock().unwrap().iter().any(|t|matches!(t,DeskTell::ResErr{id,..} if id=="after-overflow")));
+    let restarted=take(&host,"fresh");
+    host.handle("browser",&[call("fresh-history")]);host.flush();
+    fail.store(true,Ordering::Release);
+    host.mirror_persisted_event("browser",restarted,Some(update(1)));host.flush();
+    fail.store(false,Ordering::Release);
+    host.mirror_persisted_event("browser",restarted,Some(update(2)));host.flush();
+    host.handle("browser",&[call("after-send-failed")]);host.flush();
+    let all=sent.lock().unwrap();
+    assert_eq!(event_sequence(&all),[1],"only the failed attempt, never a replay or later fragment");
+    assert!(all.iter().any(|t|matches!(t,DeskTell::ResErr{id,..} if id=="after-send-failed")));
+}
