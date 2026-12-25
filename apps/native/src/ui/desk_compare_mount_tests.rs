@@ -70,7 +70,8 @@ impl CompareWireEngine{
         let mission=format!("m_cmp_wire_{}",calls.len()+1);
         calls.push(CompareWireSend{mission:mission.clone(),prompt:job.prompt.clone(),prior:job.conversation.clone(),slot:slot.key.clone(),project:project.clone()});
         drop(calls);
-        if let Some((seen,release))=self.hold.lock().unwrap().take(){
+        let held=self.hold.lock().unwrap().take();
+        if let Some((seen,release))=held{
             seen.send(()).unwrap();release.recv_timeout(Duration::from_secs(30)).unwrap();
         }
         if self.lose_next.swap(false,Ordering::AcqRel){return Err("Locust's engine did not answer: fixture lost receipt".into())}
