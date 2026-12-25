@@ -247,34 +247,20 @@ impl Pages {
         if never_served(inside) {
             return refused(403, "Hidden files and keys are never served to a page.");
         }
-        let Ok(mut real) = root.path.join(inside).canonicalize() else {
-            return refused(404, "Not found.");
+        // Never canonicalize a resource path: even a metadata lookup must
+        // not follow a page's symlink. Open each component below the retained
+        // directory, and open a directory's index below that exact handle.
+        let mut file = match open_beneath(&root.directory, inside) {
+            Ok(file) => file,
+            Err(why) => return open_refusal(why),
         };
-        if !real.starts_with(&root.path) {
-            return refused(404, "Not found.");
-        }
-        if real.is_dir() {
-            real = match real.join("index.html").canonicalize() {
-                Ok(p) => p,
-                Err(_) => return refused(404, "Not found."),
-            };
-        }
-        let Ok(relative) = real.strip_prefix(&root.path) else {
-            return refused(404, "Not found.");
-        };
-        if never_served(relative) {
-            return refused(403, "Hidden files and keys are never served to a page.");
-        }
-        // The spelling requested by the page must also open beneath the
-        // retained directory. Never substitute a symlink's canonical target.
-        let Ok(mut file) = open_beneath(&root.directory, inside) else {
-            return refused(404, "Not found.");
-        };
+        let mut served = inside.to_path_buf();
         if file.metadata().is_ok_and(|m| m.is_dir()) {
-            let Ok(index) = open_beneath(&file, Path::new("index.html")) else {
-                return refused(404, "Not found.");
+            file = match open_beneath(&file, Path::new("index.html")) {
+                Ok(index) => index,
+                Err(why) => return open_refusal(why),
             };
-            file = index;
+            served.push("index.html");
         }
         let Ok(meta) = file.metadata() else {
             return refused(404, "Not found.");
@@ -295,10 +281,20 @@ impl Pages {
         Response {
             status: 200,
             body,
-            mime: mime(&real).into(),
+            mime: mime(&served).into(),
         }
     }
 }
+fn open_refusal(why: std::io::Error) -> Response {
+    #[cfg(unix)]
+    if matches!(why.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) {
+        // ENOTDIR includes a non-final symlink opened with O_DIRECTORY|O_NOFOLLOW.
+        return refused(403, "Outside the page's folder.");
+    }
+    let _ = why;
+    refused(404, "Not found.")
+}
+
 /// The authority of one mounted page. A fresh mount issues a fresh random origin even
 /// if another page shows the same folder; dropping it drops the retained descriptor.
 /// No host-wide roots, no other page's origin, and no read by a URL alone.
