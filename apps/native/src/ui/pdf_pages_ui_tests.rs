@@ -574,3 +574,44 @@ fn job226_pdf_owner_limits_the_raster_count_and_compressed_input() {
     assert_eq!(viewer.memo.reading.pictures.len(),limit);
     assert_eq!(viewer.total,limit+1);
 }
+
+#[test]
+fn job226_viewer_paths_are_not_thread_pictures_and_close_releases_them() {
+    let dir = temp("viewer-path-owner");
+    let path = "Scope.pdf";
+    let mut s = State::default();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.ledger.as_mut().unwrap().header.folder = Some(dir.0.to_string_lossy().into_owned());
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    std::fs::write(dir.0.join("page.png"), made_png(4,2,[32,123,200,255])).unwrap();
+    keep(&dir.0,path,crate::pdf::ReadablePdf { pdf:path.into(),text:None,pictures:vec!["page.png".into()],pages:1 });
+    crate::reply_actions::install_view(&mut s,crate::reply_actions::FileTarget { path:path.into(),start:1,end:1 },Ok("words".into()),Some(&dir.0));
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| row().w_full().h_full().children(crate::reply_actions::viewer_on(s,&Palette::new(false),"darwin",&[])),(1200.,1000.),rune::Env::new(false,1.)));
+    rt.frame(0.0);
+    let actual = |rt: &rune::Runtime<State>| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Scope.pdf, page 1"));
+    assert!(actual(&rt));
+    assert!(rt.state.thread_pictures.borrow().is_empty());
+    rt.update(|s,_| {
+        // Start the conversation's own picture scope, then retire it with a different visit.
+        let _ = crate::step_pictures::thread_picture(s,"page.png");
+        s.page_visit += 1;
+        let _ = crate::step_pictures::poll_changed(s, 1.0);
+    });
+    rt.frame(0.016);
+    assert!(actual(&rt));
+    assert!(rt.state.thread_pictures.borrow().is_empty());
+    assert_eq!(crate::step_pictures::viewer_handles_for_test(&rt.state),1);
+    let (x,y)=rt.find("file-reader/close").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert_eq!(crate::step_pictures::viewer_handles_for_test(&rt.state),0);
+}
+
+#[test]
+fn job226_landed_pdf_decode_is_seen_by_the_existing_picture_poll() {
+    let dir = temp("pdf-ready-wake");
+    let mut rt=install_owned_pdf(&dir.0,"Ready.pdf",made_png(4,2,[32,123,200,255]),1);
+    assert!(rt.elements().iter().any(|e|!e.exiting && e.label.as_deref()==Some("Ready.pdf, page 1")));
+    // Headless draw held the decoder; the existing live poll must notice exactly this landed page.
+    assert!(crate::step_pictures::poll_changed(&mut rt.state,1.0));
+    assert!(!crate::step_pictures::poll_changed(&mut rt.state,1.0));
+}

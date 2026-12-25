@@ -151,6 +151,9 @@ pub(super) fn clear_viewer(s: &State) {
     s.picture_checks.decoding.borrow_mut().retain(|(kind, _, _)| !matches!(kind, PictureKind::ViewerPdf(_)));
 }
 
+#[cfg(test)]
+pub(super) fn viewer_handles_for_test(s: &State) -> usize { s.picture_checks.viewer.borrow().len() }
+
 fn scope(s: &State, folder: &Path) {
     let (visit, owner, mission) = scope_id(s);
     let next = (visit, owner, mission, folder.to_owned());
