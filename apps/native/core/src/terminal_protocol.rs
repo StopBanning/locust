@@ -1,6 +1,7 @@
 //! The PTY answers only terminal questions, never arbitrary output. vt100's
 //! own streaming parser dispatches complete CSI/OSC sequences at the exact
 //! cursor position; no second scanner can mistake a title for a request.
+use super::terminal_mouse::{ModeScan,MouseMode,MouseProtocol,MouseEncoding};
 use std::{io::Write, sync::{Arc,Mutex,mpsc::{self,SyncSender,TrySendError},atomic::{AtomicBool,Ordering}}};
 
 pub(super) const MAX_PENDING_INPUT: usize = 128;
@@ -67,29 +68,52 @@ impl InputPipe {
 pub struct Responses {
     pipe: InputPipe,
     colors: Arc<Mutex<TerminalColors>>,
+    mouse:MouseMode,
 }
 impl Responses {
-    pub(super) fn new(pipe:InputPipe,colors:TerminalColors)->Self{Self{pipe,colors:Arc::new(Mutex::new(colors))}}
+    pub(super) fn new(pipe:InputPipe,colors:TerminalColors)->Self{Self{pipe,colors:Arc::new(Mutex::new(colors)),mouse:MouseMode::default()}}
     pub(super) fn colors(&self)->Arc<Mutex<TerminalColors>>{self.colors.clone()}
     fn send(&self,bytes:impl Into<Vec<u8>>){self.pipe.answer(bytes.into());}
 }
-pub type LiveParser=vt100::Parser<Responses>;
+pub struct LiveParser { inner:vt100::Parser<Responses>, scan:ModeScan }
+impl LiveParser {
+    pub(super) fn new(responses:Responses)->Self{
+        Self{inner:vt100::Parser::new_with_callbacks(super::nz(24),super::nz(80),10_000,responses),scan:ModeScan::default()}
+    }
+    pub fn screen(&self)->&vt100::Screen{self.inner.screen()}
+    pub fn screen_mut(&mut self)->&mut vt100::Screen{self.inner.screen_mut()}
+    pub fn set_size(&mut self,rows:std::num::NonZeroU16,cols:std::num::NonZeroU16){self.inner.set_size(rows,cols);}
+    pub fn mouse_mode(&self)->MouseMode{self.inner.callbacks().mouse}
+    pub fn process(&mut self,bytes:&[u8]){
+        let mut start=0;
+        for (i,b) in bytes.iter().copied().enumerate(){
+            if let Some(mode)=self.scan.advance(b,self.mouse_mode()){
+                self.inner.process(&bytes[start..=i]);
+                self.inner.callbacks_mut().mouse=mode;
+                start=i+1;
+            }
+        }
+        if start<bytes.len(){self.inner.process(&bytes[start..]);}
+    }
+}
 
-fn mode_status(screen:&vt100::Screen,private:bool,n:u16)->u8{
-    use vt100::{MouseProtocolMode as M,MouseProtocolEncoding as E};
+fn mode_status(screen:&vt100::Screen,mouse:MouseMode,private:bool,n:u16)->u8{
+    use MouseProtocol as M;
+    use MouseEncoding as E;
     let flag=|b|if b{1}else{2};
     if !private{return match n{2=>4,12=>3,_=>0}}
     match n{
         1=>flag(screen.application_cursor()),
         8=>3,
-        9=>flag(screen.mouse_protocol_mode()==M::Press),
+        9=>flag(mouse.protocol==M::Press),
         25=>flag(!screen.hide_cursor()),
         66=>flag(screen.application_keypad()),
         67|1005|1015=>4,
-        1000=>flag(screen.mouse_protocol_mode()==M::PressRelease),
-        1002=>flag(screen.mouse_protocol_mode()==M::ButtonMotion),
-        1003=>flag(screen.mouse_protocol_mode()==M::AnyMotion),
-        1006=>flag(screen.mouse_protocol_encoding()==E::Sgr),
+        1000=>flag(mouse.protocol==M::PressRelease),
+        1002=>flag(mouse.protocol==M::Drag),
+        1003=>flag(mouse.protocol==M::Any),
+        1006=>flag(mouse.encoding==E::Sgr),
+        1016=>flag(mouse.encoding==E::Pixels),
         47|1047|1049=>flag(screen.alternate_screen()),
         2004=>flag(screen.bracketed_paste()),
         // No fabricated state for modes that this parser does not expose.
@@ -114,7 +138,7 @@ impl vt100::Callbacks for Responses {
             (Some(b'$'),None,'p',_)|(Some(b'?'),Some(b'$'),'p',_)=>{
                 let private=i1==Some(b'?');
                 let prefix=if private{"?"}else{""};
-                self.send(format!("\x1b[{prefix}{first};{}$y",mode_status(screen,private,first)).into_bytes());
+                self.send(format!("\x1b[{prefix}{first};{}$y",mode_status(screen,self.mouse,private,first)).into_bytes());
             }
             _=>{}
         }
@@ -138,6 +162,6 @@ impl vt100::Callbacks for Responses {
 #[cfg(test)]
 pub(super) fn test_protocol(colors:TerminalColors)->(LiveParser,mpsc::Receiver<Vec<u8>>,InputPipe){
     let(pipe,rx)=InputPipe::channel();
-    let p=vt100::Parser::new_with_callbacks(super::nz(24),super::nz(80),10_000,Responses::new(pipe.clone(),colors));
+    let p=LiveParser::new(Responses::new(pipe.clone(),colors));
     (p,rx,pipe)
 }

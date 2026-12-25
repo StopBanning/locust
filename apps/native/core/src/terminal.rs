@@ -14,6 +14,9 @@ mod terminal_frames;
 #[path = "terminal_protocol.rs"]
 mod terminal_protocol;
 pub use terminal_protocol::{LiveParser, TerminalColors};
+#[path = "terminal_mouse.rs"]
+mod terminal_mouse;
+pub use terminal_mouse::{MouseAction,MouseEncoding,MouseEvent,MouseMode,MouseModifiers,MouseProtocol};
 use terminal_protocol::{InputPipe, Responses};
 #[cfg(test)]
 use terminal_protocol::{test_protocol, MAX_PENDING_INPUT};
@@ -73,7 +76,7 @@ impl Terminal {
         let writer=InputPipe::start(writer);
         let responses=Responses::new(writer.clone(),colors);
         let colors=responses.colors();
-        let screen=Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(nz(24),nz(80),10_000,responses)));
+        let screen=Arc::new(Mutex::new(LiveParser::new(responses)));
         let drawn = screen.clone();
         let eof = Arc::new(AtomicBool::new(false));
         let ended = eof.clone();
