@@ -290,6 +290,7 @@ fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palett
     e.role("button")
         .label(copy_accessible_name(label, "this reply"))
         .help(help)
+        .focusable(true)
         .on_press_tx(move |_s: &mut State, tx| request_copy(tx, body.clone()))
 }
 
@@ -1854,7 +1855,11 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                             feedback.as_ref(),
                             frame.source.to_owned(),
                             p,
-                        )))
+                        ).key(format!("reply-code-copy-{}",frame.index))
+                            .label(copy_accessible_name(
+                                copy_label(feedback.as_ref(), frame.source, Instant::now()),
+                                &format!("code block {}",frame.index+1),
+                            ))))
                         .child(card)
                 }
             })
