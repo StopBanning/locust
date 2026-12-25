@@ -85,6 +85,31 @@ pub struct ElementInfo {
     pub material: Option<crate::SystemMaterial>,
 }
 
+/// Passive facts from the retained view's real layout and input target table.
+/// Kept separate from ElementInfo: ordinary frames and element inspection do
+/// no additional shaping, measurement, hit-testing, or allocation for these.
+#[derive(Clone, Debug)]
+pub struct LayoutAuditProbe {
+    pub path: String,
+    pub parent: Option<String>,
+    /// Horizontal flex, as laid out, not guessed from a child's coordinates.
+    pub row: bool,
+    pub absolute: bool,
+    pub clip: bool,
+    pub scroll_x: bool,
+    pub scroll_y: bool,
+    pub wraps_text: bool,
+    pub cuts_text: bool,
+    /// (Widest actual laid-out line, inner available width), in layout points.
+    pub text_width: Option<(f32, f32)>,
+    /// Has a real enabled primary press or an editable field.
+    pub pressable: bool,
+    /// The real pointer-down route accepts the centre here or on its text.
+    pub centre_hits: bool,
+    /// Real primary target at the centre (not simply the top painted box).
+    pub centre_target: Option<String>,
+}
+
 /// An element [`Runtime::element_at`] found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picked {
@@ -383,6 +408,53 @@ impl<S: 'static> Runtime<S> {
         self.link_elements(&mut elements);
         self.highlight_elements(&mut elements);
         elements
+    }
+
+    /// A diagnostic inspection of the retained layout and primary pointer
+    /// targets from the finished frame. This calls no handlers and changes no
+    /// state; in particular the audit cannot activate an account or a network
+    /// action by examining a pressable's centre.
+    pub fn layout_audit(&self) -> Vec<LayoutAuditProbe> {
+        self.nodes.iter().enumerate().filter_map(|(i,n)| {
+            if self.subtree_exiting(i) || self.scene.presented(n.id).is_none() {
+                return None;
+            }
+            let style = self.layout.style(n.taffy);
+            let text = n.text.as_ref();
+            let text_width = n.text_layout.as_ref().filter(|_| n.run_layout.is_none()).map(|l| {
+                let width = l.lines().map(|line| {
+                    let m = line.metrics();
+                    m.advance - m.hanging_advance
+                }).fold(0.0f32, f32::max) / self.env.scale;
+                (width, (n.local.w - n.inset[0] - n.inset[2]).max(0.0))
+            });
+            let pressable = !n.a11y.disabled && self.allowed(i)
+                && (n.input.is_some() || n.handlers.on_press.is_some() || n.handlers.on_double_press.is_some());
+            let centre_target = if pressable {
+                self.drawn.get(i).and_then(|r| {
+                    let (x,y)=(r[0]+r[2]/2.0,r[1]+r[3]/2.0);
+                    self.in_viewport(x,y).then(|| self.primary_target(x,y)).flatten()
+                })
+            } else { None };
+            let centre_hits = centre_target.is_some_and(|target| {
+                std::iter::successors(Some(target), |&at| self.nodes[at].parent).any(|at| at == i)
+            });
+            Some(LayoutAuditProbe {
+                path:n.path.clone(),
+                parent:n.parent.map(|p|self.nodes[p].path.clone()),
+                row:matches!(style.flex_direction(), FlexDirection::Row | FlexDirection::RowReverse),
+                absolute:style.position()==Position::Absolute,
+                clip:n.vis.clip.is_some() || n.vis.clip_radius.is_some() || n.vis.clip_corners.is_some(),
+                scroll_x:n.scroll.is_some() && n.scroll_axes.x(),
+                scroll_y:n.scroll.is_some() && n.scroll_axes.y(),
+                wraps_text:text.is_some_and(|t|t.wrap || t.wrap_anywhere),
+                cuts_text:text.is_some_and(|t|t.truncate || t.truncate_fade || t.max_lines>0 || t.fit_line.is_some()) || n.elided.is_some(),
+                text_width,
+                pressable,
+                centre_hits,
+                centre_target:centre_target.map(|p|self.nodes[p].path.clone()),
+            })
+        }).collect()
     }
 
     /// Centre of the first element whose key is `key`, or whose path ends with `key` when it

@@ -287,6 +287,7 @@ pub use rune_motion::Vec2;
 pub use rune_motion::Velocity;
 pub use runtime::Cx;
 pub use runtime::ElementInfo;
+pub use runtime::LayoutAuditProbe;
 pub use runtime::Env;
 pub use runtime::HelpLook;
 pub use runtime::MotionElement;
