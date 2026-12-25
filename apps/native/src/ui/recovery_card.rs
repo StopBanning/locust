@@ -453,7 +453,7 @@ sys.stdin.read()
         let path=store.write_path(&cut_short).unwrap();
         // The engine went away after claiming this resume but before its
         // answer. The source ledger is the only surviving evidence.
-        locust_core::ledger_write::append_note_with_level(&path,"info","host.resume_admission","pending").unwrap();
+        locust_core::ledger_write::append_note_with_level(&path,"info","host.resume_admission","A resume of this run was asked for.").unwrap();
         let before=std::fs::read(&path).unwrap();
         click(&mut rt,"resume-from-checkpoint");
         pump(&mut rt,"the unknown answer",|s|s.flight.is_none());

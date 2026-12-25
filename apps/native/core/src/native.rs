@@ -2761,6 +2761,9 @@ impl Drop for ResumeClaim{
 }
 pub const RESUME_UNKNOWN: &str = "Resume not confirmed. Check the conversation before trying again.";
 const RESUME_ADMISSION: &str = "host.resume_admission";
+/// What the claim says in the record. An exported conversation prints it, so it is a sentence.
+const RESUME_ASKED: &str = "A resume of this run was asked for.";
+const RESUME_REFUSED: &str = "That resume was refused, so nothing was started.";
 
 pub fn resume_answer_unknown(why: &str) -> bool {
     why == RESUME_UNKNOWN || crate::desk_actions::unknown(why)
@@ -2828,7 +2831,7 @@ fn resume_recorded_from(store:&Store,request:ResumeRequest,desktop:bool,active:&
     // A prior launch that did not have a definite answer is never repeated,
     // even on reconnect or from another window. A known refusal can be retried.
     let previous=record.records.iter().rev().filter_map(|r|r.get("event")).find(|event|event["payload"]["code"]==RESUME_ADMISSION);
-    if previous.is_some_and(|event|event["payload"]["message"]!="refused") {return Err(RESUME_UNKNOWN.into());}
+    if previous.is_some_and(|event|event["payload"]["message"]!=RESUME_REFUSED) {return Err(RESUME_UNKNOWN.into());}
     if desktop && !matches!(ledger::read_transcript(&path).recovery, Some(crate::recovery::Offer::Resume{..})) {
         return Ok(refused("This mission cannot be resumed from here."));
     }
@@ -2875,7 +2878,7 @@ fn resume_recorded_from(store:&Store,request:ResumeRequest,desktop:bool,active:&
         runtime:Some(request.runtime),account:Some(request.account),..Default::default()};
     // Claim the launch durably before entering the ordinary admission. A
     // crash or ambiguous receipt cannot release this claim by elapsed time.
-    if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,"pending").is_err(){
+    if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,RESUME_ASKED).is_err(){
         return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
     }
     drop(disk_claim);
@@ -2883,7 +2886,7 @@ fn resume_recorded_from(store:&Store,request:ResumeRequest,desktop:bool,active:&
         Ok(started)=>started,
         Err(why) if resume_answer_unknown(&why)=>return Err(RESUME_UNKNOWN.into()),
         Err(why)=>{
-            if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,"refused").is_err(){return Err(RESUME_UNKNOWN.into());}
+            if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,RESUME_REFUSED).is_err(){return Err(RESUME_UNKNOWN.into());}
             return Ok(error(crate::desk_actions::start_error_code(&why),&format!("The mission could not be resumed. {why}")));
         }
     };
@@ -6649,6 +6652,11 @@ mod job222_resume_tests{
         let second=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|{began=true;Err("fixture refusal again".into())}).unwrap();
         assert!(began,"the first answer was a definite refusal, not an unknown start");
         assert_eq!(second["error"]["message"],"The mission could not be resumed. fixture refusal again");
+        // An exported conversation prints every host note, so each is a sentence.
+        let (path,_)=crate::desk_actions::recorded_ledger(&f.store,"m_resume_source").unwrap();
+        let said:Vec<_>=crate::ledger::read_ledger(&path).unwrap().records.iter()
+            .filter(|r|r["event"]["payload"]["code"]==RESUME_ADMISSION).map(|r|r["event"]["payload"]["message"].clone()).collect();
+        assert_eq!(said,[RESUME_ASKED,RESUME_REFUSED,RESUME_ASKED,RESUME_REFUSED]);
     }
     #[test]
     fn job229_resume_lost_answer_keeps_a_durable_claim_and_never_restarts() {
