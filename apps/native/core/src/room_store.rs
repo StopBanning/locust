@@ -434,7 +434,7 @@ fn post_to_json(p: &RoomPost) -> Value {
     Value::Object(obj)
 }
 
-fn room_to_json(r: &PublicRoom) -> Value {
+pub(crate) fn room_to_json(r: &PublicRoom) -> Value {
     json!({
         "roomId": r.room_id,
         "name": r.name,

@@ -1,0 +1,491 @@
+//! Public, read-only answers for the paired browser desk. Electron main/index.ts:
+//! 5045 (settings), 5872 (folders), 6934 (commands), 7325 (roster), 7592
+//! (groups), 7685 (rooms), 8477 (comparisons), 9014 (routines), 9185 (memory).
+//! Called on a request worker, never from a draw or a provider/CLI probe.
+//! The workspace is the host's captured folder, not a path chosen by the browser.
+
+use crate::desk_host::DeskValue;
+use crate::store::Store;
+use serde_json::{json, Map, Value};
+use std::{fs::File, io::{ErrorKind, Read}, path::Path};
+
+pub const CHANNELS: &[&str] = &[
+    "workspace-settings:read", "teammates:list", "groups:list", "rooms:list",
+    "folder:list", "routines:list", "memory:list", "runtime:commands", "compare:list",
+    "teammate:tune-lesson-list", "teammate:skills-list", "conversation:references",
+    "mission:storage", "panel-runs:list",
+];
+
+const UNREADABLE: &str = "The saved record could not be read.";
+const REFUSED: &str = "The request was rejected.";
+const MAX_READ: u64 = 4 * 1024 * 1024;
+
+/// Only absence falls through to the read-only Electron seed. A bad native
+/// receipt (including a directory or dangling link at its name) never does.
+fn read_json(path: &Path) -> Result<Option<Value>, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_READ => {},
+        _ => return Err(UNREADABLE.into()),
+    }
+    let mut buf = Vec::new();
+    File::open(path).map_err(|_| UNREADABLE)?
+        .take(MAX_READ + 1).read_to_end(&mut buf).map_err(|_| UNREADABLE)?;
+    if buf.len() as u64 > MAX_READ { return Err(UNREADABLE.into()); }
+    serde_json::from_slice(&buf).map(Some).map_err(|_| UNREADABLE.into())
+}
+
+fn own_json(store: &Store, name: &str) -> Result<Option<Value>, String> {
+    let path = store.root().join(name);
+    let checked = store.check(&path).map_err(|_| UNREADABLE)?;
+    if !checked.starts_with(store.root()) { return Err(UNREADABLE.into()); }
+    read_json(&path)
+}
+
+pub(crate) fn profile_json(store: &Store, name: &str) -> Result<Option<Value>, String> {
+    match own_json(store, name)? {
+        Some(value) => Ok(Some(value)),
+        None => read_json(&store.electron().join(name)),
+    }
+}
+
+fn object(fields: impl IntoIterator<Item = (String, Value)>) -> Value {
+    Value::Object(fields.into_iter().collect())
+}
+
+fn ok(data: Value) -> Value { json!({"ok": true, "data": data}) }
+fn wrap(result: Result<Value, String>, code: &str, message: &str) -> Value {
+    match result {
+        Ok(data) => ok(data),
+        Err(_) => json!({"ok": false, "error": {"code":code, "message":message}}),
+    }
+}
+
+fn message_result(result: Result<Value, String>, message: &str) -> Value {
+    match result {
+        Ok(data) => ok(data),
+        Err(_) => json!({"ok":false,"message":message}),
+    }
+}
+
+/// Field selection, never raw profile data. A known scalar cannot carry a
+/// nested unknown object, even if a stored optional value was malformed.
+fn scalars(value: &Value, fields: &[&str]) -> Value {
+    object(fields.iter().filter_map(|field| {
+        let v = value.get(*field)?;
+        (!v.is_object() && !v.is_array()).then(|| ((*field).into(), v.clone()))
+    }))
+}
+
+fn scalar_rows(value: &Value, allowed: &[&str]) -> Value {
+    json!(value.as_array().into_iter().flatten().map(|v| scalars(v, allowed)).collect::<Vec<_>>())
+}
+
+fn strings(value: &Value) -> Value {
+    json!(value.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>())
+}
+
+fn route(value: &Value) -> Value {
+    scalars(value, &["runtime","model","mode","account","effort"])
+}
+
+fn workspace_id(workspace: Option<&Path>) -> String {
+    workspace.map(crate::people::workspace_id).unwrap_or_default()
+}
+
+fn workspace_settings(store: &Store, workspace: Option<&Path>) -> Result<Value, String> {
+    let raw = profile_json(store, "teammates.json")?.unwrap_or_else(|| json!({"schemaVersion":1,"teammates":[]}));
+    check_team(&raw)?;
+    let mut settings = crate::workspace_settings::parse_settings(&raw["settings"]);
+    if !crate::org_policy::mode_allowed(Some(&crate::org_policy::current()), "auto") {
+        settings.auto_mode = false;
+    }
+    let key = workspace_id(workspace);
+    let mut value = crate::workspace_settings::settings_to_json(&settings);
+    let map = value.as_object_mut().expect("settings object");
+    // IPC:2768ff + index.ts forThisFolder — no private setting or another
+    // folder's check command goes to the renderer.
+    map.remove("checkCommands"); map.remove("checkFixes"); map.remove("transcriptView");
+    if let Some(command) = workspace.and_then(|_| settings.check_commands.get(&key)) { map.insert("checkCommand".into(), json!(command)); }
+    if let Some(tries) = workspace.and_then(|_| settings.check_fixes.get(&key)) { map.insert("checkFixTries".into(), json!(tries)); }
+    let held = &raw["settings"];
+    let suggestions = crate::about_you::suggestions(&held["aboutYouSuggestions"]);
+    if !suggestions.is_empty() { map.insert("aboutYouSuggestions".into(), json!(suggestions)); }
+    if crate::people::is_teammate_route(&held["newChatRoute"]) {
+        map.insert("newChatRoute".into(), route(&held["newChatRoute"]));
+    }
+    if let Some(plan) = crate::carry_on::parse_plan_runs_out(&held["planRunsOut"]) {
+        let mut p = json!({"runtime": plan.runtime, "automatic": plan.automatic});
+        if let Some(model) = plan.model { p["model"] = json!(model); }
+        map.insert("planRunsOut".into(), p);
+    }
+    Ok(value)
+}
+
+fn check_team(raw: &Value) -> Result<(), String> {
+    if raw["schemaVersion"] != 1 || !raw["teammates"].is_array() ||
+        ["missionOwners", "missionTitles", "missionSettled"].iter().any(|key| raw.get(*key).is_some_and(|v| !v.is_object())) ||
+        raw.get("missionPins").is_some_and(|v| !v.is_array()) ||
+        raw.get("settings").is_some_and(|v| !v.is_object()) {
+        return Err(UNREADABLE.into());
+    }
+    Ok(())
+}
+
+fn teammates(store: &Store) -> Result<Value, String> {
+    // One pair of raw reads, so owner names and the roster cannot refer to
+    // different reads of the same file. Native assignment wins when both name it.
+    let native = own_json(store, "teammates.json")?;
+    let electron = read_json(&store.electron().join("teammates.json"))?;
+    for record in electron.iter().chain(native.iter()) { check_team(record)?; }
+    let empty = json!({"teammates":[]});
+    let file = native.as_ref().or(electron.as_ref()).unwrap_or(&empty);
+    let policy = crate::org_policy::current();
+    let teammates: Vec<Value> = file["teammates"].as_array().into_iter().flatten()
+        .filter_map(crate::people::parsed_teammate)
+        .map(|entry| {
+            let mut shown = crate::people::managed_teammate(&entry, Some(&policy));
+            if let Some(picked) = shown.get("route").map(route) { shown["route"] = picked; }
+            shown
+        }).collect();
+    let mut owners = Map::new();
+    for record in electron.iter().chain(native.iter()) {
+        for (mission, who) in record["missionOwners"].as_object().into_iter().flatten() {
+            if crate::ledger::safe_id(mission) && who.as_str().is_some_and(crate::ledger::safe_id) {
+                owners.insert(mission.clone(), who.clone());
+            }
+        }
+    }
+    // Native titles, pins and settled replace the older Electron values,
+    // as ui/org.rs load_org:163–209 does (unpinning must survive reopening).
+    let titles = object(file["missionTitles"].as_object().into_iter().flatten()
+        .filter_map(|(id, v)| {
+            let raw = v.as_str()?.trim();
+            let title = crate::people::bounded(raw, 120);
+            (crate::ledger::safe_id(id) && !title.is_empty()).then(|| (id.clone(), json!(title)))
+        }).take(1000));
+    let mut seen = std::collections::HashSet::new();
+    let pins: Vec<&str> = file["missionPins"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter(|id| crate::ledger::safe_id(id) && seen.insert(*id)).take(50).collect();
+    let settled = object(file["missionSettled"].as_object().into_iter().flatten().filter_map(|(id, entry)| {
+        let at = entry["at"].as_str()?;
+        if !crate::ledger::safe_id(id) || chrono::DateTime::parse_from_rfc3339(at).is_err() { return None; }
+        let mut v = json!({"at":at});
+        if let Some(until) = entry["until"].as_str().filter(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok()) {
+            v["until"] = json!(until);
+        }
+        Some((id.clone(), v))
+    }).take(1000));
+    Ok(json!({"teammates":teammates,"missionOwners":owners,"missionTitles":titles,"missionPins":pins,"missionSettled":settled}))
+}
+
+fn groups(store: &Store) -> Result<Value, String> {
+    let listed = match profile_json(store, "groups.json")? {
+        None => crate::groups::ListedGroups::default(),
+        Some(raw) => crate::groups::parse_groups_str(&raw.to_string())?,
+    };
+    let mut value = crate::groups::listed_to_value(&listed, None);
+    value.as_object_mut().expect("groups object").remove("schemaVersion");
+    // listed_to_value keeps an unrecognized legacy route for disk round-trips,
+    // but an undefined public route never means forwarding its raw private data.
+    for (row, group) in value["groups"].as_array_mut().into_iter().flatten().zip(listed.groups) {
+        if group.route.is_none() { row.as_object_mut().expect("group").remove("route"); }
+    }
+    Ok(value)
+}
+
+fn folders(store: &Store, workspace: Option<&Path>) -> Result<Value, String> {
+    let file = profile_json(store, crate::folders::FOLDERS_FILE)?.unwrap_or_else(|| json!({"schemaVersion":1,"folders":[]}));
+    if file["schemaVersion"] != 1 || !file["folders"].is_array() { return Err(UNREADABLE.into()); }
+    let mut folders = crate::folders::parse_folders(&file);
+    folders.sort_by(|a,b| b.last_used_at.cmp(&a.last_used_at));
+    let install = crate::workspace_launch::startup_install_directory(std::env::current_exe().ok().as_deref());
+    let listed: Vec<Value> = folders.into_iter().map(|row| {
+        let mut v = json!({"id":row.id,"path":row.path,"name":row.name});
+        if let Some(at) = row.last_used_at { v["lastUsedAt"] = json!(at); }
+        if crate::workspace_launch::is_inside_directory(&row.path, install.as_deref(), cfg!(windows)) {
+            v["installFolder"] = json!(true);
+        }
+        v
+    }).collect();
+    let mut value = json!({"folders":listed});
+    if let Some(path) = workspace { value["currentId"] = json!(crate::people::workspace_id(path)); }
+    Ok(value)
+}
+
+/// Routines' public fields: no native launch receipt paths/settings, private
+/// hook code or a newer unknown store field. The routine parser validates
+/// the row first; the reader doesn't repair it or reconcile a run.
+fn routine(value: &Value) -> Value {
+    let mut r = scalars(value, &["routineId","name","teammateId","createdAt","runs","lastRunAt","workspaceId","inCopy",
+        "lastFailed","missedAt","paused","resumedAt"]);
+    r["route"] = route(&value["route"]);
+    r["steps"] = strings(&value["steps"]); r["learnedFrom"] = strings(&value["learnedFrom"]);
+    for (key, fields) in [
+        ("schedule", &["kind","hours","at","on","folder"][..]),
+        ("untilCheck", &["tries"][..]),
+        ("staged", &["attemptId","finishedAt","folder"][..]),
+        ("execution", &["hook","attemptId","status","step","of","startedAt","updatedAt","inCopy","goalTry","workspaceId",
+            "recovered","missionId","runId","followUpOf","reason","canContinue","settledAtDispatch","waitsForOk"][..]),
+    ] {
+        if let Some(raw) = value.get(key).filter(|v| v.is_object()) {
+            r[key] = scalars(raw, fields);
+        }
+    }
+    if value["schedule"]["days"].is_array() {
+        r["schedule"]["days"] = json!(value["schedule"]["days"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect::<Vec<_>>());
+    }
+    if r.get("staged").is_some() {
+        for key in ["changed","deleted"] { r["staged"][key] = strings(&value["staged"][key]); }
+    }
+    if r.get("execution").is_some() {
+        r["execution"]["route"] = route(&value["execution"]["route"]);
+        r["execution"]["steps"] = strings(&value["execution"]["steps"]);
+        if value["execution"]["handOffs"].is_array() { r["execution"]["handOffs"] = scalar_rows(&value["execution"]["handOffs"], &["teammateId","check","askFirst"]); }
+        if value["execution"]["untilCheck"].is_object() { r["execution"]["untilCheck"] = scalars(&value["execution"]["untilCheck"], &["tries"]); }
+    }
+    if value["handOffs"].is_array() { r["handOffs"] = scalar_rows(&value["handOffs"], &["teammateId","check","askFirst"]); }
+    if value["history"].is_array() { r["history"] = scalar_rows(&value["history"], &["kind","hookCalls","dueAt","recordedAt"]); }
+    if value["inputs"].is_array() {
+        r["inputs"] = json!(value["inputs"].as_array().into_iter().flatten().filter_map(crate::routine_inputs::RoutineInput::from_json)
+            .map(|v| v.to_json()).collect::<Vec<_>>());
+    }
+    r
+}
+
+fn routines(store: &Store) -> Result<Value, String> {
+    let file = profile_json(store,"routines.json")?.unwrap_or_else(|| json!({"schemaVersion":1,"routines":[]}));
+    let parsed = crate::routines::parsed_file(&file.to_string())?;
+    Ok(json!({"routines": parsed["routines"].as_array().into_iter().flatten().map(routine).collect::<Vec<_>>()}))
+}
+
+fn memory(value: &Value) -> Value {
+    let mut v = scalars(value, &["memoryId","text","scope","workspaceId","workspaceName","missionId","createdAt","status","enabled",
+        "name","updatedAt","replaces","forgets","lastBriefedAt","reason","basis","previousText"]);
+    v["by"] = scalars(&value["by"], &["teammateId","name"]);
+    if value["updatedBy"].is_object() { v["updatedBy"] = scalars(&value["updatedBy"], &["teammateId","name"]); }
+    if value["merges"].is_array() { v["merges"] = strings(&value["merges"]); }
+    v
+}
+
+fn memory_list(store: &Store, workspace: Option<&Path>) -> Result<Value, String> {
+    let file = crate::people::memories_read_only(store)?;
+    let key = workspace_id(workspace);
+    let mut changed = Map::new();
+    let memories: Vec<Value> = file["memories"].as_array().into_iter().flatten().map(|row| {
+        if let (Some(path), Some(id), Some(text), Some(at)) = (workspace, row["memoryId"].as_str(), row["text"].as_str(), crate::memory_file::last_written(row)) {
+            if row["status"] == "kept" && (row["scope"] == "global" || row["workspaceId"] == key) {
+                let files = crate::memory_file::changed_since(path,text,at);
+                if !files.is_empty() { changed.insert(id.to_owned(), json!(files)); }
+            }
+        }
+        memory(row)
+    }).collect();
+    let forgotten: Vec<Value> = file["forgotten"].as_array().into_iter().flatten().rev()
+        .map(|row| json!({"memory":memory(&row["memory"]),"forgottenAt":row["forgottenAt"],
+            "forgottenBy":scalars(&row["forgottenBy"], &["teammateId","name"])})).collect();
+    let mut result = json!({"memories":memories,"forgotten":forgotten,"changedSince":changed,"workspaceId":key,
+        "workspaceName":workspace.map(|p| crate::folders::folder_name(&p.to_string_lossy())).unwrap_or_default()});
+    if let Some(since) = file["briefTrackingSince"].as_str() { result["briefTrackingSince"] = json!(since); }
+    Ok(result)
+}
+
+fn runtime_commands(store: &Store) -> Result<Value, String> {
+    Ok(object(crate::runtime_commands::for_store(store).list_checked()?.into_iter().map(|(id, commands)| {
+        (id, json!(commands.into_iter().map(|c| json!({"name":c.name,"description":c.description,"argumentHint":c.argument_hint})).collect::<Vec<_>>()))
+    })))
+}
+
+fn compare_list(store: &Store) -> Result<Value,String> {
+    let path = store.root().join("compares.json");
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if !meta.is_file() || store.check(&path).is_err() { return Err(UNREADABLE.into()); }
+    }
+    Ok(json!({"compares":crate::compare::CompareStore::from_store(store)?.list()?
+        .iter().map(crate::compare::Compare::public_json).collect::<Vec<_>>()}))
+}
+
+fn tune_list(store: &Store, teammate: Option<&str>) -> Result<Value,String> {
+    Ok(json!({"lessons":crate::tune_lesson_store::list_checked(store, teammate)?.into_iter().map(|v|
+        json!({"lessonId":v.lesson_id,"teammateId":v.teammate_id,"compareId":v.compare_id,"createdAt":v.created_at,
+            "when":v.when,"do":v.r#do,"because":v.because,"confidence":v.confidence.as_str()})).collect::<Vec<_>>()}))
+}
+
+fn skills(store: &Store) -> Result<Value,String> {
+    Ok(json!({"skills":crate::teammate_skills::list_checked(store,None)?.into_iter().map(|v| {
+        let mut public = json!({"teammateId":v.teammate_id,"name":v.name,"description":v.description,"createdAt":v.added_at});
+        if let Some(id) = v.compare_id { public["compareId"] = json!(id); }
+        public
+    }).collect::<Vec<_>>()}))
+}
+
+fn panel_runs(store: &Store) -> Result<Value,String> {
+    let file = read_json(&store.electron().join("panel-runs.json"))?.unwrap_or_else(|| json!({"missionIds":[]}));
+    let ids = file["missionIds"].as_array().ok_or(UNREADABLE)?;
+    let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).filter(|id| crate::ledger::safe_id(id)).collect();
+    let oldest = ids.len().saturating_sub(crate::panel_runs::KEEP);
+    Ok(json!(&ids[oldest..]))
+}
+
+fn storage(store: &Store) -> Result<Value,String> {
+    // Match the Native Backup screen: the read-only Electron source is
+    // not counted in the space Native can reclaim.
+    let report = crate::retention::read_storage_report_kept(&store.ledger_dir().map_err(|_| UNREADABLE)?)?;
+    if report.unreadable_count != 0 { return Err(UNREADABLE.into()); }
+    let mut answer = json!({"missionCount":report.mission_count,"byteTotal":report.byte_total});
+    if let Some(at) = report.oldest_updated_at { answer["oldestUpdatedAt"] = json!(at); }
+    Ok(answer)
+}
+
+/// Reads the actual registered channel. Only the read variant of any
+/// argument-dependent channel is accepted; never hand a browser-listed
+/// reference action through to the store's mutators.
+pub fn read(store: &Store, workspace: Option<&Path>, channel:&str,args:&[DeskValue]) -> Result<DeskValue,String> {
+    if !CHANNELS.contains(&channel) { return Err(REFUSED.into()); }
+    let no_args = args.is_empty();
+    let value = match channel {
+        "teammate:tune-lesson-list" => {
+            let who = match args {
+                []|[DeskValue::Undefined] => None,
+                [DeskValue::Json(Value::String(id))] if crate::ledger::safe_id(id) => Some(id.as_str()),
+                _=>return Err(REFUSED.into()),
+            };
+            message_result(tune_list(store,who),"Tune lessons could not be read.")
+        }
+        "conversation:references" => {
+            let [DeskValue::Json(input)] = args else { return Err(REFUSED.into()); };
+            let Some(obj) = input.as_object() else { return Err(REFUSED.into()); };
+            if input["action"] != "list" || obj.keys().any(|k| !matches!(k.as_str(),"action"|"missionId")) { return Err(REFUSED.into()); }
+            let mission = match input.get("missionId") {
+                None => None,
+                Some(Value::String(id)) if crate::ledger::safe_id(id) => Some(id.as_str()),
+                _=>return Err(REFUSED.into()),
+            };
+            crate::references::desk_list(store, mission).unwrap_or_else(|message|json!({"ok":false,"message":message}))
+        }
+        _ if !no_args => return Err(REFUSED.into()),
+        "workspace-settings:read" => workspace_settings(store,workspace)?,
+        "teammates:list" => wrap(teammates(store),"TEAMMATES_UNAVAILABLE","The local teammate roster could not be read."),
+        "groups:list" => wrap(groups(store),"GROUPS_UNAVAILABLE","Groups could not be read."),
+        "rooms:list" => wrap(crate::room_store::list(store).map(|rows|json!({"rooms":rows.iter().map(crate::room_store::room_to_json).collect::<Vec<_>>()})),
+            "ROOMS_UNAVAILABLE","Rooms could not be read."),
+        "folder:list" => folders(store,workspace)?,
+        "routines:list" => wrap(routines(store),"ROUTINES_UNAVAILABLE","Routines could not be read."),
+        "memory:list" => wrap(memory_list(store,workspace),"MEMORY_REJECTED","Memory could not be read."),
+        "runtime:commands" => runtime_commands(store)?,
+        "compare:list" => wrap(compare_list(store),"COMPARE_REFUSED","The comparisons could not be read."),
+        "teammate:skills-list" => message_result(skills(store),"The teammate skills could not be read."),
+        "mission:storage" => wrap(storage(store),"STORAGE_UNAVAILABLE","Local mission history could not be read."),
+        "panel-runs:list" => panel_runs(store)?,
+        _ => return Err(REFUSED.into()),
+    };
+    Ok(DeskValue::Json(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> (tempfile::TempDir, Store) {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::with_codex(temp.path().join("native"), temp.path().join("electron"), vec![]).unwrap();
+        std::fs::create_dir_all(store.root()).unwrap();
+        std::fs::create_dir_all(store.electron()).unwrap();
+        (temp,store)
+    }
+    fn put(root:&Path,name:&str,value:Value) {
+        std::fs::write(root.join(name),value.to_string()).unwrap();
+    }
+    fn request(store:&Store,workspace:Option<&Path>,channel:&str,args:&[DeskValue])->Value {
+        read(store,workspace,channel,args).unwrap().to_json_lossy()
+    }
+
+    #[test]
+    fn job219_roster_reports_owners_and_titles_from_its_profile_without_private_route_fields() {
+        let (_temp,store) = fixture();
+        put(store.electron(),"teammates.json",json!({"schemaVersion":1,"teammates":[],"missionOwners":
+            {"m_old":"t_old","m_both":"t_old"},"missionTitles":{"m_both":"Old"},"missionPins":["m_old"]}));
+        put(store.root(),"teammates.json",json!({"schemaVersion":1,"teammates":[{
+            "teammateId":"t_new","name":"Test teammate","hue":crate::native::HUES[0],
+            "role":crate::native::ROLES[0],"createdAt":"2026-01-01T00:00:00Z",
+            "route":{"runtime":"codex","model":"account-default","mode":"ask","private":"not a public route field"}
+        }],"missionOwners":{"m_both":"t_new"},"missionTitles":{"m_both":"New"},"missionPins":[]}));
+        let answer=request(&store,None,"teammates:list",&[]);
+        assert_eq!(answer["ok"],true);
+        assert_eq!(answer["data"]["missionOwners"],json!({"m_old":"t_old","m_both":"t_new"}));
+        assert_eq!(answer["data"]["missionTitles"],json!({"m_both":"New"}));
+        assert_eq!(answer["data"]["missionPins"],json!([]));
+        assert_eq!(answer["data"]["teammates"][0]["teammateId"],"t_new");
+        assert!(!answer.to_string().contains("not a public route field"));
+    }
+
+    #[test]
+    fn job219_workspace_read_names_only_the_current_folders_check() {
+        let (temp,store)=fixture();
+        let path=temp.path().join("chosen");
+        let other=temp.path().join("other");
+        let key=workspace_id(Some(&path));
+        let other_key=workspace_id(Some(&other));
+        put(store.root(),"teammates.json",json!({"schemaVersion":1,"teammates":[],"settings":{
+            "checkCommands":{(key):"make test",(other_key):"do not send another folder's command"},
+            "checkFixes":{(key):2},
+            "notASetting":"do not send"
+        }}));
+        let answer=request(&store,Some(&path),"workspace-settings:read",&[]);
+        assert_eq!(answer["checkCommand"],"make test");
+        assert_eq!(answer["checkFixTries"],2);
+        assert!(!answer.to_string().contains("do not send"));
+        assert!(answer.get("checkCommands").is_none());
+        assert!(answer.get("checkFixes").is_none());
+    }
+
+    #[test]
+    fn job219_damaged_native_receipt_never_falls_back_to_an_empty_older_store() {
+        let (_temp,store)=fixture();
+        put(store.electron(),"routines.json",json!({"schemaVersion":1,"routines":[]}));
+        std::fs::write(store.root().join("routines.json"),"{broken").unwrap();
+        assert_eq!(request(&store,None,"routines:list",&[]),json!({"ok":false,"error":{"code":"ROUTINES_UNAVAILABLE","message":"Routines could not be read."}}));
+        let _=std::fs::remove_file(store.root().join("routines.json"));
+        assert_eq!(request(&store,None,"routines:list",&[]),json!({"ok":true,"data":{"routines":[]}}));
+        assert!(!store.root().join("routines.json").exists());
+    }
+
+    #[test]
+    fn job219_reference_channel_cannot_change_the_saved_set_or_name_an_unknown_mission() {
+        let (_temp,store)=fixture();
+        put(store.root(),crate::references::FILE,json!({"version":1,"items":{},"turns":{},"conversations":{}}));
+        let original=std::fs::read(store.root().join(crate::references::FILE)).unwrap();
+        let forged=[DeskValue::Json(json!({"action":"remove","missionId":"m_other"}))];
+        assert!(read(&store,None,"conversation:references",&forged).is_err());
+        let missing=[DeskValue::Json(json!({"action":"list","missionId":"m_other"}))];
+        assert_eq!(request(&store,None,"conversation:references",&missing)["ok"],false);
+        assert_eq!(request(&store,None,"conversation:references",&[DeskValue::Json(json!({"action":"list"}))]),json!({"ok":true,"references":[]}));
+        assert_eq!(std::fs::read(store.root().join(crate::references::FILE)).unwrap(),original);
+    }
+
+    #[test]
+    fn job219_folder_read_is_newest_first_and_names_the_selected_folder() {
+        let (temp,store)=fixture();
+        let a=temp.path().join("a");
+        let b=temp.path().join("b");
+        put(store.root(),crate::folders::FOLDERS_FILE,json!({"schemaVersion":1,"folders":[
+            {"id":workspace_id(Some(&a)),"path":a,"lastUsedAt":"2026-01-01T00:00:00Z","ignored":"private"},
+            {"id":workspace_id(Some(&b)),"path":b,"lastUsedAt":"2026-01-02T00:00:00Z"}
+        ]}));
+        let answer=request(&store,Some(&a),"folder:list",&[]);
+        assert_eq!(answer["currentId"],workspace_id(Some(&a)));
+        assert_eq!(answer["folders"][0]["name"],"b");
+        assert_eq!(answer["folders"][1]["name"],"a");
+        assert!(!answer.to_string().contains("private"));
+    }
+
+    #[test]
+    fn job219_read_commands_never_launches_a_runtime_and_refuses_a_damaged_register() {
+        let (_temp,store)=fixture();
+        let answer=request(&store,None,"runtime:commands",&[]);
+        assert!(answer["codex"].as_array().is_some_and(|rows| !rows.is_empty()));
+        let name=crate::runtime_commands::FILE;
+        std::fs::write(store.root().join(name),"{}").unwrap();
+        assert!(read(&store,None,"runtime:commands",&[]).is_err());
+        assert_eq!(std::fs::read_to_string(store.root().join(name)).unwrap(),"{}");
+    }
+}

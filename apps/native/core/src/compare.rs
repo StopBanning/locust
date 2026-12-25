@@ -353,6 +353,19 @@ impl Compare {
         Value::Object(obj)
     }
 
+    /// The public comparison, including calculated column folders as Electron's list does.
+    pub(crate) fn public_json(&self) -> Value {
+        let mut shown = self.to_json();
+        if let Some(slots) = shown["slots"].as_array_mut() {
+            for (slot, column) in slots.iter_mut().zip(&self.slots) {
+                if let Some(folder) = &column.folder {
+                    slot["folder"] = json!(folder);
+                }
+            }
+        }
+        shown
+    }
+
     fn from_json(val: &Value) -> Option<Self> {
         let obj = val.as_object()?;
         let compare_id = text_field(obj.get("compareId"), 80)?;

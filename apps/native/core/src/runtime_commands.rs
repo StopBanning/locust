@@ -168,6 +168,26 @@ impl RuntimeCommands<'_> {
         out
     }
 
+    /// A browser may read the already kept commands. No CLI is started by this read,
+    /// and a damaged native file cannot masquerade as an empty list or Electron's older one.
+    pub(crate) fn list_checked(&self) -> Result<BTreeMap<String, Vec<CommandInfo>>, String> {
+        let file = crate::desk_reads::profile_json(self.store, FILE)?;
+        let mut out = BTreeMap::new();
+        if let Some(file) = file {
+            if file["schemaVersion"] != 1 || !file["byRuntime"].is_object() {
+                return Err("The saved commands could not be read.".into());
+            }
+            for runtime in COMMAND_RUNTIMES {
+                if let Some(rows) = file["byRuntime"].get(runtime) {
+                    if !rows.is_array() { return Err("The saved commands could not be read.".into()); }
+                    out.insert(runtime.to_owned(), visible(runtime, &commands_from(rows)));
+                }
+            }
+        }
+        out.insert("codex".into(), codex_commands());
+        Ok(out)
+    }
+
     /// Take a runtime's list as its CLI sent it; true when it changed.
     pub fn set(&self, runtime: &str, commands: &[CommandInfo]) -> Result<bool, String> {
         if !COMMAND_RUNTIMES.contains(&runtime) {

@@ -600,6 +600,64 @@ pub fn list(store: &Store, copies: &Copies, mission: Option<&str>) -> Result<Vec
     Ok(out)
 }
 
+/// A browser's list is a read-only view of the saved references, not a
+/// refresh, download, grant, or change of the reference set. Its ancestry
+/// and cwd come from this particular profile. The caller's path never does.
+pub(crate) fn desk_list(store: &Store, mission: Option<&str>) -> Result<Value, String> {
+    const REFUSED: &str = "That conversation is not available. Its references were not changed.";
+    let file = crate::desk_reads::profile_json(store, FILE)
+        .map_err(|_| "Saved references could not be read. Nothing was changed.")?
+        .unwrap_or_else(|| json!({"version":1,"items":{},"turns":{},"conversations":{}}));
+    if file["version"] != 1 || !file["items"].is_object() || !file["turns"].is_object() || !file["conversations"].is_object() {
+        return Err("Saved references could not be read. Nothing was changed.".into());
+    }
+    // Find the scoped ledger before following a saved alias; a forgotten or
+    // unknown mission is never permission to select somebody else's references.
+    let meta = |id: &str| -> Result<crate::ledger::Metadata, String> {
+        if id.len() > 128 || !crate::ledger::safe_id(id) { return Err(REFUSED.into()); }
+        let own = store.ledger_dir().map_err(|_| REFUSED)?;
+        for dir in [own, store.electron().join("mission-ledger")] {
+            let path = dir.join(format!("{id}.jsonl"));
+            match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Ok(m) if m.is_file() => {
+                    return crate::ledger::read_metadata(&path).filter(|m| m.mission_id == id).ok_or_else(|| REFUSED.into());
+                }
+                _ => return Err(REFUSED.into()),
+            }
+        }
+        Err(REFUSED.into())
+    };
+    let Some(mission) = mission else { return Ok(json!({"ok":true,"references":[]})); };
+    let mut head = meta(mission)?;
+    let mut root=mission.to_owned();
+    let mut seen=std::collections::HashSet::new();
+    loop {
+        if !seen.insert(root.clone()) || seen.len() > 512 { return Err(REFUSED.into()); }
+        if let Some(alias) = file["turns"][&root].as_str() {
+            // An alias came from an admitted previous bind; still validate
+            // its id and ledger before using it as the lookup key.
+            let _ = meta(alias)?;
+            root=alias.to_owned();
+            break;
+        }
+        if let Some(parent) = head.parent {
+            head=meta(&parent)?;
+            root=parent;
+        } else { break; }
+    }
+    let ids = match file["conversations"].get(&root) {
+        None=>Vec::new(),
+        Some(v)=>v.as_array().ok_or("Saved references could not be read. Nothing was changed.")?.iter()
+            .map(|x| x.as_str().map(str::to_owned).ok_or("A saved reference could not be read. Nothing was sent."))
+            .collect::<Result<Vec<_>,_>>()?,
+    };
+    let items = checked(&file,&ids)?;
+    let mut answer=json!({"ok":true,"references":items.iter().map(item_json).collect::<Vec<_>>()});
+    if let Some(cwd)=file["folders"][mission].as_str(){answer["cwd"]=json!(cwd);}
+    Ok(answer)
+}
+
 /// cwd: the folder a turn ran in, as its start saved it (the chips' notes read it, as Electron's do).
 pub fn cwd(store: &Store, mission: &str) -> Option<String> {
     load(store).ok()?["folders"][mission].as_str().map(str::to_owned)
