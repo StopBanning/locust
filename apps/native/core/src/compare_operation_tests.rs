@@ -53,6 +53,7 @@ fn job221_compare_operation_releases_after_panic_and_never_holds_other_compariso
 #[test]
 fn job221_unknown_send_marker_survives_lost_worker_and_never_grants_an_empty_receipt(){
     let f=Fixture::new();
+    std::fs::create_dir_all(f.store.ledger_dir().unwrap()).unwrap();
     {
         let mut op=begin_operation(&f.store,"cmp_unknown").unwrap();
         op.begin_send("start-a").unwrap();
