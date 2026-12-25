@@ -589,6 +589,68 @@ mod tests {
     }
 
     #[test]
+    fn job222_b_stale_edits_and_unreadable_queue_are_not_authority() {
+        let root=std::env::temp_dir().join(format!("queue-conflict-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let original=saved_queued_messages(&serde_json::json!([
+            {"id":"one","key":"m_one","text":"First words"},
+            {"id":"two","key":"m_one","text":"Second words"}
+        ])).unwrap();
+        write_queue(&store,&original).unwrap();
+        let mut changed=original.clone();
+        changed[0].text="Revised by another window".into();
+        write_observed(&store,&original,&changed,None,&[],false).unwrap();
+        let mut stale_edit=original.clone();
+        stale_edit[0].text="An older edit".into();
+        assert!(write_observed(&store,&original,&stale_edit,None,&[],false).is_err());
+        assert!(write_observed(&store,&original,&original[1..],None,&[],false).is_err());
+        // Appending to a stale but unchanged row uses the current bytes.
+        let mut append=original.clone();
+        let mut added=original[1].clone();added.id="new".into();added.text="New words".into();append.push(added);
+        let merged=write_observed(&store,&original,&append,None,&[],false).unwrap();
+        assert_eq!(merged[0].text,"Revised by another window");
+        assert_eq!(merged.len(),3);
+        let mut collision=merged.clone();collision.push(merged[0].clone());
+        assert!(write_observed(&store,&merged,&collision,None,&[],false).is_err());
+        // An independently owned first row must not be overwritten by a new
+        // row reusing its ID, even though the old window never saw the ID.
+        assert!(write_observed(&store,&original,&merged,None,&[],false).is_err());
+        // New writes must not repair an unreadable queue as though it were empty.
+        let path=queue_path(&store).unwrap();
+        std::fs::write(&path,b"{not a list").unwrap();
+        assert!(write_observed(&store,&[],&original,None,&[],false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),b"{not a list");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job222_b_a_later_send_cannot_pass_an_unseen_earlier_row_or_claim_a_foreign_reservation() {
+        let root=std::env::temp_dir().join(format!("queue-front-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([
+            {"id":"first","key":"m_one","text":"Earlier words"},
+            {"id":"next","key":"m_one","text":"Later words"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        // Another window only saw next, but the disk now has first before it.
+        assert!(write_observed(&store,&rows[1..],&[],Some(&rows[1..]),&[],true).is_err());
+        let saved=write_observed(&store,&rows,&rows[1..],Some(&rows[..1]),&[],true).unwrap();
+        // A new row with a reserved ID is not a restoration by this owner.
+        assert!(write_observed(&store,&saved,&rows,None,&[],false).is_err());
+        // A still-unknown first receipt is not permission to send later words.
+        assert!(write_observed(&store,&saved,&[],Some(&saved),&[],true).is_err());
+        // Only the owner can return its original, and it is held even if
+        // the local failure carried no explicit retry/hold note.
+        let restored=write_observed(&store,&saved,&rows,None,&["first".into()],false).unwrap();
+        assert_eq!(restored[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        assert_eq!(restored.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["first","next"]);
+        assert!(read_for_desk(&store).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn job222_b_live_dispatch_protects_only_its_own_address() {
         let root=std::env::temp_dir().join(format!("queue-address-{}",new_queue_id()));
         std::fs::create_dir_all(root.join("electron")).unwrap();
