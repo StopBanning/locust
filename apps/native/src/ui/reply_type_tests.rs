@@ -515,7 +515,7 @@ fn code_corner(width:f32,dark:bool) {
     let before=long.rect;
     // Run a real horizontal gesture on the code's own viewport and make
     // sure the code moves under that viewport, not the pinned controls.
-    rt.wheel_xy(scroll.rect[0]+scroll.rect[2]/2.0,scroll.rect[1]+scroll.rect[3]/2.0,900.0,0.0);
+    rt.wheel_xy(scroll.rect[0]+scroll.rect[2]/2.0,scroll.rect[1]+scroll.rect[3]/2.0,-900.0,0.0);
     for _ in 0..16 {rt.frame(0.02);}
     let after=rt.elements().into_iter().find(|e|e.path==long.path).unwrap().rect;
     assert!(after[0]<before[0]-100.0,"the long line can actually scroll to later code");
