@@ -9,6 +9,11 @@ fn job221_desk_switch_names_only_a_known_project_and_lands_before_reply(){
     let stamp="2026-12-24T00:00:00Z";
     locust_core::folders::use_folder(&store,&a,stamp).unwrap();
     let target=locust_core::folders::use_folder(&store,&b,stamp).unwrap();
+    let install=root.0.join("install");std::fs::create_dir_all(install.join("resources")).unwrap();
+    std::fs::write(install.join("resources/app.asar"),b"fixture").unwrap();
+    let installed=locust_core::folders::use_folder(&store,&install,stamp).unwrap();
+    let gone=root.0.join("gone");std::fs::create_dir(&gone).unwrap();
+    let missing=locust_core::folders::use_folder(&store,&gone,stamp).unwrap();std::fs::remove_dir(&gone).unwrap();
     locust_core::native::set_open_folder(&store,&a).unwrap();
     let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
     rt.update(|s,_|{s.home.folder_path=Some(a.to_string_lossy().into_owned());});
@@ -26,7 +31,7 @@ fn job221_desk_switch_names_only_a_known_project_and_lands_before_reply(){
     desk_frame(&relay,&browser,2,json!([{ "kind":"take","id":"take" }]));
     pump_until(&mut rt,"browser holds window",|s|s.phone_anywhere_link.desk.as_ref().is_some_and(|d|d.active().is_some()));
     desk_frame(&relay,&browser,3,json!([{ "kind":"call","id":"wrong","channel":"folder:switch","args":json!([b.to_string_lossy()]).to_string() },{ "kind":"call","id":"open","channel":"folder:switch","args":json!([target.id]).to_string() }]));
-    pump_until(&mut rt,"switch holds",|_|started.load(Ordering::Acquire));
+    pump_until(&mut rt,"switch holds",|_|started.load(Ordering::Acquire)&&job219_desk_answer(&relay,&browser,"wrong").is_some());
     seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     assert!(job219_desk_answer(&relay,&browser,"open").is_none());
     assert_eq!(rt.state.home.folder_path.as_deref(),a.to_str());
@@ -39,6 +44,25 @@ fn job221_desk_switch_names_only_a_known_project_and_lands_before_reply(){
     desk_frame(&relay,&browser,4,json!([{ "kind":"call","id":"folder-list","channel":"folder:list","args":"[]" }]));
     pump_until(&mut rt,"new folder read",|_|job219_desk_answer(&relay,&browser,"folder-list").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"folder-list")["currentId"],target.id);
+    desk_frame(&relay,&browser,5,json!([
+        {"kind":"call","id":"installed","channel":"folder:switch","args":json!([installed.id]).to_string()},
+        {"kind":"call","id":"gone","channel":"folder:switch","args":json!([missing.id]).to_string()},
+        {"kind":"call","id":"bad","channel":"folder:switch","args":"[7]"}
+    ]));
+    pump_until(&mut rt,"refused folders",|_|["installed","gone","bad"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
+    assert_eq!(job219_read_value(&relay,&browser,"installed")["message"],"That is where Locust itself is installed. Pick a project folder instead.");
+    assert!(job219_read_value(&relay,&browser,"gone")["message"].as_str().unwrap().contains("is not there any more."));
+    assert_eq!(job219_read_value(&relay,&browser,"bad")["message"],"That folder could not be opened.");
+    let known=locust_core::folders::load(&store).unwrap();let mut duplicated=known.clone();duplicated.push(target.clone());
+    locust_core::folders::save(&store,&duplicated).unwrap();
+    desk_frame(&relay,&browser,6,json!([{"kind":"call","id":"duplicate","channel":"folder:switch","args":json!([target.id]).to_string()}]));
+    pump_until(&mut rt,"duplicate record refusal",|_|job219_desk_answer(&relay,&browser,"duplicate").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"duplicate")["ok"],false);
+    std::fs::write(store.root().join(locust_core::folders::FOLDERS_FILE),b"{").unwrap();
+    desk_frame(&relay,&browser,7,json!([{"kind":"call","id":"damaged","channel":"folder:switch","args":json!([target.id]).to_string()}]));
+    pump_until(&mut rt,"damaged record refusal",|_|job219_desk_answer(&relay,&browser,"damaged").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"damaged")["ok"],false);
+    assert_eq!(rt.state.home.folder_path.as_deref(),b.to_str());
 }
 
 #[test]

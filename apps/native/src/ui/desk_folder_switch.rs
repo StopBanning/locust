@@ -44,7 +44,11 @@ fn prepare(store:&Store,args:&[DeskValue])->Result<PathBuf,String>{
     Ok(path)
 }
 fn on_worker(store:&Store,shared:&Shared,args:&[DeskValue],wake:Option<&Waker>)->Result<DeskValue,String>{
-    let origin=shared.lock().unwrap_or_else(|e|e.into_inner()).origin.clone().filter(|o|o.owns(store)).ok_or(CHANGED)?;
+    let origin={let lane=shared.lock().unwrap_or_else(|e|e.into_inner());
+        // A caller whose earlier reply timed out may still have a window
+        // receipt pending. Never overwrite it or begin a second switch.
+        if lane.landed.is_some()||lane.after_publish.is_some(){return Err(UNKNOWN.into());}
+        lane.origin.clone().filter(|o|o.owns(store)).ok_or(CHANGED)?};
     // Read the durable chooser receipt before the potentially held ID lookup.
     // If the displayed folder already lags a newer choice, do not replace it.
     let before=native::open_folder_receipt(store)?;
@@ -61,7 +65,6 @@ fn on_worker(store:&Store,shared:&Shared,args:&[DeskValue],wake:Option<&Waker>)-
     };
     let (answer,rx)=mpsc::sync_channel(1);
     { let mut lane=shared.lock().unwrap_or_else(|e|e.into_inner());
-      if lane.landed.is_some() || lane.after_publish.is_some(){return Err(UNKNOWN.into());}
       lane.landed=Some(Land{from:origin,folder,answer}); }
     if let Some(wake)=wake{wake();}
     rx.recv_timeout(Duration::from_secs(30)).map_err(|_|UNKNOWN.into())
