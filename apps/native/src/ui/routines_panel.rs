@@ -959,7 +959,7 @@ fn runner_choice(s: &State, p: &Palette) -> El {
             .child(crate::look::faces::worn_face(s, "routine-runner", &teammate.id, &teammate.name,
                 s.looks.get(&teammate.id), 22.0, &l)
                 .key("routine-runner-face"))
-            .child(text(line).key("routine-runs-it").font(type_::LABEL).color(p.secondary).wrap().shrink());
+            .child(form_note(&crate::window_glass::dialog_look(s, p.dark), line).key("routine-runs-it").shrink());
     }
     let mut choice = col().gap(6.0)
         .child(text("Who runs it").font(type_::LABEL).color(p.secondary))
@@ -1120,15 +1120,6 @@ fn editor_view(s: &State, p: &Palette) -> El {
     let l = crate::window_glass::dialog_look(s, p.dark);
     let refusal = save_refusal(s);
     let mut editor = col().w_full().gap(18.0);
-    if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty() && !(panel.new_runner_prompt && *why == "Choose which teammate runs this routine.")) {
-        editor = editor.child(form_note(&l, reason.clone()).key("routine-save-refusal"));
-    }
-    if let Some(may) = may_do_view(s, p) {
-        editor = editor.child(may);
-    }
-    if edited_while_running(&panel.entry) {
-        editor = editor.child(form_note(&l, RUNNING_NOTE).key("routine-running-note"));
-    }
     // RoutineDialog.tsx:237–249; .lc-dialog__fields, .lc-fieldlabel and .lc-input.
     editor = editor.child(col().key("routine-editor-name-field").w_full().gap(l.t.px("space-4"))
         .child(text("Name").font(TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary")))
@@ -1136,9 +1127,20 @@ fn editor_view(s: &State, p: &Palette) -> El {
             .key("routine-editor-name").label("Name").placeholder("Nightly tidy", l.c("text-muted"))
             .on_edit(|s: &mut State| &mut s.routines.fields[0])));
 
-    editor = editor.child(runner_choice(s, p));
-    if s.teammates.len() > 1 {
-        editor = editor.child(form_note(&l, "Each step can go to another teammate; a checker must approve for the run to count as done."));
+    // RoutineDialog.tsx:253–424. Name, existing owner's route, permission
+    // choices and running note, then the new-owner picker when needed.
+    if !panel.new_runner_prompt && !panel.choose_runner {
+        editor = editor.child(runner_choice(s, p));
+    }
+    if let Some(may) = may_do_view(s, p) {
+        editor = editor.child(may);
+    }
+    editor = editor.child(where_and_goal(s, p));
+    if edited_while_running(&panel.entry) {
+        editor = editor.child(form_note(&l, RUNNING_NOTE).key("routine-running-note"));
+    }
+    if panel.new_runner_prompt || panel.choose_runner {
+        editor = editor.child(runner_choice(s, p));
     }
     let max_steps = locust_core::routine_draft::MAX_ROUTINE_STEPS;
     let count = format!("Steps {} of {max_steps}", panel.steps.len());
@@ -1189,11 +1191,6 @@ fn editor_view(s: &State, p: &Palette) -> El {
         });
     }
     editor = editor.child(steps.child(add_step));
-    if panel.truncated {
-        editor = editor.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
-            .key("routine-truncated").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
-    }
-    editor = editor.child(where_and_goal(s, p));
     let mut schedule = col().key("routine-schedule").w_full().gap(8.0)
         .child(field_label(&l, "Runs on its own"));
     let mut kinds = Vec::new();
@@ -1313,6 +1310,21 @@ fn editor_view(s: &State, p: &Palette) -> El {
     // not a shelf notice buried behind its scrim.
     editor = editor.child(schedule);
     editor = editor.child(inputs_editor(s, p));
+    if panel.truncated {
+        editor = editor.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))
+            .key("routine-truncated").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
+    }
+    let mut note = "Each step runs only after the one before it finishes. A step that fails ends the routine there.".to_owned();
+    if panel.steps.len() > 1 {
+        note.push_str(" A step set to wait for your OK starts when you go ahead on the routine’s card, and your phone and chat apps are told.");
+    }
+    if s.teammates.len() > 1 || (panel.opened_as_chain && !s.teammates.is_empty()) {
+        note.push_str(" A step handed to another teammate is given the answer of the step before it; a checker must approve for the run to count as done.");
+    }
+    editor = editor.child(form_note(&l, note).key("routine-steps-note"));
+    if let Some(reason) = refusal.as_ref().filter(|why| !why.is_empty() && !(panel.new_runner_prompt && *why == "Choose which teammate runs this routine.")) {
+        editor = editor.child(form_note(&l, reason.clone()).key("routine-save-refusal"));
+    }
     if !panel.error.is_empty() {
         editor = editor.child(text(panel.error.clone()).key("routine-editor-error")
             .font(type_::BODY).color(l.c("red-text")).wrap());
@@ -2228,20 +2240,18 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
     };
     // A run that only reads changes nothing, so where it changes things is not asked (RoutineDialog: `!readsOnly`); and
     // where "What a run may do" is shown, it already says what lands in the folder.
-    let mut out = col().gap(6.0);
-    if s.routines.reads_only != Some(true) {
-        out = out.child(field_label(&l, "Where it works"))
-            .child(segments(&l, "routine-in-copy-track", "Where it works", places));
-    }
+    let mut out = col().key("routine-goal-and-place").gap(8.0);
     if s.routines.reads_only.is_none() {
         out = out.child(form_note(&l, change_words(s)));
     }
-    // When its steps are done, and where it works, are asked only of a run that may change files (RoutineDialog).
+    // RoutineDialog.tsx:323–377: goal before location, neither for a read-only run.
     if s.routines.reads_only == Some(true) {
         return out;
     }
     out.child(field_label(&l, "When its steps are done")).child(goal)
         .child(form_note(&l, goal_note).key("routine-goal-note"))
+        .child(field_label(&l, "Where it works"))
+        .child(segments(&l, "routine-in-copy-track", "Where it works", places))
 }
 
 /// Why Run cannot be pressed now (AutomationsScreen.tsx), or None: its teammate is gone, its last run's changes wait

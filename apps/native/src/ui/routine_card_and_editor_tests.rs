@@ -721,3 +721,16 @@ fn job231_template_picker_uses_final_ui_caption_and_description_leading() {
     assert!((summary.text_style.unwrap().line_height - 18.85).abs() < 0.01);
     assert!(summary.rect[1] >= meta.rect[1]);
 }
+
+#[test]
+fn job231_editor_names_then_permissions_goal_place_steps_schedule_and_inputs() {
+    let all = draw(file_routine("accept-edits"));
+    let y = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect[1];
+    let order = ["routine-editor-name", "routine-runs-it", "routine-may-track",
+        "routine-goal-track", "routine-in-copy-track", "routine-step-count",
+        "routine-schedule-track", "routine-inputs", "routine-steps-note"];
+    assert!(order.windows(2).all(|pair| y(pair[0]) < y(pair[1])), "{:?}", order.map(y));
+    let note = all.iter().find(|e| e.key.as_deref() == Some("routine-steps-note")).unwrap();
+    assert!(note.text.as_deref().unwrap().starts_with("Each step runs only after the one before it finishes."));
+    assert_eq!(note.text_style.unwrap().line_height, 19.5);
+}
