@@ -1413,4 +1413,7 @@ fn job231_d_teammate_title_uses_the_dialog_tracking() {
     let subtitle=info(&rt,"team-dialog-sub");
     let close=info(&rt,"team-dialog-close");
     assert!(subtitle.target[0]+subtitle.target[2]<=close.target[0]);
+    let audit=rt.layout_audit();
+    let probe=audit.iter().find(|p|p.path==subtitle.path).unwrap();
+    assert!(probe.cuts_text && !probe.wraps_text,"subtitle is a cut single line");
 }

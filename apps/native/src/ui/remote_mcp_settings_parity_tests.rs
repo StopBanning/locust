@@ -167,17 +167,12 @@ fn job216_remote_mcp_switch_waits_for_the_first_real_state() {
 
 #[test]
 fn job231_d_remote_mcp_note_measures_unrounded_ch() {
-    for dark in [true,false] {
-        let mut rt=Runtime::with_text(State::default(), move |_,_| {
-            col().w_full().child(settings_note(&crate::look::controls::Look::new(dark),"A note that is long enough to wrap. ".repeat(20)).key("actual-remote-note"))
-        }, (1000.0,600.0), Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
-        rt.frame(0.0);
-        let all=rt.elements();
-        let note=get(&all,"actual-remote-note");
-        let sty=note.text_style.unwrap();
-        let mut fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
-        // .lc-settings__note 58ch, shell.css:25730–36; Figtree zero glyph.
-        let expected=58.0*fonts.layout_rich("0",&[],sty,1.0,None).full_width();
-        assert!((note.target[2]-expected).abs()<0.6, "{} != {expected}", note.target[2]);
-    }
+    // Real Settings row and lede, whose text is long enough for the 58ch cap.
+    let rt=settings(true);
+    let all=rt.elements();
+    let note=get(&all,"remote-mcp-lede");
+    let sty=note.text_style.unwrap();
+    // .lc-settings__note 58ch, shell.css:25730–36, measured by the same face.
+    let expected=58.0*rune::text::advance("0",sty);
+    assert!((note.target[2]-expected).abs()<0.6, "{} != {expected}",note.target[2]);
 }
