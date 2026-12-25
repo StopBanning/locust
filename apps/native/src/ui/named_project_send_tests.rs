@@ -198,6 +198,11 @@ fn job218_named_project_unknown_answer_holds_the_packet_until_explicit_restore()
     // only a definite response.ok=false switches back, not a lost answer.
     assert_eq!(rt.state.home.folder_path.as_deref(),w.tree.to_str());
     assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.tree.to_str());
+    // A press drawn for an earlier message must not take back the one waiting here now.
+    let here=unknown_here(&rt.state).unwrap().1;
+    rt.update(|s,tx|restore(s,tx,here.wrapping_add(1)));
+    assert_eq!(unknown_here(&rt.state).unwrap().1,here,"the waiting message is still held");
+    assert_eq!(rt.state.draft.text,"");
     press(&mut rt,"named-project-send-restore");
     assert_eq!(rt.state.draft.text,text);
     assert_eq!(rt.state.attached,[w.brief.to_string_lossy().into_owned()]);

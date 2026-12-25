@@ -192,4 +192,33 @@ mod tests {
         drop(second);
         let _=std::fs::remove_dir_all(root);
     }
+
+    // The engine starts before the window has restored Scout or the phone: what was saved last already counts, from
+    // this app's file, or from Electron's while this app has none.
+    #[test]
+    fn the_engine_knows_the_saved_quiet_hours_cards_and_night_switch_before_any_window_speaks() {
+        let root=std::env::temp_dir().join(format!("locust-alert-{}",crate::invariants::unique_nanos()));
+        let (own,electron)=(root.join("native"),root.join("electron"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&electron).unwrap();
+        let hour=|h|Local.with_ymd_and_hms(2026,1,5,h,30,0).single().unwrap().timestamp_millis();
+        let saved=|from:u32,to:u32,card:&str|serde_json::json!({"settings":{"quiet":{"from":from,"to":to}},"cards":[{"cardId":card}]}).to_string();
+        let file=crate::scout::store::SCOUT_FILE;
+        std::fs::write(electron.join(file),saved(13,15,"card_electron")).unwrap();
+
+        let first=AlertInputs::new(own.clone());
+        first.bootstrap(&electron);
+        assert!(first.quiet(hour(14)) && !first.quiet(hour(16)),"Electron's saved hours, while this app has no file");
+        assert!(first.card_open("card_electron") && !first.card_open("card_own"));
+        assert!(!first.night());
+
+        std::fs::write(own.join(file),saved(16,18,"card_own")).unwrap();
+        std::fs::write(own.join(crate::phone_anywhere::PHONE_ANYWHERE_FILE),r#"{"nightApprovals":true}"#).unwrap();
+        let later=AlertInputs::new(own.clone());
+        later.bootstrap(&electron);
+        assert!(later.quiet(hour(17)) && !later.quiet(hour(14)),"this app's own hours win");
+        assert!(later.card_open("card_own") && !later.card_open("card_electron"));
+        assert!(later.night());
+        let _=std::fs::remove_dir_all(root);
+    }
 }
