@@ -2759,21 +2759,43 @@ struct ResumeClaim((PathBuf,String));
 impl Drop for ResumeClaim{
     fn drop(&mut self){crate::invariants::lock(&RESUMING).retain(|m|m!=&self.0);}
 }
-pub fn resume_recorded(request:ResumeRequest)->Result<Value,String>{
-    let store=store().ok_or("Native data folder could not be determined.")?;
-    resume_recorded_with(&store,request,&|m|owns(m),|job,origin,prepared|send_inner_with_place(job,origin,None,None,Some(prepared),false))
+pub const RESUME_UNKNOWN: &str = "Resume not confirmed. Check the conversation before trying again.";
+const RESUME_ADMISSION: &str = "host.resume_admission";
+
+pub fn resume_answer_unknown(why: &str) -> bool {
+    why == RESUME_UNKNOWN || crate::desk_actions::unknown(why)
 }
+
+pub fn resume_recorded(request:ResumeRequest)->Result<Value,String>{
+    resume_request(request, false)
+}
+/// The desktop card can request its composer's mode, including Auto, via the
+/// ordinary Send policy. Browser Resume remains unable to request Auto.
+pub fn resume_window(request:ResumeRequest)->Result<Value,String>{
+    resume_request(request, true)
+}
+fn resume_request(request:ResumeRequest, desktop:bool)->Result<Value,String>{
+    let store=store().ok_or("Native data folder could not be determined.")?;
+    resume_recorded_from(&store,request,desktop,&|m|owns(m),|job,origin,prepared|send_inner_with_place(job,origin,None,None,Some(prepared),false))
+}
+#[cfg(test)]
 fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)->bool,
+    start:impl FnOnce(Send,Origin,&ResumePrepared)->Result<Started,String>)->Result<Value,String>{
+    resume_recorded_from(store,request,false,active,start)
+}
+fn resume_recorded_from(store:&Store,request:ResumeRequest,desktop:bool,active:&dyn Fn(&str)->bool,
     start:impl FnOnce(Send,Origin,&ResumePrepared)->Result<Started,String>)->Result<Value,String>{
     let error=|code:&str,message:&str|json!({"ok":false,"error":{"code":code,"message":message}});
     let refused=|message:&str|error("HANDOFF_REFUSED",message);
     if !ledger::safe_id(&request.mission){return Ok(error("RUN_NOT_ACTIVE","That mission id is not one this app wrote."));}
     let mission=&request.mission;
     let mode=requested_mode(Some(&request.mode));
-    if mode==Mode::Auto{return Err(crate::desk::WINDOW_ONLY_SAYS.into());}
+    if mode==Mode::Auto && !desktop{return Err(crate::desk::WINDOW_ONLY_SAYS.into());}
     // A source may have been removed or carried elsewhere since the
     // browser showed it. Reuse the existing local conversation authority.
-    if let Err(why)=crate::desk_actions::desk_queue_destination(store,&request.folder,mission){return Ok(refused(&why));}
+    if !desktop {
+        if let Err(why)=crate::desk_actions::desk_queue_destination(store,&request.folder,mission){return Ok(refused(&why));}
+    }
     let anchor=crate::desk_actions::conversation_root(store,mission)?;
     if active(mission)||active(&anchor){return Ok(refused("That mission is still running, so there is nothing to resume."));}
     if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str()){
@@ -2796,6 +2818,13 @@ fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)-
     if !store.ledger_dir().is_ok_and(|d|path.starts_with(d)){
         return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
     }
+    // A prior launch that did not have a definite answer is never repeated,
+    // even on reconnect or from another window. A known refusal can be retried.
+    let previous=record.records.iter().rev().filter_map(|r|r.get("event")).find(|event|event["payload"]["code"]==RESUME_ADMISSION);
+    if previous.is_some_and(|event|event["payload"]["message"]!="refused") {return Err(RESUME_UNKNOWN.into());}
+    if desktop && !matches!(ledger::read_transcript(&path).recovery, Some(crate::recovery::Offer::Resume{..})) {
+        return Ok(refused("This mission cannot be resumed from here."));
+    }
     let metadata=record.records.first().and_then(|r|r.get("metadata")).ok_or("The mission could not be reconciled, so nothing was resumed.")?;
     let route=recorded_turn_route(metadata).ok_or("The conversation's route could not be read.")?;
     let switching=route.runtime!=request.runtime||route.account!=request.account;
@@ -2811,8 +2840,12 @@ fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)-
         Some(id)=>roster_in(store)?.into_iter().find(|t|t.id==*id).ok_or("That teammate is no longer in the team.")?,
         None=>nobody(None,None),
     };
-    let workspace=metadata["workspaceId"].as_str().filter(|s|!s.is_empty()&&*s!="native").ok_or("The conversation's folder could not be read.")?;
-    let folder=match run_folder_choice(store,store.electron(),&teammate,Some(request.folder.clone()),Some(workspace))?{
+    let workspace=metadata["workspaceId"].as_str().filter(|s|!s.is_empty()&&*s!="native");
+    if !desktop && workspace.is_none(){return Ok(refused("The conversation's folder could not be read."));}
+    // Desktop uses the ordinary recorded-folder resolver; no new folder is
+    // invented when a conversation belongs to a different workspace.
+    let named=(!request.folder.as_os_str().is_empty()).then_some(request.folder.clone());
+    let folder=match run_folder_choice(store,store.electron(),&teammate,named,workspace)?{
         RunFolder::Here(path)=>path.canonicalize().map_err(|_|"The conversation's folder could not be read.")?,
         why=>return Ok(refused(&why.refusal().unwrap_or_default())),
     };
@@ -2830,15 +2863,25 @@ fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)-
     }
     let prepared=ResumePrepared{anchor:anchor.clone(),mission:mission.clone(),link:json!({"missionId":mission,"checkpointEpoch":epoch,"reason":if switching{"route-switch"}else{"follow-up"}}),omitted:brief.omitted};
     let job=Send{teammate,conversation:Some(anchor.clone()),prompt,model:request.model,effort:request.effort};
+    let expected_runtime=request.runtime.clone();
     let origin=Origin{mode:Some(mode),folder:Some(folder),started_by:Some(json!({"kind":"resume","epoch":epoch})),
         runtime:Some(request.runtime),account:Some(request.account),..Default::default()};
+    // Claim the launch durably before entering the ordinary admission. A
+    // crash or ambiguous receipt cannot release this claim by elapsed time.
+    if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,"pending").is_err(){
+        return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
+    }
     let started=match start(job,origin,&prepared){
         Ok(started)=>started,
-        Err(why) if crate::desk_actions::unknown(&why)=>return Err("Resume not confirmed. Check the conversation before trying again.".into()),
-        Err(why)=>return Ok(error(crate::desk_actions::start_error_code(&why),&format!("The mission could not be resumed. {why}"))),
+        Err(why) if resume_answer_unknown(&why)=>return Err(RESUME_UNKNOWN.into()),
+        Err(why)=>{
+            if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,"refused").is_err(){return Err(RESUME_UNKNOWN.into());}
+            return Ok(error(crate::desk_actions::start_error_code(&why),&format!("The mission could not be resumed. {why}")));
+        }
     };
-    crate::desk_actions::resume_receipt(store,started,&anchor,mission,epoch)
-        .ok_or("Resume not confirmed. Check the conversation before trying again.".into())
+    crate::desk_actions::resume_receipt(store,started,&anchor,mission,epoch,switching)
+        .filter(|receipt|receipt["data"]["runtime"]==expected_runtime)
+        .ok_or(RESUME_UNKNOWN.into())
 }
 
 /// main/carry-on.ts onRunEnded: when the person picked an agent in Settings and turned on Without asking, a turn
@@ -6541,6 +6584,39 @@ mod job222_resume_tests{
             Ok(Started{conversation_id:"m_resume_source".into(),mode:mode.as_str().into(),turn:Some("m_resume_new".into())})
         });
         assert!(result.unwrap_err().contains("Resume not confirmed"));
+    }
+    #[test]
+    fn job229_resume_window_rechecks_offer_before_checkpoint_and_launch() {
+        let f=Fixture::new(); // deliberately stopped, never interrupted by quit
+        let path=f.store.write_path("m_resume_source").unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let result=resume_recorded_from(&f.store,f.request("claude"),true,&|_|false,|_,_,_|panic!("a disabled recovery card was bypassed")).unwrap();
+        assert_eq!(result["ok"],false);
+        assert_eq!(std::fs::read(path).unwrap(),before);
+    }
+    #[test]
+    fn job229_resume_lost_answer_keeps_a_durable_claim_and_never_restarts() {
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|Err("Locust's engine did not answer: fixture lost receipt".into()));
+        assert_eq!(result.unwrap_err(),RESUME_UNKNOWN);
+        let (path,_)=crate::desk_actions::recorded_ledger(&f.store,"m_resume_source").unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|panic!("the lost Resume was admitted twice"));
+        assert_eq!(result.unwrap_err(),RESUME_UNKNOWN);
+        assert_eq!(std::fs::read(path).unwrap(),before);
+    }
+    #[test]
+    fn job229_resume_other_agent_receipt_must_name_a_switch_not_follow_up() {
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|job,origin,prepared|{
+            assert_eq!(prepared.link["reason"],"route-switch");
+            let mut link=prepared.link.clone();link["reason"]=json!("follow-up");
+            let _writer=LedgerWriter::create_runtime_with(&f.store,"m_resume_new",&job.prompt,job.model.as_deref().unwrap(),"fixture","claude",&[],None,
+                &json!({"mode":"plan","sandbox":"read-only","continuesFrom":link,"startedBy":origin.started_by,
+                    "resumeOmittedBriefing":prepared.omitted,"peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:"plan".into(),turn:Some("m_resume_new".into())})
+        });
+        assert_eq!(result.unwrap_err(),RESUME_UNKNOWN);
     }
     #[test]
     fn job222_resume_refuses_active_source_and_auto_before_checkpoint_or_launch(){

@@ -693,6 +693,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             Ok(reads)
         }
         "resume-recorded" => engine.resume_recorded(serde_json::from_value(request["request"].clone()).map_err(|_|"The resume request was rejected.")?),
+        "resume-window" => engine.resume_window(serde_json::from_value(request["request"].clone()).map_err(|_|"The resume request was rejected.")?),
         "undo-recorded-turn" => engine.undo_recorded_turn(&needed(request,"run")?),
         "undo-checkpoint" => engine.undo_checkpoint(Path::new(&needed(request, "folder")?), &needed(request, "mission")?),
         "put-back-checkpoint" => engine.put_back_checkpoint(Path::new(&needed(request, "folder")?), &strings(&request["turns"])),
@@ -1899,6 +1900,9 @@ impl EngineApi for Client {
     }
     fn resume_recorded(&self,request:native::ResumeRequest)->Result<Value,String>{
         self.changing(self.call(json!({"op":"resume-recorded","request":request})))
+    }
+    fn resume_window(&self,request:native::ResumeRequest)->Result<Value,String>{
+        self.changing(self.call(json!({"op":"resume-window","request":request})))
     }
     fn undo_recorded_turn(&self,run:&str)->Result<Value,String>{
         self.call(json!({"op":"undo-recorded-turn","run":run}))

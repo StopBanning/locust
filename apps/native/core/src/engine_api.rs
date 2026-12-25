@@ -300,6 +300,9 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn resume_recorded(&self,_request:native::ResumeRequest)->Result<serde_json::Value,String>{
         Err("This engine does not know the checkpoint Resume operation.".into())
     }
+    fn resume_window(&self,_request:native::ResumeRequest)->Result<serde_json::Value,String>{
+        Err("This engine does not know the checkpoint Resume operation.".into())
+    }
     fn undo_recorded_turn(&self,_run:&str)->Result<serde_json::Value,String>{
         Err("This engine does not know recorded-turn Undo.".into())
     }
@@ -479,6 +482,9 @@ impl EngineApi for InProcess {
     fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { native::end_attention_state() }
     fn resume_recorded(&self,request:native::ResumeRequest)->Result<serde_json::Value,String>{
         native::resume_recorded(request)
+    }
+    fn resume_window(&self,request:native::ResumeRequest)->Result<serde_json::Value,String>{
+        native::resume_window(request)
     }
     fn undo_recorded_turn(&self,run:&str)->Result<serde_json::Value,String>{
         let store=native::store().ok_or("Locust's store is not available.")?;
