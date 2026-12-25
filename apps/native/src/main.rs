@@ -5745,6 +5745,9 @@ mod picture_tests;
 #[cfg(test)]
 #[path = "ui/reading_font_tests.rs"]
 mod reading_font_tests;
+#[cfg(test)]
+#[path = "ui/layout_audit_tests.rs"]
+mod layout_audit_tests;
 
 #[cfg(test)]
 #[path = "ui/tests.rs"]

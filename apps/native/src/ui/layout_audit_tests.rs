@@ -1,0 +1,215 @@
+//! Job 226 A: passive mounted geometry census. The Runtime inspector uses the
+//! retained text and hit tables from this frame, not a second measurement or a
+//! click that could start an external action.
+use super::*;
+use std::collections::{HashMap,HashSet};
+use rune::{ElementInfo,LayoutAuditProbe,Runtime};
+
+const SMALL:(f32,f32)=(1120.0,720.0);
+const WIDE:(f32,f32)=(1240.0,860.0);
+const LONG_PATH:&str="modules/deeply-nested-components/implementation-and-review/another-very-long-directory";
+const LONG_TITLE:&str="A longer synthetic conversation title about the next release\nAnd its second line";
+const LONG_MODEL:&str="A very long model display name (Extended reasoning preview with tools)";
+const LONG_WORD:&str="ExtraordinarilyLongUnbrokenSyntheticWordForMeasuringARealUnwrappedProseLineAcrossTheEntireConversationWithoutAnyBreak";
+
+type Rect=[f32;4];
+fn area(r:Rect)->bool {r[2]>0.5&&r[3]>0.5}
+fn inside(r:Rect,p:Rect,x:bool)->bool {
+    let (a,b)=if x {(0,2)}else{(1,3)};
+    r[a]>=p[a]-1.0 && r[a]+r[b]<=p[a]+p[b]+1.0
+}
+fn intersect(a:Rect,b:Rect)->Rect {
+    let x=a[0].max(b[0]);let y=a[1].max(b[1]);
+    [x,y,(a[0]+a[2]).min(b[0]+b[2])-x,(a[1]+a[3]).min(b[1]+b[3])-y]
+}
+fn id(e:&ElementInfo)->String {
+    let text=e.text.as_deref().or(e.label.as_deref()).unwrap_or("");
+    format!("{}:{}:{}",e.key.as_deref().unwrap_or("unkeyed"),e.role,text.chars().take(96).collect::<String>().replace(['\n','\r','\t']," "))
+}
+
+fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32)) {
+    let bounds=[0.,0.,size.0,size.1];
+    let elements=rt.elements();let probes=rt.layout_audit();
+    let elements_by_path:HashMap<_,_>=elements.iter().map(|e|(e.path.as_str(),e)).collect();
+    let facts:HashMap<_,_>=probes.iter().map(|p|(p.path.as_str(),p)).collect();
+    let visible=|e:&ElementInfo| !e.exiting&&!e.inert&&!e.virtual_extent&&e.opacity>0.01&&area(intersect(e.visible,bounds));
+    let all_semantic=|e:&ElementInfo,p:&LayoutAuditProbe|p.pressable||e.text_style.is_some()&&e.text.as_ref().is_some_and(|t|!t.trim().is_empty());
+    let mut seen=HashSet::new();let mut count=0usize;let mut exclusions=0usize;
+    let mut report=|kind:&str,e:&ElementInfo,owner:&str,extra:String| {
+        let detail=format!("{}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{}",name,variant,kind,id(e),e.path,owner,e.rect,extra);
+        if seen.insert(detail.clone()){eprintln!("LAYOUT_FINDING\t{detail}");count+=1;}
+    };
+    let mut semantic=HashSet::new();
+    for e in elements.iter().filter(|e|visible(e)) {
+        let Some(p)=facts.get(e.path.as_str()) else {continue;};
+        if !all_semantic(e,p){continue;}
+        semantic.insert(e.path.as_str());
+        assert!(e.rect.iter().all(|n|n.is_finite()), "{name}/{variant}: nonfinite box at {}",e.path);
+        // A child's own clipping can be intentional (ellipse/fade) but a
+        // vertical scroll never excuses a horizontally overflowing label.
+        let mut parent=p.parent.as_deref();
+        let mut may_x=p.scroll_x||p.clip;let mut may_y=p.scroll_y||p.clip;
+        let mut absolute=p.absolute;
+        let mut outside=[false;2];let mut saw=[false;2];
+        while let Some(path)=parent {
+            let (Some(a),Some(q))=(elements_by_path.get(path),facts.get(path))else{break;};
+            semantic.insert(path);
+            // An absolute popup is judged in its own box. Its parent may be
+            // the icon that anchors it, not the surface that owns its words.
+            if absolute{break;}
+            may_x|=q.scroll_x||q.clip;may_y|=q.scroll_y||q.clip;
+            for (axis,allow) in [(0,may_x),(1,may_y)] {
+                if !saw[axis]&&!allow&&!inside(e.rect,a.rect,axis==0)&&area(a.rect) {
+                    saw[axis]=true;
+                    report(if axis==0{"COLUMN_X"}else{"COLUMN_Y"},e,&a.path,format!("{} {:?}",id(a),a.rect));
+                }
+                outside[axis]|=allow;
+            }
+            parent=q.parent.as_deref();absolute=q.absolute;
+        }
+        for (axis,allow) in [(0,outside[0]||may_x),(1,outside[1]||may_y)] {
+            if !allow&&!inside(e.rect,bounds,axis==0){report(if axis==0{"WINDOW_X"}else{"WINDOW_Y"},e,"window",format!("{bounds:?}"));}
+        }
+        if let Some((words,space))=p.text_width && words>space+1.0 && !p.cuts_text&&!may_x {
+            report(if p.wraps_text{"WRAPPED_OVERFLOW"}else{"WORDS"},e,&e.path,format!("line {words:.2} / box {space:.2}"));
+        }
+        if p.pressable&&!p.centre_hits {
+            let cx=e.rect[0]+e.rect[2]*0.5;let cy=e.rect[1]+e.rect[3]*0.5;
+            let showing=intersect(e.visible,bounds);
+            if inside([cx,cy,0.,0.],showing,true)&&inside([cx,cy,0.,0.],showing,false) {
+                report("CENTRE_HIT",e,p.centre_target.as_deref().unwrap_or("no target"),format!("at {cx:.1},{cy:.1}"));
+            }else if may_x||may_y {exclusions+=1;}else{
+                report("CENTRE_OUTSIDE",e,p.centre_target.as_deref().unwrap_or("no target"),format!("at {cx:.1},{cy:.1}"));
+            }
+        }
+    }
+    // Only in-flow siblings of an actual horizontal flex parent. Layered,
+    // pinned overlays are not neighbours. Require visible semantic content
+    // in both subtrees; don't call an intentional background div a collision.
+    let mut rows:HashMap<&str,Vec<&ElementInfo>>=HashMap::new();
+    for e in elements.iter().filter(|e|visible(e)&&semantic.contains(e.path.as_str())) {
+        let Some(p)=facts.get(e.path.as_str())else{continue;};
+        if p.absolute{continue;}
+        if let Some(owner)=p.parent.as_deref()&&facts.get(owner).is_some_and(|a|a.row){
+            rows.entry(owner).or_default().push(e);
+        }
+    }
+    for (row,mut children) in rows {
+        children.sort_by(|a,b|a.rect[0].total_cmp(&b.rect[0]));
+        for (i,a) in children.iter().enumerate() {
+            for b in children.iter().skip(i+1).take_while(|b|b.rect[0]<a.rect[0]+a.rect[2]-1.0) {
+                let overlap=intersect(intersect(a.visible,b.visible),bounds);
+                if overlap[2]>1.0&&overlap[3]>1.0{
+                    report("ROW_OVERLAP",a,row,format!("{} {} {:?}",id(b),b.path,b.rect));
+                }
+            }
+        }
+    }
+    assert!(!probes.is_empty(),"{name}/{variant}: nothing laid out");
+    eprintln!("LAYOUT_CASE\t{name}\t{variant}\t{}\t{}\t{count}\t{exclusions}",
+        elements.iter().filter(|e|visible(e)).count(),probes.iter().filter(|p|p.pressable).count());
+}
+
+fn lengthen(s:&mut State) {
+    s.settings_panel.settings.reply_size="largest".into();
+    for r in &mut s.recent {r.title=LONG_TITLE.into();}
+    for o in s.ledger_summaries.values_mut(){o.title=LONG_TITLE.into();}
+    let mut model_names:Vec<_>=s.models.iter().map(|(id,rows)|(id.clone(),rows.clone())).collect();
+    for (_,rows) in &mut model_names {
+        for row in rows {
+            for model in &mut row.models {model.name=LONG_MODEL.into();}
+        }
+    }
+    for (id,rows) in model_names{s.models.insert(id,rows);}
+    for name in s.resolved_model_names.values_mut(){*name=LONG_MODEL.into();}
+    for t in &mut s.teammates {
+        if let Some(model)=t.model.as_ref(){s.resolved_model_names.insert(model.clone(),LONG_MODEL.into());}
+    }
+    if let Some((target,_))=s.file_view.as_mut(){target.path=format!("{LONG_PATH}/{}",target.path);}
+    if let Some(b)=s.beside.as_mut(){b.title=LONG_TITLE.into();}
+    if let Some(pane)=s.ledger.as_mut() {
+        // Preserve all item kinds, IDs and card ownership. Change only the
+        // human's synthetic prose and the first assistant paragraph.
+        if let Some(ledger::Item::User(text))=pane.items.iter_mut().find(|v|matches!(v,ledger::Item::User(_))){
+            *text=format!("{text}\n\n{LONG_WORD} and {LONG_PATH}/component.rs");
+        }
+        if let Some(ledger::Item::Assistant{text,..})=pane.items.iter_mut().find(|v|matches!(v,ledger::Item::Assistant{..})){
+            *text=format!("{text}\n\n{LONG_WORD}");
+        }
+        pane.snapshot.items=pane.items.clone();
+    }
+    if !s.draft.text.is_empty(){s.draft.replace_text(format!("{} {LONG_WORD}",s.draft.text));}
+}
+
+fn settle(rt:&mut Runtime<State>){
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+}
+fn pressed(rt:&mut Runtime<State>,key:&str,name:&str)->bool{
+    if let Some((x,y))=rt.find(key){rt.pointer_down(x,y);rt.pointer_up(x,y);settle(rt);true}
+    else{eprintln!("LAYOUT_INACCESSIBLE\t{name}\tmissing fixture opener {key}");false}
+}
+
+#[inline(never)]
+fn audit_one(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut s=State::default();
+    fixture(&mut s);
+    s.demo=true;s.browser.initialized=true;s.reduced_motion.set(true);
+    let dark=s.appearance.unwrap_or(true);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,SMALL,rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    settle(&mut rt);
+    if open.is_some_and(|key|!pressed(&mut rt,key,name)){return;}
+    inspect(&rt,name,"1120-standard",SMALL);
+    rt.set_viewport(WIDE,1.0);settle(&mut rt);inspect(&rt,name,"1240-standard",WIDE);
+    rt.update(|s,_|lengthen(s));settle(&mut rt);inspect(&rt,name,"1240-largest-long",WIDE);
+    rt.set_viewport(SMALL,1.0);settle(&mut rt);inspect(&rt,name,"1120-largest-long",SMALL);
+}
+
+fn named_scenes(shard:usize){
+    for (i,(name,scene)) in SCENES.iter().enumerate().filter(|(i,_)|i%12==shard) {
+        let _=i;
+        // Replay depends on a file a real --ask saved. The fixture cannot be
+        // read safely as arbitrary user data; the same surfaces are covered
+        // by the synthetic ledger scenes.
+        if name.starts_with("replay"){eprintln!("LAYOUT_INACCESSIBLE\t{name}\trequires an actual saved exchange; synthetic ledger covers the window");continue;}
+        audit_one(name,*scene,None);
+    }
+}
+macro_rules! shards {($($name:ident=$n:expr),*)=>{$(#[test]fn $name(){named_scenes($n);})*}}
+shards!(job226_layout_sweep_00=0,job226_layout_sweep_01=1,job226_layout_sweep_02=2,
+    job226_layout_sweep_03=3,job226_layout_sweep_04=4,job226_layout_sweep_05=5,
+    job226_layout_sweep_06=6,job226_layout_sweep_07=7,job226_layout_sweep_08=8,
+    job226_layout_sweep_09=9,job226_layout_sweep_10=10,job226_layout_sweep_11=11);
+
+#[test]
+fn job226_layout_sweep_settings_pages(){
+    for page in settings_pages::SETTINGS_PAGES {
+        let name=format!("settings:{}",page.id.as_str());
+        audit_one(&name,|s|{
+            team_scene(s);pages::show(s,pages::Page::Settings);
+            s.settings_panel.page=Some(page.id);
+        },None);
+    }
+}
+
+fn routine_fixture(s:&mut State){
+    routines_panel::scene(s);
+    s.routines.file["routines"][0]["steps"]=serde_json::json!(["Read an ordinary file and report."]);
+    s.routines.file["routines"][0]["inputs"]=serde_json::json!([{"key":"topic","label":"Topic","kind":"text","required":true}]);
+}
+
+#[test]
+fn job226_layout_sweep_dialogs(){
+    for (name,key) in [("routine-new","routine-new"),("routine-edit","routine-edit-rt_review"),("routine-run","routine-run-rt_review"),("routine-templates","routine-templates-open"),("routine-export","routine-export-rt_review")]{
+        audit_one(name,routine_fixture,Some(key));
+    }
+    audit_one("feedback",|s|{team_scene(s);s.feedback_dialog.suppress_os_open=true;feedback_dialog::open(s,None);},None);
+    audit_one("quit-guard",|s|{team_scene(s);s.quit_guard.open=true;s.quit_guard.message="A teammate is still working.".into();s.quit_guard.detail=LONG_TITLE.into();},None);
+    audit_one("new-teammate",|s|{people_scene(s);people_panel::edit(s,None);},None);
+    audit_one("tune",|s|{team_scene(s);s.tune_card=Some(tune_teammate::sample_card("codex"));},None);
+    audit_one("import",|s|{
+        use locust_core::session_import::{ImportRuntime,ImportableSession};
+        team_scene(s);s.import_dialog.open=true;
+        s.import_dialog.sessions=Some(vec![ImportableSession{runtime:ImportRuntime::Claude,session_id:"synthetic".into(),title:LONG_TITLE.into(),cwd:format!("/{LONG_PATH}"),folder_name:"workspace".into(),updated_at:"2026-11-29T14:00:00Z".into(),bytes:10,open_now:false,folder_missing:false}]);
+    },None);
+}
