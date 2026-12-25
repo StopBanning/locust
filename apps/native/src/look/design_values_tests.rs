@@ -311,3 +311,38 @@ fn scanner_finds_the_slot_not_unrelated_numbers() {
         Raw { line: 17, kind: "text size", expression: "11 .".into() },
     ]);
 }
+
+/// The line of every `row()`, `col()` or `el()` whose own chain calls `.wrap()`.
+fn boxes_told_to_wrap_words(source: &str) -> Vec<usize> {
+    let ts = production(&tokens(source));
+    let mut found = vec![];
+    for (i, t) in ts.iter().enumerate() {
+        if !matches!(t.word, "row" | "col" | "el") || !at(&ts, i + 1, &["(", ")"]) || (i > 0 && ts[i - 1].word == ".") { continue; }
+        let mut next = i + 3;
+        while at(&ts, next, &["."]) && at(&ts, next + 2, &["("]) {
+            if matches!(ts[next + 1].word, "wrap" | "wrap_anywhere") { found.push(ts[next + 1].line); }
+            next = block_end(&ts, next + 2);
+        }
+    }
+    found
+}
+
+/// `El::wrap` wraps a text's words and does nothing to a box, so a row that calls it runs off its column: the button
+/// after an edited message's note stood past the window's edge that way. A box wraps its children with `flex_wrap`.
+#[test]
+fn no_box_calls_the_words_own_wrap() {
+    assert_eq!(boxes_told_to_wrap_words("let a = row().w(f(2)).wrap()\n.child(text(x).wrap());\nlet b = col().child(text(y).wrap()).flex_wrap();\nlet c = el()\n.wrap_anywhere();"), [1, 5]);
+    fn look(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for path in std::fs::read_dir(dir).expect("native src").map(|e| e.expect("source entry").path()) {
+            if path.is_dir() { look(root, &path, out); continue; }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") { continue; }
+            let source = std::fs::read_to_string(&path).expect("Rust source");
+            let file = path.strip_prefix(root).unwrap().display();
+            out.extend(boxes_told_to_wrap_words(&source).into_iter().map(|line| format!("src/{file}:{line}")));
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = vec![];
+    look(&root, &root, &mut out);
+    assert!(out.is_empty(), "use flex_wrap() on a box:\n{}", out.join("\n"));
+}

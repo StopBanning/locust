@@ -5807,9 +5807,15 @@ fn sending_an_edit_starts_again_from_the_turn_before_says_so_above_it_and_both_v
     // The earlier version stays reachable, from the recent list.
     pump(&mut rt, "the versions found", |s| s.edit.versions.get(&new).is_some_and(|v| v.before.as_deref() == Some(second.as_str())));
     settle(&mut rt);
-    let version_key = format!("version-before-{new}");
-    rt.update(move |_, tx| tx.scroll_key_to(&version_key, 0.5));
+    let note = format!("edit-note-{new}");
+    rt.update({ let note = note.clone(); move |_, tx| tx.scroll_key_to(&note, 0.5) });
     settle(&mut rt);
+    // The words wrap in their column and the button wraps with them: it once ran off the window's edge, out of reach.
+    let ([x, y, w, h], _) = rt.presented(&note).unwrap();
+    let column = rt.presented("thread-column").unwrap().0;
+    assert!(w <= 640.0 && x >= column[0] && x + w <= column[0] + column[2], "{:?} in {column:?}", [x, y, w, h]);
+    let at = rt.find(&format!("version-before-{new}")).expect("the button in the note");
+    assert!(at.0 > x && at.0 < x + w && at.1 > y && at.1 < y + h, "{at:?} in {:?}", [x, y, w, h]);
     click(&mut rt, &format!("version-before-{new}"));
     let want = second.clone();
     pump(&mut rt, "the version before open", move |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == want && p.snapshot.turn_metas.len() == 2));

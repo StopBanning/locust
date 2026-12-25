@@ -1127,7 +1127,7 @@ fn render_card(
         && !chips.is_empty()
     {
         // ScoutCards.tsx:125–126 / .lc-status (shell.css:8235–8263,8291–8294).
-        let mut chips_row = row().gap(l.t.px("space-2")).wrap();
+        let mut chips_row = row().gap(l.t.px("space-2")).flex_wrap();
         for chip in chips {
             let (fg, bg, brd) = chip_colors(chip.tone, l);
             chips_row = chips_row.child(

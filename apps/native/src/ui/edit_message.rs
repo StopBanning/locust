@@ -244,17 +244,6 @@ pub(super) fn edit_control(s: &State, ui: usize, words: &str, has_notes: bool, p
     pencil(s, ui, words, p)
 }
 
-fn link(l: &crate::look::controls::Look, label: &str, key: String, target: String) -> El {
-    text(label.to_owned())
-        .font(l.ty.label)
-        .color(l.c("text-primary"))
-        .py(2.0)
-        .role("button")
-        .hover(l.c("hover-surface"))
-        .key(key)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| peer_thread::open_mission_by_id(s, target.clone(), tx))
-}
-
 /// Above a turn an edit touched: a turn this window started again says so (and what was put back), another says it was
 /// edited, and each names the way to the other version.
 pub(super) fn note_above(s: &State, meta: &ledger::Metadata, p: &Palette) -> Option<El> {
@@ -272,16 +261,29 @@ pub(super) fn note_above(s: &State, meta: &ledger::Metadata, p: &Palette) -> Opt
         (None, None) if meta.edited => format!("{} ", edit_earlier::STARTED_AGAIN),
         (None, None) => return None,
     };
-    let mut line = row().w_full().wrap().center_y().gap(6.0).child(text(words.trim_end().to_owned()).font(l.ty.label).color(l.c("text-muted")).wrap());
-    if let Some(v) = versions {
-        if let Some(before) = &v.before {
-            line = line.child(link(&l, "Show the version before", format!("version-before-{}", meta.mission_id), before.clone()));
-        }
-        if let Some(after) = &v.after {
-            line = line.child(link(&l, "Show the edited version", format!("version-after-{}", meta.mission_id), after.clone()));
-        }
+    // Thread.tsx `versionLinks`: buttons that end the note's own sentence and wrap with it, `.lc-thread__versionlink`
+    // (shell.css:1011-1027): the note's type a step brighter, underlined, a small space before each.
+    let mut line = words.trim_end().to_owned();
+    let mut links = Vec::new();
+    for (label, side, target) in versions.into_iter().flat_map(|v| [("Show the version before", "before", &v.before), ("Show the edited version", "after", &v.after)]) {
+        let Some(target) = target else { continue };
+        line.push_str(" \u{2005}");
+        let from = line.len();
+        line.push_str(label);
+        links.push((from..line.len(), format!("version-{side}-{}", meta.mission_id), target.clone()));
     }
-    Some(line.key(format!("edit-note-{}", meta.mission_id)))
+    let mut said = text(line).font(l.ty.body).color(l.c("text-muted")).wrap()
+        .spans(links.iter().map(|(at, ..)| rune::Span::new(at.start, at.end).color(l.c("text-secondary")).underline(l.c("border-strong"))).collect::<Vec<_>>());
+    for (at, key, _) in &links {
+        let ink = l.c("text-primary");
+        said = said.link(rune::Link::new(at.clone(), key.clone()).role("button").hover(rune::LinkPaint::new().color(ink).underline(ink)));
+    }
+    if !links.is_empty() {
+        said = said.on_link(move |s: &mut State, id, tx| {
+            if let Some((.., target)) = links.iter().find(|(_, key, _)| key == id) { peer_thread::open_mission_by_id(s, target.clone(), tx); }
+        });
+    }
+    Some(crate::messages::thread_note_of(said, p).key(format!("edit-note-{}", meta.mission_id)))
 }
 
 /// Over the box while an earlier message is edited: what sending will do, the tick for the files, and Cancel.

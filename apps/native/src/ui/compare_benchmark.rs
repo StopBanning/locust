@@ -165,7 +165,7 @@ pub(super) fn section(s: &State, origin: &Compare, p: &Palette, l: &Look) -> El 
         row.span_ms.unwrap_or(u64::MAX),
         order(&row.key),
     ));
-    let actions = |buttons| row().gap(l.t.px("space-2")).wrap().center_y().children(buttons);
+    let actions = |buttons| row().gap(l.t.px("space-2")).flex_wrap().center_y().children(buttons);
 
     let action_line = if let Some(why) = rerun_refusal_of(origin) {
         note(l, why)
@@ -225,7 +225,7 @@ pub(super) fn section(s: &State, origin: &Compare, p: &Palette, l: &Look) -> El 
             .key("benchmark-tray-note"));
     }
 
-    section = section.child(row().w_full().wrap().center_y().justify_between()
+    section = section.child(row().w_full().flex_wrap().center_y().justify_between()
         .gaps(l.t.px("space-2"), l.t.px("space-4"))
         .child(head(format!("YOUR BENCHMARK · {} RUNS", runs.len()))).child(action_line));
     if let Some((_, why)) = problem { section = section.child(problem_line(why)); }
@@ -247,7 +247,7 @@ pub(super) fn section(s: &State, origin: &Compare, p: &Palette, l: &Look) -> El 
     });
     let ask = if setups { "the same model the same question under each setup’s instructions" } else { "the same models the same question" };
     let judge = if three_judges { "the same three judges score" } else { "the same judge scores" };
-    section.child(row().w_full().wrap().gap(l.t.px("space-2")).role("group").label("Its runs").children(choices))
+    section.child(row().w_full().flex_wrap().gap(l.t.px("space-2")).role("group").label("Its runs").children(choices))
         .child(note(l, format!("Each run asks {ask}{same_start}, and {judge} it on the same points."))
             .key("benchmark-ending-note"))
 }

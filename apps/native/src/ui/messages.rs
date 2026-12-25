@@ -109,6 +109,12 @@ pub(super) fn cold_start_note(s: &State, items: &[ledger::Item], meta: &ledger::
 /// wide, `--lc-text-description` in muted), never centred like a boundary.
 pub(crate) fn thread_note(words: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
+    thread_note_of(text(words.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap(), p)
+}
+
+/// The same note round words of its own, for one that ends in a button.
+pub(crate) fn thread_note_of(said: El, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
     row()
         .max_w(640.0)
         .py(2.0)
@@ -116,7 +122,7 @@ pub(crate) fn thread_note(words: &str, p: &Palette) -> El {
         .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-button"))
         .border_layout()
         .role("note")
-        .child(text(words.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap())
+        .child(said.shrink())
 }
 
 /// First turn's origin, displayed with the shown run's own mode. Electron

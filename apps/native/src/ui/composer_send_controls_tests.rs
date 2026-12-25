@@ -167,25 +167,33 @@ fn metal_off_keeps_the_plain_idle_circle_without_a_backplate() {
 
 #[test]
 fn typing_or_running_replaces_the_idle_metal_look_without_changing_the_action() {
-    composer_appearances(|size, dark, smoothing| {
-        let mut ready = state("Send now");
+    // One window per helper: a State is large, and a test's thread is small.
+    #[inline(never)]
+    fn typed(size: (f32, f32), dark: bool, smoothing: bool) {
+        let mut ready = Box::new(state("Send now"));
         ready.demo = false;
         ready.selected_ready = true;
         ready.route_can_run = true;
         ready.nothing_installed = false;
-        let rt = drawn_send(ready, size, dark, smoothing);
+        let rt = drawn_send(*ready, size, dark, smoothing);
         let send = element(&rt, "send");
         let dimmed: f32 = value(css(".lc-send:disabled"), "opacity").parse().unwrap();
         assert_ne!(send.opacity, dimmed, "typed Send is not dimmed");
         assert!(send.focusable);
         assert_eq!(element(&rt, "send-arrow").text_color, Some(theme_color(dark, SOLID, "color")));
-
+    }
+    #[inline(never)]
+    fn stopping(size: (f32, f32), dark: bool, smoothing: bool) {
         let rt = drawn_send(running(""), size, dark, smoothing);
         let send = element(&rt, "send");
         assert_eq!(send.fill, theme_color(dark, DISC, "background"), "Stop keeps its own disc");
         assert_eq!(send.label.as_deref(), Some(accessible_after("className=\"send-button lc-send is-stop\"")));
         assert_eq!(element(&rt, "stop-square").fill,
             theme_color(dark, ".lc-composer__controls .lc-send.is-stop", "color"));
+    }
+    composer_appearances(|size, dark, smoothing| {
+        typed(size, dark, smoothing);
+        stopping(size, dark, smoothing);
     });
 }
 

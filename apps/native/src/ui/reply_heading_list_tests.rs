@@ -33,6 +33,8 @@ fn list_markers_use_the_mono_caption_glyphs_not_the_body_glyphs() {
     let css = last_rule(".lc-list li::marker", "font-size");
     assert_eq!(value(css, "font-family"), "var(--lc-font-mono)");
     let size = px(value(css, "font-size"));
+    // The window first: it is what puts the app's own fonts behind the slots, for the reference too.
+    let rt = window("5. One entry\n6. Another entry");
     let mut reference = rune::Runtime::new(size, |size, _| {
         text("5.").font((rune::TextStyle { size: *size, weight: 400.0, ..type_::BODY }).mono())
     }, (120.0, 100.0), rune::Env::new(true, 1.0));
@@ -44,7 +46,6 @@ fn list_markers_use_the_mono_caption_glyphs_not_the_body_glyphs() {
             .map(|i| [i.rect[2], i.rect[3]])
             .collect::<Vec<_>>()
     };
-    let rt = window("5. One entry\n6. Another entry");
     let want = glyphs(&reference.instances, None);
     assert_eq!(want.len(), 2);
     assert_eq!(glyphs(&rt.instances, Some(words(&rt, "5.").rect)), want);

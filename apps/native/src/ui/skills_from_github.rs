@@ -683,10 +683,10 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             skill_rows = skill_rows.child(skill_row(skill, &preview.sha, picked.contains(&skill.name), p));
         }
         list = list.child(skill_rows);
-        let mut actions = row().gap(6.0).center_y().justify_end().wrap();
+        let mut actions = row().gap(6.0).center_y().justify_end().flex_wrap();
         if runs > 0 {
             let who = if runs == 1 { "One of these carries".to_owned() } else { format!("{runs} of these carry") };
-            actions = actions.child(text(format!("{who} files that run. In Auto, a teammate can run them without asking.")).font(type_::BODY).color(amber_text(p)).wrap().shrink());
+            actions = actions.child(text(format!("{who} files that run. In Auto, a teammate can run them without asking.")).font(type_::BODY).color(amber_text(p)).wrap().grow(1.0).flex_basis(260.0).shrink());
         }
         actions = actions.child(button("Cancel", "skills-cancel".into(), false, false, p).on_press(|s: &mut State| s.skills_from_github.preview = None));
         let keep_label = if shelf.busy == Some("keeping") {

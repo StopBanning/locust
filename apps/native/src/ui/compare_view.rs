@@ -5103,7 +5103,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             let drafter = judges.first().and_then(|key| choices.iter().find(|choice| &choice.key == key));
             if let Some(drafter) = drafter {
                 let name = if drafter.model == "account-default" { runtime_display_name(&drafter.runtime) } else { drafter.label.as_str() };
-                let mut draft = row().key("compare-draft-line").w_full().wrap().center_y().gap(l.t.px("space-1"));
+                let mut draft = row().key("compare-draft-line").w_full().flex_wrap().center_y().gap(l.t.px("space-1"));
                 if drafting {
                     draft = draft.role("status")
                         .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
