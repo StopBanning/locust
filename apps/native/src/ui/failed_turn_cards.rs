@@ -488,7 +488,7 @@ pub(super) fn receipt(s: &State, items: &[Item], p: &Palette) -> Option<El> {
     // margin, so the word starts where the reply's words start, 16 inside the column (`.lc-receipt__quiet`).
     let details = row()
         .key("receipt-details")
-        .role("button")
+        .role("button").focusable(true).expanded(shown)
         .gap(3.0)
         .py(2.0)
         .px(6.0)
@@ -559,7 +559,7 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
                 .child(text("restored from local ledger").font(if cancelled { rail } else { type_::LABEL }).color(l.c("text-muted"))),
         )
         .child(
-            row().key("receipt-summary").role("button").w_full().px(12.0).pb(8.0).gap(10.0).center_y()
+            row().key("receipt-summary").role("button").focusable(true).expanded(open).w_full().px(12.0).pb(8.0).gap(10.0).center_y()
                 .on_press(move |s: &mut State| {
                     let now = s.activity_open.get(&toggle).copied().unwrap_or(false);
                     s.activity_open.insert(toggle.clone(), !now);
