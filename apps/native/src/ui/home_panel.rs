@@ -3063,9 +3063,9 @@ fn board_card(
         }
         let (allow_id, deny_id) = (ask.approval_id.clone(), ask.approval_id.clone());
         let busy = s.approval_replies.contains_key(&ask.approval_id);
-        let allow = crate::look::controls::primary_button(l, ALLOW_ONCE, busy).label(format!("Allow {name} to run this once"))
+        let allow = crate::look::controls::primary_button_wrapped(l, ALLOW_ONCE, busy).label(format!("Allow {name} to run this once"))
             .key(format!("board-allow-{mission_id}"));
-        let deny = crate::look::controls::ghost_button(l, DENY).label(format!("Deny {name} this command"))
+        let deny = crate::look::controls::ghost_button_wrapped(l, DENY).label(format!("Deny {name} this command"))
             .key(format!("board-deny-{mission_id}"));
         if busy {
             // Both answers belong to the same in-flight request, not to the
