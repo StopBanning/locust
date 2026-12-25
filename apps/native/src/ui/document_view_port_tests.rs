@@ -96,7 +96,8 @@ fn document_view_reads_literal_words_and_hangs_each_list_bullet_to_its_left() {
     let item = words(&els, "Review the changes.");
     let note = words(&els, "The words in this document. Pictures and layout are not shown.");
     let more = words(&els, "1 more parts are not shown here.");
-    let size = px(prop("\n.lc-docview {", "font-size"));
+    assert_eq!(prop("\n.lc-docview {", "font-size"), "var(--lc-text-prose)");
+    let size = crate::look::reading_size::px("standard");
     let leading: f32 = crate::look::tokens(true).raw("leading-prose").parse().unwrap();
     close(paragraph.rect[3], size * leading);
     close(paragraph.rect[1] - note.rect[1] - note.rect[3], px(prop("\n.lc-docview {", "gap")));
@@ -129,7 +130,7 @@ fn document_view_table_scrolls_sideways_without_breaking_cells_and_only_rules_be
     let r0 = element(&els, "rule-0");
     let r1 = element(&els, "rule-1");
     let padding: Vec<_> = prop("\n.lc-table th,\n.lc-table td {", "padding").split_whitespace().map(px).collect();
-    let size = px("var(--lc-text-prose)") - 2.0; // shell.css:19059.
+    let size = crate::look::reading_size::px("standard") - 2.0; // shell.css:19059: two under the prose.
     let leading: f32 = crate::look::tokens(true).raw("leading-prose").parse().unwrap();
     assert_eq!(header.role, "columnheader");
     assert_eq!(header.text_color, Some(css_ink(prop("\n.lc-table th {", "color"))));

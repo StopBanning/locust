@@ -54,7 +54,7 @@ fn list_markers_use_the_mono_caption_glyphs_not_the_body_glyphs() {
 fn a_wrapping_third_heading_balances_its_lines() {
     let css = last_rule(".lc-heading", "text-wrap");
     assert_eq!(value(css, "text-wrap"), "balance");
-    let size = token("text-prose", None) * number(value(last_rule(".lc-heading--3", "font-size"), "font-size"));
+    let size = crate::look::reading_size::px("standard") * number(value(last_rule(".lc-heading--3", "font-size"), "font-size"));
     let leading = size * number(value(css, "line-height"));
     let weight = number(value(css, "font-weight"));
     let phrase = ["Alpha beta gamma delta epsilon zeta eta theta iota kappa"; 2].join(" ");

@@ -198,6 +198,15 @@ fn job218_named_project_unknown_answer_holds_the_packet_until_explicit_restore()
     // only a definite response.ok=false switches back, not a lost answer.
     assert_eq!(rt.state.home.folder_path.as_deref(),w.tree.to_str());
     assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.tree.to_str());
+    // While that answer is unknown, nothing else leaves this box, message or command: it stays typed, and nothing is sent.
+    for next in ["One more thing.","/tune"] {
+        rt.update(|s,tx|{s.draft.replace_text(next);crate::composer_wiring::submit_composer(s,tx,false);});
+        frames(&mut rt);
+        assert_eq!(rt.state.draft.text,next);
+        assert!(rt.state.named_project.waiting.is_none()&&rt.state.flight.is_none()&&rt.state.tune_card.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+    }
+    rt.update(|s,_|s.draft.clear());
     // A press drawn for an earlier message must not take back the one waiting here now.
     let here=unknown_here(&rt.state).unwrap().1;
     rt.update(|s,tx|restore(s,tx,here.wrapping_add(1)));
@@ -491,4 +500,12 @@ fn a_teammate_with_a_folder_of_its_own_is_not_moved_by_a_path_in_the_words(){
     rt.state.teammates[0].folder=Some(w.other.to_string_lossy().into_owned());
     assert_eq!(stays_with(&w,&mut rt,&words(&w)),[w.repo.clone()]);
     assert_eq!(rt.state.home.folder_path.as_deref(),w.repo.to_str());
+}
+/// The notes left on a diff travel with the message, so a checkout one of them names counts as named by the message.
+#[test]
+fn a_waiting_note_on_a_diff_names_the_project_as_the_words_would(){
+    let w=world();let mut rt=window(&w,&w.repo);
+    rt.state.diff_notes.waiting=vec![locust_core::diff_notes::DiffNote{key:"src/main.rs:1".into(),path:"src/main.rs".into(),
+        line:Some(1),kind:'+',code:"fn main() {}".into(),text:words(&w)}];
+    assert_eq!(stays_with(&w,&mut rt,"Please do what the note says."),[w.tree.clone()]);
 }

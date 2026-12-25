@@ -142,8 +142,7 @@ fn document_change_reads_the_actual_prose_on_its_own_tall_line_at_the_chosen_rep
     let line = keyed(&els, "changes-doc-words-0-0");
     assert_eq!(line.text_color, Some(ink(prop(words, "color"), true)));
     assert_eq!(prop(words, "font-family"), "var(--lc-font-prose)");
-    let tokens = crate::look::TOKENS_CSS.split_once("[data-replysize='largest']").unwrap().1;
-    let large = px(tokens.split_once("--lc-text-prose:").unwrap().1.split_once(';').unwrap().0.trim());
+    let large = crate::look::reading_size::px("largest");
     assert!((line.rect[3] - leading * large).abs() <= 1.0, "{:?}", line.rect);
 }
 
@@ -183,7 +182,7 @@ fn a_long_document_change_keeps_its_marks_on_the_third_prose_line() {
     let prefix = "Our team audits each delivery so everyone can read the evidence and reproduce it in a fresh folder. ".repeat(3);
     let patch = format!("--- a/workspace-policy.md\n+++ b/workspace-policy.md\n@@ -1 +1 @@\n-{prefix}Requests close at 4 pm on Friday.\n+{prefix}Requests close at 3 pm on Friday.\n");
     let leading: f32 = prop("\n.lc-docchange__words {", "line-height").parse().unwrap();
-    let size = crate::look::tokens(true).px("text-prose");
+    let size = crate::look::reading_size::px("standard");
     let line_px = size * leading;
     let inner = 900.0; // Same fixture measure as the paired Electron witness.
     let inset = px(prop("\n.lc-docchange__passage {", "padding").split_whitespace().last().unwrap());

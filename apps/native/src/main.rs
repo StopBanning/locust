@@ -4230,9 +4230,9 @@ fn reply_link_ink(p: &Palette) -> (Color, Color) {
     (p.text, p.text.alpha(0.45))
 }
 
-/// Inline code as `.lc-code--inline` draws it (shell.css:1858, and the later rule at :16422 wherever both set one): a
-/// `--lc-diff-surface` chip with 4px corners (Rune's chip radius) inside a 1px `--lc-border-hairline` border (:1862), 5px
-/// of room each side (`type_::INLINE_CODE_PAD`), its words in regular-weight mono at 0.92em in `--lc-text-secondary`.
+/// Inline code: words in regular-weight mono at 0.92em in `--lc-text-secondary` (`.lc-code--inline`, shell.css:1858) on a
+/// light wash of the text's own colour, so it reads as part of the sentence on any ground (Colin, 24 Dec 2026). Electron
+/// draws a filled `--lc-diff-surface` box with a border, which over Liquid glass is a dark hole in the line.
 fn markdown_style(p: &Palette) -> MarkdownStyle {
     let t = look::tokens(p.dark);
     MarkdownStyle::neutral(p.dark)
@@ -4240,8 +4240,7 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .muted(p.muted)
         .link(reply_link_ink(p).0)
         .link_underline(reply_link_ink(p).1)
-        .inline_code_bg(t.color("diff-surface"))
-        .inline_code_ring(t.color("border-hairline"), type_::INLINE_CODE_BORDER)
+        .inline_code_bg(p.text.alpha(if p.dark { 0.09 } else { 0.06 }))
         .inline_code_text(t.color("text-secondary"))
         .inline_code_pad(type_::INLINE_CODE_PAD)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
@@ -4744,6 +4743,8 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
         AppSpec {
             setup: Some(setup),
             poll: Some(poll),
+            fonts: look::FONTS,
+            families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
             ..AppSpec::new(
                 "Locust — benchmark",
                 (1100.0, 780.0),
@@ -4768,14 +4769,16 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
             view,
         )
     };
-    let app = benchmark_app(spec)
+    // With a conversation it is the window people have, glass included: what stands behind the page costs time too.
+    let real = BENCH_CONVERSATION.get().is_some();
+    let app = if real { main_window_look(App::new(spec)) } else { benchmark_app(spec) }
         .args(Vec::<String>::new())
         .accessory()
         .open_inactive()
         .macos_window(rune::MacWindowOptions::default().level(-1))
         .window_options(rune::WindowOptions {
             click_through: true,
-            ..Default::default()
+            ..if real { window_glass::window_options(std::env::consts::OS) } else { Default::default() }
         });
     let handle = app.handle();
     let mut recorded = false;

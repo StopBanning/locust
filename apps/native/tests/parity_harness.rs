@@ -1104,6 +1104,47 @@ fn the_ratchet_takes_the_base_register_from_the_base_and_never_from_head() {
 }
 
 #[test]
+fn a_look_decided_to_differ_needs_an_approval_and_the_dumps_must_be_drawn_with_it() {
+    // parity/decided.css moves the referee itself, so a lane that wrote there would approve its own look.
+    let (_repo, native, git) = small_repo();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    let results = Temp::new();
+    for side in ["base", "head"] {
+        results.write(&format!("{side}/x.mismatches.json"), &result("x", json!([])));
+    }
+    let ratchet = |approval: Option<&str>| {
+        let mut command = Command::new("node");
+        command.arg(native.join("scripts/parity-ratchet.mjs"))
+            .args(["--base", results.0.join("base").to_str().unwrap(), "--head", results.0.join("head").to_str().unwrap(), "--base-ref", "HEAD"])
+            .current_dir(&native).env_remove("PARITY_REGISTER_APPROVED");
+        if let Some(words) = approval { command.env("PARITY_REGISTER_APPROVED", words); }
+        let out = command.output().unwrap();
+        (out.status.code(), said(&out))
+    };
+    assert_eq!(ratchet(None).0, Some(0), "nothing changed");
+    std::fs::write(native.join("parity/decided.css"), ".lc-bubble { font-size: 30px !important; }\n").unwrap();
+    let (code, out) = ratchet(None);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("DECIDED: parity/decided.css changed without an approval"), "{out}");
+    assert_eq!(ratchet(Some("Colin, 25 Dec")).0, Some(0));
+    // A dump says which text it was drawn with; one drawn with another is refused, never compared.
+    let said = js(
+        "const at = (dom) => { try { c.assertDump(dom, 'x', input.css); return 'fit' } catch (e) { return e.message } };\
+         const good = {referee: input.referee, decided: c.decidedMark(input.css)};\
+         return [at(good), at({...good, decided: c.decidedMark(input.css + ' ')}), at({referee: input.referee}), at({...good, referee: '0000000'}),\
+           (() => { try { c.assertDump({referee: input.referee}, 'x', ''); return 'fit' } catch (e) { return e.message } })()]",
+        json!({"css": ".lc-bubble { color: red; }", "referee": "3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f"}),
+    );
+    assert_eq!(said[0], "fit", "{said}");
+    for n in [1, 2] {
+        assert!(said[n].as_str().unwrap().contains("without this parity/decided.css"), "{said}");
+    }
+    assert!(said[3].as_str().unwrap().contains("not the referee"), "{said}");
+    assert_eq!(said[4], "fit", "a base from before decided.css keeps its unmarked dumps: {said}");
+}
+
+#[test]
 fn results_drawn_against_another_referee_are_refused() {
     let t = Temp::new();
     t.write(
@@ -1143,11 +1184,9 @@ fn small_repo() -> (Temp, PathBuf, impl Fn(&[&str]) -> String) {
     ] {
         std::fs::copy(script(name), native.join("scripts").join(name)).unwrap();
     }
-    std::fs::copy(
-        Path::new(NATIVE).join("parity/differences.tsv"),
-        native.join("parity/differences.tsv"),
-    )
-    .unwrap();
+    for name in ["differences.tsv", "decided.css"] {
+        std::fs::copy(Path::new(NATIVE).join("parity").join(name), native.join("parity").join(name)).unwrap();
+    }
     let root = repo.0.clone();
     let git = move |args: &[&str]| {
         let out = Command::new("git")

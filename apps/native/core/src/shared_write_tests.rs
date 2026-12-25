@@ -247,8 +247,9 @@ fn a_writer_held_in_one_data_folder_does_not_hold_up_another_folders() {
 #[test]
 fn a_lock_let_go_is_free_while_a_program_being_started_still_holds_the_file() {
     let (_fixture, store) = Fixture::new();
-    for held in [crate::shared_write::lock(&store, "routines.json"), crate::shared_write::try_lock(&store, "routines.json")] {
-        let held = held.unwrap();
+    for waits in [true, false] {
+        let take = if waits { crate::shared_write::lock } else { crate::shared_write::try_lock };
+        let held = take(&store, "routines.json").unwrap();
         let _copy = held.try_clone().unwrap();
         assert!(crate::shared_write::try_lock(&store, "routines.json").is_err(), "held while it is being written");
         drop(held);

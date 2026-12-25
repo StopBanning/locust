@@ -1496,3 +1496,28 @@ fn job218_0c_buddy_open_same_millisecond_new_ask_is_not_dismissed() {
     assert!(rt.find("buddy-open").is_some(),"the new ask still offers its own Open");
     assert!(words_in(&rt.elements()).iter().any(|w|w.contains("a different command")),"the old answer cannot dismiss the new ask");
 }
+
+/// The listener goes to the worker with each settings change and comes back with its answer, refused or not: without it
+/// the next Add would write a new token that nothing listens for.
+#[test]
+fn the_listener_is_kept_for_the_next_settings_change_after_one_refused_and_one_done() {
+    let (_dir, paths) = temp_paths(Some(MINE));
+    let mut s = setup_state(&paths);
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    s.restart_listener = Some(Box::new(move |_| {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { Err("Another program holds port 47615.".to_owned()) } else { Ok(()) }
+    }));
+    for (press, refused) in [(1, true), (2, false)] {
+        request_setup(&mut s, true);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while s.setup_busy {
+            poll_setup(&mut s);
+            assert!(std::time::Instant::now() < until, "the settings change never answered");
+            std::thread::yield_now();
+        }
+        assert_eq!(s.setup_error.is_some(), refused, "{:?}", s.setup_error);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), press);
+        assert!(s.restart_listener.is_some(), "press {press} gave the listener back");
+    }
+}

@@ -122,33 +122,29 @@ fn near(got: f32, want: f32, what: &str) {
     assert!((got - want).abs() <= 0.5, "{what}: drawn {got}, Electron {want}");
 }
 
-// case: .lc-agentline p is --lc-text-prose on a 1.7 line, 15 and 17 and 19 by reply size
+// case: .lc-agentline p is --lc-text-prose by reply size; here one over it on a 1.4 line (`look::reading_size`)
 #[test]
-fn a_one_line_reply_stands_on_electrons_prose_line_at_every_reply_size() {
-    let p = rule(SHELL_CSS, ".lc-agentline p", 0);
-    assert_eq!(value(p, "font-size"), "var(--lc-text-prose)");
-    let leading = number(value(p, "line-height"));
-    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+fn a_one_line_reply_stands_on_its_reading_line_at_every_reply_size() {
+    assert_eq!(value(rule(SHELL_CSS, ".lc-agentline p", 0), "font-size"), "var(--lc-text-prose)");
+    for size in ["standard", "large", "largest"] {
         let rt = window_with(ANSWER, 1280.0, size);
-        let want = token("text-prose", block) * leading;
+        let want = crate::look::reading_size::line(size);
         near(words(&rt, ANSWER).rect[3], want, &format!("a one-line reply's line at {size}"));
     }
 }
 
-// case: .lc-bubble is --lc-text-said on the body's --lc-leading-prose, at most 78% of the column
+// case: .lc-bubble takes at most 78% of the column. Its words are the reply's own size and line (Colin, 24 Dec 2026),
+// where Electron sets them in --lc-text-said on the body's --lc-leading-prose.
 #[test]
-fn the_persons_message_is_set_in_the_said_size_on_the_bodys_leading_and_takes_at_most_78_percent() {
+fn the_persons_message_is_set_as_the_reply_is_and_takes_at_most_78_percent() {
     let bubble = rule(SHELL_CSS, ".lc-bubble", 0);
-    assert_eq!(value(bubble, "font-size"), "var(--lc-text-said)");
-    assert!(!bubble.contains("line-height"), "the bubble inherits the body's line height");
-    let leading = token("leading-prose", None);
     // The bubble is its words' own element, padded: `padding: var(--lc-space-5) var(--lc-space-6)`, 12 above and below.
     assert_eq!(value(bubble, "padding"), "var(--lc-space-5) var(--lc-space-6)");
     let above_and_below = 2.0 * token("space-5", None);
-    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+    for size in ["standard", "large", "largest"] {
         let rt = window_with(ANSWER, 1280.0, size);
         let line = words(&rt, NEXT).rect[3] - above_and_below;
-        near(line, token("text-said", block) * leading, &format!("the person's one line at {size}"));
+        near(line, crate::look::reading_size::line(size), &format!("the person's one line at {size}"));
     }
     // A long message wraps at the bubble's ceiling: 78% of the column.
     let long = "Please read every file in the folder, then tell me which of them still call the old total \
@@ -202,8 +198,8 @@ fn the_column_is_840_wide_at_ordinary_window_widths() {
 fn a_replys_headings_scale_with_its_paragraph_size() {
     let heading = last_rule(".lc-heading", "line-height");
     let leading = number(value(heading, "line-height"));
-    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
-        let base = token("text-prose", block);
+    for size in ["standard", "large", "largest"] {
+        let base = crate::look::reading_size::px(size);
         let rt = window_with("# Big\n\nWords.\n\n## Middle\n\nMore words.\n\n### Small\n\nLast words.", 1280.0, size);
         for (n, words_) in [(1, "Big"), (2, "Middle"), (3, "Small")] {
             let em = number(value(last_rule(&format!(".lc-heading--{n}"), "font-size"), "font-size"));
@@ -319,12 +315,11 @@ fn a_written_prose_blank_is_one_reply_line_not_the_structural_gap() {
     let prose = rule(SHELL_CSS, ".lc-agentline p", 0);
     assert_eq!(value(prose, "margin"), "0");
     assert_eq!(value(last_rule(".lc-para", "white-space"), "white-space"), "pre-line");
-    let leading = number(value(prose, "line-height"));
-    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+    for size in ["standard", "large", "largest"] {
         let rt = Box::new(window_with("The cart adds up first.\n\nThen tax goes on top.", 1280.0, size));
         near(
             between(words(&rt, "The cart adds up first.").rect, words(&rt, "Then tax goes on top.").rect),
-            token("text-prose", block) * leading,
+            crate::look::reading_size::line(size),
             &format!("the blank line at {size}"),
         );
     }
@@ -377,10 +372,9 @@ fn a_replys_list_stands_8_from_the_words_either_side() {
 // Reply lists deliberately use the paragraph line, including nested and quoted lists.
 #[test]
 fn reply_lists_and_numbered_markers_use_the_paragraph_line_at_every_size() {
-    let leading = number(value(rule(SHELL_CSS, ".lc-agentline p", 0), "line-height"));
-    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+    for size in ["standard", "large", "largest"] {
         let rt = window_with("Words.\n\n- Outer item\n  - Nested item\n\n5. Numbered item\n\n> - Quoted item", 1280.0, size);
-        let want = token("text-prose", block) * leading;
+        let want = crate::look::reading_size::line(size);
         for item in ["Outer item", "Nested item", "Numbered item", "Quoted item"] {
             near(words(&rt, item).rect[3], want, &format!("{item}'s line at {size}"));
         }
@@ -470,8 +464,7 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
             let bubble = drawn.rect;
             // The bubble's own words carry its padding: 16 a side, 12 above and below.
             let (pad_x, pad_y) = (32.0, 24.0);
-            let said = locust_core::workspace_settings::ask_sizes("standard").said;
-            let style = type_::said(said);
+            let style = type_::prose("standard");
             let word = rune::text::advance(NAME, style);
             let ceiling = column[2] * BUBBLE_MAX;
             let at = format!("{smoothing:?} at {width}, {message:?}");
@@ -482,7 +475,7 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
             assert!(bubble[0] >= column[0] - 0.5, "{at}: the bubble runs past the column's left edge");
             // The word broke inside it: no line holds more than the words' width, so the words take at least as many
             // lines as their whole advance needs at that width. A word that ran off the edge would take fewer.
-            let line = style.size * type_::LEADING;
+            let line = style.line_px();
             let all = rune::text::advance(drawn.text.as_deref().unwrap_or_default(), style);
             let lines = (all / (bubble[2] - pad_x)).ceil();
             assert!(lines >= 2.0, "{at}: the words must need two lines or more");

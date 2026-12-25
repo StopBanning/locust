@@ -8,6 +8,7 @@
 //   node scripts/parity-ratchet.mjs --electron DIR --base-bin BIN --head-bin BIN [--scenes a,b] [--work DIR] ...
 //       DIR: Electron dumps (NAME.dom.json, electron-refs.mjs's SHEETS/electron). The Electron side is the referee's,
 //       the same for base and head, so only the Rust side is drawn twice: each binary's --tree, compared to it.
+//       After a change to parity/decided.css, --base-electron DIR names the dumps drawn with the base's own text of it.
 //
 // The Electron dumps come from `node scripts/electron-refs.mjs` (Mac, offscreen); BIN is a release build of each side
 // with the test tooling (`python3 scripts/gentle-cargo.py build --release --features tooling`, one in a scratch
@@ -26,6 +27,8 @@
 // fallback to HEAD's own register: when no base can be found the run fails (exit 2). lane-check never sets
 // PARITY_REGISTER_APPROVED; only the main chat does, in the commit that lands a decided row.
 //
+// parity/decided.css, the looks decided to differ that have a size or a colour, needs the same approval to change.
+//
 // Exit 0: nothing new. 1: new mismatches or an unapproved register change. 2: the run itself could not be made.
 
 import { execFileSync } from 'node:child_process'
@@ -33,7 +36,7 @@ import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  NATIVE, REFEREE, REGION_RULES, RING_WIDTH_TOLERANCE, REGISTER_PATH, colourGap, compareScene, deadRowWarnings, parseRegister, renderRustTree, withRegister, writeResult
+  DECIDED_PATH, NATIVE, REFEREE, REGION_RULES, RING_WIDTH_TOLERANCE, REGISTER_PATH, assertDump, colourGap, compareScene, deadRowWarnings, parseRegister, renderRustTree, withRegister, writeResult
 } from './parity-compare.mjs'
 
 const MEASURED = new Set(['moved', 'resized'])
@@ -169,15 +172,29 @@ export const rowsOf = (text, where) => {
   return rows
 }
 
-/** Both sides from one set of Electron dumps and two binaries; results under work/base and work/head. */
-export function drawBoth ({ electron, baseBin, headBin, scenes, work }) {
+/**
+ * parity/decided.css is the register's other half (its header says why), so a change to it needs an approval too: the
+ * words that refuse HEAD's text, or nothing. `base` is the base commit's text, empty when it has none.
+ */
+export function decidedRefusal (base, head, approval = process.env.PARITY_REGISTER_APPROVED) {
+  if (base === head || approval?.trim()) return ''
+  return 'DECIDED: parity/decided.css changed without an approval (PARITY_REGISTER_APPROVED names the decision).'
+}
+const decidedAt = (ref) => { try { return git(['show', ref + ':apps/native/parity/decided.css']) } catch { return '' } }
+
+/**
+ * Both sides from Electron's dumps and two binaries; results under work/base and work/head. A change to decided.css moves
+ * the referee, so the base is then measured against the dumps drawn with its own text (`baseElectron`, `baseDecided`):
+ * against HEAD's it would look worse than it was, and hide what HEAD got wrong.
+ */
+export function drawBoth ({ electron, baseElectron = electron, baseBin, headBin, scenes, work, baseDecided }) {
   const names = scenes ?? readdirSync(electron).filter((f) => f.endsWith('.dom.json')).map((f) => f.slice(0, -9)).sort()
   const sides = {}
-  for (const [side, bin] of [['base', baseBin], ['head', headBin]]) {
+  for (const [side, bin, dumps, decided] of [['base', baseBin, baseElectron, baseDecided], ['head', headBin, electron]]) {
     sides[side] = {}
     for (const scene of names) {
-      const dom = JSON.parse(readFileSync(join(electron, scene + '.dom.json'), 'utf8'))
-      if (dom.referee !== REFEREE) throw new Error(`${scene}: Electron dump drawn from ${dom.referee}, not the referee`)
+      const dom = JSON.parse(readFileSync(join(dumps, scene + '.dom.json'), 'utf8'))
+      assertDump(dom, scene, decided)
       const tree = renderRustTree(bin, scene, join(work, side, 'rust'))
       sides[side][scene] = writeResult(join(work, side, 'compare'), scene, compareScene(tree, dom, scene)).mismatches
     }
@@ -206,15 +223,18 @@ export function report ({ failures, gone, lostScenes, warnings = [] }, register)
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2)
   const option = (name) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1] }
-  let base, head, register
+  let base, head, register, undecided, baseDecided
   try {
     const headRows = rowsOf(readFileSync(option('--register') ?? REGISTER_PATH, 'utf8'), 'HEAD register')
     const baseRows = baseRegister({ baseRef: option('--base-ref'), baseRegisterPath: option('--base-register') })
     register = chooseRegister(rowsOf(baseRows.text, 'base register'), headRows)
     console.log(`base register: ${baseRows.from}`)
+    if (!option('--base-register')) baseDecided = decidedAt(option('--base-ref') ?? defaultBaseRef())
+    undecided = baseDecided === undefined ? '' : decidedRefusal(baseDecided, readFileSync(DECIDED_PATH, 'utf8'))
+    if (undecided) console.log(undecided)
     if (option('--electron')) {
       const work = resolve(option('--work') ?? join(process.env.HOME, 'work', 'scratch', 'parity-ratchet'))
-      const sides = drawBoth({ electron: option('--electron'), baseBin: option('--base-bin'), headBin: option('--head-bin'),
+      const sides = drawBoth({ electron: option('--electron'), baseElectron: option('--base-electron'), baseDecided, baseBin: option('--base-bin'), headBin: option('--head-bin'),
         scenes: option('--scenes')?.split(','), work })
       base = sides.base; head = sides.head
       console.log(`drawn into ${work}`)
@@ -234,5 +254,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     mkdirSync(resolve(option('--json'), '..'), { recursive: true })
     writeFileSync(option('--json'), JSON.stringify({ ...outcome, register: { refused: register.refused, changed: register.changed } }, null, 1))
   }
-  process.exit(outcome.failures.length || outcome.lostScenes.length || register.refused ? 1 : 0)
+  process.exit(outcome.failures.length || outcome.lostScenes.length || register.refused || undecided ? 1 : 0)
 }

@@ -382,3 +382,16 @@ fn a_diff_note_rounds_only_its_right_corners() {
         assert_eq!(radii, [0.0, 0.0, control, control], "two square corners and two of radius-control");
     }
 }
+
+/// Leaving a place closes what was opened in its diffs, and nothing opened anywhere else.
+#[test]
+fn forgetting_one_places_diffs_leaves_every_other_places_open() {
+    let mut folds = Folds::default();
+    for id in ["turn/a.rs", "turn/b.rs", "approval/a.rs"] {
+        folds.expanded.insert(id.into());
+        folds.contexts.insert((id.into(), 0, 3));
+    }
+    folds.forget("turn/");
+    assert_eq!(folds.expanded, HashSet::from(["approval/a.rs".to_owned()]));
+    assert_eq!(folds.contexts, HashSet::from([("approval/a.rs".to_owned(), 0, 3)]));
+}

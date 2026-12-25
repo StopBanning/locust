@@ -33,10 +33,10 @@ pub(super) fn disclosure(key: String, label: String, open: bool, p: &Palette) ->
 /// `.lc-steps__line`'s gap, `var(--lc-space-3)`: between the words, each outcome, and the arrow.
 pub(super) const STEP_LINE_GAP: f32 = 6.0;
 
-/// The closed group is prose, not a control-height label: shell.css:29,
-/// 2018–2029 sets the control size but inherits the body's unitless leading.
+/// The closed group is prose, not a control-height label, and reads beside the reply's own words, so it is set by them.
 fn step_line_font(l: &crate::look::controls::Look) -> rune::TextStyle {
-    l.ty.control.lh(l.ty.control.size * crate::look::type_::LEADING)
+    let line = crate::look::type_::STEP_LINE;
+    rune::TextStyle { size: line.size, ..l.ty.control }.lh(line.line_px())
 }
 
 /// A step line's outcomes after its words (ActivityCard.tsx `shownTrace.slice(1)` as `.lc-steps__extra`): each in the
@@ -1903,11 +1903,10 @@ fn step_thought_inset(block: El, l: &crate::look::controls::Look) -> El {
 }
 
 fn step_thought_words(words: &str, p: &Palette, l: &crate::look::controls::Look) -> El {
-    // The thought rule changes the size, not .lc-agentline p's 1.7 leading (shell.css:1470–1472).
-    const PARAGRAPH_LEADING: f32 = 1.7;
+    // The thought rule changes the size, not the paragraph's leading (shell.css:1470–1472).
     let size = l.t.px("text-control");
     let style = markdown_style(p).text(l.c("text-muted"))
-        .body_font(l.ty.control.lh(size * PARAGRAPH_LEADING))
+        .body_font(l.ty.control.lh(size * type_::PROSE_LEADING))
         .list_font(l.ty.control.lh(size * type_::LEADING));
     Markdown::new(without_headline(words).trim().to_owned()).selectable(true).render(&style).w_full()
 }
@@ -1922,6 +1921,8 @@ struct GroupFacts {
     open: bool,
     entries: std::rc::Rc<Vec<(usize, locust_core::activity_entries::FileEntry)>>,
     line: std::rc::Rc<locust_core::steps_line::StepsLine>,
+    /// The pictures the steps read or wrote, oldest first, each once.
+    pictures: std::rc::Rc<Vec<String>>,
     used: u64,
 }
 
@@ -1935,7 +1936,7 @@ thread_local! {
 
 fn group_facts(
     key: &str, items: &[ledger::Item], finished: bool, workspace: Option<&str>, open: bool,
-) -> (std::rc::Rc<Vec<(usize, locust_core::activity_entries::FileEntry)>>, std::rc::Rc<locust_core::steps_line::StepsLine>) {
+) -> (std::rc::Rc<Vec<(usize, locust_core::activity_entries::FileEntry)>>, std::rc::Rc<locust_core::steps_line::StepsLine>, std::rc::Rc<Vec<String>>) {
     GROUP_FACTS.with(|kept| {
         let (tick, groups) = &mut *kept.borrow_mut();
         *tick += 1;
@@ -1945,10 +1946,11 @@ fn group_facts(
             && held.items.as_slice() == items
         {
             held.used = *tick;
-            return (held.entries.clone(), held.line.clone());
+            return (held.entries.clone(), held.line.clone(), held.pictures.clone());
         }
         let entries = std::rc::Rc::new(locust_core::activity_entries::net_entries(items, workspace));
         let line = std::rc::Rc::new(locust_core::steps_line::steps_line(items, finished, workspace, open));
+        let pictures = std::rc::Rc::new(group_pictures(items, &entries));
         if groups.len() >= GROUP_FACTS_KEPT && !groups.contains_key(key) {
             let mut ages: Vec<u64> = groups.values().map(|g| g.used).collect();
             ages.sort_unstable();
@@ -1957,10 +1959,69 @@ fn group_facts(
         }
         groups.insert(key.to_owned(), GroupFacts {
             items: items.to_vec(), workspace: workspace.map(str::to_owned), open,
-            entries: entries.clone(), line: line.clone(), used: *tick,
+            entries: entries.clone(), line: line.clone(), pictures: pictures.clone(), used: *tick,
         });
-        (entries, line)
+        (entries, line, pictures)
     })
+}
+
+/// The picture one step's own row draws under it when it is open: a successful Read's file, or a change with no diff.
+fn step_picture_path(item: &ledger::Item, has_diff: bool) -> Option<&str> {
+    match item {
+        ledger::Item::Tool { name, summary, detail, .. }
+            if !has_diff && tool_allows_picture(item) && locust_core::activity_entries::file_tool_word(name) == "Read" =>
+        {
+            [summary.as_str(), detail.arguments.as_str()].into_iter().map(str::trim).find(|s| !s.is_empty())
+        }
+        ledger::Item::Tool { .. } if !has_diff && tool_allows_picture(item) =>
+            locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
+        _ => None,
+    }
+}
+
+/// Every picture the open group would draw, oldest first; one touched twice stands where it was last touched.
+fn group_pictures(items: &[ledger::Item], entries: &[(usize, locust_core::activity_entries::FileEntry)]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (i, item) in items.iter().enumerate().filter(|(_, item)| tool_allows_picture(item)) {
+        let mut paths = locust_core::activity_summary::unreported_paths(item);
+        if paths.is_empty() {
+            paths.extend(step_picture_path(item, entries.iter().any(|(at, _)| *at == i)).map(str::to_owned));
+        }
+        for path in paths.into_iter().filter(|path| locust_core::image_files::is_image_path(path)) {
+            found.retain(|kept| *kept != path);
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Previews a closed step line shows; the older pictures are the number before them.
+const STEP_LINE_PICTURES: usize = 3;
+
+/// The small pictures at the right end of a closed step line, as Claude draws them (Colin, 24 Dec 2026): the newest
+/// three, and how many older ones there are. A refused or missing picture takes no place.
+fn step_line_pictures(key: &str, paths: &[String], s: &State, authority: &CloudFileAuthority, l: &crate::look::controls::Look) -> Option<El> {
+    use super::step_pictures::Small;
+    let mut shown = Vec::new();
+    let (mut places, mut older) = (STEP_LINE_PICTURES, paths.len());
+    for path in paths.iter().rev() {
+        if places == 0 { break; }
+        older -= 1;
+        match super::step_pictures::small_picture(s, authority.column.as_ref(), path) {
+            Small::None => continue,
+            // Its place is kept, so an older picture never stands in it for a moment.
+            Small::Coming => {}
+            Small::Drawn(image) => {
+                let (authority, file) = (authority.clone(), path.clone());
+                shown.extend(super::step_pictures::small_card(&image, path, l, move |s: &mut State| authority.open(s, &file)));
+            }
+        }
+        places -= 1;
+    }
+    if shown.is_empty() { return None; }
+    shown.reverse();
+    let more = (older > 0).then(|| text(format!("+{older}")).key(format!("step-pictures-more/{key}")).font(step_line_font(l)).color(l.c("text-muted")));
+    Some(row().key(format!("step-pictures/{key}")).center_y().gap(STEP_LINE_GAP).shrink_weight(0.0).children(more).children(shown))
 }
 
 #[cfg(test)]
@@ -1985,7 +2046,7 @@ pub(super) fn steps_said(items: &[ledger::Item], scope: &str, p: &Palette) -> El
     let l = crate::look::controls::Look::of(p);
     let key = format!("{scope}/group/{}", activity_id(&items[0]));
     let finished = items.iter().all(|i| !matches!(i, ledger::Item::Tool { detail, .. } if !detail.finished));
-    let (_, line) = group_facts(&key, items, finished, None, false);
+    let (_, line, _) = group_facts(&key, items, finished, None, false);
     let rest: Vec<&locust_core::steps_line::Segment> = line.segments[1..].iter().collect();
     let amber = line.segments[0].amber.then(|| l.c("amber-text"));
     row().key(format!("fold/{key}")).self_start().max_w_frac(1.0).center_y().gap(STEP_LINE_GAP).py(STEP_LINE_PAD_Y)
@@ -2014,7 +2075,7 @@ fn activity_group_with_authority(
     // ActivityCard.tsx:493–518 and shell.css:2050–2083: only the sentence gives way.
     // Outcomes, mono line counts and the disclosure chevron keep their own boxes.
     // Both are worked out once while the group's steps stay the same (O36, `group_facts`).
-    let (entries, line) = group_facts(&key, items, finished, workspace, open);
+    let (entries, line, pictures) = group_facts(&key, items, finished, workspace, open);
     let counts = locust_core::activity_entries::header_counts_of(&entries);
     let mut label = line.segments[0].text.clone();
     let rest: Vec<&locust_core::steps_line::Segment> = line.segments[1..].iter().collect();
@@ -2063,6 +2124,14 @@ fn activity_group_with_authority(
                 true
             })
     };
+    // One shape open or closed, so opening the line by keyboard leaves the focus where it was.
+    let heading = if pictures.is_empty() || !authority.show_disk_actions() {
+        heading
+    } else {
+        let small = if open { None } else { step_line_pictures(&clip_key, &pictures, s, authority, &l) };
+        row().key(format!("step-line/{clip_key}")).w_full().center_y().justify_between().gap(l.t.px("space-5"))
+            .child(row().shrink().child(heading)).children(small)
+    };
     let mut group = col().w_full().key(group_key).child(heading);
     if listed.is_empty() {
         return opens_inside(&clip_key, group);
@@ -2092,17 +2161,7 @@ fn activity_group_with_authority(
                 if paths.is_empty() {
                     let files: Vec<_> = entries.iter().filter(|(at, _)| *at == i).map(|(_, f)| f.clone()).collect();
                     // ActivityCard.tsx:1018: the image of a successful Read sits under the actual call, not under the fold.
-                    let picture_path = match item {
-                        ledger::Item::Tool { name, summary, detail, .. }
-                            if files.is_empty() && tool_allows_picture(item)
-                                && locust_core::activity_entries::file_tool_word(name) == "Read" =>
-                        {
-                            [summary.as_str(), detail.arguments.as_str()].into_iter().map(str::trim).find(|s| !s.is_empty())
-                        }
-                        ledger::Item::Tool { .. } if files.is_empty() && tool_allows_picture(item) =>
-                            locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
-                        _ => None,
-                    };
+                    let picture_path = step_picture_path(item, !files.is_empty());
                     list = list.child(activity_item_with_files(item, p, s, scope, files, authority, true, false));
                     if authority.show_disk_actions() && let Some(path) = picture_path
                         && let Some(pic) = authority.picture(s, path, false, p)

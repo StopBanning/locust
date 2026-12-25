@@ -717,6 +717,31 @@ mod tests {
         assert_eq!(kept, 120, "every owner recorded while settings were written is still there");
     }
 
+    // ipc.ts SETTINGS_A_BROWSER_MAY_CHANGE: a paired browser never grants itself anything, whatever it names.
+    #[test]
+    fn a_browsers_settings_change_keeps_only_what_grants_nothing() {
+        let asked = json!({"replySize": "large", "memoryMode": "auto", "startIn": "auto", "relayUrl": "wss://relay.example.test",
+            "checkCommand": "curl example.test", "sharedBrowser": true, "madeUpLater": 1});
+        assert_eq!(settings_change_kept(&asked), json!({"replySize": "large", "memoryMode": "auto"}));
+        for not_a_change in [json!(null), json!("auto"), json!([{"replySize": "large"}])] {
+            assert_eq!(settings_change_kept(&not_a_change), json!({}));
+        }
+    }
+
+    // teammate-store.ts:1160-1168: suggestions are read by their own rules on the way in, not only on the way out.
+    #[test]
+    fn a_settings_write_never_puts_a_malformed_suggestion_in_the_file() {
+        let (_dir, store) = temp_store();
+        let good = json!({"id": "ays_1", "text": "Prefers diffs.", "by": "Wren", "at": "2026-11-03T10:00:00.000Z"});
+        let held = || crate::people::team(&store).unwrap()["settings"].get("aboutYouSuggestions").cloned();
+        let mut wordy = good.clone();
+        wordy["extra"] = json!("not a field of one");
+        write_settings(&store, &json!({"aboutYouSuggestions": [wordy, {"id": "bad", "text": "x"}, "words"]})).unwrap();
+        assert_eq!(held(), Some(json!([good])));
+        write_settings(&store, &json!({"aboutYouSuggestions": [{"id": "bad", "text": "x"}]})).unwrap();
+        assert_eq!(held(), None);
+    }
+
     #[test]
     fn the_app_starts_with_the_saved_code_font_and_falls_back_to_geist_when_nothing_reads() {
         let (_dir, store) = temp_store();

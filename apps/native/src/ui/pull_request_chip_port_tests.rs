@@ -26,11 +26,21 @@ pub(super) fn chip_state() -> State {
     state
 }
 
-fn draw(state: State) -> Runtime<State> {
-    let mut rt = Runtime::new(state, |s, _| col().child(control(s, &Palette::new(true))),
-        (500.0, 80.0), Env::new(true, 1.0));
+fn draw(state: State) -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::new(state, |s, _| col().child(control(s, &Palette::new(true))),
+        (500.0, 80.0), Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
+}
+
+/// Whether the chip and its Watch are drawn. A frame of its own: a test that looks at several windows would hold every
+/// one of them on its stack at once.
+#[inline(never)]
+fn drawn_after(change: impl FnOnce(&mut State)) -> (bool, bool) {
+    let mut state = Box::new(chip_state());
+    change(&mut state);
+    let rt = draw(*state);
+    (rt.find("pr-chip").is_some(), rt.find("pr-watch-toggle").is_some())
 }
 
 fn el(rt: &Runtime<State>, key: &str) -> ElementInfo {
@@ -166,27 +176,18 @@ fn a_closed_or_replaced_pull_request_never_receives_the_old_watch_press() {
 // case: App.tsx:10330 — only a current turn with a workspace and no own worktree gets the header chip or Watch.
 #[test]
 fn the_cached_header_pr_requires_the_current_turn_its_workspace_and_no_own_worktree() {
-    let mut state = chip_state();
-    state.conversations.get_mut("tm_pr").unwrap().conversation_id = None;
-    let rt = draw(state);
-    assert!(rt.find("pr-chip").is_none() && rt.find("pr-watch-toggle").is_none(), "a cached PR alone does not make a turn");
+    let no_turn = drawn_after(|state| state.conversations.get_mut("tm_pr").unwrap().conversation_id = None);
+    assert_eq!(no_turn, (false, false), "a cached PR alone does not make a turn");
 
-    let mut state = chip_state();
-    state.teammates[0].folder = None;
-    let rt = draw(state);
-    assert!(rt.find("pr-chip").is_none() && rt.find("pr-watch-toggle").is_none(), "a cached PR from the prior workspace cannot carry over");
+    let no_folder = drawn_after(|state| state.teammates[0].folder = None);
+    assert_eq!(no_folder, (false, false), "a cached PR from the prior workspace cannot carry over");
 
     // Most teammates have no folder of their own: they work in the one Locust has open, whose PR this is.
-    let mut state = chip_state();
-    state.home.folder_path = state.teammates[0].folder.take();
-    let rt = draw(state);
-    assert!(rt.find("pr-chip").is_some() && rt.find("pr-watch-toggle").is_some(), "the open folder's PR is shown for them");
+    let open_folder = drawn_after(|state| state.home.folder_path = state.teammates[0].folder.take());
+    assert_eq!(open_folder, (true, true), "the open folder's PR is shown for them");
 
-    let mut state = chip_state();
-    let different = PathBuf::from("/fixture/other");
-    state.pr.current.as_mut().unwrap().0 = different;
-    let rt = draw(state);
-    assert!(rt.find("pr-chip").is_none() && rt.find("pr-watch-toggle").is_none(), "a PR from another workspace is never shown");
+    let elsewhere = drawn_after(|state| state.pr.current.as_mut().unwrap().0 = PathBuf::from("/fixture/other"));
+    assert_eq!(elsewhere, (false, false), "a PR from another workspace is never shown");
 
     struct Clean(PathBuf);
     impl Drop for Clean { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }

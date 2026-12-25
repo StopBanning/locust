@@ -760,8 +760,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     None
                 } else {
                     // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size, on the body's leading.
-                    let said = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
-                    let words = pull_request_chip::linked_words(&own_words, type_::said(said), p);
+                    let words = pull_request_chip::linked_words(&own_words, type_::prose(&s.settings_panel.settings.reply_size), p);
                     // Thread.tsx:1505–1529: the pencil belongs to this bubble, even though
                     // shell.css:972–995 draws it outside the left edge and out of flow.
                     let mut bubble = if let Some(edit) = edit {
@@ -945,8 +944,14 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         msg = msg.child(chips);
                     }
                 }
+                // Thread.tsx:436–467: the files it handed over and the tasks it suggests are each a row of their own under
+                // the reply, at its indent, the column's gap apart; a reply's own row is as tall as its face at least.
+                let mut rows = Vec::new();
+                if !shown.is_empty() {
+                    rows.push(agentline(face, msg));
+                }
                 if let Some(files_el) = handed_files::view(s, &files, &refused, &scope, p) {
-                    msg = msg.child(files_el);
+                    rows.push(agentline(None, files_el));
                 }
                 let can_here = !running
                     && s.flight.is_none()
@@ -954,9 +959,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     && s.pending_approvals.is_empty();
                 // Thread.tsx:1853 passes no `nextSteps` while a turn is running: the cards come once it is over.
                 if !running && let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
-                    msg = msg.child(steps_el);
+                    rows.push(agentline(None, steps_el));
                 }
-                let line = agentline(face, msg);
+                let line = col().w_full().gap(COLUMN_GAP).children(rows);
                 match foot_index {
                     Some(foot) => line.hover_group_shared(format!("{conversation}/copy-turn/{foot}")),
                     None => line,
@@ -3101,8 +3106,7 @@ mod messages_sent_files_tests;
 /// 26289-26298), and the mark is `--lc-text-description`, muted.
 pub(crate) fn said_mid_turn(said: &str, from: &str, app: Option<&str>, s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
-    let size = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
-    let bubble = pull_request_chip::linked_words(said, type_::said(size), p)
+    let bubble = pull_request_chip::linked_words(said, type_::prose(&s.settings_panel.settings.reply_size), p)
         .py(12.0)
         .px(16.0)
         .radius(crate::look::shape::MESSAGES_SAID_MID_TURN_CORNER)

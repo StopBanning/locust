@@ -207,3 +207,17 @@ fn a_parent_that_loops_back_or_cannot_be_read_ends_the_walk() {
     assert_eq!(saved.draft.unwrap().steps, ["Five."]);
     assert_eq!(saved_from("nothing", |_| None), None);
 }
+
+// routine-draft.ts: the routine offered runs as the conversation's newest turn did; a record that names no mode is Ask.
+#[test]
+fn a_saved_conversation_offers_its_newest_turns_own_mode_and_ask_when_none_is_named() {
+    for (mode, offered) in [(Some("auto"), "auto"), (Some("plan"), "plan"), (None, "ask")] {
+        let mut newest = turn("m2", "Two.", Some("m1"), None);
+        newest.mode = mode.map(str::to_owned);
+        let mut first = turn("m1", "One.", None, None);
+        first.mode = Some("accept-edits".into());
+        let missions = [first, newest];
+        let saved = saved_from("m2", |id| missions.iter().find(|m| m.mission_id == id).map(|m| (m.clone(), "completed".to_owned()))).unwrap();
+        assert_eq!(saved.route.unwrap(), serde_json::json!({"runtime": "cursor", "model": "composer-2.5", "mode": offered}));
+    }
+}
