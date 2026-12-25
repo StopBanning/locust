@@ -1205,6 +1205,10 @@ fn org_policy_section(p: &Palette) -> Option<El> {
     Some(components::settings_box(&l, "org-policy-section", content).mb(12.0))
 }
 
+pub(super) fn update_check_pending(s: &State) -> bool {
+    s.settings_panel.update_jobs.checking()
+}
+
 /// Commit a ready install once. A stale display without an updater cannot request a restart.
 fn install_ready_update(s: &mut State) {
     if s.settings_panel.update_jobs.checking(){return;}
