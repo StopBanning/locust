@@ -35,6 +35,11 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
 }
 
+fn font_receipt(rt: &mut rune::Runtime<State>) {
+    rt.update(|s,_| crate::settings_panel::finish_io_test(s));
+    settle(rt);
+}
+
 fn by_key(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref()==Some(key)).unwrap_or_else(|| panic!("no {key} in mounted view"))
 }
@@ -113,8 +118,9 @@ fn job225_real_font_radios_change_the_open_conversation_and_release_preview_face
     // the same open Runtime and thread take the new face, with no restart.
     for reply in ["inter","geist","atkinson","system","figtree"] {
         press(&mut rt,&format!("settings-reply-font-{reply}"));
-        assert_eq!(settings::load(&f.1).unwrap().reply_font,reply);
         assert_eq!(rt.prose_font_family(),crate::look::reply_face(reply));
+        font_receipt(&mut rt);
+        assert_eq!(settings::load(&f.1).unwrap().reply_font,reply);
         rt.key(rune::Key::Escape.into());settle(&mut rt);
         assert!(crate::pages::is(&rt.state,crate::pages::Page::Conversation),"Escape leaves the preview");
         reading_words(&rt,&["Reader fixture user","Reader fixture heading","Reader fixture deep heading","Reader fixture answer."],"thread");
@@ -124,8 +130,9 @@ fn job225_real_font_radios_change_the_open_conversation_and_release_preview_face
     }
     for code in ["jetbrains","atkinson","paper","geist"] {
         press(&mut rt,&format!("settings-code-font-{code}"));
-        assert_eq!(settings::load(&f.1).unwrap().code_font,code);
         assert_eq!(rt.font_families(),crate::look::families_for(code));
+        font_receipt(&mut rt);
+        assert_eq!(settings::load(&f.1).unwrap().code_font,code);
         rt.key(rune::Key::Escape.into());settle(&mut rt);
         let extra=crate::look::extra_faces("figtree",code,false);
         assert_eq!(rt.embedded_font_sources(),(5+extra.len(),base_bytes+extra.iter().map(|f|f.bytes.len()).sum::<usize>()));
@@ -133,9 +140,12 @@ fn job225_real_font_radios_change_the_open_conversation_and_release_preview_face
     }
     // A real failed settings write must leave the visible face unchanged.
     press(&mut rt,"settings-reply-font-inter");
+    font_receipt(&mut rt);
     let p=f.1.root().join("teammates.json");
     std::fs::remove_file(&p).unwrap();std::fs::create_dir(&p).unwrap();
     press(&mut rt,"settings-reply-font-geist");
+    assert_eq!(rt.prose_font_family(),crate::look::reply_face("geist"),"the pressed preference is drawn while saving");
+    font_receipt(&mut rt);
     assert!(!rt.state.settings_panel.error.is_empty(),"failed write is spoken");
     assert_eq!(rt.state.settings_panel.settings.reply_font,"inter");
     assert_eq!(rt.prose_font_family(),crate::look::reply_face("inter"));
