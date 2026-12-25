@@ -3875,8 +3875,8 @@ mod tests {
         let project=root.0.join("project");std::fs::create_dir(&project).unwrap();
         let project=std::fs::canonicalize(project).unwrap();
         store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[{
-            "teammateId":"t_fixture","name":"Fixture teammate","hue":locust_core::native::HUES[0],
-            "role":locust_core::native::ROLES[0],"createdAt":"2026-01-01T00:00:00Z",
+            "teammateId":"t_fixture","name":"Fixture teammate","hue":"lime",
+            "role":"Code & Migrations","createdAt":"2026-01-01T00:00:00Z",
             "route":{"runtime":"codex","model":"account-default","mode":"ask"}}],
             "missionOwners":{"m_desk_fixture":"t_fixture"},"missionTitles":{"m_desk_fixture":"A real saved thread"}})).unwrap();
         let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_desk_fixture","A project question","account-default","codex","codex",&[],None,
@@ -3889,7 +3889,8 @@ mod tests {
         let browser=pair_desk_browser(&mut rt,&relay);
         rt.update(|s,_|{
             s.home.folder_path=Some(project.to_string_lossy().into_owned());
-            s.engine_presentation=Some(Arc::new(locust_core::engine_api::PresentationReads{live_mission_ids:Some(vec![]),..Default::default()}));
+            let mut known=locust_core::engine_api::PresentationReads::default();known.live_mission_ids=Some(vec![]);
+            s.engine_presentation=Some(Arc::new(known));
             s.engine_presentation_known=true;s.engine_presentation_poll=true;
             poll_desk(s);
         });
