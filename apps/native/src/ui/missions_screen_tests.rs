@@ -913,12 +913,18 @@ fn job227_missions_selection_and_filters_are_real_keyboard_controls() {
         panic!("Tab never reached {key}");
     }
     fn activate(rt:&mut Runtime<State>,key:Key){rt.key(key.into());rt.frame(0.016);}
+    let pressed=|rt:&Runtime<State>,key:&str| {
+        rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some(key)).unwrap().1.toggled()
+    };
     tab_to(&mut rt,"missions-everyone");
+    assert_eq!(pressed(&rt,"missions-everyone"),Some(rune::accesskit::Toggled::True));
     activate(&mut rt,Key::Enter);
     assert!(rt.state.missions.owner.is_none()&&has(&rt,"missions-row-c6"));
     tab_to(&mut rt,"missions-filter-running");
     activate(&mut rt,Key::Text(" ".into()));
     assert_eq!(rt.state.missions.filter,"Running");
+    assert_eq!(pressed(&rt,"missions-filter-running"),Some(rune::accesskit::Toggled::True));
+    assert_eq!(pressed(&rt,"missions-filter-all"),Some(rune::accesskit::Toggled::False));
     assert!(rows(&rt).is_empty());
     tab_to(&mut rt,"missions-filter-all");
     activate(&mut rt,Key::Enter);

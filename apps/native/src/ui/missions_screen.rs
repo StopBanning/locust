@@ -529,7 +529,7 @@ fn filter_chip(l: &crate::look::controls::Look, label: &str, on: bool) -> El {
         .border(1.0, if on { l.c("border-card") } else { Color::TRANSPARENT })
         .border_layout()
         .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .label(label.to_owned())
+        .label(label.to_owned()).checked(on) // Screens.tsx:397,414: aria-pressed.
         .child(text(label.to_owned()).font(type_::BODY).color(l.c(if on { "text-primary" } else { "text-muted" })));
     if on { chip } else { chip.hover(l.c("bg-raised-2")) }
 }

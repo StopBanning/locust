@@ -123,7 +123,7 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .fill(if here { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover(l.c("hover-surface"))
         .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .label(room.name.clone())
+        .label(room.name.clone()).current_page(here) // Sidebar.tsx:824, current room.
         .description(format!("{}: a room with {}", room.name, members.join(" and ")))
         .help(format!("Open {}", room.name))
         // The dot's slot at the left, as a conversation's (Sidebar.tsx `roomRow`): its footprint kept empty while an
