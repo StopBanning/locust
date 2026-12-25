@@ -451,3 +451,126 @@ fn job217_the_first_pdf_page_waits_for_its_own_folder_picture_worker() {
     }
     assert_eq!(pages_drawn(&rt), 1);
 }
+
+fn made_png(width: u32, height: u32, color: [u8;4]) -> Vec<u8> {
+    let image = ::image::RgbaImage::from_pixel(width, height, ::image::Rgba(color));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    ::image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, ::image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+fn install_owned_pdf(folder: &Path, path: &str, png: Vec<u8>, page_count: usize) -> Box<rune::Runtime<State>> {
+    let mut s = State::default();
+    s.teammates.push(Teammate { id: "tm".into(), name: "Wren".into(), role: String::new(), runtime: None, model: None, account: None, busy: false, runs_in: "ask".into(), folder: Some(folder.to_string_lossy().into_owned()) });
+    s.conversations.insert("tm".into(), Default::default());
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    // The parsed PDF is the file worker's answer (PdfKit isn't required to produce test pixels).
+    let readable = crate::pdf::ReadablePdf { pdf: path.into(), text: None, pictures: vec!["mutable-page.png".into()], pages: page_count };
+    let (words, viewer) = read_pdf_viewer_with(folder, path, path, s.image_cache.as_deref(), || Ok((readable,
+        crate::pdf::PdfReading { pages: page_count, text: vec!["Read this".into()], pictures: vec![png] }))).unwrap();
+    crate::reply_actions::install_read_document(&mut s, crate::reply_actions::FileTarget { path: path.into(), start: 1, end: 1 }, folder,
+        Ok(crate::reply_actions::ReadDocument::Pdf(words, viewer)));
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| row().w_full().h_full().children(crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[])), (1200.0, 1000.0), rune::Env::new(false, 1.0)));
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn job226_two_open_viewers_own_their_pdf_rasters_even_after_same_path_is_replaced() {
+    let dir = temp("two-owners");
+    let path = "same.pdf";
+    std::fs::write(dir.0.join(path), b"first PDF").unwrap();
+    let mut a = install_owned_pdf(&dir.0, path, made_png(4, 2, [32,123,200,255]), 1);
+    let image_id = |s: &State| {
+        let Some(crate::reply_actions::ViewerDocument::Pdf(pdf)) = s.file_document.as_ref() else { panic!("the viewer owns its PDF") };
+        pdf.picture(s, 0, &dir.0).expect("its own ready image").id()
+    };
+    let first = image_id(&a.state);
+    assert!(texts(&a).iter().any(|t| t == "1 of 1"));
+    // The shared attachment path need not even exist; a second viewer receives another revision.
+    std::fs::write(dir.0.join(path), b"replaced PDF with two pages").unwrap();
+    let b = install_owned_pdf(&dir.0, path, made_png(2, 4, [240,32,64,255]), 2);
+    assert_ne!(image_id(&b.state), first);
+    assert!(texts(&b).iter().any(|t| t == "1 of 2"));
+    a.frame(0.016);
+    assert_eq!(image_id(&a.state), first);
+    assert!(texts(&a).iter().any(|t| t == "1 of 1"));
+    assert!(a.elements().iter().any(|e| !e.exiting && e.role == "image" && e.label.as_deref() == Some("same.pdf, page 1")));
+    assert!(a.state.thread_pictures.borrow().is_empty(), "viewer rasters never become conversation lifetime entries");
+    // The actual close control releases the full decoded reading, leaving only the bounded card metadata.
+    let (x,y) = a.find("file-reader/close").expect("viewer close");
+    a.pointer_down(x,y); a.pointer_up(x,y); a.frame(0.016);
+    assert!(a.state.file_document.is_none() && a.state.file_view.is_none());
+    let key = (Some(dir.0.to_string_lossy().into_owned()), path.into());
+    assert_eq!(kept_for_card(&key, source_stamp(key.0.as_deref(), path).unwrap().as_ref()).unwrap().pages, Some(2));
+}
+
+#[test]
+fn job226_pdf_memo_bounds_rows_and_bytes_without_destroying_the_open_reading() {
+    let dir = temp("pdf-budget");
+    let make = |path: &str, pages| prepare_read(&dir.0,path,crate::pdf::ReadablePdf { pdf:path.into(),text:None,pictures:vec!["page.png".into()],pages });
+    let a=(dir.0.clone(),"a.pdf".into());
+    let b=(dir.0.clone(),"b.pdf".into());
+    let c=(dir.0.clone(),"c.pdf".into());
+    let first=make("a.pdf", 1);
+    let mut cache=PdfMemo::default();
+    cache.keep(a.clone(),first.clone(),2,usize::MAX);
+    cache.keep(b.clone(),make("b.pdf",2),2,usize::MAX);
+    cache.keep(c.clone(),make("c.pdf",3),2,usize::MAX);
+    assert_eq!(cache.rows.len(),2);
+    assert!(!cache.rows.contains_key(&a));
+    assert_eq!(first.reading.pages,1, "open reader's Arc survives memo eviction");
+    let max=memo_charge(&a,&first);
+    let mut cache=PdfMemo::default();
+    cache.keep(a.clone(),first.clone(),9,max);
+    cache.keep(b.clone(),make("b.pdf",2),9,max);
+    assert_eq!(cache.rows.len(),1);
+    assert!(cache.rows.contains_key(&b));
+    assert_eq!(cache.bytes,max);
+    let big=make(&"x".repeat(4096),3);
+    cache.keep(c.clone(),big,9,max);
+    assert!(cache.rows.contains_key(&b) && !cache.rows.contains_key(&c));
+    // Replace below both limits, charging exactly the new complete metadata once.
+    let replacement=make("replacement.pdf",8);
+    let charged=memo_charge(&b,&replacement);
+    cache.keep(b.clone(),replacement,9,usize::MAX);
+    assert_eq!(cache.rows.len(),1);
+    assert_eq!(cache.order.len(),1);
+    assert_eq!(cache.bytes,charged);
+}
+
+#[test]
+fn job226_changed_pdf_source_during_read_cannot_publish_stale_card_as_new() {
+    let dir = temp("changed-source");
+    let path="changed.pdf";
+    std::fs::write(dir.0.join(path),b"old source").unwrap();
+    let (_,viewer)=read_pdf_viewer_with(&dir.0,path,path,None,|| {
+        // The PDF worker received old bytes while the local file was replaced.
+        std::fs::write(dir.0.join(path),b"new source with a different length").unwrap();
+        Ok((crate::pdf::ReadablePdf { pdf:path.into(),text:None,pictures:vec!["old.png".into()],pages:1 },crate::pdf::PdfReading { pages:1,text:vec![],pictures:vec![] }))
+    }).unwrap();
+    keep_view_reading(&dir.0,path,&viewer);
+    let key=(Some(dir.0.to_string_lossy().into_owned()),path.into());
+    let new_stamp=source_stamp(key.0.as_deref(),path).unwrap().unwrap();
+    assert!(kept_for_card(&key,Some(&new_stamp)).is_none());
+    assert_eq!(viewer.total,1, "the already read viewer remains known");
+}
+
+#[test]
+fn job226_pdf_owner_limits_the_raster_count_and_compressed_input() {
+    let dir = temp("owner-raster-limit");
+    let png = made_png(1,1,[0,0,0,255]);
+    let limit = crate::pdf::MAX_PICTURES;
+    let cache = rune::ImageCache::new(Arc::new(|| {}));
+    let mut pictures=vec![png; limit+1];
+    pictures[0] = vec![0; locust_core::image_files::MAX_PREVIEW_BYTES as usize + 1];
+    let viewer = viewer_reading(&dir.0,"scope.pdf",
+        crate::pdf::ReadablePdf { pdf:"scope.pdf".into(),text:None,pictures:vec!["page.png".into();limit+1],pages:limit+1 },
+        crate::pdf::PdfReading { pages:limit+1,text:vec![],pictures }, Some(&cache));
+    let images=viewer.images.as_ref().unwrap();
+    assert_eq!(images.len(),limit);
+    assert!(images[0].is_none(), "oversized compressed picture was never admitted to decoder");
+    assert!(images[1].is_some());
+    assert_eq!(viewer.memo.reading.pictures.len(),limit);
+    assert_eq!(viewer.total,limit+1);
+}
