@@ -309,6 +309,7 @@ impl<S: 'static> Runtime<S> {
         if self.focused != path
             && let Some(p) = path.as_deref()
             && self.text_selection().is_some_and(|(held, _)| held != p)
+            && !self.node(p).is_some_and(|n| n.focus.selection_action)
             && (keyboard || self.node(p).is_some_and(|n| n.input.is_some()) || self.virtual_inputs.contains_key(p))
         {
             self.clear_text_selection();
@@ -569,6 +570,18 @@ impl<S: 'static> Runtime<S> {
             return true;
         }
         if ev.key == Key::Tab {
+            // A button offered by the current selected words takes the next
+            // forward Tab. Ordinary focus, other text, and modal boundaries
+            // retain their own navigation.
+            if !ev.mods.shift
+                && self.text_selection().is_some()
+                && !self.focused_index().is_some_and(|i| self.nodes[i].focus.selection_action)
+                && let Some(i) = (0..self.nodes.len()).find(|&i| self.nodes[i].focus.selection_action && self.can_focus(i))
+            {
+                let path = self.nodes[i].path.clone();
+                self.set_focus(Some(path), true);
+                return true;
+            }
             if self.link_tab(ev.mods.shift) { return true; }
             let mut order = self.tab_order();
             if !self.full_keyboard_access && !self.tab_visits_controls {

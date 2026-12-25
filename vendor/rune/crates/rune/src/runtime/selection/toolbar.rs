@@ -25,6 +25,15 @@ impl El {
         self.focus.preserve_on_press.selection = true;
         self
     }
+
+    /// An action drawn for a current non-empty text selection. Forward Tab
+    /// reaches it before ordinary navigation, keeping the selected words
+    /// until that action is pressed or focus leaves it. It must only be
+    /// mounted for the selection it acts on.
+    pub fn selection_action(mut self) -> Self {
+        self.focus.selection_action = true;
+        self
+    }
 }
 
 impl<S: 'static> Runtime<S> {
