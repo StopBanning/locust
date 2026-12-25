@@ -480,6 +480,15 @@ pub(super) fn register_actions(handlers:&mut HashMap<String,DeskHandler>,store:S
         }));
     }
 
+    {
+        let store=store.clone();let shared=shared.clone();
+        handlers.insert("workspace:paste".into(),Arc::new(move|_,args|{
+            let scope=owned(&shared.lock().unwrap_or_else(|e|e.into_inner()),&store)?;
+            // A completed write belongs to captured project even if the
+            // desktop changes projects while the call is outstanding.
+            locust_core::desk_files::paste(&store,scope.workspace.as_deref().filter(|_|!scope.made),args)
+        }));
+    }
     for &channel in crate::compare_view::DESK_WRITE_CHANNELS {
         let store=store.clone();let shared=shared.clone();
         handlers.insert(channel.to_owned(),Arc::new(move|_,args|{

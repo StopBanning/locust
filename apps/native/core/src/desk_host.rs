@@ -54,7 +54,7 @@ pub(crate) fn to_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn from_base64(text: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn from_base64(text: &str) -> Result<Vec<u8>, String> {
     let trimmed = text.trim_end_matches('=');
     let decode = |b: u8| -> Result<u32, String> {
         match b {

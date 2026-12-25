@@ -5,9 +5,12 @@ use crate::{desk_host::DeskValue,file_authority::{self,CheckedRead,ReadRefusal},
 use serde_json::{Value,json};
 use std::path::{Path,PathBuf};
 
-pub const CHANNELS:&[&str]=&["workspace:text","workspace:image","pdf:pages"];
+pub const CHANNELS:&[&str]=&["workspace:text","workspace:image","pdf:pages","workspace:download"];
 const OUTSIDE:&str="That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.";
 const LINKED:&str="That file is a link to somewhere outside the folder your teammates work in, so Locust will not open it.";
+const DOWNLOAD_LARGE:&str="That file is too large to send to a browser (24 MB at most). Save a copy in Locust on your computer.";
+const DOWNLOAD_OUTSIDE:&str="That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not copy it.";
+const DOWNLOAD_FAILED:&str="That file could not be read. Nothing was changed.";
 const UNREADABLE:&str="Locust could not read the folders your teammates work in.";
 
 struct Authority<'a>{store:&'a Store,roots:Vec<PathBuf>,folders:Vec<String>,ledger:Vec<PathBuf>,compare:PathBuf}
@@ -68,6 +71,7 @@ fn image_error(e:ReadRefusal,pdf:bool)->Value{
 }
 pub fn answer(store:&Store,workspace:Option<&Path>,channel:&str,args:&[DeskValue])->Result<DeskValue,String>{
     if !CHANNELS.contains(&channel){return Err("Locust on your computer does not know that call.".into());}
+    if channel=="workspace:download" {return download(store,workspace,args);}
     let asked=args.first().and_then(str_arg).filter(|s|!s.is_empty());
     let Some(asked)=asked else{return Ok(DeskValue::Json(no(if channel=="workspace:text"{"There is no file to open."}else{"No path."})));};
     // Validate the request's shape, never expand a URL or user-supplied root.
@@ -105,6 +109,69 @@ pub fn answer(store:&Store,workspace:Option<&Path>,channel:&str,args:&[DeskValue
     };
     Ok(DeskValue::Json(v))
 }
+/// Electron index.ts:6722–6747. Same recorded file authority as the
+/// thread's text viewer, but return original bytes to the browser download
+/// and never write anything here. A nested $bytes is deskDecode's exact
+/// Uint8Array encoding (shared/desk.ts:90–98).
+fn download(store:&Store,workspace:Option<&Path>,args:&[DeskValue])->Result<DeskValue,String>{
+    let asked=match args {
+        [value]=>str_arg(value).filter(|s|!s.trim().is_empty()),
+        []=>None,
+        _=>return Ok(DeskValue::Json(no("That request was rejected."))),
+    };
+    let Some(asked)=asked else{return Ok(DeskValue::Json(no("There is no file to save.")));};
+    let authority=Authority::read(store,workspace)?;
+    let file=match authority.checked(asked,&authority.roots,true){
+        Ok(file)=>file,
+        Err(ReadRefusal::Outside|ReadRefusal::LinkedOut)=>return Ok(DeskValue::Json(no(DOWNLOAD_OUTSIDE))),
+        Err(_)=>return Ok(DeskValue::Json(no(DOWNLOAD_FAILED))),
+    };
+    let Some(name)=Path::new(asked.trim()).file_name().and_then(|n|n.to_str()).map(str::to_owned)else{return Ok(DeskValue::Json(no(DOWNLOAD_FAILED)));};
+    let answer=match file.bytes(crate::attachments::MAX_PASTED_BYTES as u64){
+        Ok(bytes)=>json!({"ok":true,"name":name,"bytes":{"$bytes":crate::desk_host::to_base64(&bytes)}}),
+        Err(ReadRefusal::TooLarge(_))=>no(DOWNLOAD_LARGE),
+        Err(_)=>no(DOWNLOAD_FAILED),
+    };
+    Ok(DeskValue::Json(answer))
+}
+
+/// Electron index.ts:7139–7175. The browser supplies a name and exactly
+/// one Uint8Array, never a source pathname or a destination folder.
+pub fn paste(store:&Store,workspace:Option<&Path>,args:&[DeskValue])->Result<DeskValue,String>{
+    let Some(folder)=workspace else{return Ok(DeskValue::Json(no("Choose the folder your teammates work in first.")));};
+    let answer=(||->Result<Value,String>{
+        let [DeskValue::Json(input)]=args else{return Ok(no("There was nothing on the clipboard to attach."));};
+        let Some(fields)=input.as_object() else{return Ok(no("There was nothing on the clipboard to attach."));};
+        if fields.keys().any(|name|!matches!(name.as_str(),"bytes"|"name")) {return Ok(no("That request was rejected."));}
+        let name=input["name"].as_str().unwrap_or("");
+        if name.is_empty()||name=="."||name==".."||name.contains(['/', '\\', ':'])||name.chars().any(char::is_control){
+            return Ok(no("That file cannot be attached: the name is not a file name."));
+        }
+        let Some(bytes)=input["bytes"].as_object().filter(|obj|obj.len()==1).and_then(|obj|obj.get("$bytes")).and_then(Value::as_str)else{return Ok(no("There was nothing on the clipboard to attach."));};
+        let max=crate::attachments::MAX_PASTED_BYTES;
+        let large=||no("That is too large to paste. Attach it with the + button instead.");
+        // Reject from the base64 size before allocating a second buffer.
+        if bytes.len()>max.div_ceil(3)*4{return Ok(large());}
+        let Ok(decoded)=crate::desk_host::from_base64(bytes)else{return Ok(no("There was nothing on the clipboard to attach."));};
+        // Match deskDecode's bytes marker rather than accepting arbitrary
+        // alternate encodings or a malformed base64 marker.
+        if crate::desk_host::to_base64(&decoded)!=bytes||decoded.is_empty(){return Ok(no("There was nothing on the clipboard to attach."));}
+        if decoded.len()>max{return Ok(large());}
+        let authority=Authority::read(store,Some(folder))?;
+        let Some(folder)=authority.folder(folder)else{return Ok(no("Choose the folder your teammates work in first."));};
+        // Use the same anchored writer as a fresh PDF cache. It cannot
+        // follow a symlink or replace another attachment on a collision.
+        let relative=match paste_anchored(&folder,name,&decoded){Ok(path)=>path,Err(why)=>return Ok(no(why))};
+        if crate::pdf::is_pdf_path(&relative){
+            if let Ok(file)=authority.checked(&folder.join(&relative).to_string_lossy(),std::slice::from_ref(&folder),false){
+                let _=pdf_pages(&authority,&folder,file);
+            }
+        }
+        Ok(json!({"ok":true,"paths":[relative],"copied":[relative]}))
+    })()?;
+    Ok(DeskValue::Json(answer))
+}
+
 fn read_text(a:&Authority<'_>,asked:&str)->Value{
     let ext=crate::text_files::extension_of(asked);
     let sheet=matches!(ext.as_str(),"csv"|"tsv"|"xlsx");
@@ -401,31 +468,120 @@ mod tests{
         assert!(!v["text"].as_str().unwrap().contains("NEVER EXPORTED"));
         assert_eq!(crate::desk_project::ProjectHandlers::default().answer(&f.store,Some(&f.folder),&crate::engine_api::InProcess,"folder:diff",&[DeskValue::Json(json!("--all"))]).unwrap().to_json_lossy(),json!({"kind":"none","why":"not-a-repository"}));
     }
+    #[test]
+    fn job222_browser_download_preserves_exact_bytes_and_checks_24_mbs_and_file_authority(){
+        let f=Fixture::new();let name=f.folder.join("file.bin");std::fs::write(&name,[0xff,0x00,0x04]).unwrap();
+        let request=|p:&Path|f.ask("workspace:download",vec![json!(p)]).unwrap();
+        assert_eq!(request(&name),json!({"ok":true,"name":"file.bin","bytes":{"$bytes":"/wAE"}}));
+        let link=f.folder.join("alias.bin");std::os::unix::fs::symlink(&name,&link).unwrap();
+        assert_eq!(request(&link)["name"],"alias.bin");
+        let other=f.root.join("outside.bin");std::fs::write(&other,"not shared").unwrap();
+        assert_eq!(request(&other)["message"],DOWNLOAD_OUTSIDE);
+        let outbound=f.folder.join("outgoing.bin");std::os::unix::fs::symlink(&other,&outbound).unwrap();
+        assert_eq!(request(&outbound)["message"],DOWNLOAD_OUTSIDE);
+        std::fs::create_dir_all(f.store.root()).unwrap();let private=f.store.root().join("private.bin");std::fs::write(&private,"private").unwrap();
+        assert_eq!(request(&private)["message"],DOWNLOAD_OUTSIDE);
+        assert_eq!(request(&f.folder)["message"],DOWNLOAD_FAILED);
+        assert_eq!(request(&f.folder.join("gone"))["message"],DOWNLOAD_FAILED);
+        assert_eq!(f.ask("workspace:download",vec![]).unwrap()["message"],"There is no file to save.");
+        let huge=f.folder.join("too-big");let file=std::fs::File::create(&huge).unwrap();file.set_len(crate::attachments::MAX_PASTED_BYTES as u64+1).unwrap();
+        assert_eq!(request(&huge)["message"],DOWNLOAD_LARGE);
+        assert_eq!(f.ask("workspace:download",vec![json!(name),json!(other)]).unwrap()["ok"],false);
+    }
+    #[test]
+    fn job222_browser_paste_checks_bytes_and_names_and_never_replaces_an_attachment(){
+        let f=Fixture::new();let args=|name:&str,bytes:&str|[DeskValue::Json(json!({"name":name,"bytes":{"$bytes":bytes}}))];
+        let ask=|name:&str,bytes:&str|paste(&f.store,Some(&f.folder),&args(name,bytes)).unwrap().to_json_lossy();
+        std::fs::create_dir_all(f.folder.join(".git/info")).unwrap();
+        let exclude=f.folder.join(".git/info/exclude");std::fs::write(&exclude,"# kept
+").unwrap();
+        assert_eq!(ask("note.bin","AQID"),json!({"ok":true,"paths":[".locust/attachments/note.bin"],"copied":[".locust/attachments/note.bin"]}));
+        assert_eq!(ask("note.bin","BAUG")["paths"][0],".locust/attachments/note-2.bin");
+        assert_eq!(std::fs::read(f.folder.join(".locust/attachments/note.bin")).unwrap(),[1,2,3]);
+        assert_eq!(std::fs::read(f.folder.join(".locust/attachments/note-2.bin")).unwrap(),[4,5,6]);
+        assert_eq!(std::fs::read_to_string(&exclude).unwrap(),"# kept
+.locust/
+");
+        for bad in ["","../other","nested/file","x:alt",".","..","a\\b","a
+"]{assert_eq!(ask(bad,"AQID")["ok"],false);}
+        for bad in ["", "bad!", "AQI", "AQI==="]{assert_eq!(ask("bad.bin",bad)["ok"],false);}
+        assert_eq!(paste(&f.store,None,&args("good","AQID")).unwrap().to_json_lossy()["ok"],false);
+        let big="A".repeat(crate::attachments::MAX_PASTED_BYTES.div_ceil(3)*4+4);
+        assert_eq!(ask("big",&big)["message"],"That is too large to paste. Attach it with the + button instead.");
+        let forged=DeskValue::Json(json!({"name":"bad","bytes":{"$bytes":"AQID"},"folder":f.root}));
+        assert_eq!(paste(&f.store,Some(&f.folder),&[forged]).unwrap().to_json_lossy()["ok"],false);
+        assert_eq!(std::fs::read_dir(f.folder.join(".locust/attachments")).unwrap().count(),2);
+    }
+    #[test]
+    fn job222_browser_paste_refuses_outside_attachment_directory_and_git_exclude_links(){
+        let f=Fixture::new();let outside=f.root.join("outside");std::fs::create_dir(&outside).unwrap();
+        let ask=||paste(&f.store,Some(&f.folder),&[DeskValue::Json(json!({"name":"fixture.bin","bytes":{"$bytes":"AQID"}}))]).unwrap().to_json_lossy();
+        std::os::unix::fs::symlink(&outside,f.folder.join(".locust")).unwrap();
+        assert_eq!(ask()["ok"],false);assert_eq!(std::fs::read_dir(&outside).unwrap().count(),0);
+        std::fs::remove_file(f.folder.join(".locust")).unwrap();
+        std::fs::create_dir_all(f.folder.join(".git/info")).unwrap();let foreign=outside.join("exclude");
+        std::fs::write(&foreign,"unchanged").unwrap();let exclude=f.folder.join(".git/info/exclude");
+        std::os::unix::fs::symlink(&foreign,&exclude).unwrap();
+        assert_eq!(ask()["ok"],false);assert_eq!(std::fs::read_to_string(&foreign).unwrap(),"unchanged");
+        std::fs::remove_file(&exclude).unwrap();std::fs::hard_link(&foreign,&exclude).unwrap();
+        assert_eq!(ask()["ok"],false);assert_eq!(std::fs::read_to_string(&foreign).unwrap(),"unchanged");
+    }
+
 }
 
-/// Create only a new attachment reading, never overwrite or remove one.
-/// macOS and Linux can anchor these writes to directory descriptors and
-/// verify their identities before opening an output. No browser-selected
-/// path is used as a component.
 #[cfg(any(target_os="macos",target_os="linux"))]
-fn fresh_pdf(folder:&Path,name:&str,digest:&str,bytes:&[u8],
-    read:impl FnOnce(&[u8])->Result<crate::pdf::PdfReading,String>)->Result<Value,String>{
-    use std::{ffi::CString,fs::{File,OpenOptions},io::{self,Write},os::{fd::{AsRawFd,FromRawFd},unix::fs::OpenOptionsExt}};
+mod anchored {
+    use super::*;
+    use std::{ffi::CString,fs::{File,OpenOptions},io::{self,Read,Write},os::{fd::{AsRawFd,FromRawFd},unix::fs::{OpenOptionsExt,MetadataExt}}};
     fn c(name:&str)->io::Result<CString>{
         if name.is_empty()||name=="."||name==".."||name.contains('/')||name.contains('\\') {
             return Err(io::Error::other("Invalid cache component"));
         }
         CString::new(name).map_err(io::Error::other)
     }
-    struct Directory { file:File, path:PathBuf, root:PathBuf }
+    pub(super) struct Directory { file:File, path:PathBuf, root:PathBuf }
     impl Directory {
-        fn here(&self)->io::Result<()>{
+        pub(super) fn root(folder:&Path)->io::Result<Self>{
+            let file=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(folder)?;
+            let root=Self{file,path:folder.to_owned(),root:folder.to_owned()};root.here()?;Ok(root)
+        }
+        // Like the local attachment road, never write the owner's
+        // .gitignore. An existing .git file (worktree) has no local exclude.
+        // The actual exclude file is opened by descriptor, never via a link.
+        pub(super) fn exclude(&self)->io::Result<()>{
+            match std::fs::symlink_metadata(self.path.join(".git")){
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(()),
+                Ok(meta) if meta.is_file()=>return Ok(()),
+                Ok(meta) if meta.is_dir()=>{},
+                _=>return Err(io::Error::other("Could not keep the attachment out of Git")),
+            }
+            let info=self.child(".git",false)?.child("info",false)?;
+            info.here()?;
+            let name=c("exclude")?;
+            let fd=unsafe{libc::openat(info.file.as_raw_fd(),name.as_ptr(),libc::O_RDWR|libc::O_CREAT|libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_NONBLOCK,0o600)};
+            if fd<0{return Err(io::Error::last_os_error());}
+            let mut f=unsafe{File::from_raw_fd(fd)};
+            if !f.metadata()?.is_file()||f.metadata()?.nlink()!=1||!file_authority::opened_here(&f,&info.path.join("exclude"),std::slice::from_ref(&self.root))?{
+                return Err(io::Error::other("Could not keep the attachment out of Git"));
+            }
+            f.try_lock().map_err(|_|io::Error::other("Git exclude file is busy"))?;
+            let mut text=String::new();
+            (&mut f).take(1024*1024+1).read_to_string(&mut text)?;
+            if text.len()>1024*1024{return Err(io::Error::other("Git exclude file is too large"));}
+            if let Some(next)=crate::attachments::exclude_with(&text){
+                // exclude_with preserves the old exact prefix. Append
+                // only the missing line, never replace somebody's rules.
+                f.write_all(next[text.len()..].as_bytes())?;f.sync_all()?;
+            }
+            Ok(())
+        }
+        pub(super) fn here(&self)->io::Result<()>{
             if !file_authority::opened_here(&self.file,&self.path,std::slice::from_ref(&self.root))? {
                 return Err(io::Error::other("The cache directory moved"));
             }
             Ok(())
         }
-        fn child(&self,name:&str,exclusive:bool)->io::Result<Self>{
+        pub(super) fn child(&self,name:&str,exclusive:bool)->io::Result<Self>{
             self.here()?;
             let component=c(name)?;
             // mkdirat never follows a final symlink: a preexisting entry
@@ -442,7 +598,7 @@ fn fresh_pdf(folder:&Path,name:&str,digest:&str,bytes:&[u8],
             child.here()?;
             Ok(child)
         }
-        fn new_file(&self,name:&str,bytes:&[u8])->io::Result<()>{
+        pub(super) fn new_file(&self,name:&str,bytes:&[u8])->io::Result<()>{
             self.here()?;
             let component=c(name)?;
             let fd=unsafe{libc::openat(self.file.as_raw_fd(),component.as_ptr(),libc::O_WRONLY|libc::O_CREAT|libc::O_EXCL|libc::O_NOFOLLOW|libc::O_CLOEXEC,0o600)};
@@ -455,14 +611,48 @@ fn fresh_pdf(folder:&Path,name:&str,digest:&str,bytes:&[u8],
             file.sync_all()
         }
     }
+}
+
+#[cfg(any(target_os="macos",target_os="linux"))]
+fn paste_anchored(folder:&Path,name:&str,bytes:&[u8])->Result<String,String>{
+    use anchored::Directory;
+    use std::{collections::HashSet,io::ErrorKind};
+    const BAD:&str="That could not be attached.";
+    let root=Directory::root(folder).map_err(|_|BAD)?;
+    let base=root.child(".locust",false).and_then(|d|d.child("attachments",false)).map_err(|_|BAD)?;
+    root.exclude().map_err(|_|BAD)?;
+    let mut taken=HashSet::new();
+    loop{
+        let relative=crate::attachments::attachment_destination(name,&taken)?;
+        let leaf=relative.strip_prefix(".locust/attachments/").ok_or(BAD)?;
+        match base.new_file(leaf,bytes){
+            Ok(())=>return Ok(relative),
+            Err(e) if e.kind()==ErrorKind::AlreadyExists=>{taken.insert(leaf.to_owned());},
+            Err(_)=>return Err(BAD.into()),
+        }
+    }
+}
+#[cfg(not(any(target_os="macos",target_os="linux")))]
+fn paste_anchored(_folder:&Path,_name:&str,_bytes:&[u8])->Result<String,String>{
+    Err("That could not be attached.".into())
+}
+
+/// Create only a new attachment reading, never overwrite or remove one.
+/// macOS and Linux can anchor these writes to directory descriptors and
+/// verify their identities before opening an output. No browser-selected
+/// path is used as a component.
+#[cfg(any(target_os="macos",target_os="linux"))]
+fn fresh_pdf(folder:&Path,name:&str,digest:&str,bytes:&[u8],
+    read:impl FnOnce(&[u8])->Result<crate::pdf::PdfReading,String>)->Result<Value,String>{
+    use std::io;
+    use anchored::Directory;
     let folder=folder.to_owned();
     let write=(||->io::Result<Value>{
         // Read the source bytes given by the checked descriptor. Rendering
         // does not touch the project, so a failed parser creates nothing.
         let reading=read(bytes).map_err(io::Error::other)?;
         if reading.pictures.len()>crate::pdf::MAX_PICTURES||reading.pictures.len()>reading.pages{return Err(io::Error::other("Invalid page count"));}
-        let file=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&folder)?;
-        let root=Directory{file,path:folder.clone(),root:folder.clone()};root.here()?;
+        let root=Directory::root(&folder)?;
         let base=root.child(".locust",false)?.child("attachments",false)?;
         let page_dir=format!("{name}-pages");
         let pages=base.child(&page_dir,true)?;
