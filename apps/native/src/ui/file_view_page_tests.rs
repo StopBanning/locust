@@ -179,6 +179,32 @@ fn point_in_the_viewer_inserts_the_quote_without_sending_or_losing_typed_words()
     assert!(rt.find("file-reader/pagehint").is_none());
 }
 
+// FileViewer.tsx:126–129: Point hands the keyboard to the page. Escape
+// must reach that precise pending pick, not the composer's draft.
+#[test]
+fn job226_point_gives_the_preview_focus_and_escape_reaches_that_page() {
+    let (_folder, mut rt) = fixture(true);
+    rt.on_key = Some(crate::on_key);
+    let _ = take_commands(&rt.state);
+    rt.state.draft.replace_text("Keep my draft");
+    rt.update(|_, tx| tx.focus_key("composer"));
+    rt.frame(0.25);
+    assert!(info(&rt, "composer").focused, "the composer had the keyboard before Point");
+    press(&mut rt, "file-reader/point");
+    let [Command::Point { reply }]: [Command; 1] = take_commands(&rt.state).try_into().expect("one Point") else { panic!("not Point") };
+    assert!(info(&rt, "file-reader/frame").focused, "Point took the keyboard to the actual preview");
+    assert!(!info(&rt, "composer").focused);
+    rt.key(Key::Escape.into());
+    rt.frame(0.25);
+    assert!(matches!(take_commands(&rt.state)[..], [Command::CancelPoint]), "Escape reached this pick once");
+    reply.send(PointAnswer::Nothing).unwrap();
+    rt.update(|s, tx| { poll(s, tx); });
+    rt.frame(0.25);
+    assert_eq!(info(&rt, "file-reader/point").label.as_deref(), Some(POINT));
+    assert!(rt.find("file-reader/pagehint").is_none());
+    assert_eq!(rt.state.draft.text, "Keep my draft");
+}
+
 // FileViewer.tsx:111–125: cancellation and teardown never apply to a different view.
 #[test]
 fn pointing_stops_on_a_second_press_and_cannot_answer_after_the_viewer_closes() {
