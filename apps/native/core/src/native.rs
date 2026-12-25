@@ -3453,7 +3453,7 @@ fn valid_prompt(prompt: &str) -> bool {
 /// The most a commit draft or a walkthrough is asked with: up to 40,000 characters of changes and the list of files.
 /// Electron cuts the changes at 40,000 and then refuses its own request over 8,000 (codex-mission.ts:1805), so a
 /// change of any size could not be drafted there.
-const MAX_PANEL_PROMPT_LENGTH: usize = 200_000;
+pub(crate) const MAX_PANEL_PROMPT_LENGTH: usize = 200_000;
 const PANEL_PROMPT_TOO_LONG: &str = "There are too many changed files to read at once.";
 
 fn prompt_within(prompt: &str, longest: usize) -> bool {
@@ -4621,7 +4621,12 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // The hidden receipt must exist BEFORE the ledger can be listed.
     // An unreadable native list refuses the run, rather than exposing it.
     if is_panel { crate::panel_runs::hide_before_start(&store, &id)?; }
-    let mut writer = LedgerWriter::create_for_command(
+    let record_command = if is_panel && panel_prompt {
+        LedgerWriter::create_for_panel_command
+    } else {
+        LedgerWriter::create_for_command
+    };
+    let mut writer = record_command(
         &store,
         &id,
         &job.prompt,

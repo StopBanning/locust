@@ -5122,3 +5122,31 @@ fn job223_a_persons_send_cannot_gain_the_panel_prompt_limit_by_naming_a_panel() 
     }
     assert_eq!(turns_recorded(&store),0);
 }
+
+#[test]
+fn job223_the_large_panel_prompt_is_recorded_whole_but_not_by_the_ordinary_writer() {
+    let t=Temp::new();
+    let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    let prompt="fixture change\n".repeat(3_000);
+    let metadata=json!({"startedBy":{"kind":"commit-draft"},"panelSlot":true,"mode":"ask","sandbox":"read-only"});
+    assert!(LedgerWriter::create_runtime_with(&store,"m_forged",&prompt,"fixture","fixture","codex",&[],None,&metadata).is_err());
+    let mut command=Command::new("fixture");
+    command.current_dir(&t.0);
+    for (field,value) in [
+        ("startedBy",json!({"kind":"unknown"})),("panelSlot",json!(false)),
+        ("mode",json!("auto")),("sandbox",json!("workspace-write")),
+    ] {
+        let mut wrong=metadata.clone();wrong[field]=value;
+        assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,None,&wrong).is_err(),"{field}");
+    }
+    let continuation=crate::ledger_write::Continuation{mission_id:"m_before".into(),thread:None};
+    assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,Some(&continuation),&metadata).is_err());
+    assert_eq!(turns_recorded(&store),0);
+    assert_eq!(run_once(&codex(&t),&t.0,&prompt).unwrap(),"Hello world");
+    let hidden=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(hidden.len(),1);
+    let kept=records(&store.write_path(&hidden[0]).unwrap());
+    assert_eq!(kept[0]["metadata"]["prompt"],prompt);
+    assert_eq!(kept[0]["metadata"]["sandbox"],"read-only");
+}

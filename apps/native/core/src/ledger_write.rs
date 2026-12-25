@@ -1100,6 +1100,30 @@ impl LedgerWriter {
         continues: Option<&Continuation>,
         extra: &Value,
     ) -> io::Result<Self> {
+        Self::create_for_command_bounded(store,id,prompt,model,runtime,command,continues,extra,false)
+    }
+
+    /// Long generated panel prompts have their own private admission. The
+    /// ordinary writer's limit remains the same even with forged metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_for_panel_command(
+        store: &Store, id: &str, prompt: &str, model: &str, runtime: &str,
+        command: &std::process::Command, continues: Option<&Continuation>, extra: &Value,
+    ) -> io::Result<Self> {
+        if !crate::panel_runs::is_hidden(extra["startedBy"]["kind"].as_str())
+            || extra["panelSlot"] != true || extra["mode"] != "ask" || extra["sandbox"] != "read-only"
+            || continues.is_some() {
+            return Err(io::Error::other("Invalid hidden panel admission"));
+        }
+        Self::create_for_command_bounded(store,id,prompt,model,runtime,command,continues,extra,true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_for_command_bounded(
+        store: &Store, id: &str, prompt: &str, model: &str, runtime: &str,
+        command: &std::process::Command, continues: Option<&Continuation>, extra: &Value,
+        panel: bool,
+    ) -> io::Result<Self> {
         let cwd = match command.get_current_dir() {
             Some(folder) => folder.to_owned(),
             None => std::env::current_dir()?,
@@ -1107,7 +1131,7 @@ impl LedgerWriter {
         let mut metadata = extra.as_object().cloned().unwrap_or_default();
         metadata.insert("cwd".into(), json!(cwd.to_string_lossy()));
         let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        Self::create_runtime_with(store, id, prompt, model, &command.get_program().to_string_lossy(), runtime, &args, continues, &Value::Object(metadata))
+        Self::create_runtime_bounded(store, id, prompt, model, &command.get_program().to_string_lossy(), runtime, &args, continues, &Value::Object(metadata), panel)
     }
 
     /// `create_runtime`, with more of the turn recorded in its `mission.created` metadata: `extra`'s keys (the mode and
@@ -1125,7 +1149,17 @@ impl LedgerWriter {
         continues: Option<&Continuation>,
         extra: &Value,
     ) -> io::Result<Self> {
-        if prompt.trim().is_empty() || prompt.contains('\0') || prompt.encode_utf16().count() > 8000
+        Self::create_runtime_bounded(store,id,prompt,model,executable,runtime,args,continues,extra,false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_runtime_bounded(
+        store: &Store, id: &str, prompt: &str, model: &str, executable: &str,
+        runtime: &str, args: &[String], continues: Option<&Continuation>, extra: &Value,
+        panel: bool,
+    ) -> io::Result<Self> {
+        let limit = if panel { crate::native::MAX_PANEL_PROMPT_LENGTH } else { crate::native::MAX_PROMPT_LENGTH };
+        if prompt.trim().is_empty() || prompt.contains('\0') || prompt.encode_utf16().count() > limit
         {
             return Err(io::Error::other("Prompt must be nonempty text without NUL"));
         }
