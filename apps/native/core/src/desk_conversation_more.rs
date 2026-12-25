@@ -213,8 +213,15 @@ pub(super) fn queue_destination(store:&Store, folder:&Path, mission:&str)->Resul
     let folder=chosen(Some(folder))?;
     let roster=roster(store)?;
     let src=source(store,&folder,&roster,mission)?;
-    if src.prior.metadata["startedBy"]["kind"]=="side" || src.prior.metadata["compareId"].is_string() {
-        return Err(SOURCE.into());
+    if src.prior.metadata["startedBy"]["kind"]=="side" {return Err(SOURCE.into());}
+    // Comparison columns and judges are not ordinary conversation
+    // queue destinations, even when their ledger headers name a project.
+    for root in [store.root(),store.electron()]{
+        let compares=crate::compare::CompareStore::new(root.to_owned(),None)?.list()?;
+        if crate::compare::compare_membership(&compares).contains_key(mission)
+            || crate::compare::judge_mission_ids(&compares).contains(mission){
+            return Err("This queue belongs in the comparison, not a conversation.".into());
+        }
     }
     Ok(())
 }

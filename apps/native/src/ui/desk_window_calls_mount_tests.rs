@@ -131,5 +131,18 @@ fn job221_c_queue_append_is_owned_once_and_never_replaces_a_reserved_send(){
     pump_until(&mut rt,"unreadable",|_|job219_desk_answer(&relay,&browser,"unreadable").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"unreadable")["ok"],false);
     assert_eq!(std::fs::read(&queue_path).unwrap(),b"damaged queue");
+    // A comparison column has a valid mission record but is not a
+    // conversation queue. Its own folder and runner retain authority.
+    std::fs::remove_file(&queue_path).unwrap();
+    use locust_core::compare::{CompareStore,CreateCompareInput,CompareRoute,CompareSlotId};
+    let compares=CompareStore::from_store(&store).unwrap();
+    let c=compares.create(CreateCompareInput{teammate_id:None,prompt:"Compare this".into(),
+        routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("claude","b")],
+        changes:false,changes_in:None,blind:false,base:None,rerun_of:None}).unwrap();
+    compares.add_turn(&c.compare_id,CompareSlotId::A,"m_c_source").unwrap();
+    desk_frame(&relay,&browser,13,json!([write("column",json!([one]))]));
+    pump_until(&mut rt,"column",|_|job219_desk_answer(&relay,&browser,"column").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"column")["ok"],false);
+    assert!(crate::composer::read_queue(&store).unwrap().is_empty());
     assert!(engine.calls.lock().unwrap().is_empty());
 }
