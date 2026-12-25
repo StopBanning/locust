@@ -315,6 +315,8 @@ pub(super) struct CompareState {
     pub(super) drafting: bool,
     pub(super) draft_mission_id: Option<String>,
     draft_compare_id: Option<String>,
+    // Keep the same shared operation through the answer to the point draft.
+    draft_operation: Option<locust_core::compare::CompareOperation>,
     // CompareView.tsx:721–733,797: a refused draft belongs to its own judge box.
     draft_problem: Option<(String, String)>,
     pub(super) reruns: Option<Arc<CompareReruns>>,
@@ -951,6 +953,8 @@ struct FileReceipt {
     initial_list: Option<Vec<Compare>>,
     receipt_problems: Vec<String>,
     ask_refusal: Option<String>,
+    refused_now:Vec<(CompareSlotId,String)>,
+    uncertain_columns:Vec<CompareSlotId>,
 }
 
 struct AskDraft {
@@ -1012,7 +1016,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         && request.draft_key == crate::composer_wiring::conversation_draft_key(s)
         && request.compare == s.compare.active_id;
     match answer {
-        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems, ask_refusal }))) => {
+        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems, ask_refusal,.. }))) => {
             // The original poll does its initial file read only when the list is absent. Carry
             // that first list with the worker receipt so landing cannot fall into its git scan.
             if !s.compare.loaded && let Some(list) = initial_list {
@@ -1180,10 +1184,13 @@ fn create_and_start_columns_with_engine(
     let (created,mut operation)=cmp_store.create_guarded(input)?;
     let copy_root = compare_root(&store);
     let mut receipt_problems = Vec::new();
+    let mut refused_now=Vec::new();
+    let mut uncertain_columns=Vec::new();
     let mut current = created;
 
     for (col, tm) in current.slots.clone().into_iter().zip(teammates) {
         if let Some(reason) = compare_refusal_of(&col.route.runtime, true) {
+            refused_now.push((col.slot,reason.to_owned()));
             if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, reason) {
                 current = updated;
             }
@@ -1197,6 +1204,7 @@ fn create_and_start_columns_with_engine(
                     Some(f) => match make_compare_copy(f, &current.compare_id, col.slot, &copy_root, None) {
                         Ok(p) => Some(p),
                         Err(e) => {
+                            refused_now.push((col.slot,e.clone()));
                             if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, &e) {
                                 current = updated;
                             }
@@ -1216,6 +1224,7 @@ fn create_and_start_columns_with_engine(
                     ) {
                         Ok(p) => Some(p),
                         Err(e) => {
+                            refused_now.push((col.slot,e.clone()));
                             if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, &e) {
                                 current = updated;
                             }
@@ -1277,8 +1286,9 @@ fn create_and_start_columns_with_engine(
                     Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
                 }
             }
-            Err(why) if unknown_comparison(&why)=>receipt_problems.push(why),
+            Err(why) if unknown_comparison(&why)=>{uncertain_columns.push(col.slot);receipt_problems.push(why)},
             Err(why) => {
+                refused_now.push((col.slot,why.clone()));
                 if let Ok(updated) = cmp_store.refuse(&current.compare_id, col.slot, &why) {
                     current = updated;
                 }
@@ -1286,7 +1296,7 @@ fn create_and_start_columns_with_engine(
         }
     }
 
-    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, ask_refusal: None })
+    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, ask_refusal: None,refused_now,uncertain_columns })
 }
 
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
@@ -1392,7 +1402,7 @@ fn keep_files_with_engine(
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new(), ask_refusal: None }))
+    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new(), ask_refusal: None,refused_now:vec![],uncertain_columns:vec![] }))
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
@@ -1724,8 +1734,14 @@ fn admit_judge_with_engine(
     teammates:Vec<locust_core::engine::Teammate>,criteria:&str,spoken:HashMap<String,(String,Option<ColumnCheck>)>,
     engine:&dyn locust_core::engine_api::EngineApi,
 )->Result<Compare,String>{
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_judge_guarded(store,id,folder,judge_routes,teammates,criteria,spoken,engine,operation)
+}
+fn admit_judge_guarded(store:&crate::store::Store,id:&str,folder:Option<PathBuf>,judge_routes:Vec<CompareRoute>,
+    teammates:Vec<locust_core::engine::Teammate>,criteria:&str,spoken:HashMap<String,(String,Option<ColumnCheck>)>,
+    engine:&dyn locust_core::engine_api::EngineApi,mut operation:locust_core::compare::CompareOperation,
+)->Result<Compare,String>{
     const FAIL: &str = "The judge could not be asked. Nothing was started.";
-    let mut operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
     let criteria_opt = (!criteria.is_empty()).then_some(criteria);
@@ -1872,6 +1888,7 @@ fn admit_judge_with_engine(
 struct DraftReceipt {
     mission_id: String,
     compare: Option<Compare>,
+    operation:locust_core::compare::CompareOperation,
 }
 
 pub(super) fn draft_points(s: &mut State) {
@@ -1910,8 +1927,14 @@ fn admit_draft(
 fn admit_draft_with_engine(store:&crate::store::Store,id:&str,tm:locust_core::engine::Teammate,
     route:CompareRoute,folder:Option<PathBuf>,engine:&dyn locust_core::engine_api::EngineApi,
 )->Result<DraftReceipt,String>{
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_draft_guarded(store,id,tm,route,folder,engine,operation)
+}
+fn admit_draft_guarded(store:&crate::store::Store,id:&str,tm:locust_core::engine::Teammate,
+    route:CompareRoute,folder:Option<PathBuf>,engine:&dyn locust_core::engine_api::EngineApi,
+    mut operation:locust_core::compare::CompareOperation,
+)->Result<DraftReceipt,String>{
     const FAIL: &str = "The points could not be drafted. Write them yourself.";
-    let mut operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
     let prompt = points_draft_request(&cmp.prompt);
@@ -1941,7 +1964,7 @@ fn admit_draft_with_engine(store:&crate::store::Store,id:&str,tm:locust_core::en
     ))?;
     let compare = cmp_store.add_point_draft(&cmp.compare_id, &started.conversation_id).ok();
     if compare.is_some(){operation.finish_send("draft")?;}
-    Ok(DraftReceipt { compare, mission_id: started.conversation_id })
+    Ok(DraftReceipt { compare, mission_id: started.conversation_id, operation })
 }
 
 /// The worker wakes the window once with its answer; nothing polls an
@@ -2042,11 +2065,13 @@ fn poll_admissions(s: &mut State) -> bool {
             Some(Ok(receipt)) if held.same_store(s) => {
                 if let Some(compare) = receipt.compare { merge_admission(s, compare); }
                 s.compare.draft_mission_id = Some(receipt.mission_id);
+                s.compare.draft_operation=Some(receipt.operation);
             }
             answer => {
                 s.compare.drafting = false;
                 s.compare.draft_compare_id = None;
                 s.compare.draft_mission_id = None;
+                s.compare.draft_operation=None;
                 if held.same_store(s) {
                     let why = match answer {
                         Some(Err(why)) => why,
@@ -2379,7 +2404,14 @@ fn admit_retry_with_engine(
     store:&crate::store::Store,id:&str,slot:CompareSlotId,folder:Option<PathBuf>,
     tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
 )->Result<ColumnReceipt,String>{
-    let mut operation=locust_core::compare::begin_operation(store,id)?;
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_retry_guarded(store,id,slot,folder,tm,engine,operation)
+}
+fn admit_retry_guarded(store:&crate::store::Store,id:&str,slot:CompareSlotId,folder:Option<PathBuf>,
+    tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
+    mut operation:locust_core::compare::CompareOperation,
+)->Result<ColumnReceipt,String>{
+
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That column could not be asked again. Nothing was started.")?;
     let cmp = cmp_store.get(id).map_err(|_| "That column could not be asked again. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
     if cmp.kept.is_some() { return Err("You kept one already; this conversation carries on with it.".into()) }
@@ -2459,10 +2491,18 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str, typed: &str) -> Result<()
 fn admit_ask(
     store: &crate::store::Store, id: &str, prompt: &str, folder: Option<PathBuf>,
     teammates: Vec<(CompareSlotId, locust_core::engine::Teammate)>,
-    mut send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
+    send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
 ) -> Result<FileReceipt, String> {
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_ask_guarded(store,id,prompt,folder,teammates,send,operation,false)
+}
+fn admit_ask_guarded(
+    store:&crate::store::Store,id:&str,prompt:&str,folder:Option<PathBuf>,
+    teammates:Vec<(CompareSlotId,locust_core::engine::Teammate)>,
+    mut send:impl FnMut(locust_core::engine::Teammate,&CompareRoute,&str,Option<String>,Origin)->Result<locust_core::engine::Started,String>,
+    mut operation:locust_core::compare::CompareOperation,from_desk:bool,
+)->Result<FileReceipt,String>{
     const NOT_ASKED: &str = "The comparison could not be asked. Nothing was started.";
-    let mut operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| NOT_ASKED)?;
     let cmp = cmp_store.get(id).map_err(|_| NOT_ASKED)?.ok_or("That comparison is no longer here.")?;
     if cmp.kept.is_some() { return Err("You kept one already; this conversation carries on with it.".into()); }
@@ -2474,9 +2514,14 @@ fn admit_ask(
     }
     let copy_root = compare_root(store);
     let mut refused = Vec::new();
+    let mut refused_now=Vec::new();
+    let mut uncertain_columns=Vec::new();
     let mut receipt_problems = Vec::new();
     let mut current = cmp.clone();
+    let mut eligible=0;
     for col in &cmp.slots {
+        if from_desk && (col.refused.is_some()||col.mission_ids.is_empty()){continue;}
+        eligible+=1;
         let tm = teammates.iter().find(|(slot,_)| *slot == col.slot).unwrap().1.clone();
         let follow_id = col.mission_ids.last().cloned();
         let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(store));
@@ -2486,18 +2531,19 @@ fn admit_ask(
                 Ok(saved) => {current=saved;if let Err(e)=operation.finish_send(&key){receipt_problems.push(e);}},
                 Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
             },
-            Err(why) if unknown_comparison(&why)=>receipt_problems.push(why),
+            Err(why) if unknown_comparison(&why)=>{uncertain_columns.push(col.slot);receipt_problems.push(why)},
             Err(why) => {
                 let why = if why == "A turn is already running in this conversation." {
                     "This column is still answering. Ask again when it has finished.".to_owned()
                 } else { why };
                 if let Ok(saved) = cmp_store.refuse(id, col.slot, &why) { current = saved; }
+                refused_now.push((col.slot,why.clone()));
                 refused.push(why);
             }
         }
     }
-    let ask_refusal = (!cmp.slots.is_empty() && refused.len() >= cmp.slots.len()).then(|| refused.swap_remove(0));
-    Ok(FileReceipt { compare: current, initial_list: None, receipt_problems, ask_refusal })
+    let ask_refusal = (eligible>0 && refused.len() >= eligible).then(|| refused.swap_remove(0));
+    Ok(FileReceipt { compare: current, initial_list: None, receipt_problems, ask_refusal,refused_now,uncertain_columns })
 }
 
 #[cfg(test)]
@@ -2552,7 +2598,14 @@ fn admit_model(
 fn admit_model_with_engine(store:&crate::store::Store,id:&str,route:CompareRoute,folder:Option<PathBuf>,
     tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
 )->Result<ColumnReceipt,String>{
-    let mut operation=locust_core::compare::begin_operation(store,id)?;
+    let operation=locust_core::compare::begin_operation(store,id)?;
+    admit_model_guarded(store,id,route,folder,tm,engine,operation)
+}
+fn admit_model_guarded(store:&crate::store::Store,id:&str,route:CompareRoute,folder:Option<PathBuf>,
+    tm:locust_core::engine::Teammate,engine:&dyn locust_core::engine_api::EngineApi,
+    mut operation:locust_core::compare::CompareOperation,
+)->Result<ColumnReceipt,String>{
+
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That model could not be asked. Nothing was started.")?;
     let cmp = cmp_store.get(id).map_err(|_| "That model could not be asked. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
     if cmp.rerun_of.is_some() {
@@ -3030,6 +3083,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
         s.compare.drafting = false;
         s.compare.draft_mission_id = None;
+        s.compare.draft_operation=None;
         changed = true;
     }
     if let Some(comb_mid) = s.compare.tune_combine_mission_id.clone()
@@ -7667,3 +7721,7 @@ mod compare_startup_recovery_job217_tests {
         let _=std::fs::remove_dir_all(root);
     }
 }
+
+#[path="desk_compare_write.rs"]
+mod desk_compare_write;
+pub(super) use desk_compare_write::{CHANNELS as DESK_WRITE_CHANNELS,write as desk_write};

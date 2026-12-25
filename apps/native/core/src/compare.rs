@@ -149,6 +149,20 @@ impl CompareRoute {
         Value::Object(obj)
     }
 
+    /// The browser's Compare IPC supplies a model identity, never a
+    /// command or copy path. Use the saved-format's existing validation.
+    pub fn desk_route(val:&Value,default_model:bool)->Option<Self>{
+        let mut request=val.as_object()?.clone();
+        let runtime=request.get("runtime")?.as_str()?;
+        if !crate::route_at_start::is_mission_runtime(runtime){return None;}
+        if default_model && request.get("model").and_then(Value::as_str).is_none_or(str::is_empty){
+            request.insert("model".into(),json!("account-default"));
+        }
+        let route=Self::from_json(&Value::Object(request))?;
+        if val.get("skill").is_some_and(|s|!s.is_null()) && route.skill.is_none(){return None;}
+        Some(route)
+    }
+
     fn from_json(val: &Value) -> Option<Self> {
         let obj = val.as_object()?;
         let runtime = text_field(obj.get("runtime"), 40)?;

@@ -37,6 +37,27 @@ fn recorded_workspace(store:&Store,m:&str)->Result<String,String> {
     Err(WRONG_PROJECT.into())
 }
 
+/// Only the locally recorded roster can supply the owner's identity; model
+/// route choices do not supply a teammate, path, or authority by themselves.
+pub fn teammate(store:&Store,owner:Option<&str>,route:&crate::compare::CompareRoute)->Result<crate::engine::Teammate,String>{
+    let mut tm=if let Some(id)=owner{
+        let team=crate::people::team_read_only(store)?;
+        crate::native::parse_roster(&team.to_string())?.into_iter().find(|tm|tm.id==id).ok_or("That teammate is no longer on the team.")?
+    }else{crate::native::nobody(None,None)};
+    tm.runtime=Some(route.runtime.clone());tm.model=Some(route.model.clone());tm.account=route.account.clone();
+    Ok(tm)
+}
+pub fn public_compare(compare:&crate::compare::Compare)->Value{compare.public_json()}
+
+/// Read one saved column at its exact address, not a guessed newer turn.
+pub fn snapshot(store:&Store,id:&str)->Result<ledger::Snapshot,String>{
+    crate::desk_actions::recorded(store,id)?;
+    let mut session=ledger::Session::new(store.electron().join("mission-ledger"),id.to_owned()).also_read(store.ledger_dir().map_err(|_|WRONG_PROJECT)?);
+    let snap=session.poll().map_err(|_|WRONG_PROJECT)?;
+    if snap.tip!=id{return Err(WRONG_PROJECT.into());}
+    Ok(snap)
+}
+
 /// A browser's mutation may not redirect a historical comparison to the
 /// currently chosen project. All admitted column histories must agree.
 pub fn checked_project(store:&Store,chosen:Option<&Path>,cmp:&crate::compare::Compare)->Result<PathBuf,String>{
