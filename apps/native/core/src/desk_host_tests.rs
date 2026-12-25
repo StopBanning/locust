@@ -478,6 +478,122 @@ fn job220_desk_flush_drains_queued_work_without_waiting_behind_held_tell() {
     first.join().unwrap(); second.join().unwrap();
 }
 
+// An admitted action can have done its work before a panic. The browser
+// must hear one unknown outcome (not an invitation to make a new call),
+// and the bounded lane must go on to the next actual press.
+#[test]
+fn job224_a_an_admitted_panicking_action_answers_unknown_once_and_keeps_its_lane() {
+    use crate::phone_anywhere::DeskCallbacks;
+    use std::sync::mpsc;
+    use std::time::{Duration,Instant};
+    let calls=Arc::new(AtomicUsize::new(0));
+    let made=calls.clone();
+    let (told,heard)=mpsc::channel();
+    let host=DeskHost::new(DeskHostDeps {
+        handlers:Arc::new(Mutex::new(HashMap::from([
+            ("appearance:set".into(),Arc::new(move|_:&DeskEvent,_:&[DeskValue]|{
+                if made.fetch_add(1,Ordering::SeqCst)==0 {panic!("fixture after applying the change");}
+                Ok(DeskValue::Json(json!(true)))
+            }) as DeskHandler),
+        ]))),
+        window:Arc::new(||Some(DeskWindow{destroyed:false,web_contents:DeskSender{id:1,main_frame_id:1,process_id:1,destroyed:false}})),
+        tell:Arc::new(move|_,items|{let _=told.send(items.to_vec());true}),
+        cover:Arc::new(|_|{}),hello:Arc::new(||Ok(DeskHelloInfo{version:"1".into(),computer:"Desk".into(),theme:"dark".into()})),
+        waiting:Arc::new(Vec::new),changed:None,
+    });
+    let reply=|id:&str|{
+        let deadline=Instant::now()+Duration::from_secs(30);
+        loop{
+            let items=heard.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the admitted action must answer");
+            if let Some(answer)=find_answer(&items,id){return answer.clone();}
+        }
+    };
+    let ask=|id:&str|json!({"kind":"call","id":id,"channel":"appearance:set","args":r#"["dark"]"#});
+    host.frame("browser",vec![json!({"kind":"take","id":"take"}),ask("first")]);
+    match reply("first"){
+        DeskTell::ResErr{message,refused,..}=>{assert!(!refused);assert!(message.contains("could not be confirmed")&&message.contains("Check"),"{message}");},
+        answer=>panic!("wrong terminal answer: {answer:?}"),
+    }
+    host.frame("browser",vec![ask("first")]);
+    assert!(matches!(reply("first"),DeskTell::ResErr{refused:true,..}));
+    assert_eq!(calls.load(Ordering::SeqCst),1,"never replay the unknown action");
+    host.frame("browser",vec![ask("next")]);
+    assert!(matches!(reply("next"),DeskTell::ResOk{..}));
+    assert_eq!(calls.load(Ordering::SeqCst),2,"the worker goes on to the next admitted action");
+    assert!(heard.try_recv().is_err(),"no duplicate answer from the recovered worker");
+}
+
+#[test]
+fn job224_a_a_panic_resolving_the_admitted_sender_still_answers_if_current() {
+    use crate::phone_anywhere::DeskCallbacks;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let lookups=Arc::new(AtomicUsize::new(0));
+    let called=Arc::new(AtomicUsize::new(0));
+    let count=called.clone();
+    let (sent,heard)=mpsc::channel();
+    let host=DeskHost::new(DeskHostDeps {
+        handlers:Arc::new(Mutex::new(HashMap::from([
+            ("appearance:set".into(),Arc::new(move|_:&DeskEvent,_:&[DeskValue]|{
+                count.fetch_add(1,Ordering::SeqCst);Ok(DeskValue::Json(json!(true)))
+            }) as DeskHandler),
+        ]))),
+        window:Arc::new(move||{
+            // The first lookup resolved the real call's sender before
+            // admission; the queued worker's lookup failed afterwards.
+            if lookups.fetch_add(1,Ordering::SeqCst)==1 {panic!("fixture sender lookup failed");}
+            Some(DeskWindow{destroyed:false,web_contents:DeskSender{id:1,main_frame_id:1,process_id:1,destroyed:false}})
+        }),
+        tell:Arc::new(move|_,items|{let _=sent.send(items.to_vec());true}),
+        cover:Arc::new(|_|{}),hello:Arc::new(||Ok(DeskHelloInfo{version:"1".into(),computer:"Desk".into(),theme:"dark".into()})),
+        waiting:Arc::new(Vec::new),changed:None,
+    });
+    host.frame("browser",vec![json!({"kind":"take","id":"take"})]);
+    let _=heard.recv_timeout(Duration::from_secs(30)).unwrap();
+    host.frame("browser",vec![json!({"kind":"call","id":"first","channel":"appearance:set","args":r#"["dark"]"#})]);
+    let reply=heard.recv_timeout(Duration::from_secs(30)).expect("the admitted worker must answer despite sender resolution failure");
+    assert!(matches!(find_answer(&reply,"first"),Some(DeskTell::ResErr{message,refused:false,..}) if message.contains("could not be confirmed")));
+    assert_eq!(called.load(Ordering::SeqCst),0,"invalid sender never runs the callback");
+    host.frame("browser",vec![json!({"kind":"call","id":"next","channel":"appearance:set","args":r#"["dark"]"#})]);
+    let reply=heard.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(matches!(find_answer(&reply,"next"),Some(DeskTell::ResOk{..})));
+    assert_eq!(called.load(Ordering::SeqCst),1);
+}
+
+#[test]
+fn job224_a_a_displaced_panicking_action_has_no_late_browser_answer() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let (entered,held)=mpsc::channel();
+    let (release,waiting)=mpsc::channel::<()>();
+    let waiting=Mutex::new(waiting);
+    let told=Arc::new(Mutex::new(Vec::<(String,Vec<DeskTell>)>::new()));
+    let captured=told.clone();
+    let host=Arc::new(DeskHost::new(DeskHostDeps{
+        handlers:Arc::new(Mutex::new(HashMap::from([
+            ("appearance:set".into(),Arc::new(move|_:&DeskEvent,_:&[DeskValue]|{
+                entered.send(()).unwrap();
+                waiting.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+                panic!("fixture lost response after browser displaced")
+            }) as DeskHandler),
+        ]))),
+        window:Arc::new(||Some(DeskWindow{destroyed:false,web_contents:DeskSender{id:1,main_frame_id:1,process_id:1,destroyed:false}})),
+        tell:Arc::new(move|device,items|{captured.lock().unwrap().push((device.into(),items.to_vec()));true}),
+        cover:Arc::new(|_|{}),hello:Arc::new(||Ok(DeskHelloInfo{version:"1".into(),computer:"Desk".into(),theme:"dark".into()})),
+        waiting:Arc::new(Vec::new),changed:None,
+    }));
+    host.handle("old",&[DeskAsk::Take{id:"take".into()}]);host.flush();
+    let copy=host.clone();
+    let call=std::thread::spawn(move||{
+        copy.handle("old",&[call_ask("late","appearance:set",&[DeskValue::Json(json!("dark"))])]);copy.flush();
+    });
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    host.handle("new",&[DeskAsk::Take{id:"take-new".into()}]);host.flush();
+    release.send(()).unwrap();call.join().unwrap();
+    assert!(told.lock().unwrap().iter().all(|(_,items)|find_answer(items,"late").is_none()));
+    assert_eq!(host.active().as_deref(),Some("new"));
+}
+
 // Drafting points and judging answer minutes later. A run must still stop, and a message still go, while they wait; and
 // a stop must not wait behind an ordinary action either.
 #[test]
