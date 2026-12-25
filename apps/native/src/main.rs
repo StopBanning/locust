@@ -410,6 +410,8 @@ mod trash_section;
 mod phone_section;
 #[path = "ui/desk_reads.rs"]
 mod desk_reads;
+#[path = "ui/desk_folder_switch.rs"]
+mod desk_folder_switch;
 #[path = "ui/desk_conversations.rs"]
 mod desk_conversations;
 #[path = "ui/desk_team_ui.rs"]

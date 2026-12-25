@@ -128,6 +128,7 @@ pub(crate) struct PhoneAnywhereLink {
     desk_appearance: Option<Option<bool>>,
     /// The current window scope and already-known reads for the browser.
     desk_reads: crate::desk_reads::Shared,
+    desk_folder_switch: crate::desk_folder_switch::Shared,
     desk_conversations: crate::desk_conversations::Shared,
     desk_team: crate::desk_team_ui::Shared,
     desk_local_extras: crate::desk_local_extras::Shared,
@@ -759,6 +760,7 @@ pub(crate) fn mirror_desk(s: &mut State) {
     };
     publish_desk_view(s);
     crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
     crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     let Some(device) = host.active() else {
         s.phone_anywhere_link.desk_mirror = DeskMirror::default();
@@ -874,6 +876,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     if !s.engine_presentation_poll {
         publish_desk_view(s);
         crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
     crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     }
     let link = &s.phone_anywhere_link;
@@ -884,6 +887,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         crate::desk_reads::register(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_reads::register_actions(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_reads::register_projects(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::desk_folder_switch::register(&mut handlers,store.clone(),link.desk_folder_switch.clone(),link.waker.clone());
         crate::desk_conversations::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_conversations.clone(),link.waker.clone());
         crate::desk_team_ui::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
         crate::desk_team_ui::register_extras(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
@@ -1438,11 +1442,13 @@ fn poll_at(s: &mut State, now: f64, mut tx: Option<&mut Tx>) -> bool {
     let phone_answer = reply.is_some_and(|reply| poll_phone_work(s, reply));
     poll_phone_alerts(s);
     let covered = poll_desk(s);
+    let folder_switch=s.phone_anywhere_link.desk_folder_switch.clone();
+    let switched=tx.as_deref_mut().is_some_and(|tx|crate::desk_folder_switch::poll(s,&folder_switch,tx));
     let phone_went_off = before.as_ref().is_some_and(|phone| phone.enabled)
         && s.phone_anywhere.as_ref().is_some_and(|phone| !phone.enabled);
     let away = poll_scout_away_at(s, phone_went_off, now, tx.as_deref_mut());
     let clocks = tx.is_some_and(|tx| poll_link_clocks(s, now, tx));
-    s.phone_anywhere != before || phone_answer || covered || away || clocks
+    s.phone_anywhere != before || phone_answer || covered || switched || away || clocks
 }
 
 /// The existing presentation revision asks for an alert receipt only when
@@ -3944,6 +3950,7 @@ mod tests {
     include!("desk_action_mount_tests.rs");
     include!("desk_compare_mount_tests.rs");
     include!("desk_project_mount_tests.rs");
+    include!("desk_folder_switch_mount_tests.rs");
     include!("desk_conversations_mount_tests.rs");
     include!("desk_team_mount_tests.rs");
     include!("desk_local_extras_mount_tests.rs");
