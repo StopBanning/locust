@@ -74,6 +74,8 @@ pub(super) struct Panel {
     starter_pointer_compare: Option<String>,
     /// Whole-window short Home rules (shell.css:23992–24026), not measured from the scroll pane itself.
     pub(super) short_window: std::cell::Cell<bool>,
+    /// The accounts' usage folds by the separate 740px window query (shell.css:23955–23963).
+    pub(super) usage_chip: std::cell::Cell<bool>,
     hovered_agent_mark: Option<String>,
     focused_agent_mark: Option<String>,
     /// The cover's sleeping Hopper wakefulness (HomeCover.tsx `hopperWakes`).
@@ -1998,7 +2000,7 @@ fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&lo
         }
     }
     // shell.css:7029–7044. Show all changes both label ink and background as it eases.
-    line.child(marks).child(rune::spacer()).child(
+    line.child(marks).children(crate::usage_line::chip(s, l)).child(rune::spacer()).child(
         row().key("home-agents-show-all").role("button").label("Show all").focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring")).radius(l.t.px("radius-control"))
             .px(l.t.px("space-4")).py(3.0)

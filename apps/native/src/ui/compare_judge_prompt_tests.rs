@@ -1279,3 +1279,66 @@ fn job224_mounted_draft_deadline_stops_once_holds_on_unknown_and_reopens_after_o
     assert!(words(&rt).contains(DRAFT_TOO_LONG)||words(&rt).contains(DRAFT_UNREADABLE));
     assert!(!words(&rt).contains(DRAFT_STOP_UNKNOWN),"the old unknown warning must leave with the confirmed end");
 }
+
+#[test]
+fn job228_a_known_live_draft_after_a_failed_absence_check_can_be_released_by_a_later_absence() {
+    const CHILD:&str="LOCUST_JOB228_DRAFT_REAPPEARS";
+    if std::env::var_os(CHILD).is_none(){
+        let test=concat!(module_path!(),"::job228_a_known_live_draft_after_a_failed_absence_check_can_be_released_by_a_later_absence");
+        let out=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",test.split_once("::").unwrap().1,"--nocapture","--test-threads=1"]).env(CHILD,"1").output().unwrap();
+        assert!(out.status.success()&&String::from_utf8_lossy(&out.stdout).contains("1 passed"),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));return;
+    }
+    let engine=Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir,_store,mut rt)=boxed_window(false);
+    rt.state.browser.initialized=true;
+    let store=rt.state.data.clone().unwrap();
+    *engine.7.lock().unwrap()=Some(store.clone());
+    *engine.5.lock().unwrap()=Some(Err("The fixture owner did not answer.".into()));
+    let id=rt.state.compare.active_id.clone().unwrap();
+    press(&mut rt,"compare-draft-points");
+    rt.update(|s,_|await_admissions(s));
+    settle(&mut rt);
+    let mission=rt.state.compare.draft_mission_id.clone().unwrap();
+    // The owner's last word is always known in this test, even though the
+    // fresh exact-run query failed. No separate unknown-presentation
+    // transition may accidentally rearm the absence check.
+    let known=|s:&mut State,ids:Vec<String>|{
+        let mut reads=locust_core::engine_api::PresentationReads::default();
+        reads.live_mission_ids=Some(ids);s.engine_presentation=Some(Arc::new(reads));s.engine_presentation_known=true;
+        poll(s);
+    };
+    rt.update(|s,_|known(s,vec![mission.clone()]));
+    rt.update(|s,tx|{
+        s.compare.draft_wait.as_mut().unwrap().deadline=std::time::Instant::now();
+        wake_draft_deadline(s,tx);known(s,vec![]);
+    });
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.draft_resolution.is_some(){
+        assert!(std::time::Instant::now()<until,"the first owner query did not return");
+        rt.update(|s,_|known(s,vec![]));std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert!(words(&rt).contains(DRAFT_STOP_UNKNOWN));
+    assert_eq!(*engine.6.lock().unwrap(),[mission.clone()]);
+    *engine.5.lock().unwrap()=Some(Ok(vec![mission.clone()]));
+    rt.update(|s,_|known(s,vec![mission.clone()]));
+    assert!(rt.state.compare.drafting,"a known running draft does not end");
+    *engine.5.lock().unwrap()=Some(Ok(vec![]));
+    rt.update(|s,_|known(s,vec![]));
+    // This poll must ask the renewed absence once without waiting for a
+    // different presentation failure, a second Stop or a person clicking.
+    assert!(rt.state.compare.draft_resolution.is_some(),"a newly absent draft needs its own fresh answer");
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.drafting {
+        assert!(std::time::Instant::now()<until,"the confirmed end did not release the draft");
+        rt.update(|s,_|known(s,vec![]));std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert!(rt.find("compare-draft-points").is_some());
+    assert!(!words(&rt).contains(DRAFT_STOP_UNKNOWN));
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
+    assert_eq!(*engine.6.lock().unwrap(),[mission]);
+    assert_eq!(engine.0.lock().unwrap().len(),1);
+}

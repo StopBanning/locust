@@ -27,6 +27,7 @@ pub(super) struct Panel {
     pub commands: Vec<Entry>,
     command_log_cap: std::cell::Cell<Option<f32>>,
     pub preview: Option<vt100::Parser>,
+    colors: std::cell::Cell<terminal::TerminalColors>,
     pub catchup: Latest<Result<usize, String>>,
     /// The turn the last catch-up was asked from, and whether the window had focus at the last poll (App.tsx 0.391:
     /// asked when a conversation is shown, and again on focus; Electron has no button that asks).
@@ -41,6 +42,9 @@ pub(super) struct Panel {
     pub selection_from: Option<usize>,
     pub cols: usize,
     pub origin: [f32; 2],
+    mouse_capture:Option<(ScreenId,u8)>,
+    last_mouse:Option<(ScreenId,Vec<u8>)>,
+    mouse_wheel:f32,
     /// Each open tab's shell and whether its exit was written into it, beside `tabs` (TerminalPanel.tsx `TerminalTab`).
     pub meta: Vec<TabMeta>,
     /// The shells a new tab can run (terminal-host.ts `listShells`): the login shell here, so no chooser is drawn.
@@ -53,7 +57,7 @@ pub(super) struct Panel {
 pub(super) struct Tab {
     term: Option<terminal::Terminal>,
     pub folder: std::path::PathBuf,
-    pub screen: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+    pub screen: std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>,
     pub exit: Option<u32>,
 }
 impl From<terminal::Terminal> for Tab {
@@ -73,7 +77,7 @@ impl Tab {
         Ok(())
     }
 }
-type ScreenId = std::sync::Arc<std::sync::Mutex<vt100::Parser>>;
+type ScreenId = std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>;
 struct ClosingTab { screen: ScreenId, job: Latest<()> }
 struct ResumeJob { mission: String, offer: Option<TerminalOffer>, job: Latest<Result<(), String>> }
 struct CommandJob {
@@ -295,6 +299,7 @@ fn add_shell(s: &mut State, id: Option<&str>) {
     s.terminal.error = None;
     let context = terminal_context(s);
     let store = s.data.clone();
+    let colors=s.terminal.colors.get();
     #[cfg(test)]
     let test_open = s.terminal.test_open.clone();
     let job = s.review_job.sibling();
@@ -307,7 +312,7 @@ fn add_shell(s: &mut State, id: Option<&str>) {
             let args: Vec<&str> = shell.args.iter().map(String::as_str).collect();
             let path = resolve_folder(store, &context)
                 .ok_or_else(|| "Choose a project folder first. Your terminals are unchanged.".to_owned())?;
-            permit.spawn(|| terminal::Terminal::open(&path, &shell.file, &args)
+            permit.spawn(|| terminal::Terminal::open_with_colors(&path, &shell.file, &args, colors)
                 .map(|term| (term, shell.name)))
         })).unwrap_or_else(|_| Err(OPEN_FAILED.into()));
         (answer, permit)
@@ -322,6 +327,7 @@ fn poll_open(s: &mut State) -> bool {
     s.terminal.open_job = None;
     match answer {
         Ok((term, shell)) => {
+            term.set_colors(s.terminal.colors.get());
             s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
             s.terminal.tabs.push(term.into());
             s.terminal.meta.push(TabMeta { shell, exit_written: false });
@@ -801,6 +807,19 @@ pub(super) fn exit_line(code: u32) -> String {
 /// colours are black = `--lc-bg-app`, red, green, yellow = amber, blue, magenta = violet, cyan = blue, white =
 /// `--lc-text-secondary`, and the bright eight the same accents, with bright black = `--lc-text-muted` and bright
 /// white = `--lc-text-primary`.
+// Use exactly the foreground, ground, and cursor applied by grid below
+// (TerminalPanel.tsx:12–20,115,160), including a changed System appearance.
+// A tiny color receipt, not a screen/parser lock; hidden tabs follow too.
+pub(super) fn observe_theme(s:&State,p:&Palette) {
+    let l=crate::look::controls::Look::of(p);
+    let rgb=|color:Color| [color.r,color.g,color.b].map(|v|(rune::color::srgb_encode(v).clamp(0.,1.)*255.).round() as u8);
+    let foreground=rgb(l.c("text-primary"));
+    let colors=terminal::TerminalColors{foreground,background:rgb(l.c("bg-chrome")),cursor:foreground};
+    if s.terminal.colors.replace(colors)!=colors {
+        for tab in &s.terminal.tabs {if let Some(term)=&tab.term{term.set_colors(colors);}}
+    }
+}
+
 pub(super) fn ansi_base(l: &crate::look::controls::Look, n: u8) -> Color {
     const NAMES: [&str; 16] = [
         "bg-app", "red", "green", "amber", "blue", "violet", "blue", "text-secondary",
@@ -864,8 +883,7 @@ pub(super) fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
         s.terminal.error = Some("The browser could not be opened. Your shell is unchanged.".into());
     }
 }
-fn grid(parser: &vt100::Parser, l: &crate::look::controls::Look, selection: Option<(usize, usize)>) -> El {
-    let screen = parser.screen();
+fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Option<(usize, usize)>, reporting:bool) -> El {
     let (rows, cols) = screen.size();
     let (cell_w, cell_h) = cell_size();
     // xterm's theme (TerminalPanel.tsx:15-16): primary ink on the chrome ground, primary selection ink on the selected
@@ -911,7 +929,7 @@ fn grid(parser: &vt100::Parser, l: &crate::look::controls::Look, selection: Opti
                 .fill(bg)
                 .w(if c.is_wide() { cell_w * 2. } else { cell_w })
                 .h(cell_h);
-                if let Some((_, _, url)) = links.iter().find(|(a, b, _)| (*a..=*b).contains(&(x as usize))) {
+                if !reporting && let Some((_, _, url)) = links.iter().find(|(a, b, _)| (*a..=*b).contains(&(x as usize))) {
                     let url = url.clone();
                     cell = cell.cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut State, tx: &mut Tx| open_link(s, &url, tx));
                 }
@@ -1049,7 +1067,81 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 /// is more than one shell, Hide), the tab strip, a message, then the open tab's screen. `window` is the window's width,
 /// for the panel's share of it; in the compact layout the panel floats over the right edge with the drawer's shadow
 /// (shell.css:9834-9841 at 3f8b2e0b2).
+fn mouse_reporting(s:&State)->bool {
+    s.terminal.tabs.get(s.terminal.active).is_some_and(|t|t.term.is_some()&&t.exit.is_none()&&
+        crate::invariants::lock(&t.screen).mouse_mode().protocol!=terminal::MouseProtocol::Off)
+}
+fn force_selection(mods:rune::Mods)->bool {
+    // SelectionService.ts:401–406 uses Shift outside macOS. The requested
+    // native Option escape also works on macOS (xterm's optional setting).
+    if cfg!(target_os="macos"){mods.alt}else{mods.shift}
+}
+fn mouse_send(s:&mut State,point:[f32;2],cell_w:f32,cell_h:f32,action:terminal::MouseAction,button:u8,mods:rune::Mods){
+    use terminal::{MouseAction as A, MouseEvent,MouseModifiers};
+    let Some(t)=s.terminal.tabs.get_mut(s.terminal.active)else{return};
+    let mut local=[point[0]-s.terminal.origin[0],point[1]-s.terminal.origin[1]];
+    let (rows,cols,mode)={
+        let parser=crate::invariants::lock(&t.screen);
+        let (r,c)=parser.screen().size();
+        (r.get(),c.get(),parser.mouse_mode())
+    };
+    let width=f32::from(cols)*cell_w;
+    let height=f32::from(rows)*cell_h;
+    // xterm 6 MouseService.ts:29–40 clamps document-level drag/release
+    // to the edges of the real canvas, so a release outside cannot strand
+    // a button in the program. Leave new presses outside the grid alone.
+    if matches!(action,A::Drag|A::Release) {
+        local[0]=local[0].clamp(0.,(width-1.).max(0.));
+        local[1]=local[1].clamp(0.,(height-1.).max(0.));
+    } else if local[0]<0.||local[1]<0.||local[0]>=width||local[1]>=height{return}
+    let event=MouseEvent{action,button,
+        cell:[(local[0]/cell_w).floor() as u16+1,(local[1]/cell_h).floor() as u16+1],
+        // CoreMouseService.ts:289–291 increments cells only; SGR pixel
+        // coordinates remain MouseService's zero-based floor.
+        pixel:[local[0].floor() as u16,local[1].floor() as u16],
+        mods:MouseModifiers{shift:mods.shift,alt:mods.alt,ctrl:mods.ctrl}};
+    let Some(packet)=mode.report(event)else{return};
+    if matches!(action,A::Drag|A::Move)&&s.terminal.last_mouse.as_ref().is_some_and(|(screen,old)|std::sync::Arc::ptr_eq(screen,&t.screen)&&old==&packet){return}
+    if let Err(e)=t.input(&packet){s.terminal.error=Some(e);return}
+    s.terminal.last_mouse=Some((t.screen.clone(),packet));
+}
+fn drag_terminal(s:&mut State,d:&mut rune::Drag,tx:&mut Tx,cell_w:f32,cell_h:f32){
+    use terminal::MouseAction as A;
+    let point=d.window_point();
+    let button=match tx.button(){rune::PointerButton::Primary=>0,rune::PointerButton::Middle=>1,rune::PointerButton::Secondary=>2,_=>return};
+    if d.phase==rune::Phase::Down{
+        s.terminal.mouse_capture=None;
+        s.terminal.selection_from=None;
+        if mouse_reporting(s)&&!force_selection(tx.mods()) {
+            let Some(tab)=s.terminal.tabs.get(s.terminal.active)else{return};
+            s.terminal.mouse_capture=Some((tab.screen.clone(),button));
+            s.terminal.selection=None;
+            tx.focus_key("terminal-screen");
+            mouse_send(s,point,cell_w,cell_h,A::Press,button,tx.mods());
+            return
+        }
+    }else if let Some((screen,held_button))=s.terminal.mouse_capture.clone(){
+        if d.phase==rune::Phase::Up{s.terminal.mouse_capture=None;}
+        // A changed tab never receives another terminal's release or drag.
+        if s.terminal.tabs.get(s.terminal.active).is_some_and(|t|std::sync::Arc::ptr_eq(&screen,&t.screen)){
+            mouse_send(s,point,cell_w,cell_h,if d.phase==rune::Phase::Up{A::Release}else{A::Drag},held_button,tx.mods());
+        }
+        return
+    }
+    if button!=0{return}
+    let x=((point[0]-s.terminal.origin[0])/cell_w).max(0.) as usize;
+    let y=((point[1]-s.terminal.origin[1])/cell_h).max(0.) as usize;
+    let pos=y*s.terminal.cols.max(1)+x.min(s.terminal.cols.saturating_sub(1));
+    if d.phase==rune::Phase::Down{
+        s.terminal.selection=None;s.terminal.selection_from=Some(pos);
+    }else if let Some(a)=s.terminal.selection_from{
+        s.terminal.selection=(a!=pos||s.terminal.selection.is_some()).then_some((a,pos));
+        if d.phase==rune::Phase::Up{s.terminal.selection_from=None;}
+    }
+}
+
 pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
+    observe_theme(s,p);
     let l = crate::look::controls::Look::of(p);
     let opening = s.terminal.open_job.is_some();
     let cannot_create = opening || s.terminal.tabs.len() >= MOST_TABS;
@@ -1135,6 +1227,7 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         format!("{} · {leaf}", tab_shell(s, s.terminal.active))
     });
     // `.lc-terminal__screen`: the rest of the panel, 8 of padding, nothing showing past it.
+    let reporting=mouse_reporting(s);
     let mut body = col()
         .key("terminal-screen")
         .grow(1.)
@@ -1144,6 +1237,20 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         .focusable(true)
         .on_key(input)
         .on_wheel(move |s: &mut State, e: rune::WheelEvent, _: &mut Tx| {
+            if mouse_reporting(s){
+                let protocol=s.terminal.tabs.get(s.terminal.active).map(|t|crate::invariants::lock(&t.screen).mouse_mode().protocol);
+                if protocol!=Some(terminal::MouseProtocol::Press) {
+                    let scale=if e.precise&&e.dy.abs()<50.{0.3}else{1.};
+                    let speed=if e.mods.alt||e.mods.ctrl||e.mods.shift{5.}else{1.};
+                    s.terminal.mouse_wheel+=e.dy/cell_h*scale*speed;
+                    if s.terminal.mouse_wheel.abs()>=1. {
+                        s.terminal.mouse_wheel=s.terminal.mouse_wheel.fract();
+                        let point=[s.terminal.origin[0]+e.x-8.,s.terminal.origin[1]+e.y-8.];
+                        mouse_send(s,point,cell_w,cell_h,if e.dy>0.{terminal::MouseAction::WheelUp}else{terminal::MouseAction::WheelDown},0,e.mods);
+                    }
+                    return true
+                }
+            }
             let Some(t) = s.terminal.tabs.get(s.terminal.active) else { return false };
             let rows = (e.dy / cell_h).round() as isize;
             if rows == 0 {
@@ -1154,16 +1261,12 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
             parser.screen_mut().set_scrollback((offset + rows).max(0) as usize);
             true
         })
-        .on_drag(move |s: &mut State, d: &mut rune::Drag, _: &mut Tx| {
-            let point = d.window_point();
-            let x = ((point[0] - s.terminal.origin[0]) / cell_w).max(0.) as usize;
-            let y = ((point[1] - s.terminal.origin[1]) / cell_h).max(0.) as usize;
-            let pos = y * s.terminal.cols.max(1) + x.min(s.terminal.cols.saturating_sub(1));
-            if d.phase == rune::Phase::Down {
-                s.terminal.selection = None;
-                s.terminal.selection_from = Some(pos);
-            } else if let Some(a) = s.terminal.selection_from {
-                s.terminal.selection = (a != pos || s.terminal.selection.is_some()).then_some((a, pos));
+        .on_drag(move |s: &mut State, d: &mut rune::Drag, tx: &mut Tx| {
+            drag_terminal(s,d,tx,cell_w,cell_h);
+        })
+        .on_pointer_move_local(move |s:&mut State,e:rune::PointerEvent,tx:&mut Tx|{
+            if s.terminal.mouse_capture.is_none()&&s.terminal.selection_from.is_none()&&mouse_reporting(s){
+                mouse_send(s,[e.window_x,e.window_y],cell_w,cell_h,terminal::MouseAction::Move,3,tx.mods());
             }
         })
         .on_layout(move |s: &mut State, [x, y, w, h]| {
@@ -1177,6 +1280,9 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
                 s.terminal.error = Some(e);
             }
         });
+    if reporting {
+        body=body.pointer_buttons([rune::PointerButton::Middle,rune::PointerButton::Secondary]);
+    }
     if let Some(words) = active_words {
         body = body.role("tabpanel").label(words);
     }
@@ -1195,10 +1301,10 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         // The screen Arc is the tab's stable identity even when an earlier
         // tab is removed and its list index changes.
         body = body.focus_on_change(format!("terminal:{:p}", std::sync::Arc::as_ptr(&t.screen)));
-        body = body.child(grid(&crate::invariants::lock(&t.screen), &l, s.terminal.selection));
+        body = body.child(grid(crate::invariants::lock(&t.screen).screen(), &l, s.terminal.selection, reporting));
         panel = panel.child(body);
     } else if let Some(parser) = &s.terminal.preview {
-        panel = panel.child(body.child(grid(parser, &l, None)));
+        panel = panel.child(body.child(grid(parser.screen(), &l, None,false)));
     } else {
         let empty = if opening { "Opening terminal…" } else { "Open a terminal with +. New tabs use the conversation’s folder." };
         panel = panel.child(message(empty.into(), false));

@@ -922,6 +922,8 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
     crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     }
+    // The one voice typing owner of this window (main/index.ts:4792-4802): the browser records, this computer types.
+    let typing = crate::voice_panel::host(s);
     let link = &s.phone_anywhere_link;
     let view = link.desk_view.clone();
     let mut handlers: std::collections::HashMap<String, DeskHandler> =
@@ -957,7 +959,8 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     let waker = link.waker.clone();
     let live_owner=Arc::new(Mutex::new(Weak::<DeskHost>::new()));
     let live_changed=desk_live_changed(live_owner.clone(),link.desk_reads.clone(),s.data.clone());
-    let host = Arc::new(DeskHost::new(DeskHostDeps {
+    let typed = live_owner.clone();
+    let host = DeskHost::new(DeskHostDeps {
         handlers: Arc::new(Mutex::new(handlers)),
         window: Arc::new(|| {
             let sender = DeskSender { id: 1, main_frame_id: 1, process_id: std::process::id(), destroyed: false };
@@ -989,7 +992,15 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         }),
         waiting: Arc::new(|| locust_core::engine_api::api().waiting().iter().map(waiting_card).collect()),
         changed: Some(live_changed),
-    }));
+    });
+    let host = Arc::new(match typing {
+        // On the typing worker's own thread, once its words are in the queue.
+        Some(voice) => host.with_voice(voice, Arc::new(move || {
+            let host = typed.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+            if let Some(host) = host { host.flush(); }
+        })),
+        None => host,
+    });
     *live_owner.lock().unwrap_or_else(|e|e.into_inner())=Arc::downgrade(&host);
     let back = host.clone();
     s.elsewhere_cover.on_take_back = Some(Arc::new(move || {
@@ -4030,6 +4041,7 @@ mod tests {
     include!("desk_team_removal_mount_tests.rs");
     include!("desk_conversation_more_mount_tests.rs");
     include!("desk_window_calls_mount_tests.rs");
+    include!("desk_voice_mount_tests.rs");
     include!("desk_compare_mount_tests.rs");
     include!("desk_panel_mount_tests.rs");
     include!("desk_project_mount_tests.rs");

@@ -4357,6 +4357,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return look::gallery::view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
     let p = window_glass::page_palette(s, s.appearance.unwrap_or_else(|| cx.system_dark()));
+    terminal_panel::observe_theme(s,&p);
     // SplashApp.tsx:66–79 mounts only BootScreen; shell.css:19876–19888
     // centers its own bezel on transparent ground, outside the workroom.
     if pages::is(s, pages::Page::Boot) {
@@ -4381,6 +4382,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if pages::is(s, pages::Page::Home) {
         // Electron shell.css:23992–24026: the viewport's height, not the remaining pane under the cover.
         s.home.short_window.set(cx.layout_with("app-window", |r| r[3] <= 860.0).unwrap_or(false));
+        // Usage folds at 740px, independently of the 860px Home cover rules.
+        s.home.usage_chip.set(cx.layout_with("app-window", |r| r[3] <= 740.0).unwrap_or(false));
     }
     terminal_panel::read_command_cap(s, cx);
     let sidebar = if compact { rail::rail(s, &p) } else { sidebar(s, &p) };

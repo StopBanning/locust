@@ -2168,6 +2168,11 @@ pub(super) fn thread_code_path_scene(s: &mut State) {
         ("run.completed", serde_json::json!({"process": {"exitCode": 0}})),
     ];
     finished_picture_turn(s, THREAD_CODE_PATH_PROMPT, rows);
+    // Ask, as Electron's was: an answer that carries code ends with the way to have it done.
+    if let Some(meta) = s.ledger.as_mut().and_then(|pane| pane.snapshot.turn_metas.last_mut()) {
+        meta.mode = Some("ask".into());
+        meta.sandbox = "read-only".into();
+    }
 }
 
 #[cfg(any(test, feature = "tooling"))]
@@ -2557,6 +2562,8 @@ fn thread_decision_scene_in(s: &mut State, light: bool) {
         pane.items.extend(transcript.items);
         pane.snapshot.items = pane.items.clone();
         pane.snapshot.running = false;
+        // What the ledger reader says of the newest turn; the sidebar's "Needs you" is read from it.
+        pane.snapshot.tip_decision = Some(locust_core::protocol_tags::parse_decision(reply));
         pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
             before_item: 0,
             first_at: Some(at.into()),

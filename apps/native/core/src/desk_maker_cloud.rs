@@ -291,4 +291,103 @@ mod tests {
             assert!(answer(&store,folder,made,"cloud:list",&[],||panic!("no project reached Codex"),||panic!("no project reached Claude")).is_err());
         }
     }
+
+    fn codex_fixture_task(project:&Path,id:&str)->Value {
+        json!({"taskId":id,"url":"https://fixture.invalid/task","runtime":"codex","repo":"fixture/project",
+            "prompt":"Fixture","folder":project,"createdAt":"2026-01-01T00:00:00Z","status":{"state":"pending"}})
+    }
+
+    #[test]
+    fn job228_a_browser_refuses_a_saved_cloud_task_list_past_its_bound() {
+        let(_root,store,project)=fixture();
+        let path=cloud_task_service::store_path_of(&store);
+        let mut rows:Vec<_>=(0..200).map(|i|codex_fixture_task(&project,&format!("task_fixture_{i}"))).collect();
+        let list=||answer(&store,Some(&project),false,"cloud:list",&[],
+            ||CloudTaskService::from_runners(&path,|_,_|panic!("listing must not run a maker"),|_,_|panic!("listing must not run Git")),
+            ||panic!("not a Claude read"));
+        std::fs::write(&path,json!(rows).to_string()).unwrap();
+        let exact=list().unwrap().to_json_lossy();
+        assert_eq!(exact.as_array().unwrap().len(),200,"the boundary itself is allowed");
+        rows.push(codex_fixture_task(&project,"task_fixture_over"));
+        let original=json!(rows).to_string();
+        std::fs::write(&path,&original).unwrap();
+        assert_eq!(list(),Err("The saved cloud tasks could not be read.".into()),"a malformed oversized store is unknown, not a list or a truncated answer");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),original,"a browser read never rewrites the store");
+    }
+
+    #[test]
+    fn job228_a_browser_cannot_read_a_task_while_the_window_is_refreshing_it() {
+        let(_root,store,project)=fixture();
+        let path=cloud_task_service::store_path_of(&store);
+        std::fs::write(&path,json!([codex_fixture_task(&project,"task_fixture")]).to_string()).unwrap();
+        let inner_calls=std::cell::Cell::new(0);
+        let browser_diff=||answer(&store,Some(&project),false,"cloud:diff",&[value(json!("task_fixture"))],
+            ||CloudTaskService::from_runners(&path,|args,cwd|{
+                assert_eq!(args,&["cloud","diff","task_fixture"]);
+                assert_eq!(cwd,project);
+                inner_calls.set(inner_calls.get()+1);
+                Ok(Ran::ok("diff --git a/file b/file\n"))
+            },|_,_|panic!("task already has its repository")),
+            ||panic!("not a Claude read"));
+        let desktop=CloudTaskService::from_runners(&path,|args,cwd|{
+            assert_eq!(args,&["cloud","status","task_fixture"]);
+            assert_eq!(cwd,project);
+            // The actual desktop read owns the same task gate for the
+            // whole provider response. The browser press occurs inside
+            // that held fake response, not at an uncertain wall time.
+            assert_eq!(browser_diff(),Err("That cloud task is already being read.".into()));
+            assert_eq!(inner_calls.get(),0,"the overlapping read never starts a second child");
+            Ok(Ran::ok("[READY] A result"))
+        },|_,_|panic!("task already has its repository"));
+        let refreshed=desktop.refresh("task_fixture").expect("desktop's original read completes");
+        assert_eq!(refreshed.status.state,crate::cloud_tasks::CloudState::Ready);
+        assert_eq!(browser_diff().unwrap().to_json_lossy(),json!("diff --git a/file b/file\n"),"the gate is released after actual refresh");
+        assert_eq!(inner_calls.get(),1);
+    }
+
+    #[test]
+    fn job228_a_duplicate_cloud_session_id_is_not_hidden_by_project_filtering() {
+        let(root,store,project)=fixture();
+        let other=root.0.join("other");std::fs::create_dir_all(&other).unwrap();
+        let path=claude_cloud::store_path_of(&store);
+        let session=|id:&str,folder:&Path|json!({"id":id,"folder":folder,"prompt":"Fixture",
+            "startedAt":"2026-01-01T00:00:00Z","sessionId":"session_abcdefgh1234"});
+        let list=||answer(&store,Some(&project),false,"claude-cloud:list",&[],
+            ||panic!("not a Codex read"),||ClaudeCloud::new(&path,CloudPlatform::Darwin,||panic!("listing must not launch Claude")));
+        std::fs::write(&path,json!({"sessions":[session("cc_a",&project),session("cc_b",&other)]}).to_string()).unwrap();
+        let good=list().unwrap().to_json_lossy();
+        assert_eq!(good.as_array().unwrap().len(),1);
+        assert_eq!(good[0]["id"],"cc_a");
+        let corrupt=json!({"sessions":[session("cc_a",&project),session("cc_a",&other)]}).to_string();
+        std::fs::write(&path,&corrupt).unwrap();
+        assert_eq!(list(),Err("The saved cloud sessions could not be read.".into()),"a conflicting id outside the visible folder still invalidates the store");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),corrupt);
+    }
+
+    #[test]
+    fn job228_a_malformed_saved_folder_is_not_a_smaller_browser_cloud_folder_list() {
+        let(_root,store,project)=fixture();
+        let path=store.root().join(crate::folders::FOLDERS_FILE);
+        let records=|extra:bool|{
+            let mut rows=vec![json!({"id":"folder_fixture","path":project,"lastUsedAt":"2026-01-01T00:00:00Z"})];
+            if extra {rows.push(json!({"id":"folder_bad","path":"relative/project"}));}
+            json!({"schemaVersion":1,"folders":rows}).to_string()
+        };
+        let reads=std::cell::Cell::new(0);
+        let folders=||answer(&store,Some(&project),false,"cloud:folders",&[],
+            ||CloudTaskService::from_runners(cloud_task_service::store_path_of(&store),|_,_|panic!("no repository to ask"),
+                |args,cwd|{
+                    assert_eq!(args,&["remote","get-url","origin"]);
+                    assert_eq!(cwd,project);
+                    reads.set(reads.get()+1);
+                    Ok(Ran::new(1,"","not a repository"))
+                }),
+            ||panic!("not a Claude read"));
+        std::fs::write(&path,records(false)).unwrap();
+        assert_eq!(folders().unwrap().to_json_lossy(),json!([]),"an actual saved folder without a repository is known empty");
+        assert_eq!(reads.get(),1);
+        std::fs::write(&path,records(true)).unwrap();
+        assert_eq!(folders(),Err("The saved folders could not be read.".into()),"a dropped malformed row is unknown, not the surviving subset");
+        assert_eq!(reads.get(),1,"no repository probe is admitted on a partial folder read");
+    }
 }

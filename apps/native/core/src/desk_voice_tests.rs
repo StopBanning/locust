@@ -499,3 +499,60 @@ fn the_actual_computer_voice_host_requires_local_consent_before_any_upload() {
         json!({"mode":"openai","hasKey":true,"openaiConsent":false})
     );
 }
+
+/// "Ready" may open the keychain, and macOS may then ask the person: the phone link's own thread carries every other
+/// call of the browser, so it never waits for that. A check that falls over is answered too, and the next one works.
+#[test]
+fn a_keychain_that_waits_or_falls_over_never_holds_the_phone_link() {
+    struct Slow {
+        asked: Mutex<Sender<()>>,
+        answer: Mutex<Receiver<Option<bool>>>,
+    }
+    impl DeskVoice for Slow {
+        fn settings(&self) -> Result<Settings, String> {
+            Ok(Settings { mode: Mode::OpenAi, has_key: true, openai_consent: true })
+        }
+        fn ready(&self, _: Option<Mode>) -> bool {
+            self.asked.lock().unwrap().send(()).unwrap();
+            let said = crate::invariants::lock(&self.answer).recv_timeout(WAIT).unwrap();
+            said.expect("the keychain fell over")
+        }
+        fn capture_generation(&self) -> u64 { 0 }
+        fn transcribe(&self, _: &[u8], _: Option<Mode>, _: Arc<AtomicBool>, _: u64) -> Result<String, String> {
+            unreachable!()
+        }
+    }
+    let mut f = Fixture::new();
+    let ((asked, heard), (say, answer)) = (mpsc::channel(), mpsc::channel());
+    f.host = f.host.with_voice_port(Arc::new(Slow { asked: Mutex::new(asked), answer: Mutex::new(answer) }), Arc::new(|| {}));
+    let call = |id: &str, channel: &str| json!({ "kind": "call", "id": id, "channel": channel, "args": "[]" });
+    let link: &dyn crate::phone_anywhere::DeskCallbacks = &f.host;
+    let wait = |id: &str| {
+        let until = std::time::Instant::now() + WAIT;
+        loop {
+            let told = f.told.lock().unwrap().iter().find_map(|(_, t)| match t {
+                DeskTell::ResOk { id: at, value } if at == id => Some(Ok(value.clone())),
+                DeskTell::ResErr { id: at, message, .. } if at == id => Some(Err(message.clone())),
+                _ => None,
+            });
+            if let Some(told) = told { return told; }
+            assert!(std::time::Instant::now() < until, "{id} was never answered");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    // Returns while the keychain still waits, and the settings are answered past it.
+    link.frame("browser", vec![call("held", voice_desk::READY)]);
+    heard.recv_timeout(WAIT).unwrap();
+    link.frame("browser", vec![call("settings", voice_desk::SETTINGS)]);
+    assert!(wait("settings").unwrap().contains("hasKey"));
+    assert!(!f.told.lock().unwrap().iter().any(|(_, t)| matches!(t, DeskTell::ResOk { id, .. } if id == "held")));
+    say.send(Some(true)).unwrap();
+    assert_eq!(wait("held").unwrap(), "true");
+
+    say.send(None).unwrap();
+    link.frame("browser", vec![call("fell", voice_desk::READY)]);
+    assert_eq!(wait("fell").unwrap_err(), "Locust on your computer could not do that.");
+    say.send(Some(true)).unwrap();
+    link.frame("browser", vec![call("after", voice_desk::READY)]);
+    assert_eq!(wait("after").unwrap(), "true");
+}

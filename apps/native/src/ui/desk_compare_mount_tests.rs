@@ -53,13 +53,14 @@ struct CompareWireEngine{
     lose_after_stop:std::sync::atomic::AtomicBool,
     checks:Mutex<Result<Vec<(String,String)>,String>>,
     lose_next:std::sync::atomic::AtomicBool,
+    draft_unended:std::sync::atomic::AtomicBool,
     hold:Mutex<Option<(std::sync::mpsc::Sender<()>,std::sync::mpsc::Receiver<()>)>>,
 }
 impl CompareWireEngine{
     fn new(store:locust_core::store::Store)->Arc<Self>{
         Arc::new(Self{store,sends:Mutex::default(),stops:Mutex::default(),live:Mutex::new(Ok(vec![])),live_answers:Mutex::default(),
             lose_after_stop:std::sync::atomic::AtomicBool::new(false),checks:Mutex::new(Ok(vec![])),
-            lose_next:std::sync::atomic::AtomicBool::new(false),hold:Mutex::default()})
+            lose_next:std::sync::atomic::AtomicBool::new(false),draft_unended:Default::default(),hold:Mutex::default()})
     }
 }
 impl CompareWireEngine{
@@ -87,7 +88,9 @@ impl CompareWireEngine{
         let answer=if slot.key.starts_with("draft:"){"POINT 1: Check the answer\nPOINT 2: Name the missing evidence"}else{"The synthetic answer."};
         writer.append("message.delta",json!({"itemId":"reply","operation":"replace","text":answer,"final":true,
             "evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
-        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+        if !slot.key.starts_with("draft:") || !self.draft_unended.load(Ordering::Acquire) {
+            writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+        }
         Ok(locust_core::engine::Started{conversation_id:mission.clone(),mode:mode.as_str().into(),turn:Some(mission)})
     }
 }
@@ -879,4 +882,26 @@ fn job226_browser_ask_skips_refused_and_never_admitted_columns() {
     assert_eq!(after.slots[0].refused,before.slots[0].refused);
     assert_eq!(after.slots[1].mission_ids.len(),2);
     assert!(after.slots[2].mission_ids.is_empty());
+}
+
+#[test]
+fn job228_browser_draft_does_not_accept_points_from_an_unended_record(){
+    use serde_json::json;
+    let (root,store)=temp_store("desk-draft-unended");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&project,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(false));
+    assert_eq!(start["ok"],true,"{start}");
+    let id=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    engine.draft_unended.store(true,Ordering::Release);
+    let draft=compare_call(&mut rt,&relay,&browser,3,"compare:draft-points",json!([{"compareId":id,"route":{"runtime":"codex","model":"judge"}}]));
+    let calls=engine.sends.lock().unwrap();
+    assert_eq!(calls.len(),3);
+    let mission=&calls[2].mission;
+    let recorded=locust_core::desk_compare::snapshot(&store,mission).unwrap();
+    assert!(recorded.run_end.is_none());
+    assert_eq!(draft["ok"],false,"an absent process does not make its unended draft a valid answer: {draft}");
+    assert_eq!(draft["message"],"The recorded points could not be read. Write them yourself, or pick another model.");
+    assert!(draft.get("points").is_none());
 }

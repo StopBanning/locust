@@ -72,7 +72,7 @@ fn shell(script: &str) -> (terminal::Terminal, std::path::PathBuf) {
     (t, dir)
 }
 
-fn wait_for(screen: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, words: &str) {
+fn wait_for(screen: &std::sync::Arc<std::sync::Mutex<terminal::LiveParser>>, words: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !crate::invariants::lock(screen).screen().contents().contains(words) {
         assert!(std::time::Instant::now() < deadline, "never saw {words:?}");
@@ -505,4 +505,118 @@ fn in_the_compact_layout_the_panel_floats_on_the_right_with_the_drawers_shadow()
     assert!((p[0] + p[2] - 1100.0).abs() < 0.5 && p[1].abs() < 0.5 && (p[3] - 700.0).abs() < 0.5, "pinned right, top to bottom: {p:?}");
     let shadows = look(true).t.shadows("shadow-drawer");
     assert_eq!((shadows[0].x, shadows[0].y, shadows[0].blur), (-18.0, 0.0, 40.0));
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_a_program_asks_and_the_real_terminal_cell_sends_its_mouse_edges() {
+    // Complete status query, then enable SGR press/release and wait for a click
+    // at cell 3,4. No external program except the shell's own stty and dd.
+    let(t,dir)=shell("stty raw -echo; printf '\\033[5n'; r=$(dd bs=1 count=4 2>/dev/null); [ \"$r\" = \"$(printf '\\033[0n')\" ] || exit 4; printf '\\033[?1000;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=9 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<0;3;4m')\" ] && printf 'PRIMARY RECEIVED'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=9 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<2;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<2;3;4m')\" ] && printf 'CLICK RECEIVED'");
+    let screen=t.screen.clone();
+    wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.0,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let (cw,ch)=cell_size();
+    let [x,y]=rt.state.terminal.origin;
+    let point=(x+2.5*cw,y+3.5*ch);
+    rt.pointer_down(point.0,point.1);rt.frame(0.016);
+    rt.pointer_up(point.0,point.1);rt.frame(0.016);
+    wait_for(&screen,"PRIMARY RECEIVED");
+    rt.secondary_down(point.0,point.1);rt.frame(0.016);
+    rt.secondary_up(point.0,point.1);rt.frame(0.016);
+    wait_for(&screen,"CLICK RECEIVED");
+    assert!(rt.state.terminal.selection.is_none());
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_reporting_off_or_platform_selection_modifier_does_not_send_mouse_input() {
+    for enabled in [false,true] {
+        let script=if enabled{"stty raw -echo; printf '\\033[?1002;1006hREADY'; r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] && printf 'ONLY KEY'"}else{"stty raw -echo; printf READY; r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] && printf 'ONLY KEY'"};
+        let(t,dir)=shell(script);
+        let screen=t.screen.clone();wait_for(&screen,"READY");
+        let mut rt=Box::new(panel(1219.0,true,|s|s.terminal.tabs.push(t.into())));
+        for _ in 0..4{rt.frame(0.016);}
+        let (cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+        if enabled{
+            // Native host uses the same modifier receipt as a pointer event.
+            rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods{shift:!cfg!(target_os="macos"),alt:cfg!(target_os="macos"),..Default::default()}));rt.frame(0.016);
+        }
+        rt.pointer_down(x+0.5*cw,y+0.5*ch);rt.frame(0.016);
+        rt.pointer_move(x+3.5*cw,y+0.5*ch);rt.frame(0.016);
+        rt.pointer_up(x+3.5*cw,y+0.5*ch);rt.frame(0.016);
+        assert!(rt.state.terminal.selection.is_some(),"drag selected words instead of reporting");
+        rt.physical_input(rune::PhysicalInput::Modifiers(Default::default()));rt.frame(0.016);
+        rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+        wait_for(&screen,"ONLY KEY");
+        drop(rt);let _=std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_osc_reports_the_actual_drawn_theme_after_a_theme_change() {
+    fn report(dark:bool,n:u8)->String{
+        let l=look(dark);
+        let named=if n==11{"bg-chrome"}else{"text-primary"};
+        let hex=l.c(named).hex();
+        let[r,g,b]=[&hex[1..3],&hex[3..5],&hex[5..7]];
+        format!("\\033]{n};rgb:{r}{r}/{g}{g}/{b}{b}\\033\\\\")
+    }
+    let mut script="stty raw -echo; printf READY; ".to_owned();
+    for dark in [true,false]{
+        script.push_str("r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] || exit 4; printf '\\033]10;?;?;?\\007'; ");
+        for n in [10,11,12]{
+            script.push_str(&format!("r=$(dd bs=1 count=25 2>/dev/null); [ \"$r\" = \"$(printf '{}')\" ] || exit 5; ",report(dark,n)));
+        }
+        script.push_str(if dark{"printf DARK; "}else{"printf LIGHT; "});
+    }
+    let(t,dir)=shell(&script);
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+    wait_for(&screen,"DARK");
+    WINDOW.with(|c|c.set((1219.,false)));
+    rt.update(|_,_|{});rt.frame(0.016);
+    rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+    wait_for(&screen,"LIGHT");
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_reporting_drag_and_wheel_go_to_the_program_not_local_scrollback() {
+    let(t,dir)=shell("stty raw -echo; printf '\\033[?1002;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=10 2>/dev/null); c=$(dd bs=1 count=9 2>/dev/null); d=$(dd bs=1 count=10 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<32;4;4M')\" ] && [ \"$c\" = \"$(printf '\\033[<0;4;4m')\" ] && [ \"$d\" = \"$(printf '\\033[<64;4;4M')\" ] && printf 'DRAG AND WHEEL'");
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let (cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+    let point=(x+2.5*cw,y+3.5*ch);let next=(x+3.5*cw,y+3.5*ch);
+    rt.pointer_down(point.0,point.1);rt.frame(0.016);
+    rt.pointer_move(next.0,next.1);rt.frame(0.016);
+    rt.pointer_up(next.0,next.1);rt.frame(0.016);
+    rt.wheel_xy(next.0,next.1,0.,ch*2.);rt.frame(0.016);
+    wait_for(&screen,"DRAG AND WHEEL");
+    assert!(rt.state.terminal.selection.is_none());
+    assert_eq!(crate::invariants::lock(&screen).screen().scrollback(),0);
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_mouse_release_outside_the_grid_reaches_the_program_at_the_clamped_corner() {
+    let(t,dir)=shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=9 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<0;1;1m')\" ] && printf 'OUTSIDE RELEASE'");
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let(cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+    rt.pointer_down(x+2.5*cw,y+3.5*ch);rt.frame(0.016);
+    rt.pointer_move(x-20.,y-20.);rt.frame(0.016);
+    rt.pointer_up(x-20.,y-20.);rt.frame(0.016);
+    wait_for(&screen,"OUTSIDE RELEASE");
+    assert!(rt.state.terminal.selection.is_none());
+    drop(rt);let _=std::fs::remove_dir_all(dir);
 }

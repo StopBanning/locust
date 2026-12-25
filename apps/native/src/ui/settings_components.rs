@@ -369,7 +369,7 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
 mod select_accessibility_tests;
 
 /// The marker in Electron's Settings More component (shell.css:12454–12460).
-pub(super) fn more_marker(l: &Look, key: &str, open: bool) -> El {
+pub(crate) fn more_marker(l: &Look, key: &str, open: bool) -> El {
     text("›").key(format!("settings-{key}-more-marker")).font(type_::LABEL).w(10.0)
         .color(l.c("text-muted"))
         .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })

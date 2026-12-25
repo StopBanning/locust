@@ -587,6 +587,19 @@ pub fn mode_refused_a_tool(error: Option<&str>) -> bool {
 pub const MODE_REFUSED_SENTENCE: &str =
     "Ask mode does not change files, so this run stopped rather than write one. Nothing in the workspace has changed.";
 
+/// Beside "Build this plan" (Thread.tsx `wasPlan`).
+pub const PLAN_NOT_WORK_SENTENCE: &str = "This is the plan, not the work: nothing in the workspace has changed.";
+
+/// Beside "Run again with edits allowed" when an Ask reply carries code (Thread.tsx `answeredWithCode`).
+pub const ANSWERED_WITH_CODE_SENTENCE: &str =
+    "Ask mode answers in the conversation, so this stayed in the reply. Nothing in the workspace has changed.";
+
+/// Whether a reply has a fenced block of code (Thread.tsx `answeredWithCode`, agentText.ts `parseAgentText`).
+pub fn has_code_block(reply: &str) -> bool {
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+    Parser::new(reply).any(|e| matches!(e, Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))))
+}
+
 #[cfg(test)]
 #[path = "run_again_tests.rs"]
 mod run_again_tests;

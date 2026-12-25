@@ -292,31 +292,54 @@ fn bursts_scale_long() {
     ];
     let mut faults = Vec::new();
     for (who, run, bound) in readers {
-        let mut per_record = Vec::new();
-        for n in [bound / 16, bound / 8, bound / 4, bound / 2, bound - bound / 20] {
-            match run(n, Reader::Held) {
-                Ok(line) => {
-                    let ms: f64 = line.split(" ms in the engine").next().unwrap().rsplit('(').next().unwrap().parse().unwrap();
-                    per_record.push((n, ms / n as f64));
-                }
-                Err(f) => faults.push(f),
+        // Time is what is measured, and another build on the machine stretches it (gate 25 Dec: 0.028 ms a record at
+        // 1250, 0.177 at 19000, on a run that is flat alone). So a reader that looks slow is timed again, up to three
+        // times: one whose time grows with the square of the records looks slow every time.
+        let mut slow = None;
+        for _ in 0..3 {
+            slow = None;
+            match grows(who, run, bound) {
+                Ok(grew) if grew.0 > 3.0 => slow = Some(grew.1),
+                Ok(_) => {}
+                Err(broken) => faults.extend(broken),
+            }
+            if slow.is_none() {
+                break;
             }
         }
-        if let (Some(first), Some(last)) = (per_record.first(), per_record.last()) {
-            // The engine counts whole milliseconds and drops the rest: a smallest burst that read as 0 made any growth
-            // infinite (gate 28 Nov: "0.000 ms a record ... (infx)"), and one that read as 1 had cost nearly 2 (gate 25
-            // Dec: 1, 6, 16, 31, 65 ms for 256 to 3892 records, flat from 512 on, called 4.3x). So the smallest burst is
-            // taken at the most it can have cost, the millisecond after the one it reads as; a reader whose time grows
-            // with the square of the records still shows it, since the largest burst costs over 200 times the smallest.
-            let grew = last.1 / (first.1 + 1.0 / first.0 as f64);
-            eprintln!("{who}: {:.3} ms a record at {} records, {:.3} at {} ({grew:.1}x)", first.1, first.0, last.1, last.0);
-            if grew > 3.0 {
-                faults.push(format!(
-                    "{who}: reading time grows with the burst: {:.3} ms a record at {} records, {:.3} at {} ({grew:.1}x)",
-                    first.1, first.0, last.1, last.0
-                ));
-            }
-        }
+        faults.extend(slow);
     }
     assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// How many times dearer a record is at 95% of `bound` than at a sixteenth of it, with the words for it; or the runs
+/// that found a fault.
+fn grows(who: &str, run: fn(usize, Reader) -> Result<String, String>, bound: usize) -> Result<(f64, String), Vec<String>> {
+    let mut faults = Vec::new();
+    let mut per_record = Vec::new();
+    for n in [bound / 16, bound / 8, bound / 4, bound / 2, bound - bound / 20] {
+        match run(n, Reader::Held) {
+            Ok(line) => {
+                let ms: f64 = line.split(" ms in the engine").next().unwrap().rsplit('(').next().unwrap().parse().unwrap();
+                per_record.push((n, ms / n as f64));
+            }
+            Err(f) => faults.push(f),
+        }
+    }
+    if !faults.is_empty() {
+        return Err(faults);
+    }
+    let (first, last) = (per_record[0], per_record[per_record.len() - 1]);
+    // The engine counts whole milliseconds and drops the rest: a smallest burst that read as 0 made any growth
+    // infinite (gate 28 Nov: "0.000 ms a record ... (infx)"), and one that read as 1 had cost nearly 2 (gate 25
+    // Dec: 1, 6, 16, 31, 65 ms for 256 to 3892 records, flat from 512 on, called 4.3x). So the smallest burst is
+    // taken at the most it can have cost, the millisecond after the one it reads as; a reader whose time grows
+    // with the square of the records still shows it, since the largest burst costs over 200 times the smallest.
+    let grew = last.1 / (first.1 + 1.0 / first.0 as f64);
+    let said = format!(
+        "{who}: reading time grows with the burst: {:.3} ms a record at {} records, {:.3} at {} ({grew:.1}x)",
+        first.1, first.0, last.1, last.0
+    );
+    eprintln!("{who}: {:.3} ms a record at {} records, {:.3} at {} ({grew:.1}x)", first.1, first.0, last.1, last.0);
+    Ok((grew, said))
 }

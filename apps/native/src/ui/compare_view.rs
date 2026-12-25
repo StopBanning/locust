@@ -2077,7 +2077,9 @@ fn reset_draft_on_profile_change(s:&mut State)->bool{
     true
 }
 fn resolve_draft(s:&mut State,terminal:Option<Result<Vec<String>,String>>,timed_out:bool){
-    if s.compare.draft_resolution.is_some(){return;}
+    // The running resolution owns the operation, so a second press with
+    // no terminal answer cannot take it. The two terminal/absence polls
+    // also check draft_resolution before making their request.
     let Some(mut operation)=s.compare.draft_operation.take() else{
         if let Some(answer)=terminal{finish_draft_in_window(s,answer);}
         return;
