@@ -1656,6 +1656,8 @@ fn stop_without_a_start_reply(detached: bool) {
     });
     settle_stops(&mut rt);
     assert_eq!(turns.stops(), ["second-start"], "the exact recorded admission receives one Stop");
+    assert_eq!(rt.state.stopped_by_you,["second-start".to_owned()].into_iter().collect::<std::collections::HashSet<_>>(),
+        "the exact recovered admission, not a generic conversation, owns the press");
     let _ = first.send(Err(REFUSAL.into()));
 }
 
@@ -1932,7 +1934,7 @@ fn job229_two_person_stops_in_one_thread_never_claim_its_unpressed_followup_or_r
     job229_stopped_title(&mut restarted,"m_stop_carried",false);
 }
 
-fn job229_stop_before_followup_receipt(away:bool,legacy:bool){
+fn job229_stop_before_followup_receipt(away:bool,legacy:bool,ended:bool){
     let (mut rt,turns,_hook,_folder)=job229_stop_window();
     let anchor=recorded(&rt,"m_stop_earlier",None);completed(anchor);
     open(&mut rt,"m_stop_earlier");
@@ -1953,32 +1955,33 @@ fn job229_stop_before_followup_receipt(away:bool,legacy:bool){
     if away{press(&mut rt,"sidebar-home-button");}
     let child=recorded(&rt,"m_stop_followup",Some("m_stop_earlier"));
     *turns.running.lock().unwrap()=vec![if legacy{"m_stop_earlier".into()}else{"m_stop_followup".into()}];
+    if ended{*turns.refuses.lock().unwrap()=Some(stop_press_ui::ALREADY_ENDED);}
     answer_tx.send(Ok(Started {conversation_id:"m_stop_earlier".into(),mode:"ask".into(),
         turn:(!legacy).then(||"m_stop_followup".into())})).unwrap();
     let expected=if legacy{"m_stop_earlier"}else{"m_stop_followup"};
     job229_until(&mut rt,"one named Stop",|_|turns.stops()==[expected]);
     settle_stops(&mut rt);
-    assert_eq!(rt.state.stopped_by_you,if legacy{Default::default()}else{["m_stop_followup".to_owned()].into_iter().collect::<std::collections::HashSet<_>>()});
+    assert_eq!(rt.state.stopped_by_you,if legacy||ended{Default::default()}else{["m_stop_followup".to_owned()].into_iter().collect::<std::collections::HashSet<_>>()});
     turns.end(expected);job229_cancel(child);
     if away{open(&mut rt,"m_stop_earlier");}
-    job229_stopped_title(&mut rt,"m_stop_followup",!legacy);
+    job229_stopped_title(&mut rt,"m_stop_followup",!legacy&&!ended);
     assert_eq!(turns.stops(),[expected]);
 }
 
 #[test]
 fn job229_stop_before_followup_id_uses_the_admitted_mission(){
     if ran_in_its_own_process("job229_stop_before_followup_id_uses_the_admitted_mission"){return;}
-    job229_stop_before_followup_receipt(false,false);
+    job229_stop_before_followup_receipt(false,false,false);
 }
 #[test]
 fn job229_stop_before_followup_id_while_away_uses_the_admitted_mission(){
     if ran_in_its_own_process("job229_stop_before_followup_id_while_away_uses_the_admitted_mission"){return;}
-    job229_stop_before_followup_receipt(true,false);
+    job229_stop_before_followup_receipt(true,false,false);
 }
 #[test]
 fn job229_legacy_followup_receipt_without_turn_id_cannot_claim_the_anchor(){
     if ran_in_its_own_process("job229_legacy_followup_receipt_without_turn_id_cannot_claim_the_anchor"){return;}
-    job229_stop_before_followup_receipt(true,true);
+    job229_stop_before_followup_receipt(true,true,false);
 }
 
 #[test]
@@ -1998,4 +2001,60 @@ fn job229_stop_that_loses_the_owner_race_does_not_claim_a_cancelled_card(){
     assert!(rt.state.stopped_by_you.is_empty(),"a definite already-ended refusal did not stop this run");
     job229_cancel(writer);
     job229_stopped_title(&mut rt,"m_stop_race",false);
+}
+
+#[test]
+fn job229_legacy_attached_followup_receipt_without_turn_id_cannot_claim_the_anchor(){
+    if ran_in_its_own_process("job229_legacy_attached_followup_receipt_without_turn_id_cannot_claim_the_anchor"){return;}
+    job229_stop_before_followup_receipt(false,true,false);
+}
+
+#[test]
+fn job229_away_start_receipt_that_already_ended_does_not_claim_the_card(){
+    if ran_in_its_own_process("job229_away_start_receipt_that_already_ended_does_not_claim_the_card"){return;}
+    job229_stop_before_followup_receipt(true,false,true);
+}
+
+fn job229_parked_refused_stop(answered_before_leaving:bool){
+    let (mut rt,turns,_hook,_folder)=job229_stop_window();
+    let writer=recorded(&rt,"m_stop_parked",None);
+    *turns.running.lock().unwrap()=vec!["m_stop_parked".into()];
+    *turns.refuses.lock().unwrap()=Some(stop_press_ui::ALREADY_ENDED);
+    let (release,held)=mpsc::channel();
+    *turns.held_stop.lock().unwrap()=Some(held);
+    open(&mut rt,"m_stop_parked");
+    job229_until(&mut rt,"the actual Stop button",|s|shows_running(s,"m_stop_parked")&&can_stop(s));
+    press(&mut rt,"send");
+    job229_until(&mut rt,"the held Stop",|_|turns.stops()==["m_stop_parked"]);
+    if answered_before_leaving{
+        release.send(()).unwrap();
+        let deadline=std::time::Instant::now()+Duration::from_secs(30);
+        while rt.state.stopping.is_pending(){
+            assert!(std::time::Instant::now()<deadline,"the refusal never arrived");std::thread::yield_now();
+        }
+        // Do not poll. The actual Home press parks the already answered
+        // Stop and must process the definitive refusal itself.
+        press(&mut rt,"sidebar-home-button");
+    }else{
+        press(&mut rt,"sidebar-home-button");
+        release.send(()).unwrap();
+    }
+    settle_stops(&mut rt);
+    assert!(rt.state.stopped_by_you.is_empty());
+    turns.end("m_stop_parked");job229_cancel(writer);
+    open(&mut rt,"m_stop_parked");
+    job229_stopped_title(&mut rt,"m_stop_parked",false);
+    assert_eq!(turns.stops(),["m_stop_parked"]);
+}
+
+#[test]
+fn job229_home_press_parks_already_answered_refusal_without_claiming_stop(){
+    if ran_in_its_own_process("job229_home_press_parks_already_answered_refusal_without_claiming_stop"){return;}
+    job229_parked_refused_stop(true);
+}
+
+#[test]
+fn job229_home_press_parks_held_stop_then_refusal_clears_its_mark(){
+    if ran_in_its_own_process("job229_home_press_parks_held_stop_then_refusal_clears_its_mark"){return;}
+    job229_parked_refused_stop(false);
 }
