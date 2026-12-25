@@ -4223,9 +4223,9 @@ mod tests {
         };
         rt.update(|s, _| {
             s.home.folder_path = Some(project.to_string_lossy().into_owned());
-            s.engine_presentation = Some(Arc::new(locust_core::engine_api::PresentationReads {
-                live_mission_ids: Some(vec![]), ..Default::default()
-            }));
+            let mut known = locust_core::engine_api::PresentationReads::default();
+            known.live_mission_ids = Some(vec![]);
+            s.engine_presentation = Some(Arc::new(known));
             s.engine_presentation_poll = true;
             s.engine_presentation_known = true;
             mirror_desk(s);
