@@ -177,14 +177,18 @@ fn handoff(store:&Store,folder:&Path,engine:&dyn EngineApi,request:&Value)->Resu
 
 fn side(store:&Store,folder:&Path,engine:&dyn EngineApi,args:&[DeskValue])->Result<Value,String>{
     let [DeskValue::Json(of),DeskValue::Json(question),DeskValue::Json(count)]=args else{return Ok(say(SIDE_BAD))};
-    let (Some(of),Some(question),Some(count))=(exact_id(of),words(question,native::MAX_PROMPT_LENGTH),count.as_u64().filter(|n|*n>0&&*n<=1000)) else{return Ok(say(SIDE_BAD))};
+    let Some(question)=words(question,native::MAX_PROMPT_LENGTH) else{return Ok(say("Write the question first."))};
+    let Some(of)=exact_id(of) else{return Ok(say("That conversation is not in the record."))};
+    let count=count.as_u64().filter(|n|*n>=1&&*n<=(1<<53)-1).unwrap_or(1);
     let roster=roster(store)?;
     let src=source(store,folder,&roster,of)?;
     let route=native::recorded_turn_route(&src.prior.metadata).ok_or(SOURCE)?;
-    if !crate::side_question::can_fork_runtime(&route.runtime){return Ok(say("This agent cannot answer questions on the side."));}
+    if !crate::side_question::can_fork_runtime(&route.runtime){
+        return Ok(say(&format!("{} cannot answer on the side of a conversation: it has no way to copy one.",crate::carry_on::display_name(&route.runtime))));
+    }
     let mut owner=src.owner;
     owner.runtime=Some(route.runtime.clone());owner.account=route.account.clone();
-    let job=native::Send{teammate:owner,conversation:None,prompt:question.to_owned(),model:route.model,effort:None};
+    let job=native::Send{teammate:owner,conversation:None,prompt:question.trim().to_owned(),model:route.model,effort:route.effort};
     let origin=native::Origin{folder:Some(src.folder),runtime:Some(route.runtime),mode:Some(Mode::Ask),
         account:Some(route.account),started_by:Some(json!({"kind":"side","of":of,"question":count})),..Default::default()};
     let receipt=match engine.send(job,origin){Ok(s)=>s,Err(why) if unknown(&why)=>return Err(UNCONFIRMED.into()),Err(why)=>return Ok(say(&why))};
