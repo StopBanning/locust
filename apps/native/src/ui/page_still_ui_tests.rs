@@ -423,7 +423,7 @@ fn the_window_takes_and_draws_the_pictures() {
     assert!(mac.contains("h.page_reads(self.ivars().id, mount, &address);\n                h.read_preview(self.ivars().id, mount, &address)"));
     // Only a page in a card answers for its process; WebKit goes on seeing to every other view's by itself.
     assert!(mac.contains("(self.ivars().in_card || selector != sel!(webViewWebContentProcessDidTerminate:))"));
-    assert!(mac.contains(".page_ended(self.ivars().id);"));
+    assert!(mac.contains("host.mount_matches(self.ivars().id, self.ivars().mount.as_deref()) && host.page_ended(self.ivars().id)"));
     assert!(mac.contains("card::picture(page.as_deref(), move |taken|"));
     assert!(mac.contains(r#"if value["kind"] == "scrolled" { host.page_scrolled(self.ivars().id); }"#));
     assert!(include_str!("../browser_wheel.js").contains("handler.postMessage(JSON.stringify({ kind: 'scrolled' }))"));

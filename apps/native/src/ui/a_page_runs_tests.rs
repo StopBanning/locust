@@ -446,6 +446,10 @@ fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confi
     )
     .unwrap();
 
+    // The runner checks its installed native profile before the Electron fallback.
+    // As at startup, use this fixture's own profile rather than the process's
+    // unrelated remembered workspace. Do not seed a teammate or Home folder.
+    let _hook = native::hooks::install(store.clone(), None);
     let mut s = State::default();
     s.data = Some(store);
     s.teammates.push(crate::Teammate {
@@ -461,6 +465,8 @@ fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confi
     });
     s.conversations.insert("tm".into(), Default::default());
     crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    assert_eq!(crate::thread_view::conversation_folder(&s), Some(folder_a.canonicalize().unwrap()),
+        "the installed profile must read its Electron workspace.json fallback");
     reply_actions::open_file(&mut s, reply_actions::FileTarget { path: "site/index.html".into(), start: 1, end: 1 });
     crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::new(
