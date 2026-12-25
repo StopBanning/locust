@@ -362,6 +362,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     // Whether anything is in the column above the first bubble, which then opens its turn the turn gap down.
     let mut column_opened = false;
     let mut time_marker_painted = false;
+    let refused_note = refused_by_mode(items, s).map(|(at, _)| at);
     // A stitched turn already places its divider at the point the handoff happened.
     let stitched_handoffs: std::collections::HashSet<&str> = items.iter().filter_map(|item| match item {
         ledger::Item::Handoff { to, .. } => Some(to.mission_id.as_str()),
@@ -1057,6 +1058,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             // A limit the run ended on is Electron's red card; a notice with a level is its line in its colour, never
             // "error: ..." (Thread.tsx `limit`, DiagnosticLine; live hour 1, faults 15-16).
             ledger::Item::Limit { .. } => crate::failed_turn_cards::limit(s, items, index, &key, p),
+            // Thread.tsx:1972: the runtime's words about a refused tool are folded under the offer instead.
+            ledger::Item::Note { .. } if refused_note == Some(index) => continue,
             ledger::Item::Note { level, text: body } if !level.is_empty() => crate::failed_turn_cards::diagnostic(level, body, p),
             ledger::Item::Note { text: body, .. } => text(body.clone())
                 .font(type_::LABEL)
@@ -1512,24 +1515,69 @@ fn send_again_row(s: &State, words: String, tools_reported_when_done: bool, p: &
     )
 }
 
-/// Run again with edits allowed: the mode switched to Accept edits on the message box, and the same words sent in it
-/// (App.tsx `onRunWithEdits`: `setMode('accept-edits')`, `startMission(prompt, 'accept-edits')`). What is in the box stays.
-fn run_with_edits_row(prompt: String, p: &Palette) -> El {
-    let l = crate::look::controls::Look::of(p);
-    row().key("run-with-edits").w_full().gap(10.0).center_y()
-        .child(text(locust_core::thread_view::MODE_REFUSED_SENTENCE).font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap())
-        .child(
-            crate::look::controls::button(&l, "Run again with edits allowed", crate::look::controls::Tone::Neutral, false)
-                .key("run-with-edits-button")
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                    s.composer_mode = Some("accept-edits".to_owned());
-                    let kept = s.draft.text.clone();
-                    s.draft.replace_text(prompt.clone());
-                    submit_composer(s, tx, false);
-                    s.draft.replace_text(kept);
-                }),
-        )
+/// The words of the newest turn's error when its mode stopped it (Thread.tsx `refusedByMode`). They stand folded under
+/// the offer, never as an error line of their own.
+fn refused_by_mode<'a>(items: &'a [ledger::Item], s: &State) -> Option<(usize, &'a str)> {
+    let snap = &s.ledger.as_ref()?.snapshot;
+    if !snap.failed || snap.running || turn_running(s) || !offers_edits(s) { return None; }
+    let from = items.iter().rposition(|i| matches!(i, ledger::Item::User(_))).unwrap_or(0);
+    items.iter().enumerate().skip(from).rev().find_map(|(at, item)| match item {
+        ledger::Item::Note { level, text } if level == "error" => Some((at, text.as_str())),
+        _ => None,
+    }).filter(|(_, said)| locust_core::thread_view::mode_refused_a_tool(Some(said)))
 }
+
+/// Whether the newest turn can be run again with edits allowed (App.tsx `onRunWithEdits`): it changed nothing because
+/// its mode let it change nothing, and its agent has the mode that does.
+fn offers_edits(s: &State) -> bool {
+    let Some(pane) = s.ledger.as_ref() else { return false };
+    let Some(meta) = pane.snapshot.turn_metas.last() else { return false };
+    !(pane.snapshot.running || turn_running(s))
+        && meta.sandbox == "read-only"
+        && !meta.prompt.trim().is_empty()
+        && locust_core::mode_facts::runs_on_platform("accept-edits", &meta.runtime, Some(crate::os_hosts::node_platform()))
+}
+
+/// The one next step after a turn that was not allowed to change files: the mode switched to Accept edits on the
+/// message box, and the same words sent in it (App.tsx `onRunWithEdits`: `setMode('accept-edits')`,
+/// `startMission(prompt, 'accept-edits')`). What is in the box stays. Thread.tsx:2061-2086, shell.css:16494-16553.
+fn run_with_edits_row(why: &str, action: &'static str, prompt: String, refused: Option<&str>, s: &State, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let button = crate::look::controls::button_with_icon(&l, &crate::look::icons::DIFF, action, crate::look::controls::Tone::Active, false)
+        .key("run-with-edits-button").h(28.0)
+        .hover(crate::look::controls::over_to(l.c("lime-tint"), l.c("lime-tint-strong"))).hover_border(l.c("lime-border-strong"))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            s.composer_mode = Some("accept-edits".to_owned());
+            let kept = s.draft.text.clone();
+            s.draft.replace_text(prompt.clone());
+            submit_composer(s, tx, false);
+            s.draft.replace_text(kept);
+        });
+    let mut note = col().key("run-with-edits").ml(36.0).pl(10.0).py(l.t.px("space-3")).gap(l.t.px("space-5"))
+        .border_sides([0.0, 0.0, 0.0, 2.0], l.c("green-border")).border_layout()
+        .child(row().w_full().gap(l.t.px("space-5")).center_y()
+            .child(text(why.to_owned()).font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap().pretty_lines())
+            .child(button));
+    if let Some(said) = refused {
+        const KEY: &str = "run-with-edits-said";
+        let open = s.activity_open.get(KEY).copied().unwrap_or(false);
+        let mut fold = col().w_full().child(row().key(KEY).role("button").label(RUNTIME_SAID).expanded(open).focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(l.t.px("space-3")).hover_group()
+            .child(crate::settings_panel::components::more_marker(&l, KEY, open))
+            .child(text(RUNTIME_SAID).font(RAIL_META.family(rune::Family::Sans)).color(p.muted).group_color(l.c("text-secondary")))
+            .on_press(|s: &mut State| {
+                if s.activity_open.remove(KEY).is_none() { s.activity_open.insert(KEY.into(), true); }
+            }));
+        if open {
+            fold = fold.child(text(said.to_owned()).key("run-with-edits-words").font(RAIL_META).color(p.muted)
+                .mt(l.t.px("space-2")).w_full().wrap_anywhere().selectable(true));
+        }
+        note = note.child(fold);
+    }
+    note
+}
+
+const RUNTIME_SAID: &str = "What the runtime said";
 
 fn finished_runtime_notices(notices: &[locust_core::activity_trace::Notice], scope: &str, p: &Palette) -> Vec<El> {
     let l = crate::look::controls::Look::of(p);
@@ -1780,15 +1828,23 @@ fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Pal
         };
         let phase = if snap.failed { "failed" } else if snap.running { "running" } else { "completed" };
         // A run its mode refused did what the mode allows: Run it again would refuse again for ever, so the offer is the
-        // mode that works (Thread.tsx `refusedByMode`, Sol's beta finding 3).
-        let refused = snap.failed
-            && !(snap.running || turn_running(s))
-            && tv::mode_refused_a_tool(items[from..].iter().rev().find_map(|i| match i {
-                ledger::Item::Note { level, text } if level == "error" => Some(text.as_str()),
-                _ => None,
-            }));
-        if refused && !meta.prompt.trim().is_empty() {
-            messages = messages.child(run_with_edits_row(meta.prompt.clone(), p));
+        // mode that works (Thread.tsx `refusedByMode`, Sol's beta finding 3). A finished plan, and an answer whose code
+        // had to stay in the reply, get the same one step.
+        let said = refused_by_mode(items, s).map(|(_, said)| said);
+        let refused = said.is_some();
+        if offers_edits(s) {
+            let answered_with_code = || items[from..].iter().any(|i| matches!(i, ledger::Item::Assistant { text, .. }
+                if locust_core::thread_view::has_code_block(&crate::markdown_prep::fence_tool_calls(text))));
+            let offer = if meta.mode.as_deref() == Some("plan") {
+                Some((tv::PLAN_NOT_WORK_SENTENCE, "Build this plan"))
+            } else if refused {
+                Some((tv::MODE_REFUSED_SENTENCE, "Run again with edits allowed"))
+            } else if answered_with_code() {
+                Some((tv::ANSWERED_WITH_CODE_SENTENCE, "Run again with edits allowed"))
+            } else { None };
+            if let Some((why, action)) = offer {
+                messages = messages.child(run_with_edits_row(why, action, meta.prompt.clone(), said, s, p));
+            }
         }
         match tv::run_again_offer(&turn, phase, snap.never_started, snap.running || turn_running(s)).filter(|o| !(refused && matches!(o, RunAgainOffer::RunAgain))) {
             Some(RunAgainOffer::Note(note)) => {

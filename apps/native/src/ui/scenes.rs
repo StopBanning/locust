@@ -2168,6 +2168,11 @@ pub(super) fn thread_code_path_scene(s: &mut State) {
         ("run.completed", serde_json::json!({"process": {"exitCode": 0}})),
     ];
     finished_picture_turn(s, THREAD_CODE_PATH_PROMPT, rows);
+    // Ask, as Electron's was: an answer that carries code ends with the way to have it done.
+    if let Some(meta) = s.ledger.as_mut().and_then(|pane| pane.snapshot.turn_metas.last_mut()) {
+        meta.mode = Some("ask".into());
+        meta.sandbox = "read-only".into();
+    }
 }
 
 #[cfg(any(test, feature = "tooling"))]
