@@ -176,6 +176,9 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// A local panel's ACP agent may also tell this owner what it can do.
     fn record_acp_capabilities(&self, _runtime: &str, _said: [bool; 6]) {}
+    /// Fresh, fallible read before a browser asks the judge; a wire failure
+    /// is not the empty list of post-edit checks.
+    fn running_checks_now(&self)->Result<Vec<(String,String)>,String>{Ok(self.running_checks())}
     /// Post-edit checks currently running: `(mission_id, command)`.
     fn running_checks(&self) -> Vec<(String, String)> {
         Vec::new()

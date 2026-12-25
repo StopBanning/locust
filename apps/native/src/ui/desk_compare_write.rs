@@ -87,12 +87,23 @@ fn kept(cmp:&Compare)->Result<(),String>{
 }
 
 fn judge_spoken(store:&crate::store::Store,cmp:&Compare,engine:&dyn EngineApi)->Result<HashMap<String,(String,Option<ColumnCheck>)>,String>{
-    let checks:HashMap<String,String>=engine.running_checks().into_iter().collect();
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    // Electron checkOf waits for the post-turn slot briefly (index.ts:8211–8218).
+    // Never infer "no check" from an unanswered engine read.
+    let checks=loop{
+        let live=engine.running_missions_now()?;
+        let check=engine.running_checks_now()?;
+        let relevant=cmp.slots.iter().filter_map(|col|col.mission_ids.last());
+        if !relevant.into_iter().any(|id|live.contains(id)||check.iter().any(|(m,_)|m==id))||std::time::Instant::now()>=until{
+            break check.into_iter().collect::<HashMap<String,String>>();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
     let mut spoken=HashMap::new();
     for col in &cmp.slots{
         let Some(id)=col.mission_ids.last() else{continue};
         let snap=desk_compare::snapshot(store,id)?;
-        if snap.running||!snap.tip_ended(){continue;}
+        if snap.running||snap.run_end!=Some(locust_core::ledger::RunEnd::Completed){continue;}
         let words=snapshot_final_text(&snap);
         if words.trim().is_empty(){continue;}
         spoken.insert(id.clone(),(words,snapshot_check(&snap,&checks)));
@@ -109,7 +120,7 @@ fn draft_answer(store:&crate::store::Store,engine:&dyn EngineApi,receipt:DraftRe
         let live=engine.running_missions_now().map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?;
         if !live.contains(&mission_id){
             let snap=desk_compare::snapshot(store,&mission_id).map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?;
-            if !snap.tip_ended(){return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}
+            if snap.run_end.is_none(){return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}
             let points=drafted_points(&snapshot_final_text(&snap));
             if points.is_empty(){return Err("It wrote no points. Write them yourself, or pick another model.".into());}
             return Ok(json!({"ok":true,"points":points}));

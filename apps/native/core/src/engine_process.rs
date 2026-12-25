@@ -1656,6 +1656,12 @@ impl EngineApi for Client {
         answer.as_array().and_then(|ids|ids.iter().map(|id|id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect())
             .ok_or_else(||"The engine could not say which missions are still running.".into())
     }
+    fn running_checks_now(&self)->Result<Vec<(String,String)>,String>{
+        let answer=self.call(json!({"op":"running_checks"}))?;
+        answer.as_array().and_then(|rows|rows.iter().map(|row|match row.as_array()?.as_slice(){
+            [mission,command]=>Some((mission.as_str()?.to_owned(),command.as_str()?.to_owned())),_=>None,
+        }).collect()).ok_or_else(||"The engine could not say which checks are still running.".into())
+    }
     fn running_checks(&self) -> Vec<(String, String)> {
         self.reads().map(|r| r.checks.clone()).unwrap_or_default()
     }
