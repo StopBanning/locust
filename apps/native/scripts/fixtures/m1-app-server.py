@@ -40,6 +40,10 @@ thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
 APPROVE_DECISION = 'accept' if scenario == 'approve-allow' else ('reject' if scenario == 'approve-deny' else 'decline')
 PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Synthetic prompt'
+# Electron main/index.ts:8128–8135 retries the failed column's own last ask.
+# This scenario deliberately differs from the comparison's opening prompt.
+if scenario == 'compare-retry':
+    PROMPT = 'Explain worktrees'
 def send(v):
     print(json.dumps(dict(jsonrpc='2.0', **v)), flush=True)
 def notify(method, **params):

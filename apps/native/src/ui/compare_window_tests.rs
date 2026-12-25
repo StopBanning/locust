@@ -516,7 +516,7 @@ fn a_column_run_again_answers_again() {
     cmp_store.add_turn(&cmp.compare_id, locust_core::compare::CompareSlotId::A, "m_ok_a").unwrap();
     cmp_store.add_turn(&cmp.compare_id, locust_core::compare::CompareSlotId::B, "m_fail_b").unwrap();
 
-    let _g = native::hooks::install(store, fake("m1-app-server.py", "success"));
+    let _g = native::hooks::install(store, fake("m1-app-server.py", "compare-retry"));
 
     rt.update(|s, tx| {
         crate::pages::show(s, crate::pages::Page::Compare);
