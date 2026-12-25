@@ -161,10 +161,24 @@ fn requested_id(request: &Value, key: &str) -> Result<Option<String>, String> {
 }
 
 struct Earlier {
+    anchor: String,
     tip: String,
     metadata: Value,
     before: Option<String>,
     rewind: Option<native::Rewind>,
+}
+
+fn conversation_root(store: &Store, tip: &str) -> Result<String,String> {
+    let mut seen=std::collections::HashSet::new();
+    let mut id=tip.to_owned();
+    loop {
+        if seen.len() >= 2_000 || !seen.insert(id.clone()) { return Err(BAD_CONVERSATION.into()); }
+        let metadata=recorded(store,&id)?;
+        match requested_id(&metadata["continuesFrom"],"missionId")? {
+            Some(parent)=>id=parent,
+            None=>return Ok(id),
+        }
+    }
 }
 
 /// The browser's followUpOf is an address, never permission to look up an
@@ -178,7 +192,11 @@ fn earlier(store: &Store, request: &Value) -> Result<Option<Earlier>, String> {
         locally_recorded(store,&id)?;
         let tip = crate::auto_compact::tip(store,&id).ok_or(BAD_CONVERSATION)?;
         let metadata = locally_recorded(store,&tip)?;
-        return Ok(Some(Earlier { before:Some(tip.clone()), tip, metadata, rewind:None }));
+        let anchor=conversation_root(store,&tip)?;
+        if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(tip.as_str()) {
+            return Err(MOVED_CONVERSATION.into());
+        }
+        return Ok(Some(Earlier { anchor,before:Some(tip.clone()), tip, metadata, rewind:None }));
     };
     let tip = requested_id(rewind,"tip")?.ok_or(BAD_CONVERSATION)?;
     let metadata = locally_recorded(store,&tip)?;
@@ -208,7 +226,7 @@ fn earlier(store: &Store, request: &Value) -> Result<Option<Earlier>, String> {
     // when partway through. Missing input must not retire messages.
     if before.is_none() || !supplied(rewind,"setAside") { aside.clear(); }
     let re = native::Rewind { tip: tip.clone(), before: before.clone(), set_aside: aside };
-    Ok(Some(Earlier { tip, metadata, before, rewind:Some(re) }))
+    Ok(Some(Earlier { anchor:tip.clone(),tip, metadata, before, rewind:Some(re) }))
 }
 
 fn start(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi, request: &Value) -> Result<Value, String> {
@@ -318,7 +336,7 @@ fn start(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi, request: 
             .map(|v| v.as_str().filter(|id| crate::ledger::safe_id(id)).map(str::to_owned).ok_or("The reference IDs could not be read."))
             .collect::<Result<Vec<_>,_>>()?),
     };
-    let conversation = earlier.as_ref().filter(|p| p.rewind.is_none()).map(|p| p.tip.clone());
+    let conversation = earlier.as_ref().filter(|p| p.rewind.is_none()).map(|p| p.anchor.clone());
     let previous = earlier.as_ref().and_then(|p| p.before.clone());
     let job = native::Send { teammate, conversation: conversation.clone(), prompt: prompt.to_owned(), model, effort };
     let origin = native::Origin {

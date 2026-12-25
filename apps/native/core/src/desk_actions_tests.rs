@@ -68,7 +68,8 @@ impl EngineApi for Fake {
                     "receivedPeerCount":usize::from(self.peer.lock().unwrap().is_some())});
             if let Some(before)=rewind.as_ref().and_then(|r|r.before.as_ref()) {
                 metadata["continuesFrom"]=json!({"missionId":before,"checkpointEpoch":1,"reason":"follow-up","edited":true});
-            } else if let Some(before)=conversation.as_ref() {
+            } else if let Some(anchor)=conversation.as_ref() {
+                let before=crate::auto_compact::tip(&self.store,anchor).expect("engine's actual prior");
                 if switched {
                     metadata["continuesFrom"]=json!({"missionId":before,"checkpointEpoch":2,"reason":"route-switch","leftOut":["earlier"],"leftOutByYou":origin.left_out_by_you});
                     metadata["switchUnsettledCount"]=json!(3);
@@ -451,7 +452,7 @@ fn job220_desk_follow_up_admits_the_recorded_conversation_owner_and_folder_once(
     assert_eq!(receipt["data"]["missionId"],"m_admitted");
     assert_eq!(receipt["data"]["followsUp"],json!({"missionId":"m_tip","runtimeThreadId":"fixture-session"}));
     assert_eq!(*engine.got(),vec![
-        Asked::Continue{conversation:Some("m_tip".into()),rewind:None,left_out:vec![],issue:None},
+        Asked::Continue{conversation:Some("m_first".into()),rewind:None,left_out:vec![],issue:None},
         Asked::Send{who:"tm_codec".into(),prompt:"Follow up".into(),model:None,runtime:None,mode:Some(Mode::Ask),folder:Some(other),refs:None,account:None}
     ]);
     assert!(matches!(h.send("browser","send",START,request),Some(DeskTell::ResErr{refused:true,..})));
