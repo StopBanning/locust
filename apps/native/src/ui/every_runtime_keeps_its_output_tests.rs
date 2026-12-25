@@ -372,7 +372,10 @@ impl Kept {
         let scratch = Scratch(root.clone());
         let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
         let mission = "m_recorded";
-        let writer = LedgerWriter::create_runtime(&store, mission, "Replay the recorded run.", "recorded", recording.runtime, recording.runtime, &[], None)
+        // Electron's own replay offers no `onRunWithEdits`: several of these were recorded with writing allowed, so none of
+        // them is replayed as a read-only turn that could be run again with edits.
+        let mode = serde_json::json!({"mode": "accept-edits", "sandbox": "workspace-write"});
+        let writer = LedgerWriter::create_runtime_with(&store, mission, "Replay the recorded run.", "recorded", recording.runtime, recording.runtime, &[], None, &mode)
             .unwrap_or_else(|e| panic!("{}: the ledger would not take the run: {e}", recording.name));
         let dir = store.ledger_dir().unwrap();
         let mut s = State::default();
