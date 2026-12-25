@@ -72,3 +72,19 @@ fn is_not_said_when_the_groups_read_fine() {
     // The group is drawn, its name as a section heading (in capitals, as the sidebar's headings are).
     assert!(words.to_lowercase().contains("state control"), "{words}");
 }
+
+#[test]
+fn job231_unreadable_project_notice_has_a_real_amber_left_edge() {
+    let (_, s) = sidebar_from(&[("groups.json", "{broken")]);
+    let mut rt = Box::new(rune::Runtime::new(s, |s, _| sidebar(s, &Palette::new(true)),
+        (280.0, 900.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let notice = els.iter().find(|e| e.key.as_deref() == Some("sidebar-unreadable")).unwrap();
+    let words = els.iter().find(|e| e.text.as_deref() == Some("Groups could not be read — everything is listed ungrouped.")).unwrap();
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(notice.role, "status");
+    assert_eq!(notice.border, l.c("amber-border"));
+    assert!((words.rect[0] - notice.rect[0] - 11.0).abs() < 0.6);
+    assert!(words.rect[1] >= notice.rect[1] + 1.5);
+}

@@ -301,7 +301,6 @@ pub(crate) const SIDEBAR_FACES_STRIP_MARK: f32 = 3.0;
 pub(crate) const SIDEBAR_FACES_STRIP_TEAMMATE: f32 = 7.0;
 pub(crate) const SIDEBAR_FOOTER_ROW: f32 = 7.0;
 pub(crate) const SIDEBAR_FOOTER_SIDEBAR_READY_DOT: f32 = 3.0;
-pub(crate) const SIDEBAR_GROUP_MENU: f32 = 4.0;
 pub(crate) const SIDEBAR_GROUP_MENU_PANEL: f32 = 8.0;
 pub(crate) const SIDEBAR_MISSION_ROW_CONVERSATION_RUNTIME: f32 = 4.0;
 pub(crate) const SIDEBAR_PLACE_ROW: f32 = 7.0;

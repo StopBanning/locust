@@ -47,6 +47,13 @@ fn keeps_a_waiting_parent_and_its_nested_conversations_visible_exactly_once() {
     assert_eq!(drawn(&rt, "recent-waiting"), 1);
     assert_eq!(drawn(&rt, "recent-child"), 1);
     assert_eq!(drawn(&rt, "nested-child"), 1, "the child is drawn nested under the waiting one");
+    // shell.css:20393–20397, the real wrapper has a hairline and 6px padding after a 14px inset.
+    let els = rt.elements();
+    let node = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let nest = node("nested-child");
+    assert_eq!(nest.border, crate::look::controls::Look::new(true).c("border-hairline"));
+    assert!((nest.rect[0] - node("recent-waiting").rect[0] - 14.0).abs() < 0.6);
+    assert!((node("recent-child").rect[0] - nest.rect[0] - 7.0).abs() < 0.6);
     assert_eq!(drawn(&rt, "sidebar-needs-you"), 1);
     let (_, needs) = rt.find("sidebar-needs-you").unwrap();
     let (_, parent) = rt.find("recent-waiting").unwrap();

@@ -1933,20 +1933,15 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if let Some((happened, safe)) = crate::conversation_list::unreadable_sentence(&unreadable) {
         recent = recent
             .child(
-                text(happened)
-                    .font(type_::LABEL)
-                    .color(p.amber)
-                    .w_full()
-                    .px(12.0)
-                    .wrap(),
-            )
-            .child(
-                text(safe)
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .w_full()
-                    .px(12.0)
-                    .wrap(),
+                // shell.css:20700–20721: a two-line notice, not a conversation row.
+                col().key("sidebar-unreadable").role("status").w_full().min_w(0.0)
+                    .gap(3.0).mx(l.t.px("space-2")).mt(2.0).mb(l.t.px("space-3"))
+                    .py(2.0).pl(9.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], l.c("amber-border")).border_layout()
+                    .child(text(happened).font(type_::LABEL.lh(type_::LABEL.size * 1.4))
+                        .color(l.c("text-secondary")).w_full().pretty_lines())
+                    .child(text(safe).font(type_::SIDEBAR_CAPTION.mono().lh(type_::SIDEBAR_CAPTION.size * 1.4))
+                        .color(l.c("text-muted")).w_full().pretty_lines()),
             );
     }
 
@@ -2007,7 +2002,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let append_rows = |mut container: El, list: &[SidebarMission]| -> El {
             for (item, nested) in rows_with_children(list, &missions) {
                 if nested {
-                    container = container.child(col().key(format!("nested-{}", item.mission_id)).w_full().pl(16.0).child(mission_row(s, p, item, is_picked(item))));
+                    container = container.child(col().key(format!("nested-{}", item.mission_id)).w_full().ml(14.0).pl(6.0)
+                        .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
+                        .child(mission_row(s, p, item, is_picked(item))));
                     continue;
                 }
                 container = container.child(mission_row(s, p, item, is_picked(item)));
@@ -2080,8 +2077,10 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     // (Sidebar.tsx:730-748), muted, text-secondary under the pointer (`.lc-project__head:hover`).
                     recent = recent.child(
                         row()
+                            .key(format!("group-header-{gid}"))
                             .w_full()
                             .center_y()
+                            .hover_group_focus_within()
                             .child(
                                 row()
                                     .key(format!("group-head-{gid}"))
@@ -2106,16 +2105,16 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                         .min_w(0.0).shrink().truncate().key(format!("group-name-{gid}"))),
                             )
                             .child(
-                                text("…")
+                                row().size(24.0, 24.0).center()
                                     .key(format!("group-menu-{gid}"))
                                     .help("Rename or remove this project")
-                                    .font(type_::LABEL)
-                                    .color(p.muted)
-                                    .px(6.0)
-                                    .py(2.0)
-                                    .radius(crate::look::shape::SIDEBAR_GROUP_MENU)
+                                    .label(format!("Actions for {gname}"))
+                                    .radius(l.t.px("radius-control"))
                                     .hover(l.c("hover-surface"))
-                                    .role("button")
+                                    .group_opacity(0.0, 1.0)
+                                    .role("button").focusable(true)
+                                    .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                                    .child(crate::look::controls::glyph(&l, &crate::look::icons::DOTS, 13.0, Some(l.c("text-muted"))).a11y_hidden())
                                     .on_press(move |s: &mut State| {
                                         s.group_remove_confirm = false;
                                         s.group_menu_id =
