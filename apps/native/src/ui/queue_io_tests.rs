@@ -607,13 +607,6 @@ fn job222_b_a_second_windows_stale_send_cannot_claim_the_reserved_words() {
     assert_eq!(reopened.state.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
 }
 
-fn press_queue_edit(rt:&mut Runtime<State>){
-    let [x,y,w,h]=rt.elements().iter().find(|e|!e.exiting
-        && e.text.as_deref()==Some(composer::EDIT_LABEL)&&e.path.contains("/queued"))
-        .expect("the rendered queue's Edit").rect;
-    rt.pointer_down(x+w/2.,y+h/2.);rt.pointer_up(x+w/2.,y+h/2.);rt.frame(0.016);
-}
-
 #[test]
 fn job224_queue_edit_killed_before_its_handback_keeps_the_original_words_held(){
     let disk=Disk::new(json!([
@@ -623,10 +616,13 @@ fn job224_queue_edit_killed_before_its_handback_keeps_the_original_words_held(){
     ]));
     let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);
     land(&mut rt,&ready);
-    press_queue_edit(&mut rt);
+    press_edit(&mut rt);
     ready.recv_timeout(Duration::from_secs(30)).expect("Edit removal saved");
     assert_eq!(disk.rows().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
     assert!(rt.state.draft.text.is_empty(),"the handback answer has not yet landed");
+    // A second window cannot recover the old row while its owner holds
+    // the handback lease, even though it sees the newly written file.
+    assert_eq!(composer::queue_store::recover_queue(&disk.1).unwrap().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
     // Drop the real window before its write acknowledgment. This is the
     // same durable boundary as a process killed after replacing the file.
     drop(rt);
@@ -644,7 +640,7 @@ fn job224_queue_edit_hands_back_once_and_releases_its_receipt(){
         {"id":"other","key":"run_other","text":"Other words."}
     ]));
     let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);land(&mut rt,&ready);
-    press_queue_edit(&mut rt);
+    press_edit(&mut rt);
     ready.recv_timeout(Duration::from_secs(30)).expect("Edit removal saved");
     rt.update(|s,tx|assert!(poll_queue_io(s,tx)));
     assert_eq!(rt.state.draft.text,"First words.");assert_eq!(rt.state.attached,["note.txt"]);
@@ -712,4 +708,21 @@ fn job224_armed_send_looks_at_row_identity_before_removing_any_words(){
     });
     assert!(!rt.state.queue_io.writing());assert!(rt.state.queue_send_now.is_none());
     assert_eq!(disk.rows()[0].id,"replacement");
+}
+
+#[test]
+fn job224_old_edit_button_cannot_remove_the_row_that_replaced_it(){
+    let disk=Disk::new(json!([{"id":"old","key":"run_one","text":"Old words."}]));
+    let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);land(&mut rt,&ready);
+    let [x,y,w,h]=rt.elements().iter().find(|e|!e.exiting&&e.text.as_deref()==Some(composer::EDIT_LABEL)&&e.path.contains("/queued")).unwrap().rect;
+    rt.pointer_down(x+w/2.,y+h/2.);
+    // A fresh owner answer replaced the row, before the coalesced paint
+    // that would replace the old button's closure.
+    let old=disk.rows();let mut replacement=old[0].clone();replacement.id="new".into();replacement.text="New words.".into();
+    let replacement=composer::queue_store::write_observed(&disk.1,&old,&[replacement],None,&[],true).unwrap();
+    rt.update(|s,_|{s.queue_io.observed=replacement.clone();s.queue_rows=replacement;});
+    rt.pointer_up(x+w/2.,y+h/2.);
+    assert!(!rt.state.queue_io.writing());
+    assert!(rt.state.draft.text.is_empty());
+    assert_eq!(disk.rows()[0].id,"new");
 }

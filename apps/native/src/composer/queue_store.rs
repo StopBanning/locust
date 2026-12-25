@@ -940,3 +940,23 @@ fn job214_d4_pending_conversion_binds_only_its_own_new_words() {
     assert_eq!(rows[1].key,"existing");
     assert!(rows[1].cloud_after.is_none());
 }
+
+#[cfg(test)]
+#[test]
+fn job224_edit_recovery_never_converts_an_actual_send_to_an_unsent_edit(){
+    let root=std::env::temp_dir().join(format!("queue-edit-{}",new_queue_id()));
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+    let original=saved_queued_messages(&serde_json::json!([{"id":"one","key":"m_one","text":"Saved words"}])).unwrap();
+    write_queue(&store,&original).unwrap();
+    write_observed_kind(&store,&original,&[],Some(&original),&[],&[],true,true).unwrap();
+    let edited=recover_queue(&store).unwrap();
+    assert_eq!(edited[0].held.as_deref(),Some(crate::composer::queue::QUEUE_EDIT_RECOVERY_NOTE));
+    write_observed_kind(&store,&edited,&[],Some(&edited),&[],&[],true,false).unwrap();
+    let sent=recover_queue(&store).unwrap();
+    assert_eq!(sent[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+    write_observed_kind(&store,&sent,&[],Some(&sent),&[],&[],true,true).unwrap();
+    let prior_unknown=recover_queue(&store).unwrap();
+    assert_eq!(prior_unknown[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+    std::fs::remove_dir_all(root).unwrap();
+}
