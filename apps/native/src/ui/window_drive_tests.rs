@@ -3756,6 +3756,12 @@ fn job224_quit_asks_when_an_outside_admission_has_not_reached_the_running_list()
         let _=entered.send(());
         let _=held.recv_timeout(std::time::Duration::from_secs(30));
     }));
+    let (registered,registration_seen)=std::sync::mpsc::channel();
+    let (release_registered,held_registered)=std::sync::mpsc::channel();
+    *native::hooks::ON_REGISTERED_START.lock().unwrap()=Some(Box::new(move |id|{
+        let _=registered.send(id.to_owned());
+        let _=held_registered.recv_timeout(std::time::Duration::from_secs(30));
+    }));
     let tm=teammate(&dirs.0,"ask");
     let send=std::thread::spawn(move ||locust_core::engine_api::api().send(
         native::Send{teammate:tm,conversation:None,prompt:"Outside fixture".into(),model:None,effort:None},
@@ -3771,30 +3777,37 @@ fn job224_quit_asks_when_an_outside_admission_has_not_reached_the_running_list()
     let asked=rt.find("quit-guard-cancel").is_some();
     let detail=rt.state.quit_guard.detail.clone();
     let not_quitting=!rt.state.quit_guard.quit_requested;
-    // Release and join even on the red base, so its test leaves no turn
-    // thread holding the next fixture's engine.
     release.send(()).unwrap();
+    let mission=registration_seen.recv_timeout(std::time::Duration::from_secs(30)).expect("the same start registered and its owner was saved");
+    // The synthetic runtime can finish before a new frame on a busy
+    // computer. Hold the real registered admission instead of racing it.
+    // On a red base or fault, release and join even if an assertion fails.
+    let checked=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        assert!(asked&&not_quitting,"the window must ask, instead of quitting while the outside admission is unknown");
+        assert!(detail.contains("could not check whether a teammate is still working"),"{detail}");
+        click(&mut rt,"quit-guard-cancel");
+        assert!(!rt.state.quit_guard.open,"Cancel dismissed the first, unknown question");
+        assert!(rt.find("quit-guard-cancel").is_none(),"the first question is out of the live tree");
+        assert!(!rt.state.quit_guard.quit_requested);
+        let named=locust_core::engine_api::api().quit_running_now().expect("the owner now knows the admitted run");
+        assert!(named.contains(&mission),"the same outside run is still registered: {named:?}");
+        rt.key(quit);
+        let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while !rt.state.quit_guard.open{
+            rt.frame(0.05);
+            rt.update_if(crate::quit_guard_dialog::poll_close);
+            assert!(std::time::Instant::now()<until,"the second real Cmd+Q did not open its fresh question");
+            std::thread::yield_now();
+        }
+        settle(&mut rt);
+        assert_eq!(rt.state.quit_guard.message,"Codec is still working.");
+        assert!(rt.find("quit-guard-cancel").is_some());
+        assert!(!rt.state.quit_guard.quit_requested);
+    }));
+    release_registered.send(()).unwrap();
     let started=send.join().unwrap().expect("the same one outside admission completes");
-    assert!(asked&&not_quitting,"the window must ask, instead of quitting while the outside admission is unknown");
-    assert!(detail.contains("could not check whether a teammate is still working"),"{detail}");
-    click(&mut rt,"quit-guard-cancel");
-    assert!(!rt.state.quit_guard.open,"Cancel dismissed the first, unknown question");
-    assert!(rt.find("quit-guard-cancel").is_none(),"the first question is out of the live tree");
-    assert!(!rt.state.quit_guard.quit_requested);
-    let named=locust_core::engine_api::api().quit_running_now().expect("the owner now knows the admitted run");
-    assert!(named.contains(&started.conversation_id),"the same outside run is still registered: {named:?}");
-    rt.key(quit);
-    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
-    while !rt.state.quit_guard.open{
-        rt.frame(0.05);
-        rt.update_if(crate::quit_guard_dialog::poll_close);
-        assert!(std::time::Instant::now()<until,"the second real Cmd+Q did not open its fresh question");
-        std::thread::yield_now();
-    }
-    settle(&mut rt);
-    assert_eq!(rt.state.quit_guard.message,"Codec is still working.");
-    assert!(rt.find("quit-guard-cancel").is_some());
-    assert!(!rt.state.quit_guard.quit_requested);
+    assert_eq!(started.conversation_id,mission,"the held registration was the same Started receipt");
+    if let Err(panic)=checked{std::panic::resume_unwind(panic);}
     // As in the other outside-turn quit witness, the mounted window
     // tears down its own resources; the native fixture guard drains its
     // outside turn if it has not already finished.
