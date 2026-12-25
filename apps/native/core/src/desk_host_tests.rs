@@ -478,6 +478,80 @@ fn job220_desk_flush_drains_queued_work_without_waiting_behind_held_tell() {
     first.join().unwrap(); second.join().unwrap();
 }
 
+// Drafting points and judging answer minutes later. A run must still stop, and a message still go, while they wait; and
+// a stop must not wait behind an ordinary action either.
+#[test]
+fn a_stop_and_a_send_are_answered_while_a_browser_waits_for_a_model() {
+    for slow in ["compare:draft-points", "compare:judge", "folder:commit-draft"] {
+        a_stop_and_a_send_pass(slow);
+    }
+}
+
+fn a_stop_and_a_send_pass(slow: &str) {
+    use crate::phone_anywhere::DeskCallbacks;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let long = Duration::from_secs(30);
+    let (entered, held) = mpsc::channel::<&'static str>();
+    let hold = |name: &'static str| {
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let entered = Mutex::new(entered.clone());
+        let handler: DeskHandler = Arc::new(move |_, _| {
+            entered.lock().unwrap().send(name).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(60)).unwrap();
+            Ok(DeskValue::Json(json!(name)))
+        });
+        (go, handler)
+    };
+    let (draft, drafting) = hold("draft");
+    let (send, sending) = hold("send");
+    let stop: DeskHandler = Arc::new(|_, _| Ok(DeskValue::Json(json!("stopped"))));
+    let (told, heard) = mpsc::channel();
+    let sender = DeskSender { id: 1, main_frame_id: 1, process_id: 1, destroyed: false };
+    let host = Arc::new(DeskHost::new(DeskHostDeps {
+        handlers: Arc::new(Mutex::new(HashMap::from([
+            (slow.to_owned(), drafting),
+            ("codex-mission:start".to_owned(), sending),
+            ("codex-mission:cancel".to_owned(), stop),
+        ]))),
+        window: Arc::new(move || Some(DeskWindow { destroyed: false, web_contents: sender.clone() })),
+        tell: Arc::new(move |_, items| { let _ = told.send(items.to_vec()); true }),
+        cover: Arc::new(|_| {}),
+        hello: Arc::new(|| Ok(DeskHelloInfo { version: "1".into(), computer: "Desk".into(), theme: "dark".into() })),
+        waiting: Arc::new(Vec::new),
+        changed: None,
+    }));
+    let until = |id: &str| {
+        let end = std::time::Instant::now() + long;
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let items = heard.recv_timeout(left).unwrap_or_else(|_| panic!("{id} was never answered"));
+            if let Some(answer) = find_answer(&items, id) {
+                assert!(matches!(answer, DeskTell::ResOk { .. }), "{id}: {answer:?}");
+                return;
+            }
+        }
+    };
+    let ask = |id: &str, channel: &str| json!({ "kind": "call", "id": id, "channel": channel, "args": "[{}]" });
+    let frame = |asks: Vec<Value>| {
+        let (host, (done, returned)) = (host.clone(), mpsc::channel());
+        std::thread::spawn(move || { host.frame("browser", asks); let _ = done.send(()); });
+        returned.recv_timeout(long).expect("the phone link's reader is not kept waiting");
+    };
+    // The page takes the window and asks for the draft in one frame.
+    frame(vec![json!({ "kind": "take", "id": "take" }), ask("draft", slow)]);
+    assert_eq!(held.recv_timeout(long), Ok("draft"));
+    frame(vec![ask("send", "codex-mission:start")]);
+    assert_eq!(held.recv_timeout(long), Ok("send"), "a message waits for no draft");
+    frame(vec![ask("stop", "codex-mission:cancel")]);
+    until("stop");
+    send.send(()).unwrap();
+    until("send");
+    draft.send(()).unwrap();
+    until("draft");
+}
+
 #[test]
 fn job220_desk_action_rechecks_browser_after_resolving_queued_sender() {
     use std::sync::{Condvar,mpsc};

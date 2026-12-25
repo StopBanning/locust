@@ -264,21 +264,32 @@ pub fn usage_turns(store: &Store) -> Result<Vec<UsageTurn>, String> {
 /// read whole (a file that will not open, is too large, or holds a line that is not JSON). An organization's cap is
 /// checked on every receipt or not at all: a damaged file must not drop its spending from the month.
 pub fn usage_turns_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
+    records_read_whole(store, Links::Followed)?;
+    usage_turns(store)
+}
+
+/// Whether a linked ledger folder, or a record that is not a plain file, may be read. The computer's own spending limits
+/// follow a person's links as they always have; an answer that leaves for a browser refuses them.
+#[derive(Clone, Copy, PartialEq)]
+enum Links {
+    Followed,
+    Refused,
+}
+
+fn records_read_whole(store: &Store, links: Links) -> Result<(), String> {
     for dir in [store.root().join("mission-ledger"), electron_ledger(store)] {
-        if !dir_reads_whole(&dir) {
+        if (links == Links::Refused && !dir_holds_plain_records(&dir)) || !dir_reads_whole(&dir) {
             return Err(USAGE_READ_FAIL.to_owned());
         }
     }
-    usage_turns(store)
+    Ok(())
 }
 
 /// Paired Team spend, like Electron mission-history.ts spendByTeammate:
 /// each receipt belongs to the owner of that exact mission, not to the
 /// first mission of a conversation which may have since been reassigned.
 pub(crate) fn usage_turns_by_mission_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
-    for dir in [store.root().join("mission-ledger"), electron_ledger(store)] {
-        if !dir_reads_whole(&dir) { return Err(USAGE_READ_FAIL.to_owned()); }
-    }
+    records_read_whole(store, Links::Refused)?;
     Ok(collect_usage_missions(store)?.into_iter().filter_map(|(id, records)| {
         let mut turn = usage_turn_of(&id, &records)?.turn;
         turn.conversation = id;
@@ -286,22 +297,32 @@ pub(crate) fn usage_turns_by_mission_readable(store: &Store) -> Result<Vec<Usage
     }).collect())
 }
 
-fn dir_reads_whole(dir: &Path) -> bool {
+fn is_record(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("jsonl") && path.file_stem().and_then(|s| s.to_str()).is_some_and(safe_id)
+}
+
+/// The ledger folder is itself a folder, not a link to one, and every record in it is a plain file.
+fn dir_holds_plain_records(dir: &Path) -> bool {
     match fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {},
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
         _ => return false,
     }
+    fs::read_dir(dir).is_ok_and(|mut entries| {
+        entries.all(|entry| entry.is_ok_and(|entry| !is_record(&entry.path()) || entry.file_type().is_ok_and(|kind| kind.is_file())))
+    })
+}
+
+fn dir_reads_whole(dir: &Path) -> bool {
+    if !dir.exists() {
+        return true;
+    }
     let Ok(entries) = fs::read_dir(dir) else { return false };
     for entry in entries {
         let Ok(entry) = entry else { return false };
         let path = entry.path();
-        let counted = path.extension().and_then(|e| e.to_str()) == Some("jsonl") && path.file_stem().and_then(|s| s.to_str()).is_some_and(safe_id);
-        if !counted {
+        if !is_record(&path) {
             continue;
-        }
-        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            return false;
         }
         let mut buf = String::new();
         let read = fs::File::open(&path).and_then(|f| f.take(MAX_FILE + 1).read_to_string(&mut buf));
@@ -402,7 +423,8 @@ pub fn usage_turns_with_carried(store: &Store) -> Result<Vec<UsageTurn>, String>
 /// empty one. Use the same strict ledger read as policy spending, and the
 /// ordinary carried-turn parser (malformed *rows* are ignored by Electron).
 pub fn usage_turns_with_carried_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
-    let mut turns = usage_turns_readable(store)?;
+    records_read_whole(store, Links::Refused)?;
+    let mut turns = usage_turns(store)?;
     let mut folders = vec![store.electron().to_path_buf()];
     if store.root() != store.electron() {
         folders.push(store.root().to_path_buf());

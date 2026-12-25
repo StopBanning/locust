@@ -881,10 +881,14 @@ fn desk_live_changed(
         let scope=shared.clone();
         let retained=store.clone();
         let receiver=device.clone();
+        let send=match DeskHost::sender(&host) {
+            Ok(send)=>send,
+            Err(_)=>{host.mirror_persisted_event(&device,epoch,None);return;}
+        };
         let deliver=Arc::new(move|update|{
             if let Some(host)=weak.upgrade().filter(|_|crate::desk_reads::still_owns(&scope,&retained)){
                 host.mirror_persisted_event(&receiver,epoch,update);
-                host.flush();
+                send();
             }
         });
         match locust_core::desk_live::watch(store.root(),locust_core::engine_api::shared(),deliver) {

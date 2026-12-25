@@ -552,6 +552,25 @@ mod tests {
         }else{result.unwrap();}
     }
 
+    // The window's own thread is told at once that a write is under way; the queue's worker waits for it to end.
+    #[test]
+    fn the_queues_worker_waits_its_turn_and_the_windows_thread_does_not() {
+        let root=std::env::temp_dir().join(format!("queue-turn-{}-{}",std::process::id(),new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([{"id":"one","key":"run_one","text":"First words."}])).unwrap();
+        let guard=store.hold_queue_writes(true).unwrap();
+        assert!(write_observed(&store,&[],&rows,None,&[],false).unwrap_err().contains("is saving this data"));
+        let (asking,asked)=std::sync::mpsc::channel();
+        let worker=std::thread::spawn({let (store,rows)=(store.clone(),rows.clone());move||{asking.send(()).unwrap();write_observed(&store,&[],&rows,None,&[],true)}});
+        asked.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(guard);
+        assert_eq!(worker.join().unwrap().unwrap(),rows);
+        assert_eq!(read_queue(&store).unwrap()[0].text,"First words.");
+        let _=std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn job221_two_processes_cannot_cross_the_queue_transaction_gate() {
         use std::process::{Child,Command,Stdio};

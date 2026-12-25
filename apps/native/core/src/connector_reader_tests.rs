@@ -279,20 +279,30 @@ fn job221_desk_connectors_do_not_confuse_unknown_empty_and_keep_only_public_rece
     let known=read("Fixture: https://example.invalid/mcp - Connected");
     assert_eq!(known.desk_list(),serde_json::json!({"ok":true,"data":{"connectors":[{"name":"Fixture",
         "location":"https://example.invalid/mcp","status":"connected","checkedInMs":0,"lastConnectedAt":"1970-01-01T00:00:01.000Z"}]}}));
-    for private in [
-        "Fixture: node fixture --secret invented - Connected",
-        "Fixture: ftp://example.invalid/mcp - Connected",
-        "Fixture: https://user@example.invalid/mcp - Connected",
-        "Fixture: https://:pass@example.invalid/mcp - Connected",
-        "Fixture: https://example.invalid/mcp?token=opaque - Connected",
-        "Fixture: https://example.invalid/mcp#opaque - Connected",
-        "Fixture: https://example.invalid/sk-fixtureabcdefghijklmnop - Connected", // made up; public-guard: allow
-        "sk-fixtureabcdefghijklmnop: https://example.invalid/mcp - Connected", // made up; public-guard: allow
-        "Fixture: https://example.invalid/mcp - sk-fixtureabcdefghijklmnop", // made up; public-guard: allow
+}
+
+// One connector that runs as a program here, or whose address carries a sign-in, must not take the whole list away.
+#[test]
+fn a_browser_reads_every_connector_and_never_a_command_a_sign_in_or_a_key() {
+    const PROGRAM: &str = "a program on this computer";
+    for (line, location, private) in [
+        ("Fixture: node fixture --secret invented - Connected", PROGRAM, "invented"),
+        ("Fixture: ftp://example.invalid/hidden - Connected", PROGRAM, "hidden"),
+        ("Fixture: https://person@example.invalid/mcp - Connected", "example.invalid", "person"),
+        ("Fixture: https://:hidden@example.invalid/mcp - Connected", "example.invalid", "hidden"),
+        ("Fixture: https://example.invalid/mcp?token=opaque - Connected", "example.invalid", "opaque"),
+        ("Fixture: https://example.invalid/mcp#opaque - Connected", "example.invalid", "opaque"),
+        ("Fixture: https://example.invalid/sk-fixtureabcdefghijklmnop - Connected", "example.invalid", "sk-fixture"), // made up; public-guard: allow
+        ("sk-fixtureabcdefghijklmnop: https://example.invalid/mcp - Connected", "https://example.invalid/mcp", "sk-fixture"), // made up; public-guard: allow
+        ("Fixture: https://example.invalid/mcp - sk-fixtureabcdefghijklmnop", "https://example.invalid/mcp", "sk-fixture"), // made up; public-guard: allow
     ] {
-        let answer=read(private).desk_list();
-        assert_eq!(answer["ok"],false);
-        assert!(!answer.to_string().contains(private));
+        let text = format!("{line}\nOther: https://example.invalid/other - Connected");
+        let answer = Reader::new(Box::new(move |_| Some(Read::Text(text.clone()))), Box::new(|| 1000)).desk_list();
+        let rows = answer["data"]["connectors"].as_array().unwrap_or_else(|| panic!("{line}: {answer}"));
+        assert_eq!(rows.len(), 2, "{line}");
+        assert_eq!(rows[0]["location"], location, "{line}");
+        assert_eq!(rows[1]["location"], "https://example.invalid/other", "{line}");
+        assert!(!answer.to_string().contains(private), "{answer}");
     }
 }
 

@@ -315,3 +315,44 @@ fn job220_private_feed_reader_refuses_a_partial_or_overbound_frame(){
     wide.push('\n');
     assert!(read_update(&mut std::io::Cursor::new(wide.as_bytes())).is_err());
 }
+
+#[test]
+fn the_feeds_reader_hands_its_events_over_while_the_line_is_held(){
+    use crate::desk_host::DeskHost;
+    let (entered,held)=mpsc::channel();
+    let (release,wait)=mpsc::channel::<()>();
+    let (sent,heard)=mpsc::channel();
+    let gate=Mutex::new(Some(wait));
+    let host=Arc::new(host_with_history(Arc::new(|_,_|Ok(page_at(0))),move|_,items|{
+        if !event_sequence(items).is_empty()&&let Some(wait)=gate.lock().unwrap().take(){
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        sent.send(event_sequence(items)).unwrap();
+        true
+    }));
+    let epoch=take(&host,"take");
+    host.handle("browser",&[call("history")]);host.flush();
+    while heard.try_recv().is_ok(){}
+    let send=DeskHost::sender(&host).unwrap();
+    host.mirror_persisted_event("browser",epoch,Some(update(1)));send();
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    // The reader is one thread and holds FEED_ITEMS events: far more than that arrive while the first is on the wire.
+    let last=FEED_ITEMS as u64*4;
+    let reader=host.clone();
+    let (done,returned)=mpsc::channel();
+    let asks=send.clone();
+    std::thread::spawn(move||{
+        for seq in 2..=last{reader.mirror_persisted_event("browser",epoch,Some(update(seq)));asks();}
+        done.send(()).unwrap();
+    });
+    returned.recv_timeout(Duration::from_secs(30)).expect("the reader waits for nobody");
+    assert!(heard.try_recv().is_err(),"nothing passes the event that is still on the wire");
+    release.send(()).unwrap();
+    let mut got=Vec::new();
+    while got.last()!=Some(&last){got.extend(heard.recv_timeout(Duration::from_secs(30)).unwrap());}
+    assert_eq!(got,(1..=last).collect::<Vec<_>>(),"every event, once, in order");
+    // With the feed and the host gone the thread lets go of the line.
+    drop(send);drop(host);
+    assert!(matches!(heard.recv_timeout(Duration::from_secs(30)),Err(mpsc::RecvTimeoutError::Disconnected)));
+}

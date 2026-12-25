@@ -3447,7 +3447,17 @@ const PEER_LINKS_REFUSED: &str = "The messages this mission was shown could not 
 
 /// codex-mission.ts validPrompt: some words, at most MAX_PROMPT_LENGTH, and no NUL.
 fn valid_prompt(prompt: &str) -> bool {
-    !prompt.trim().is_empty() && prompt.encode_utf16().count() <= MAX_PROMPT_LENGTH && !prompt.contains('\0')
+    prompt_within(prompt, MAX_PROMPT_LENGTH)
+}
+
+/// The most a commit draft or a walkthrough is asked with: up to 40,000 characters of changes and the list of files.
+/// Electron cuts the changes at 40,000 and then refuses its own request over 8,000 (codex-mission.ts:1805), so a
+/// change of any size could not be drafted there.
+const MAX_PANEL_PROMPT_LENGTH: usize = 200_000;
+const PANEL_PROMPT_TOO_LONG: &str = "There are too many changed files to read at once.";
+
+fn prompt_within(prompt: &str, longest: usize) -> bool {
+    !prompt.trim().is_empty() && prompt.encode_utf16().count() <= longest && !prompt.contains('\0')
 }
 
 /// codex-mission.ts notReadyRefusal: which kind of not ready, as discovery found it.
@@ -3586,7 +3596,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         return Err(SHUTTING_DOWN.into());
     }
     // codex-mission.ts validPrompt: refused before anything is read, started or recorded.
-    if !valid_prompt(&job.prompt) {
+    let is_panel = origin.slot.is_some()
+        && crate::panel_runs::is_hidden(origin.started_by.as_ref().and_then(|v| v["kind"].as_str()));
+    if is_panel {
+        if !prompt_within(&job.prompt, MAX_PANEL_PROMPT_LENGTH) { return Err(PANEL_PROMPT_TOO_LONG.into()); }
+    } else if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
     }
     // A cloud-computer turn uses the account signed in there, not this
@@ -3724,7 +3738,6 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let side_req = crate::side_question::parse_started_by(origin.started_by.as_ref());
     let is_side = side_req.is_some();
     let is_slot = origin.slot.is_some();
-    let is_panel = is_slot && crate::panel_runs::is_hidden(origin.started_by.as_ref().and_then(|v| v["kind"].as_str()));
     let sealed = origin.slot.as_ref().is_some_and(|s| s.sealed);
     // One turn at a time per conversation (or slot): refused before anything is read or created.
     if let Some(slot) = &origin.slot {

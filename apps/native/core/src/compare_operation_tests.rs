@@ -100,3 +100,64 @@ fn job221_late_exact_column_marker_reconciles_once_and_unrelated_marker_never_cl
     assert_eq!(saved.slots[0].mission_ids,vec!["m_exact".to_owned()]);
     assert!(saved.slots[1].mission_ids.is_empty());
 }
+
+/// Leaves `key` pending as a send made `minutes` ago would, and says its marker.
+fn pending(f:&Fixture,id:&str,key:&str,minutes:u128)->String{
+    let made=crate::invariants::unique_nanos()-minutes*60*1_000_000_000;
+    let marker=format!("compare_send_1_{made:x}");
+    drop(begin_operation(&f.store,id).unwrap());
+    std::fs::write(f.store.root().join(OPERATIONS).join(format!("{id}.lock")),format!("begin {key} {marker}\n")).unwrap();
+    marker
+}
+
+// The engine was down when the ask was made. Nothing was sent, so the comparison must open again, Keep included.
+#[test]
+fn a_send_no_ledger_ever_carried_is_let_go_after_ten_minutes_and_not_before(){
+    let f=Fixture::new();
+    std::fs::create_dir_all(f.store.ledger_dir().unwrap()).unwrap();
+    let store=CompareStore::from_store(&f.store).unwrap();
+    let compare=store.create(input()).unwrap();
+    let id=compare.compare_id.as_str();
+    let says=|key:&str,minutes:u128|{pending(&f,id,key,minutes);begin_operation(&f.store,id).err()};
+    assert_eq!(says("start-a",9).as_deref(),Some(UNKNOWN_COMPARISON));
+    assert_eq!(store.get(id).unwrap().unwrap().slots[0].refused,None);
+    std::fs::write(f.store.root().join(OPERATIONS).join(format!("{id}.lock")),"").unwrap();
+    for key in ["start-a","draft","judge-1","judge-2"]{
+        assert_eq!(says(key,11).as_deref(),Some(NEVER_STARTED),"{key}");
+        assert!(begin_operation(&f.store,id).is_ok(),"{key}: the next press goes through");
+    }
+    let saved=store.get(id).unwrap().unwrap();
+    assert_eq!(saved.slots[0].refused.as_deref(),Some(NEVER_STARTED));
+    assert_eq!(saved.slots[1].refused,None);
+}
+
+// A judge or a draft that did start is never put in the comparison by guesswork, and never keeps it closed.
+#[test]
+fn a_judge_that_did_start_is_said_to_have_started(){
+    let f=Fixture::new();
+    let store=CompareStore::from_store(&f.store).unwrap();
+    let compare=store.create(input()).unwrap();
+    let id=compare.compare_id.as_str();
+    let marker=pending(&f,id,"judge-1",11);
+    crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_judge","First","model","fixture","codex",&[],None,
+        &json!({"windowSendId":marker})).unwrap();
+    assert!(matches!(begin_operation(&f.store,id),Err(e) if e.contains("did start")));
+    assert!(begin_operation(&f.store,id).is_ok());
+    let saved=store.get(id).unwrap().unwrap();
+    assert!(saved.slots.iter().all(|col|col.mission_ids.is_empty()&&col.refused.is_none()));
+}
+
+#[test]
+fn a_marker_line_cut_short_by_a_crash_does_not_close_the_comparison(){
+    let f=Fixture::new();
+    std::fs::create_dir_all(f.store.ledger_dir().unwrap()).unwrap();
+    drop(begin_operation(&f.store,"cmp_torn").unwrap());
+    let file=f.store.root().join(OPERATIONS).join("cmp_torn.lock");
+    for torn in ["b","begin start-a compare_se","begin start-a compare_send_1_2\ndone start-a\ndone"]{
+        std::fs::write(&file,torn).unwrap();
+        let mut again=begin_operation(&f.store,"cmp_torn").unwrap_or_else(|e|panic!("{torn}: {e}"));
+        again.begin_send("start-a").unwrap();again.finish_send("start-a").unwrap();
+        drop(again);
+        assert!(begin_operation(&f.store,"cmp_torn").is_ok(),"{torn}");
+    }
+}

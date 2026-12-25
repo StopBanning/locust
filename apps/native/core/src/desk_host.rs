@@ -277,6 +277,12 @@ struct VoiceDesk {
 // refuse a flood rather than creating one worker per browser call.
 const READ_WORKERS: usize = 4;
 const CALL_QUEUE: usize = 200;
+/// Asked of a run that is already going, so they never wait behind other actions.
+const URGENT: &[&str] = &["codex-mission:cancel", "mission-approval:decide", "background:stop", "own-commands:stop", "compare:rerun-stop"];
+/// These answer only when a model has finished, up to four minutes later. Each holds its own comparison or its
+/// conversation's own draft place meanwhile, so nothing else needs their place in the order.
+const SLOW: &[&str] = &["compare:draft-points", "compare:judge", "folder:commit-draft"];
+const SLOW_WORKERS: usize = 2;
 type Job = Box<dyn FnOnce() + Send>;
 struct Work {
     run: Job,
@@ -285,6 +291,8 @@ struct Work {
 struct CallWorkers {
     read: mpsc::SyncSender<Work>,
     act: mpsc::SyncSender<Work>,
+    urgent: mpsc::SyncSender<Work>,
+    slow: mpsc::SyncSender<Work>,
 }
 impl CallWorkers {
     fn lane(name: &str, count: usize) -> mpsc::SyncSender<Work> {
@@ -304,10 +312,16 @@ impl CallWorkers {
         send
     }
     fn new() -> Self {
-        Self { read: Self::lane("locust-desk-read", READ_WORKERS), act: Self::lane("locust-desk-act", 1) }
+        Self { read: Self::lane("locust-desk-read", READ_WORKERS), act: Self::lane("locust-desk-act", 1),
+            urgent: Self::lane("locust-desk-stop", 1), slow: Self::lane("locust-desk-slow", SLOW_WORKERS) }
     }
-    fn submit(&self, access: DeskAccess, work: Work) -> bool {
-        let lane = match access { DeskAccess::Read => &self.read, DeskAccess::Act => &self.act };
+    fn submit(&self, access: DeskAccess, channel: &str, work: Work) -> bool {
+        let lane = match access {
+            DeskAccess::Read => &self.read,
+            DeskAccess::Act if URGENT.contains(&channel) => &self.urgent,
+            DeskAccess::Act if SLOW.contains(&channel) => &self.slow,
+            DeskAccess::Act => &self.act,
+        };
         lane.try_send(work).is_ok()
     }
 }
@@ -584,7 +598,7 @@ impl DeskHost {
                 let (go, turn) = mpsc::channel();
                 let (release, released) = mpsc::channel();
                 let (noted, _) = mpsc::channel();
-                let queued = workers.submit(access, Work { done: noted, run: Box::new(move || {
+                let queued = workers.submit(access, channel, Work { done: noted, run: Box::new(move || {
                     if go.send(()).is_ok() { let _ = released.recv(); }
                 }) });
                 drop(st);
@@ -605,7 +619,7 @@ impl DeskHost {
         let context = self.call_context();
         // The nonblocking enqueue and admission share the lock: concurrent
         // frames cannot reverse two accepted mutations before the FIFO.
-        let queued = workers.submit(access, Work { done: done.clone(), run: Box::new(move || {
+        let queued = workers.submit(access, channel, Work { done: done.clone(), run: Box::new(move || {
             context.run(call);
             if flush_on_answer { context.flush(); }
         }) });
@@ -773,7 +787,8 @@ impl DeskHost {
             asks.iter().filter(|ask| matches!(ask, DeskAsk::Call{channel,..}
                 if registry.contains_key(channel) || (self.voice.is_some() && voice_desk::handles(channel)))).count()
         };
-        let parallel = calls > 1 || (send_ready && asks.len() == 1 && calls == 1);
+        let slow = asks.iter().any(|ask| matches!(ask, DeskAsk::Call { channel, .. } if SLOW.contains(&channel.as_str())));
+        let parallel = calls > 1 || (send_ready && calls == 1 && (asks.len() == 1 || slow));
         let (done, finished) = mpsc::channel();
         let mut pending = 0;
         for ask in asks {
@@ -874,6 +889,22 @@ impl DeskHost {
             Some(update)=>if let Some(update)=st.live.event(update){Self::enqueue_live(&mut st,device,update);},
             None=>{st.live.lose();Self::discard_live(&mut st,device);}
         }
+    }
+
+    /// Asks for what is queued to be sent, on a thread of its own, and never waits for the send. The live feed's reader
+    /// holds only a few events before it calls itself lost, so it must not stand behind a slow line. What builds up
+    /// meanwhile stays in the host's own bounded queue. The thread ends with the last holder of this.
+    pub fn sender(host: &Arc<Self>) -> Result<Arc<dyn Fn() + Send + Sync>, String> {
+        let (wake, woken) = mpsc::sync_channel::<()>(1);
+        let weak = Arc::downgrade(host);
+        std::thread::Builder::new().name("locust-desk-send".into()).spawn(move || {
+            while woken.recv().is_ok() {
+                let Some(host) = weak.upgrade() else { return };
+                host.flush();
+            }
+        }).map_err(|_| "The live browser feed could not start.".to_owned())?;
+        // A full slot already promises a send that starts after this event was queued.
+        Ok(Arc::new(move || { let _ = wake.try_send(()); }))
     }
 
     pub fn mirror(&self, channel: &str, args: &[DeskValue]) {

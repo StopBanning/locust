@@ -181,8 +181,8 @@ impl Reader {
 
     /// index.ts:5075–5082, shared/ipc.ts:1905–1924. One shared reader,
     /// with a successful receipt required before empty means empty.
-    /// The raw location of a local command can contain its credentials.
-    /// Do not expose that command or an authenticated URL to the browser.
+    /// The raw location of a local command, or a URL's own sign-in or query, can hold a credential: such a row says
+    /// where it lives as the report does (`where_it_lives`), and the rest of the list still answers.
     pub fn desk_list(&self)->serde_json::Value{
         use serde_json::json;
         let fail=||json!({"ok":false,"error":{"code":"CONNECTORS_UNAVAILABLE","message":"That request was rejected."}});
@@ -193,20 +193,15 @@ impl Reader {
         let scrub=crate::secrets::redact_secrets;
         let mut connectors=Vec::new();
         for row in rows{
-            let Ok(url)=url::Url::parse(&row.location) else {return fail()};
-            if !matches!(url.scheme(),"http"|"https")||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some() {
-                return fail();
-            }
-            if [&row.name,&row.location].iter().any(|v|scrub(v.as_str())!=v.as_str())||
-                row.said.as_ref().is_some_and(|said|scrub(said)!=said.as_str()) {
-                return fail();
-            }
+            let public=url::Url::parse(&row.location).is_ok_and(|url|matches!(url.scheme(),"http"|"https")&&url.username().is_empty()
+                &&url.password().is_none()&&url.query().is_none()&&url.fragment().is_none())&&scrub(&row.location)==row.location;
+            let location=if public{row.location.clone()}else{scrub(&where_it_lives(&row.location))};
             let status=match row.status{
                 Status::Connected=>"connected",Status::NeedsAuth=>"needs-auth",Status::Failed=>"failed",
                 Status::TimedOut=>"timed-out",Status::Unreadable=>"unreadable"
             };
-            let mut item=json!({"name":row.name,"location":row.location,"status":status});
-            if let Some(said)=row.said {item["said"]=json!(said);}
+            let mut item=json!({"name":scrub(&row.name),"location":location,"status":status});
+            if let Some(said)=row.said {item["said"]=json!(scrub(&said));}
             if let Some(ms)=row.checked_in_ms {item["checkedInMs"]=json!(ms);}
             if let Some(at)=row.last_connected_ms.and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis){
                 item["lastConnectedAt"]=json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis,true));

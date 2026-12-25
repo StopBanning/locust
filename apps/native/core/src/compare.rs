@@ -852,6 +852,16 @@ pub struct CompareOperation {
     pending:HashMap<String,String>,
 }
 pub const UNKNOWN_COMPARISON: &str = "Send not confirmed. Check the comparison's conversations before sending again.";
+pub const NEVER_STARTED: &str = "The earlier ask never started. Ask again if you still want it.";
+/// A run writes its ledger header, with the marker, before the engine answers the send. With no such header this long
+/// after the press, the send never became a run, and the comparison must not stay closed over it.
+const NEVER_STARTED_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+fn marker_age(marker:&str)->std::time::Duration{
+    let made=marker.rsplit('_').next().and_then(|hex|u128::from_str_radix(hex,16).ok());
+    let nanos=made.map_or(0,|made|crate::invariants::unique_nanos().saturating_sub(made));
+    std::time::Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+}
+enum Settled { Found, FoundElsewhere, NeverStarted }
 
 /// A pending send marker lives in its own stable operation-lock inode.
 /// Append and fsync before the non-idempotent call. An unknown result,
@@ -863,7 +873,16 @@ impl CompareOperation {
         gate.seek(SeekFrom::Start(0)).map_err(|_|UNKNOWN_COMPARISON)?;
         (&mut *gate).take(16_385).read_to_string(&mut text).map_err(|_|UNKNOWN_COMPARISON)?;
         let mut pending=HashMap::new();
-        if text.len()>16_384||(!text.is_empty()&&!text.ends_with('\n')){return Err(UNKNOWN_COMPARISON.into());}
+        if text.len()>16_384{return Err(UNKNOWN_COMPARISON.into());}
+        // A line cut short by a crash says nothing: a send waits for its whole line to be on disk, and a "done" that
+        // was not written leaves its "begin" pending.
+        let whole=text.rfind('\n').map_or(0,|at|at+1);
+        if whole<text.len(){
+            let torn=&text[whole..];
+            if !["begin ","done "].iter().any(|word|word.starts_with(torn)||torn.starts_with(word)){return Err(UNKNOWN_COMPARISON.into());}
+            gate.set_len(whole as u64).and_then(|()|gate.sync_all()).map_err(|_|UNKNOWN_COMPARISON)?;
+            text.truncate(whole);
+        }
         for line in text.lines(){
             let words:Vec<&str>=line.split(' ').collect();
             match words.as_slice(){
@@ -906,20 +925,32 @@ impl CompareOperation {
     }
     pub fn has_uncertain(&self)->bool{!self.pending.is_empty()}
 
-    /// Reopen only on positive ledger evidence, never a guessed missing
-    /// process. An exact column receipt can repair a lost reply and a lost
-    /// index write; a judge panel/draft needs its own full receipt, so stays
-    /// held rather than fabricating panel criteria or retrying it.
-    fn reconcile(&mut self,store:&Store,id:&str)->Result<bool,String>{
-        if self.pending.is_empty(){return Ok(false);}
-        let mut repaired=false;
+    /// Reopen only on what the ledgers say, never a guessed missing process. An exact column receipt repairs a lost
+    /// reply and a lost index write. A judge's or a draft's run is not put in the comparison (its criteria and panel
+    /// are not known here): it is only known to have started. A marker no ledger carries is held until
+    /// NEVER_STARTED_AFTER.
+    fn reconcile(&mut self,store:&Store,id:&str)->Result<Option<Settled>,String>{
+        if self.pending.is_empty(){return Ok(None);}
+        let mut settled=None;
         let pending=self.pending.clone();
         let comparisons=CompareStore::from_store(store)?;
         for (key,marker) in pending {
-            let Some((kind,slot))=key.split_once('-') else{continue};
-            let Some(slot)=CompareSlotId::parse(slot) else{continue};
-            if !matches!(kind,"start"|"ask"|"retry"|"add"){continue;}
-            let Some(mission)=exact_sent_mission(store,&marker)? else{continue};
+            let column=key.split_once('-').filter(|(kind,_)|matches!(*kind,"start"|"ask"|"retry"|"add"))
+                .and_then(|(kind,slot)|Some((kind,CompareSlotId::parse(slot)?)));
+            let Some(mission)=exact_sent_mission(store,&marker)? else{
+                if marker_age(&marker)<NEVER_STARTED_AFTER{continue;}
+                // The column says so too, as after any other ask that did not start. A column already taken off, or a
+                // comparison already removed, has nowhere to say it.
+                if let Some((_,slot))=column{let _=comparisons.refuse(id,slot,NEVER_STARTED);}
+                self.finish_send(&key)?;
+                if settled.is_none(){settled=Some(Settled::NeverStarted);}
+                continue;
+            };
+            let Some((kind,slot))=column else{
+                self.finish_send(&key)?;
+                if !matches!(settled,Some(Settled::Found)){settled=Some(Settled::FoundElsewhere);}
+                continue;
+            };
             let cmp=comparisons.get(id)?.ok_or(UNKNOWN_COMPARISON)?;
             if cmp.rerun_of.is_some()||cmp.kept.is_some(){return Err(UNKNOWN_COMPARISON.into());}
             let col=cmp.slots.iter().find(|c|c.slot==slot).ok_or(UNKNOWN_COMPARISON)?;
@@ -928,9 +959,9 @@ impl CompareOperation {
                 else{comparisons.add_turn(id,slot,&mission)?;}
             }
             self.finish_send(&key)?;
-            repaired=true;
+            settled=Some(Settled::Found);
         }
-        if self.pending.is_empty(){Ok(repaired)}else{Err(UNKNOWN_COMPARISON.into())}
+        if self.pending.is_empty(){Ok(settled)}else{Err(UNKNOWN_COMPARISON.into())}
     }
 }
 fn exact_sent_mission(store:&Store,marker:&str)->Result<Option<String>,String>{
@@ -961,10 +992,12 @@ pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
     let mut operation=CompareOperation::opened(gate)?;
     // The press that found the earlier admission is not another send.
     // Return to the refreshed comparison before allowing a deliberate retry.
-    if operation.reconcile(store,id)?{
-        return Err("The earlier send was found in this comparison. Open it again before sending.".into());
+    match operation.reconcile(store,id)?{
+        None=>Ok(operation),
+        Some(Settled::Found)=>Err("The earlier send was found in this comparison. Open it again before sending.".into()),
+        Some(Settled::FoundElsewhere)=>Err("The model asked earlier did start; its answer is in its own conversation. Ask again if you still want one.".into()),
+        Some(Settled::NeverStarted)=>Err(NEVER_STARTED.into()),
     }
-    Ok(operation)
 }
 
 

@@ -119,3 +119,35 @@ fn is_added_to_the_ledger_where_usage_is_read() {
         assert!(!source.contains("usage_ledger::usage_turns("), "{name} still reads the ledger alone");
     }
 }
+
+/// The spending limits read a ledger folder a person has linked elsewhere, as they did before the browser's window
+/// existed: refusing it would stop every paid run. What is sent to a browser refuses the link.
+#[cfg(unix)]
+#[test]
+fn a_linked_ledger_folder_counts_for_this_computers_limits_and_is_refused_to_a_browser() {
+    let root = scratch("linked");
+    let store = Store::with_codex(root.0.join("native"), root.0.join("electron"), vec![]).unwrap();
+    fs::create_dir_all(store.root()).unwrap();
+    let elsewhere = root.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let ledger = store.root().join("mission-ledger");
+    std::os::unix::fs::symlink(&elsewhere, &ledger).unwrap();
+    assert!(usage_turns_readable(&store).is_ok());
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+    assert_eq!(usage_turns_by_mission_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+
+    // A record that is a link: the same two answers.
+    fs::remove_file(&ledger).unwrap();
+    fs::create_dir_all(&ledger).unwrap();
+    let record = elsewhere.join("m_linked.jsonl");
+    fs::write(&record, "{}\n").unwrap();
+    std::os::unix::fs::symlink(&record, ledger.join("m_linked.jsonl")).unwrap();
+    assert!(usage_turns_readable(&store).is_ok());
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+    assert_eq!(usage_turns_by_mission_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+
+    // A damaged one still stops both: a cap is checked on every receipt or not at all.
+    fs::write(&record, "not json\n").unwrap();
+    assert_eq!(usage_turns_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+    assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(), USAGE_READ_FAIL);
+}

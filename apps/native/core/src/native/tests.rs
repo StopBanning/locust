@@ -4959,6 +4959,23 @@ fn job222_panel_owner_uses_the_recorded_route_and_never_guesses_a_missing_accoun
     assert_eq!(meta["resolvedRouteId"],"codex:synthetic-model-account:default");
 }
 
+// A commit draft carries up to 40,000 characters of changes; only the person's own words stop at 8,000.
+#[test]
+fn a_draft_of_a_big_change_is_asked_for_and_a_message_that_long_is_not() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), fake("success"));
+    let long = "+ a changed line\n".repeat(2_600);
+    assert!(long.len() > crate::commit_draft::MAX_DRAFT_DIFF_CHARS);
+    assert_eq!(run_once(&codex(&t), &t.0, &long).unwrap(), "Hello world");
+    let kept = turns_recorded(&store);
+    let refused = run_once(&codex(&t), &t.0, &"a".repeat(MAX_PANEL_PROMPT_LENGTH + 1)).unwrap_err();
+    assert_eq!(refused, PANEL_PROMPT_TOO_LONG);
+    let typed = Send { teammate: codex(&t), conversation: None, prompt: long, model: None, effort: None };
+    assert_eq!(send_from(typed, Origin::default()).err().as_deref(), Some(INVALID_PROMPT));
+    assert_eq!(turns_recorded(&store), kept, "a refused request leaves no record");
+}
+
 #[test]
 fn job222_panel_run_refuses_a_damaged_hidden_receipt_before_an_agent_runs(){
     let t=Temp::new();let store=t.store();

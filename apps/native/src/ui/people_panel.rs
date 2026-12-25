@@ -2447,8 +2447,9 @@ fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
     request_remove(s,id);
 }
 
-/// App.tsx:7157-7172: a teammate removed mid-run is stopped first, then taken off the roster. As there, the removal does
-/// not wait for the stops to be answered. The Team page and the roster's right-click menu both remove through here.
+/// App.tsx:7157-7172: a teammate removed mid-run is stopped first, then taken off the roster. A stop that
+/// is refused does not keep the teammate; a list of running turns that can't be read does, as nothing then says what to
+/// stop. The Team page and the roster's right-click menu both remove through here.
 pub(super) fn remove_on_disk(store:&crate::store::Store,id:&str,demo:bool,
     stand_in:Option<Arc<dyn locust_core::engine_api::EngineApi>>)->Result<bool,String> {
     let file = people::team(store)?;
