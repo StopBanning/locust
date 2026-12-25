@@ -149,6 +149,7 @@ struct RoomState {
     devices: HashMap<String, String>,
     pairing: Option<(String, i64, usize)>,
     hold_pair_close_ack: Option<mpsc::Sender<(u64, Option<String>)>>,
+    hold_allow_ack:Option<mpsc::Sender<(u64,Option<String>)>>,
     away_hash: Option<String>,
     away_alerts: Vec<StoredAwayAlert>,
     hooks: HashMap<String, StoredHook>,
@@ -174,6 +175,7 @@ impl RoomState {
             devices: HashMap::new(),
             pairing: None,
             hold_pair_close_ack: None,
+            hold_allow_ack:None,
             away_hash: None,
             away_alerts: Vec::new(),
             hooks: HashMap::new(),
@@ -299,7 +301,8 @@ impl RoomState {
                     frame.get("hash").and_then(Value::as_str),
                 ) {
                     self.devices.insert(device.to_owned(), hash.to_owned());
-                    self.send_done(peer_id, "allow", cmd_id);
+                    if let Some(gate)=self.hold_allow_ack.take(){gate.send((peer_id,cmd_id)).unwrap();}
+                    else{self.send_done(peer_id, "allow", cmd_id);}
                 }
             }
             "remove" if matches!(role, PeerRole::Pc) => {
@@ -3036,6 +3039,31 @@ fn job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait(){
     }
     server.join().unwrap();
     assert!(!std::fs::read_to_string(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap().contains(&oauth),"the bearer token is not saved");
+    pc.dispose();
+}
+
+
+#[test]
+fn job229_a_a_github_allow_answer_after_signout_never_installs_a_browser(){
+    let oauth=format!("gho_{}","a".repeat(36)); // made-up token
+    let relay=MemoryRelay::with_github(Arc::new(|_,_|{}));
+    let(_dir,pc,_)=github_pc(&relay);
+    let(room,key)=tie_github(&relay,&pc);
+    let ticket=relay.github_ticket(42).1["ticket"].as_str().unwrap().to_owned();
+    let(gate,held)=mpsc::channel();
+    relay.room.lock().unwrap().hold_allow_ack=Some(gate);
+    let copy=relay.clone();
+    let browser=std::thread::spawn(move||come_in_until(&copy,&room,&key,ComeInWay::Ticket{ticket:&ticket,github:&oauth},Duration::from_secs(30)));
+    let(peer,id)=held.recv_timeout(Duration::from_secs(30)).expect("relay accepted the allow but not its answer");
+    assert!(pc.github_sign_out().github_login.is_none());
+    let _=tie_github(&relay,&pc); // even the same account cannot revive the old receipt
+    relay.room.lock().unwrap().send_done(peer,"allow",id);
+    let ComeInResult::Answered{said,..}=browser.join().unwrap()else{panic!("expected sealed refusal")};
+    assert_eq!(said["kind"],"refused");
+    assert_eq!(said["message"],"Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
+    assert!(said.get("token").is_none(),"the stale remote hash never becomes a usable browser token");
+    until(30_000,||pc.github_checks_for_test()==0);
+    assert!(pc.settings().devices.is_empty());
     pc.dispose();
 }
 
