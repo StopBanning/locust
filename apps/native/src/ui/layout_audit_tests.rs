@@ -142,6 +142,18 @@ fn lengthen(s:&mut State) {
         for post in &mut room.posts{post.text=format!("{}\n\n{LONG_WORD}",post.text);}
     }
     for trans in s.rooms.transcripts.values_mut(){trans.answer_text=format!("{}\n\n{LONG_WORD}",trans.answer_text);}
+    if s.import_dialog.open {
+        if let Some(sessions)=s.import_dialog.sessions.as_mut(){
+            for session in sessions{session.title=LONG_TITLE.into();session.cwd=format!("/{LONG_PATH}");}
+        }
+    }
+    if let Some(state)=s.scout.state.as_mut(){
+        for card in &mut state.cards {
+            if let Some(locust_core::scout::types::ScoutFix::Ready{files,..})=card.fix.as_mut(){
+                for file in files{*file=format!("{LONG_PATH}/{file}");}
+            }
+        }
+    }
     if let Some(routines)=s.routines.file["routines"].as_array_mut(){
         for routine in routines{routine["name"]=serde_json::json!(LONG_TITLE);}
     }
@@ -233,7 +245,7 @@ fn job226_layout_sweep_dialogs(){
     audit_one("import",|s|{
         use locust_core::session_import::{ImportRuntime,ImportableSession};
         team_scene(s);s.import_dialog.open=true;
-        s.import_dialog.sessions=Some(vec![ImportableSession{runtime:ImportRuntime::Claude,session_id:"synthetic".into(),title:LONG_TITLE.into(),cwd:format!("/{LONG_PATH}"),folder_name:"workspace".into(),updated_at:"2026-11-29T14:00:00Z".into(),bytes:10,open_now:false,folder_missing:false}]);
+        s.import_dialog.sessions=Some(vec![ImportableSession{runtime:ImportRuntime::Claude,session_id:"synthetic".into(),title:"A sample session".into(),cwd:"/sample/workspace".into(),folder_name:"workspace".into(),updated_at:"2026-11-29T14:00:00Z".into(),bytes:10,open_now:false,folder_missing:false}]);
     },None);
 }
 
@@ -275,4 +287,23 @@ fn job226_layout_sweep_other_panels(){
     audit_one("new-room",|s|{team_scene(s);room_screen::open_new(s);},None);
     audit_one("side-chat",|s|{ledger_transcript_scene(s);s.side_chat=Some(side_chat::presentation_side_fixture("audit-side"));},None);
     audit_one("terminal-command",terminal_panel::seed_command_scene,None);
+}
+
+fn scout_fixture(s:&mut State){
+    use locust_core::scout::types::{ScoutCard,ScoutDraft,ScoutFact,ScoutFix,ScoutSettings,ScoutState,ScoutUrgency,card_of};
+    home_panel::home_scene(s);
+    let at=chrono::DateTime::parse_from_rfc3339("2026-10-23T11:00:00Z").unwrap();
+    let fact=ScoutFact{draft:Some(ScoutDraft{teammate_id:"codec".into(),name:"Codec".into(),message:"Review the failing check.".into()}),
+        ..ScoutFact::simple("check:audit:fails",ScoutUrgency::Now,"A synthetic check still fails: one failed.")};
+    let card=ScoutCard{fix:Some(ScoutFix::Ready{fix_id:"rt_audit_fix".into(),name:"Codec".into(),files:vec!["src/check.rs".into(),"src/read.rs".into()],added:Some(1),removed:Some(2),mission_id:"audit-fix".into()}),..card_of(fact,"audit-ready",at,false)};
+    s.scout.state=Some(ScoutState{settings:ScoutSettings{on:true,..Default::default()},cards:vec![card],look_ids:vec![],last_look_at:None,model_said:None,today:None,notes:vec![]});
+    s.scout.now_ms=Some(at.timestamp_millis());
+}
+#[test]
+fn job226_layout_sweep_more_dialogs_and_cards(){
+    audit_one("scout-ready-card",scout_fixture,None);
+    audit_one("scout-invite",|s|{scout_fixture(s);s.scout.invite_open=true;},None);
+    audit_one("scout-settings",|s|{scout_fixture(s);pages::show(s,pages::Page::Settings);s.settings_panel.page=Some(settings_pages::SettingsPageId::App);},None);
+    audit_one("group-settings",|s|{org_sidebar_scene(s);if let Some(group)=s.org.groups.first(){let id=group.group_id.clone();group_settings_dialog::open(s,&id);}},None);
+    audit_one("folder-confirmation",|s|{team_scene(s);s.home.folder_path=Some("/".into());folder_confirmation::hold_send(s);},None);
 }
