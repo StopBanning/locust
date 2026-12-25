@@ -42,7 +42,12 @@ fn own_json(store: &Store, name: &str) -> Result<Option<Value>, String> {
     read_json(&path)
 }
 
-pub(crate) fn profile_json(store: &Store, name: &str) -> Result<Option<Value>, String> {
+/// Fixed internal filenames only, never browser channel arguments.
+/// A profile reader may use the same refusal rule without making a second reader.
+pub fn profile_json(store: &Store, name: &str) -> Result<Option<Value>, String> {
+    if !Path::new(name).components().all(|part| matches!(part, std::path::Component::Normal(_))) || name.is_empty() {
+        return Err(REFUSED.into());
+    }
     match own_json(store, name)? {
         Some(value) => Ok(Some(value)),
         None => read_json(&store.electron().join(name)),
@@ -141,16 +146,27 @@ fn teammates(store: &Store) -> Result<Value, String> {
     let empty = json!({"teammates":[]});
     let file = native.as_ref().or(electron.as_ref()).unwrap_or(&empty);
     let policy = crate::org_policy::current();
+    let mut ids = std::collections::HashSet::new();
     let teammates: Vec<Value> = file["teammates"].as_array().into_iter().flatten()
+        .take(crate::people::MAX_TEAMMATES)
         .filter_map(crate::people::parsed_teammate)
+        .filter(|entry| entry["teammateId"].as_str().is_some_and(|id| ids.insert(id.to_owned())))
         .map(|entry| {
-            let mut shown = crate::people::managed_teammate(&entry, Some(&policy));
-            if let Some(picked) = shown.get("route").map(route) { shown["route"] = picked; }
-            shown
+            let shown = crate::people::managed_teammate(&entry, Some(&policy));
+            // parsed_teammate already derives the avatar, validates the voice
+            // and connector/starter strings; copy only this wire's public
+            // fields so a future parser addition cannot forward private data.
+            let mut public = scalars(&shown, &["teammateId","name","hue","role","roleTitle","worktree","folder",
+                "ownBrowser","createdAt","hubMissionId","monthlyLimitUsd","instructions","voice"]);
+            for key in ["avatar","starters","connectors"] {
+                if let Some(value) = shown.get(key) { public[key] = value.clone(); }
+            }
+            if let Some(picked) = shown.get("route").map(route) { public["route"] = picked; }
+            public
         }).collect();
     let mut owners = Map::new();
     for record in electron.iter().chain(native.iter()) {
-        for (mission, who) in record["missionOwners"].as_object().into_iter().flatten() {
+        for (mission, who) in record["missionOwners"].as_object().into_iter().flatten().take(5_000) {
             if crate::ledger::safe_id(mission) && who.as_str().is_some_and(crate::ledger::safe_id) {
                 owners.insert(mission.clone(), who.clone());
             }
@@ -407,7 +423,8 @@ mod tests {
         put(store.root(),"teammates.json",json!({"schemaVersion":1,"teammates":[{
             "teammateId":"t_new","name":"Test teammate","hue":crate::native::HUES[0],
             "role":crate::native::ROLES[0],"createdAt":"2026-01-01T00:00:00Z",
-            "route":{"runtime":"codex","model":"account-default","mode":"ask","private":"not a public route field"}
+            "route":{"runtime":"codex","model":"account-default","mode":"ask","private":"not a public route field"},
+            "private":"not a public field"
         }],"missionOwners":{"m_both":"t_new"},"missionTitles":{"m_both":"New"},"missionPins":[]}));
         let answer=request(&store,None,"teammates:list",&[]);
         assert_eq!(answer["ok"],true);
@@ -415,6 +432,7 @@ mod tests {
         assert_eq!(answer["data"]["missionTitles"],json!({"m_both":"New"}));
         assert_eq!(answer["data"]["missionPins"],json!([]));
         assert_eq!(answer["data"]["teammates"][0]["teammateId"],"t_new");
+        assert_eq!(answer["data"]["teammates"][0]["route"],json!({"runtime":"codex","model":"account-default","mode":"ask"}));
         assert!(!answer.to_string().contains("not a public route field"));
     }
 
