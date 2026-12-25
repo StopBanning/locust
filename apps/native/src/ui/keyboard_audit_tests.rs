@@ -250,3 +250,22 @@ fn job227_nested_dialog_escape_restores_the_frontmost_opener_then_the_original_f
     assert!(rt.find("dialog-scrim-keyboard-sheet").is_none());
     assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("composer"));
 }
+
+
+// TurnUndo.tsx:79–81,108–109. Use both harmless controls; never press the
+// separate destructive Undo control (even with a fixture).
+#[test]
+fn job227_keep_and_ask_again_have_named_buttons_and_keyboard_activation(){
+    let mut rt=window(changes_panel::undo_scene);
+    let keep=tab_to(&mut rt,"changes-undo-keep");
+    assert_eq!(keep.role,"button");assert_eq!(keep.label.as_deref(),Some("Keep them"));
+    assert!(keep.focus_visible);
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("changes-undo-keep").is_none());
+    let ask=tab_to(&mut rt,"changes-undo-ask-mission_example");
+    assert_eq!(ask.role,"button");assert_eq!(ask.label.as_deref(),Some("Undo these changes"));
+    assert!(ask.focus_visible);
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.find("changes-undo-keep").is_some(),"only asks, does not Undo");
+    assert!(!rt.state.undo_job.is_pending(),"the confirmation is not a restore request");
+}
