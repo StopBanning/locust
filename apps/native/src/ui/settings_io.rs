@@ -168,12 +168,21 @@ fn apply_patch(s:&mut State, patch:&Value){
     s.settings_panel.settings=settings;
 }
 
+/// Normal or Verbose is how this window draws, saved or not: one that cannot save it still switches for this moment
+/// (transcriptView.ts `writeTranscriptView`). Every other setting goes back to what is really saved.
+fn holds_unsaved(wanted:&Value)->bool{
+    wanted.as_object().is_some_and(|fields|fields.len()==1 && fields.contains_key("transcriptView"))
+}
+
 pub(super) fn write(s:&mut State, wanted:Value,relay_guard:bool){
     if s.settings_panel.io.closing {return;}
     let before=select_keys(&workspace_value(&s.settings_panel.settings),&wanted);
     apply_patch(s,&wanted);
     if s.data.is_none(){
-        if !s.demo{apply_patch(s,&before);s.settings_panel.error=NO_STORE.into();}
+        if !s.demo{
+            if !holds_unsaved(&wanted){apply_patch(s,&before);}
+            s.settings_panel.error=NO_STORE.into();
+        }
         return;
     }
     queue(s,Work::Workspace{wanted,before,relay_guard});
@@ -310,8 +319,10 @@ pub(super) fn poll(s:&mut State)->bool{
                         let keys=if *relay_guard{json!({"relay":true,"interrupt":true,"relayHopCap":true})}else{wanted.clone()};
                         select_keys(&workspace_value(&reading),&keys)
                     },
-                    Answer::Workspace(Err(e))=>{failure=Some(e);before.clone()},
-                    _=>{failure=Some(LOST.into());before.clone()}
+                    answer=>{
+                        failure=Some(match answer{Answer::Workspace(Err(e))=>e,_=>LOST.into()});
+                        if holds_unsaved(wanted){wanted.clone()}else{before.clone()}
+                    }
                 };
                 workspace_receipt(s,&value);
             }
@@ -460,6 +471,24 @@ mod job225_tests {
         assert!(text(&rt,PLANS_ON),"the last actual choice survives both refusals");
         assert!(!rt.state.settings_panel.error.is_empty());
         assert!(text(&rt,&rt.state.settings_panel.error),"the refusal is drawn, not silently discarded");
+    }
+
+    /// Electron keeps the choice when its storage refuses (transcriptView.ts), and so does a window here.
+    #[test]
+    fn verbose_stays_for_this_moment_when_the_save_is_refused_and_another_setting_does_not(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        let mut rt=window(store.clone(),SettingsPageId::Teammates);finish_test(&mut rt.state);
+        let file=store.root().join("teammates.json");
+        let _=std::fs::remove_file(&file);std::fs::create_dir_all(&file).unwrap();
+        let plans=rt.state.settings_panel.settings.keep_a_todo_list;
+        super::super::toggle_transcript_view(&mut rt.state);
+        assert!(rt.state.settings_panel.settings.verbose());
+        finish_test(&mut rt.state);
+        assert!(rt.state.settings_panel.settings.verbose(),"a refused save does not switch it back");
+        assert!(!rt.state.settings_panel.error.is_empty(),"and the refusal is said");
+        press(&mut rt,"settings-plans");finish_test(&mut rt.state);
+        assert_eq!(rt.state.settings_panel.settings.keep_a_todo_list,plans,"a setting that must be saved goes back");
+        assert!(rt.state.settings_panel.settings.verbose());
     }
 
     #[test]

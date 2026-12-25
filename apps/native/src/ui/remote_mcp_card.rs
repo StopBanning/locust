@@ -1135,6 +1135,7 @@ mod tests {
             let mut s = on_state_with_stay(StayingReachable::default());
             s.data = Some(store.clone());
             crate::settings_panel::open(&mut s);
+            crate::settings_panel::finish_io_test(&mut s);
             if login_available {
                 s.settings_panel.login_item = login();
             }

@@ -284,7 +284,11 @@ fn every_lock_on_a_file_is_let_go_by_name() {
             if !taken || line.contains("assert!") || MEMORY.iter().any(|name| line.contains(name)) { continue; }
             seen += 1;
             let after = lines[i..lines.len().min(i + 30)].join("\n");
-            if !["Locked::new(", "Lease(file)", "ReceiptLock("].iter().any(|held| after.contains(held)) {
+            // Or the file was wrapped before it was locked: a field whose own type is `Locked`.
+            let owner = line.split(".try_lock").next().unwrap().rsplit(['.', ' ', '(', '!']).next().unwrap();
+            let wrapped = line.contains(&format!("self.{owner}.try_lock"))
+                && lines.iter().any(|l| l.trim().trim_start_matches("pub ") == format!("{owner}: crate::shared_write::Locked,"));
+            if !wrapped && !["Locked::new(", "Lease(file)", "ReceiptLock("].iter().any(|held| after.contains(held)) {
                 kept.push(format!("{}:{}", file.display(), i + 1));
             }
         }
