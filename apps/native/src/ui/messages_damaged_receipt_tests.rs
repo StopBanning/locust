@@ -56,7 +56,7 @@ fn messages_draws_a_damaged_tip_from_its_saved_receipt_but_not_another_turn() {
     let said = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("damaged-record-note"))
+        .find(|e| e.text.is_some() && e.path.contains("/damaged-record-note/"))
         .and_then(|e| e.text);
     assert_eq!(
         said.as_deref(),

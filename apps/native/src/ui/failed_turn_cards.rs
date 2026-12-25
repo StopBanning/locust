@@ -111,7 +111,7 @@ pub(super) fn carry_on_held_back(s: &State, mission: &str) -> bool {
 pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let starting = carry_on_starting(s, conversation_id);
-    let mut line = row().w_full().gap(12.0).center_y().child(col().grow(1.0).child(text(sentence.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap()));
+    let mut line = row().w_full().gap(12.0).center_y().child(crate::rerun_note::said(&l, sentence));
     if let Some((runtime, model, account)) = &s.carry_offer {
         let mut label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
         if let Some(account) = account {
@@ -121,7 +121,7 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
         let account = account.clone();
         let (id, runtime, model) = (conversation_id.to_owned(), runtime.clone(), model.clone().unwrap_or_default());
         line = line.child(
-            crate::look::controls::button(&l, if starting { "Starting…" } else { &label }, crate::look::controls::Tone::Neutral, starting)
+            crate::rerun_note::press(&l, Some(&crate::look::icons::PLAY), if starting { "Starting…" } else { &label }, starting)
                 .key("carry-on-button")
                 .on_press(move |s: &mut State| crate::carry_on_account(s, id.clone(), runtime.clone(), model.clone(), account.clone())),
         );

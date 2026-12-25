@@ -322,6 +322,9 @@ pub(crate) fn tree_json<S>(rt: &Runtime<S>, real_t: f64) -> Value {
             if let Some(c) = e.text_color {
                 v["color"] = c.hex().into();
             }
+            if let Some(style) = e.text_style {
+                v["font"] = r2(style.size).into();
+            }
             if let Some(h) = &e.help {
                 v["help"] = h.clone().into();
             }

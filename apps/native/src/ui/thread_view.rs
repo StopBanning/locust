@@ -293,8 +293,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 .w_full()
                                 .items_center()
                                 .child(column)
-                                .children(crate::free_offer::view(s, p))
-                                .children(crate::busy_continue::view(s, p))
+                                .children(crate::free_offer::view(s, p, width))
+                                .children(crate::busy_continue::view(s, p, width))
                                 .children(crate::failure_offers::view(s, p, width))),
                         ),
                     ),

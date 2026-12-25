@@ -58,6 +58,8 @@ mod update_banner;
 mod quit_to_install;
 #[path = "ui/failure_offers.rs"]
 mod failure_offers;
+#[path = "ui/rerun_note.rs"]
+mod rerun_note;
 #[cfg(target_os = "macos")]
 mod browser_mac;
 #[path = "ui/browser_panel.rs"]
