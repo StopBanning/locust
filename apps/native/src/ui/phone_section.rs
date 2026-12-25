@@ -951,7 +951,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
                 .as_ref()
                 .and_then(|v| v.answers.get(&snapshot_key(APPEARANCE_GET, &[])))
                 .and_then(|kept| kept.value["resolved"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| "dark".to_owned());
+                .ok_or_else(|| "The computer's appearance is not known yet.".to_owned())?;
             Ok(DeskHelloInfo {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 computer: computer().unwrap_or_default(),
