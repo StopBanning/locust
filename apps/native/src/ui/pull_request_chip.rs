@@ -920,32 +920,115 @@ pub(super) fn pull_link_chip(link: &LinkedPullRequest, p: &Palette) -> El {
 /// text, not a box for each piece: `.lc-bubble` is `white-space: pre-line` (shell.css:949-960), and a line break beside
 /// a link has to break the line there too. Links look and open as a reply's do (KNOWN-DIFFERENCES: the words' own ink,
 /// and the host only when the words do not name it).
+#[cfg(test)]
 pub(super) fn linked_words(body: &str, style: rune::TextStyle, p: &Palette) -> El {
+    linked_words_in(None,body,style,p)
+}
+
+/// Person's message, with each already-read state beside its own link
+/// (ThreadItems.tsx:202–248). The watch remains the only reader; unknown
+/// states wear no chip. No detached duplicate receipt below the bubble.
+pub(super) fn linked_words_with_states(s:&State,body:&str,style:rune::TextStyle,p:&Palette)->El {
+    linked_words_in(Some(s),body,style,p)
+}
+
+fn linked_words_in(s:Option<&State>,body:&str,style:rune::TextStyle,p:&Palette)->El {
     let (ink, rule) = crate::reply_link_ink(p);
+    let l=crate::look::controls::Look::of(p);
     let mut words = String::with_capacity(body.len());
     let mut spans = Vec::new();
     let mut links = Vec::new();
-    for piece in conversation_pieces(body) {
+    let mut badges=Vec::new();
+    let mut pulls=0usize;
+    let mut issues=0usize;
+    let mut sources=Vec::new();
+    let mut derived=Vec::new();
+    for (source,piece) in pull_requests::conversation_pieces_with_ranges(body) {
+        let start=words.len();
         match piece {
-            ConversationPiece::Text(plain) => words.push_str(&plain),
-            ConversationPiece::Link { text: label, href, .. } => {
-                let start = words.len();
+            ConversationPiece::Text(plain) => {
+                words.push_str(&plain);
+                sources.push((start..words.len(),source));
+            }
+            ConversationPiece::Link { text: label, href, pull, issue } => {
                 words.push_str(&label);
-                spans.push(rune::Span::new(start, words.len()).color(ink).underline(rule));
+                let end=words.len();
+                sources.push((start..end,source));
+                spans.push(rune::Span::new(start, end).color(ink).underline(rule));
                 if let Some(note) = crate::markdown_prep::link_host_note(&label, &href) {
                     let at = words.len();
                     words.push_str(&note);
-                    // `.lc-link__host` (shell.css:16393-16397): mono, 0.86em, muted.
+                    // .lc-link__host (shell.css:16393–16397): mono, 0.86em, muted.
                     spans.push(rune::Span::new(at, words.len()).mono().size(style.size * LINK_HOST_EM).color(p.muted));
+                    derived.push(at..words.len());
                 }
                 links.push(rune::Link::new(start..words.len(), href.clone()).hover(crate::reply_actions::reply_link_hover(p)).help(href));
+
+                let read=if let Some(link)=pull.as_ref().and_then(|addr|s?.pr.link_watch.current(addr)) {
+                    let (ink,bg)=match link.state {
+                        PullRequestState::Open=>("green-text","green-tint"),
+                        PullRequestState::Draft=>("text-muted","chip-bg"),
+                        PullRequestState::Merged=>("violet-text","violet-tint"),
+                        PullRequestState::Closed=>("red-text","red-tint"),
+                    };
+                    let dot=match link.checks {
+                        PullLinkChecks::Passing=>Some(l.c("green")),
+                        PullLinkChecks::Failing=>Some(l.c("red")),
+                        PullLinkChecks::Running=>Some(l.c("amber")),
+                        PullLinkChecks::None=>None,
+                    };
+                    let key=if pulls==0{"pr-link-chip".into()}else{format!("pr-link-chip-{pulls}")};
+                    pulls+=1;
+                    Some((key,pull_link_word(link.state),pull_link_hover(link),ink,bg,dot))
+                } else if let Some(link)=issue.as_ref().and_then(|addr|s?.pr.issue_watch.current(addr)) {
+                    let (ink,bg)=match link.state {
+                        IssueLinkState::Open=>("green-text","green-tint"),
+                        IssueLinkState::ClosedCompleted=>("violet-text","violet-tint"),
+                        IssueLinkState::ClosedNotPlanned=>("text-muted","chip-bg"),
+                    };
+                    let key=if issues==0{"issue-link-chip".into()}else{format!("issue-link-chip-{issues}")};
+                    issues+=1;
+                    Some((key,issue_link_word(link.state),issue_link_hover(link),ink,bg,None))
+                } else {None};
+                if let Some((key,word,said,ink,bg,dot))=read {
+                    // shell.css:16413–16425,16470–16477; em values are
+                    // relative to the chip's own 0.82em face (weight 500).
+                    let size=style.size*0.82;
+                    let at=words.len();words.push_str(word);
+                    spans.push(rune::Span::new(at,words.len()).size(size).weight(500.0));
+                    badges.push((at..words.len(),key,said,rune::InlineStatusStyle{
+                        margin_before:size*0.4,padding:size*0.5,height:size*1.6,rise:size*0.06,
+                        bg:l.c(bg),fg:l.c(ink),dot:dot.map(|c|(size*0.45,size*0.35,c)),
+                    }));
+                }
             }
         }
     }
-    let mut drawn = text(words).font(style).color(p.text).shrink().wrap_anywhere().selectable(true);
-    if !links.is_empty() {
-        drawn = drawn.spans(spans).on_link(|s: &mut State, url, _| crate::published_cards::open_web_link(s, url));
-    }
+    // Keep the full original spelling of a selected Markdown link; a
+    // partial selection of its label remains those selected characters.
+    // Derived host/state words are neither part of the link source nor
+    // selectable source bytes. Plain URL/words map one-to-one.
+    if links.is_empty() {return text(words).font(style).color(p.text).shrink().wrap_anywhere().selectable(true);}
+    let source=body.to_owned();
+    let visible=words.clone();
+    let mut drawn = text(words).font(style).color(p.text).shrink().wrap_anywhere().selectable(true)
+        .spans(spans).on_link(|s: &mut State, url, _| crate::published_cards::open_web_link(s, url))
+        .selection_copy(move |sel|{
+            let picked=sel.texts().iter().find(|t|t.is_selected())?.range();
+            let mut copied=String::new();
+            for (drawn,raw) in &sources {
+                let a=picked.start.max(drawn.start);let b=picked.end.min(drawn.end);
+                if a>=b {continue;}
+                if a==drawn.start&&b==drawn.end {
+                    copied.push_str(source.get(raw.clone())?);
+                }else{
+                    copied.push_str(visible.get(a..b)?);
+                }
+            }
+            Some(copied)
+        });
+    for range in derived {drawn=drawn.uncopied(range);}
+    for (range,key,said,badge) in badges {drawn=drawn.inline_status(range,key,said,badge);}
     links.into_iter().fold(drawn, El::link)
 }
 
@@ -1460,4 +1543,115 @@ mod tests {
         assert_eq!(s.pr.issue_watch.current(&address()), None);
         assert!(link_chips_for_text(&s, &format!("See {ISSUE_URL} today"), &Palette::new(true)).is_none(), "no chip is worn");
     }
+
+    const PR_URL:&str="https://github.com/acme/app/pull/42";
+    const TWO_LINKS:&str="[PR](https://github.com/acme/app/pull/42) then [issue](https://github.com/acme/app/issues/3)";
+
+    #[inline(never)]
+    fn mounted_own_links(width:f32,dark:bool) -> Box<Runtime<(State,String,bool)>> {
+        let mut s=State::default();
+        s.demo=true;s.browser.initialized=true;
+        let pull=PullLinkAddress{owner:"acme".into(),repo:"app".into(),number:42};
+        s.pr.link_watch.show(&[pull.clone()],0,|_|false);
+        s.pr.link_watch.finish_read(&pull,Some(LinkedPullRequest{
+            state:PullRequestState::Open,checks:PullLinkChecks::Passing,passed:3,failed:0,running:0,total:3
+        }),0,|_|false);
+        let addr=address();
+        s.pr.issue_watch.show(&[addr.clone()],0,|_|false);
+        s.pr.issue_watch.finish_read(&addr,Some(LinkedIssue{state:IssueLinkState::ClosedNotPlanned,
+            title:"A made-up very long tracker title. ".repeat(24)
+        }),0,|_|false);
+        let mut rt=Box::new(Runtime::with_text((s,TWO_LINKS.into(),dark),|(s,body,dark),_|{
+            crate::messages::message_column(&[ledger::Item::User(body.clone())],"Wren",&Palette::new(*dark),s)
+        },(width,440.0),Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+        rt.set_tab_visits_controls(true);rt.window_focus(true);
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        rt
+    }
+
+    fn own_item(rt:&Runtime<(State,String,bool)>,key:&str)->rune::ElementInfo {
+        rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"))
+    }
+
+    // ThreadItems.tsx:202–248, shell.css:16413–16485. Actual own turn
+    // bubble: both links wear only their own state, no extra row or
+    // long title in the paragraph, and the next words follow the badge.
+    #[test]
+    fn job230_two_own_links_wear_inline_statuses_and_wrap_inside_the_bubble() {
+        let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+        for dark in [true,false] {
+            let l=crate::look::controls::Look::new(dark);
+            let mut rt=mounted_own_links(800.0,dark);
+            let first=own_item(&rt,PR_URL);let pull=own_item(&rt,"pr-link-chip");
+            let next=own_item(&rt,ISSUE_URL);let issue=own_item(&rt,"issue-link-chip");
+            assert_eq!(pull.role,"status");assert_eq!(issue.role,"status");
+            assert!(!pull.focusable&&!issue.focusable,"only the real links have a keyboard seat");
+            assert_eq!(pull.text.as_deref(),Some("Open"));assert_eq!(issue.text.as_deref(),Some("Not planned"));
+            assert_eq!(pull.fill,l.c("green-tint"));assert_eq!(pull.text_color,Some(l.c("green-text")));
+            assert_eq!(issue.fill,l.c("chip-bg"));assert_eq!(issue.text_color,Some(l.c("text-muted")));
+            assert_eq!(pull.help.as_deref(),Some("Open · 3 of 3 checks passed"));
+            let long_title=format!("Closed as not planned · {}","A made-up very long tracker title. ".repeat(24));
+            assert_eq!(issue.help.as_deref(),Some(long_title.as_str()));
+            assert_eq!(issue.label,issue.help);
+            assert!(first.rect[0]+first.rect[2]<=pull.rect[0]+0.5&&pull.rect[0]+pull.rect[2]<=next.rect[0]+0.5
+                &&next.rect[0]+next.rect[2]<=issue.rect[0]+0.5,"both badges sit after the right link on the same line");
+            assert!((pull.rect[1]-issue.rect[1]).abs()<1.1);
+            let bubble=rt.elements().into_iter().find(|e|e.key.as_deref().is_some_and(|k|k.ends_with("-person-bubble"))).unwrap();
+            assert!(pull.path.starts_with(&bubble.path)&&issue.path.starts_with(&bubble.path),"not a detached row");
+            assert!(rt.elements().iter().all(|e|!e.text.as_deref().is_some_and(|t|t.contains("app#42:")||t.contains("app#3:")||t.contains("very long tracker title"))));
+            let tree=rt.accessibility_tree();
+            assert!(tree.nodes.iter().any(|(_,n)|n.author_id()==Some("issue-link-chip")&&n.role()==rune::accesskit::Role::Status&&n.label()==Some(long_title.as_str())));
+            let size=type_::prose(&rt.state.0.settings_panel.settings.reply_size).size*0.82;
+            assert!((pull.rect[3]-size*1.6).abs()<=0.6);
+            // Exact trailing dot colour and size in the actual paint, not
+            // an icon before the word and not an issue's invented check.
+            let dot=l.c("green").premul(1.0);
+            let inside=|r:[f32;4],b:[f32;4]|r[0]>=b[0]-0.5&&r[1]>=b[1]-0.5&&r[0]+r[2]<=b[0]+b[2]+0.5&&r[1]+r[3]<=b[1]+b[3]+0.5;
+            let mark=rt.instances.iter().find(|i|inside(i.rect,pull.rect)&&i.fill.iter().zip(dot).all(|(a,b)|(a-b).abs()<0.002)
+                &&(i.rect[2]-size*0.45).abs()<0.6).expect("a real checks dot");
+            assert!(mark.rect[0]>pull.rect[0]+pull.rect[2]/2.0);
+            assert!(!rt.instances.iter().any(|i|inside(i.rect,issue.rect)&&i.fill.iter().zip(dot).all(|(a,b)|(a-b).abs()<0.002)
+                &&(i.rect[2]-size*0.45).abs()<0.6),"issues wear no checks dot");
+            rt.set_viewport((320.0,440.0),1.0);rt.settle_all();rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+            let pull=own_item(&rt,"pr-link-chip");let issue=own_item(&rt,"issue-link-chip");
+            let bubble=rt.elements().into_iter().find(|e|e.key.as_deref().is_some_and(|k|k.ends_with("-person-bubble"))).unwrap();
+            assert!(inside(pull.rect,bubble.rect)&&inside(issue.rect,bubble.rect),"atomic badges stay in a narrow wrapped person's bubble");
+            assert!(issue.rect[1]>pull.rect[1],"the real second badge moves to another line");
+        }
+    }
+
+    #[test]
+    fn job230_inline_status_never_takes_the_link_or_the_authored_selection() {
+        let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+        let mut rt=mounted_own_links(800.0,true);
+        let issue=own_item(&rt,"issue-link-chip");
+        let (x,y)=(issue.rect[0]+1.0,issue.rect[1]+issue.rect[3]/2.0);
+        rt.pointer_move(x,y);rt.frame(0.0);rt.frame(1.0);
+        assert_eq!(rt.help_tooltip().map(|(words,_)|words),issue.help.as_deref());
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert!(rt.state.0.opened_links.is_empty(),"a status never opens anything");
+        rt.pointer_leave();
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+        assert!(own_item(&rt,PR_URL).focused);rt.key(rune::Key::Enter.into());rt.frame(0.016);
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+        assert!(own_item(&rt,ISSUE_URL).focused);rt.key(rune::Key::Enter.into());rt.frame(0.016);
+        assert_eq!(rt.state.0.opened_links,[PR_URL,ISSUE_URL]);
+        // Select the actual bubble's whole text, and send the ordinary
+        // keyboard Copy through the same selection road as a drag.
+        let bubble=rt.elements().into_iter().find(|e|e.key.as_deref().is_some_and(|k|k.ends_with("-person-bubble"))).unwrap();
+        let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
+        rt.update(|_,tx|tx.select_all_text(bubble.key.unwrap()));
+        rt.key(rune::KeyEvent{key:rune::Key::Command('c'),mods:rune::Mods{cmd:true,..Default::default()}});rt.frame(0.016);
+        assert_eq!(clipboard.text().as_deref().map(String::as_str),Some(TWO_LINKS),"the original Markdown, never the derived host/state");
+        // A repeated address is two occurrences, not a set or a detached
+        // one-per-address list. Unknown still produces no status.
+        rt.update(|(s,body,_),_|{*body=format!("{ISSUE_URL} and {ISSUE_URL}");s.pr.link_watch=LinkWatch::default();});
+        rt.settle_all();rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        assert!(own_item(&rt,"issue-link-chip").text.as_deref()==Some("Not planned"));
+        assert!(own_item(&rt,"issue-link-chip-1").text.as_deref()==Some("Not planned"));
+        rt.update(|(s,_,_),_|s.pr.issue_watch=LinkWatch::default());
+        rt.settle_all();rt.frame(0.016);
+        assert!(rt.elements().iter().all(|e|!e.key.as_deref().is_some_and(|k|k.starts_with("issue-link-chip"))),"unknown is not a made-up state");
+    }
+
 }

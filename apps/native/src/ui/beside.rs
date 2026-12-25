@@ -177,7 +177,7 @@ fn beside_thread(s: &State, beside: &BesideState, owner: Option<&Teammate>, p: &
                     continue;
                 }
                 row().w_full().justify_end().child(row().w_frac(crate::messages::BUBBLE_MAX).justify_end().child(
-                    pull_request_chip::linked_words(&words, type_::prose(&s.settings_panel.settings.reply_size), p)
+                    pull_request_chip::linked_words_with_states(s, &words, type_::prose(&s.settings_panel.settings.reply_size), p)
                         .key(format!("beside-asked-{index}")).py(12.0).px(16.0)
                         .radius(crate::look::shape::MESSAGES_MESSAGE_COLUMN_CORNER).fill(p.your_bubble),
                 ))
