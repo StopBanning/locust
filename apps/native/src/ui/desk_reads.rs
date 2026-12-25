@@ -20,8 +20,7 @@ pub(super) struct View {
     scope: Option<Scope>,
     generation: u64,
     engine: Option<Arc<PresentationReads>>,
-    held: HashMap<&'static str, DeskValue>,
-    changelog: Option<Arc<DeskValue>>,
+    held: Held,
     #[cfg(test)]
     pub(super) before_read: Option<Arc<dyn Fn(&str)+Send+Sync>>,
     #[cfg(test)]
@@ -41,10 +40,94 @@ const NOT_KNOWN: &str = "Locust on your computer has not read that yet.";
 fn value(v: Value) -> DeskValue { DeskValue::Json(v) }
 fn fail(code: &str, message: &str) -> DeskValue { value(json!({"ok":false,"error":{"code":code,"message":message}})) }
 
-/// Called by the existing desk publisher, which runs only when a link is
-/// held; even readers in a different paired browser use this exact scope.
+// The window only builds JSON for changed public answers. Large receipts
+// (Scout, changelog, installed artifacts, background runs) are not cloned
+// or serialized afresh just because an unrelated data wake landed.
+struct Cached<T> {
+    kept: Option<(T, Arc<DeskValue>)>,
+}
+impl<T> Default for Cached<T> {
+    fn default() -> Self { Self { kept: None } }
+}
+impl<T: Clone + PartialEq> Cached<T> {
+    fn set(&mut self, input: Option<&T>, build: impl FnOnce(&T) -> DeskValue) {
+        if self.kept.as_ref().map(|(was, _)| was) == input { return; }
+        self.kept = input.map(|input| {
+            #[cfg(test)]
+            count_json_build();
+            (input.clone(), Arc::new(build(input)))
+        });
+    }
+    fn answer(&self) -> Option<Arc<DeskValue>> {
+        self.kept.as_ref().map(|(_, answer)| answer.clone())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct OwnCopy {
+    row: locust_core::worktrees::WorktreeInfo,
+    name: Option<String>,
+    busy: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ChangelogReceipt {
+    version: String,
+    first_run: bool,
+    entries: Vec<crate::changelog::ChangelogEntry>,
+    splash: Vec<crate::changelog::ChangelogEntry>,
+}
+
+#[derive(Default)]
+struct Held {
+    asking: Cached<bool>,
+    login: Cached<(bool, bool)>,
+    scout: Cached<locust_core::scout::types::ScoutState>,
+    away: Cached<String>,
+    own_copies: Cached<(Vec<OwnCopy>, Option<String>)>,
+    reruns: Cached<Vec<locust_core::compare::RerunProgress>>,
+    artifacts: Cached<Vec<locust_core::runtime_artifacts::RuntimeArtifact>>,
+    issues_ready: Cached<bool>,
+    updates: Cached<locust_core::agent_updates::State>,
+    background: Cached<Vec<locust_core::claude_background::BackgroundRun>>,
+    changelog: Cached<ChangelogReceipt>,
+}
+impl Held {
+    fn answer(&self, channel: &str) -> Option<Arc<DeskValue>> {
+        match channel {
+            "keychain:asking" => self.asking.answer(),
+            "login-item:get" => self.login.answer(),
+            "scout:state" => self.scout.answer(),
+            "away:since" => self.away.answer(),
+            "worktrees:list" => self.own_copies.answer(),
+            "compare:reruns" => self.reruns.answer(),
+            "runtime-artifacts:list" => self.artifacts.answer(),
+            "github-issues:ready" => self.issues_ready.answer(),
+            "runtime-updates:read" => self.updates.answer(),
+            "background:list" => self.background.answer(),
+            "app:changelog" => self.changelog.answer(),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static WINDOW_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+#[cfg(test)]
+pub(super) fn window_work() -> (usize, usize) { WINDOW_WORK.with(std::cell::Cell::get) }
+#[cfg(test)]
+pub(super) fn count_json_build() {
+    WINDOW_WORK.with(|n| { let (looks, builds) = n.get(); n.set((looks, builds + 1)); });
+}
+
+/// Called once by the existing end-of-look desk publisher. A paired reader
+/// need not hold the window to get the same last finished authority receipt.
 /// It does not inspect a folder, model catalogue, account or ledger here.
 pub(super) fn publish(s: &State, shared: &Shared) {
+    #[cfg(test)]
+    WINDOW_WORK.with(|n| { let (looks, builds) = n.get(); n.set((looks + 1, builds)); });
     let scope = s.data.as_ref().map(|store| Scope {
         root: store.root().into(), electron: store.electron().into(),
         workspace: s.home.folder_path.as_deref().filter(|p| !p.is_empty()).map(PathBuf::from),
@@ -52,81 +135,132 @@ pub(super) fn publish(s: &State, shared: &Shared) {
     });
     let engine = if (locust_core::engine_api::shared()||s.engine_presentation_poll) && !s.engine_presentation_known { None }
         else { crate::drawn_engine_presentation(s) };
-    let mut held = HashMap::from([
-        ("keychain:asking", value(json!({"asking":s.keychain_asking}))),
-        ("login-item:get", value(json!({"openAtLogin":s.settings_panel.login_item.open_at_login,"available":s.settings_panel.login_item.available}))),
-    ]);
-    if let Some(scout) = &s.scout.state { held.insert("scout:state", value(scout.to_json())); }
-    if let Some(away)=&s.home.away {held.insert("away:since",value(json!({"since":away.since})));}
-    if let Some(copies)=s.settings_panel.own_copies.as_ref().filter(|c|s.home.folder_path.as_deref()==Some(c.folder.as_str()))
-        && engine.is_some(){
-        let worktrees:Vec<_>=copies.list.iter().map(|row|{
-            let mut v=json!({"teammateId":row.teammate_id,"branch":row.branch,"path":row.path,
-                "busy":crate::own_copies::busy(s,&row.teammate_id)});
-            if let Some(mate)=s.teammates.iter().find(|m|m.id==row.teammate_id){v["teammateName"]=json!(mate.name);}
-            v
-        }).collect();
-        let mut data=json!({"worktrees":worktrees});if let Some(reason)=&copies.reason{data["reason"]=json!(reason);}
-        held.insert("worktrees:list",value(json!({"ok":true,"data":data})));
-    }
-    if s.compare.reruns.is_some(){
-        let progress=s.compare.rerun_progress.lock().unwrap_or_else(|e|e.into_inner());
-        let rows:Vec<_>=progress.iter().map(|row|{let mut v=json!({"originId":row.origin_id,"run":row.run,"of":row.of,"step":row.step.as_str()});
-            if let Some(id)=&row.compare_id{v["compareId"]=json!(id);}v}).collect();
-        held.insert("compare:reruns",value(json!(rows)));
-    }
-    if s.settings_panel.artifacts_for.is_some(){
-        let rows:Vec<_>=s.settings_panel.artifacts.iter().map(|a|{let mut v=json!({"runtime":a.runtime,"kind":a.kind,"name":a.name,"path":a.path.to_string_lossy()});
-            if let Some(d)=&a.description{v["description"]=json!(d);}v}).collect();
-        held.insert("runtime-artifacts:list",value(json!(rows)));
-    }
-    if let Some((folder,ready))=&s.issues.ready && Some(folder.as_path())==scope.as_ref().and_then(|s|s.workspace.as_deref()){
-        held.insert("github-issues:ready",value(json!(ready)));
-    }
-    if let Some(at)=&s.agent_updates.state.checked_at{
-        use locust_core::agent_updates::Status;
-        let agents:Vec<_>=s.agent_updates.state.agents.iter().map(|agent|{
-            let status=match &agent.status{
-                Status::Current=>json!({"kind":"current"}),
-                Status::Waiting{version,why}=>json!({"kind":"waiting","version":version,"why":why.as_str()}),
-                Status::Updating{version}=>json!({"kind":"updating","version":version}),
-                Status::Updated{from,to,at}=>json!({"kind":"updated","from":from,"to":to,"at":at}),
-                Status::Failed{version,what,at}=>json!({"kind":"failed","version":version,"what":what,"at":at}),
-            };let mut row=json!({"runtime":agent.runtime,"installed":agent.installed,"status":status});
-            if let Some(latest)=&agent.latest{row["latest"]=json!(latest);}row
-        }).collect();
-        held.insert("runtime-updates:read",value(json!({"automatic":s.agent_updates.state.automatic,"checkedAt":at,"agents":agents})));
-    }
+    // Busy and teammate name are drawn from the same landed presentation
+    // as the list; compare their public values as well as the worktrees.
+    let worktrees = s.settings_panel.own_copies.as_ref()
+        .filter(|copies| s.home.folder_path.as_deref() == Some(copies.folder.as_str()) && engine.is_some())
+        .map(|copies| {
+            let rows = copies.list.iter().map(|row| OwnCopy {
+                busy: crate::own_copies::busy(s, &row.teammate_id),
+                name: s.teammates.iter().find(|m| m.id == row.teammate_id).map(|m| m.name.clone()),
+                row: row.clone(),
+            }).collect();
+            (rows, copies.reason.clone())
+        });
 
     let mut view = shared.lock().unwrap_or_else(|e|e.into_inner());
-    if view.scope != scope { view.generation=view.generation.wrapping_add(1); }
-    // There is one manager. When it is handed to its existing worker the
-    // last rendered list remains the answer, not a durable-file-only list.
-    if s.background_runs.watcher.is_some(){
-        let rows:Vec<_>=s.background_runs.runs.iter().map(locust_core::claude_background::BackgroundRun::public_json).collect();
-        held.insert("background:list",value(json!(rows)));
-    }else if view.scope==scope&&let Some(was)=view.held.get("background:list"){held.insert("background:list",was.clone());}
-
-    // A shipped changelog is immutable. Reuse its actual launch receipt,
-    // rather than rebuilding all its Markdown on every window poll.
-    if s.home.changelog_read&&!s.home.current_version.is_empty(){
-        let already=view.scope==scope&&view.changelog.is_some();
-        let read=if already{view.changelog.clone().unwrap()}else{
-            let shown=|e:&crate::changelog::ChangelogEntry|{
-                let groups:Vec<_>=e.groups.iter().map(|g|{let mut r=json!({"text":g.text});if let Some(l)=&g.label{r["label"]=json!(l);}r}).collect();
-                let mut v=json!({"version":e.version,"groups":groups});if let Some(d)=&e.date{v["date"]=json!(d);}v
+    if view.scope != scope {
+        view.generation = view.generation.wrapping_add(1);
+        // Any retained receipt (notably the manager loaned to its worker)
+        // belongs to this scope, never to another folder or profile.
+        view.held = Held::default();
+    }
+    let held = &mut view.held;
+    held.asking.set(Some(&s.keychain_asking), |asking| value(json!({"asking":asking})));
+    held.login.set(Some(&(s.settings_panel.login_item.open_at_login, s.settings_panel.login_item.available)),
+        |(open, available)| value(json!({"openAtLogin":open,"available":available})));
+    held.scout.set(s.scout.state.as_ref(), |scout| value(scout.to_json()));
+    held.away.set(s.home.away.as_ref().map(|away| &away.since), |since| value(json!({"since":since})));
+    held.own_copies.set(worktrees.as_ref(), |(rows, reason)| {
+        let worktrees: Vec<_> = rows.iter().map(|copy| {
+            let row = &copy.row;
+            let mut v = json!({"teammateId":row.teammate_id,"branch":row.branch,"path":row.path,"busy":copy.busy});
+            if let Some(name) = &copy.name { v["teammateName"] = json!(name); }
+            v
+        }).collect();
+        let mut data = json!({"worktrees":worktrees});
+        if let Some(reason) = reason { data["reason"] = json!(reason); }
+        value(json!({"ok":true,"data":data}))
+    });
+    let progress = s.compare.rerun_progress.lock().unwrap_or_else(|e|e.into_inner());
+    held.reruns.set(s.compare.reruns.as_ref().map(|_| &*progress), |progress| {
+        let rows: Vec<_> = progress.iter().map(|row| {
+            let mut v = json!({"originId":row.origin_id,"run":row.run,"of":row.of,"step":row.step.as_str()});
+            if let Some(id) = &row.compare_id { v["compareId"] = json!(id); }
+            v
+        }).collect();
+        value(json!(rows))
+    });
+    drop(progress);
+    held.artifacts.set(s.settings_panel.artifacts_for.as_ref().map(|_| &s.settings_panel.artifacts), |artifacts| {
+        let rows: Vec<_> = artifacts.iter().map(|a| {
+            let mut v = json!({"runtime":a.runtime,"kind":a.kind,"name":a.name,"path":a.path.to_string_lossy()});
+            if let Some(d) = &a.description { v["description"] = json!(d); }
+            v
+        }).collect();
+        value(json!(rows))
+    });
+    held.issues_ready.set(s.issues.ready.as_ref()
+        .filter(|(folder, _)| Some(folder.as_path()) == scope.as_ref().and_then(|s| s.workspace.as_deref()))
+        .map(|(_, ready)| ready), |ready| value(json!(ready)));
+    held.updates.set(s.agent_updates.state.checked_at.as_ref().map(|_| &s.agent_updates.state), |state| {
+        use locust_core::agent_updates::Status;
+        let agents: Vec<_> = state.agents.iter().map(|agent| {
+            let status = match &agent.status {
+                Status::Current => json!({"kind":"current"}),
+                Status::Waiting{version,why} => json!({"kind":"waiting","version":version,"why":why.as_str()}),
+                Status::Updating{version} => json!({"kind":"updating","version":version}),
+                Status::Updated{from,to,at} => json!({"kind":"updated","from":from,"to":to,"at":at}),
+                Status::Failed{version,what,at} => json!({"kind":"failed","version":version,"what":what,"at":at}),
             };
-            let mut v=json!({"version":s.home.current_version,"firstRun":s.home.seen_version.as_deref()!=Some(s.home.current_version.as_str()),
-                "entries":s.home.changelog.iter().map(shown).collect::<Vec<_>>(),"splash":s.home.splash_entries.iter().map(shown).collect::<Vec<_>>()});
-            if let Some(e)=s.home.changelog.iter().find(|e|e.version==s.home.current_version){v["body"]=json!(e.body);if let Some(d)=&e.date{v["date"]=json!(d);}}
-            Arc::new(value(v))
-        };
-        view.changelog=Some(read);
-    }else{view.changelog=None;}
+            let mut row = json!({"runtime":agent.runtime,"installed":agent.installed,"status":status});
+            if let Some(latest) = &agent.latest { row["latest"] = json!(latest); }
+            row
+        }).collect();
+        value(json!({"automatic":state.automatic,"checkedAt":state.checked_at,"agents":agents}))
+    });
 
-    view.scope=scope;
-    view.engine=engine;
-    view.held=held;
+    // There is one manager. Preserve its last receipt while it is loaned
+    // to a worker in this same scope, not a durable-file-only list.
+    if s.background_runs.watcher.is_some() {
+        held.background.set(Some(&s.background_runs.runs), |runs| {
+            let rows: Vec<_> = runs.iter().map(locust_core::claude_background::BackgroundRun::public_json).collect();
+            value(json!(rows))
+        });
+    }
+
+    // Compare borrowed changelog entries before copying them; the usual
+    // unchanged shipped notes need neither a clone nor new JSON.
+    if s.home.changelog_read && !s.home.current_version.is_empty() {
+        let first_run = s.home.seen_version.as_deref() != Some(s.home.current_version.as_str());
+        let same = held.changelog.kept.as_ref().is_some_and(|(was, _)|
+            was.version == s.home.current_version && was.first_run == first_run
+            && was.entries == s.home.changelog && was.splash == s.home.splash_entries);
+        if !same {
+            let receipt = ChangelogReceipt {
+                version: s.home.current_version.clone(), first_run,
+                entries: s.home.changelog.clone(), splash: s.home.splash_entries.clone(),
+            };
+            #[cfg(test)]
+            count_json_build();
+            let answer = {
+                let shown = |e: &crate::changelog::ChangelogEntry| {
+                    let groups: Vec<_> = e.groups.iter().map(|g| {
+                        let mut r = json!({"text":g.text});
+                        if let Some(l) = &g.label { r["label"] = json!(l); }
+                        r
+                    }).collect();
+                    let mut v = json!({"version":e.version,"groups":groups});
+                    if let Some(d) = &e.date { v["date"] = json!(d); }
+                    v
+                };
+                let mut v = json!({"version":receipt.version,"firstRun":receipt.first_run,
+                    "entries":receipt.entries.iter().map(shown).collect::<Vec<_>>(),
+                    "splash":receipt.splash.iter().map(shown).collect::<Vec<_>>()});
+                if let Some(e) = receipt.entries.iter().find(|e| e.version == receipt.version) {
+                    v["body"] = json!(e.body);
+                    if let Some(d) = &e.date { v["date"] = json!(d); }
+                }
+                value(v)
+            };
+            held.changelog.kept = Some((receipt, Arc::new(answer)));
+        }
+    } else {
+        held.changelog = Cached::default();
+    }
+
+    view.scope = scope;
+    view.engine = engine;
 }
 
 fn owned(view: &View, store: &Store) -> Result<Scope,String> {
@@ -137,16 +271,16 @@ fn owned(view: &View, store: &Store) -> Result<Scope,String> {
 /// Keep the scope lock out of the work. A delayed old profile/folder
 /// answer may never be sent under a newer project's identity.
 pub(super) fn in_scope<T>(shared: &Shared, store: &Store, work: impl FnOnce(Option<&Path>,bool,Option<&PresentationReads>,Option<DeskValue>) -> Result<T,String>, channel: &str) -> Result<T,String> {
-    let (scope,generation,engine,held,changelog) = {
+    let (scope,generation,engine,held) = {
         let view = shared.lock().unwrap_or_else(|e|e.into_inner());
-        (owned(&view,store)?,view.generation,view.engine.clone(),view.held.get(channel).cloned(),view.changelog.clone())
+        (owned(&view,store)?,view.generation,view.engine.clone(),view.held.answer(channel))
     };
     #[cfg(test)]
     {
         let hook=shared.lock().unwrap_or_else(|e|e.into_inner()).before_read.clone();
         if let Some(hook)=hook{hook(channel);}
     }
-    let held=if channel=="app:changelog"{changelog.map(|v|(*v).clone())}else{held};
+    let held = held.map(|answer| (*answer).clone());
     let answer = work(scope.workspace.as_deref(),scope.made,engine.as_deref(),held);
     let view = shared.lock().unwrap_or_else(|e|e.into_inner());
     if view.generation != generation || owned(&view,store)? != scope { return Err(CHANGED.into()); }

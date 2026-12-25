@@ -89,7 +89,7 @@ fn job219_browser_action_window(store: locust_core::store::Store, relay: &FakeRe
     });
     click_key(&mut rt, "phone-switch");
     pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
-    rt.update(|s,_| {poll_desk(s);});
+    rt.update(|s,_| {mirror_desk(s);});
     rt
 }
 
@@ -211,7 +211,7 @@ fn job219_desk_actions_mount_old_profile_cannot_act() {
     let browser=pair_desk_browser(&mut rt,&relay);
     desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take"}]));
     pump_until(&mut rt,"active old link",|s|s.elsewhere_cover.covered);
-    rt.update(|s,_|{s.data=Some(new_store);poll_desk(s);});
+    rt.update(|s,_|{s.data=Some(new_store);mirror_desk(s);});
     desk_frame(&relay,&browser,2,json!([job219_request("wrong-profile-stop","codex-mission:cancel",json!({"runId":"run_m_paired_desk_turn"}))]));
     pump_until(&mut rt,"refused old link action",|_|job219_desk_answer(&relay,&browser,"wrong-profile-stop").is_some());
     assert_eq!(job219_desk_answer(&relay,&browser,"wrong-profile-stop").unwrap()["ok"],false);
