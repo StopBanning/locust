@@ -538,6 +538,7 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
 }
 
 pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
+    if crate::startup_engine_waiting(s) { return Some(locust_core::engine_api::OWNER_UNKNOWN); }
     composer::send_blocked_reason(composer::SendBlocked {
         nothing_installed: s.nothing_installed,
         runtime_ready: selected_ready_now(s) && !native_blocked(s),
@@ -1133,6 +1134,12 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         terminal_panel::run_command(s);
         return;
     }
+    // No message, comparison, cloud or queued send gets a guessed owner.
+    // The draft and its files remain in the box until the choice has landed.
+    if crate::startup_engine_waiting(s) {
+        s.composer_note = Some(locust_core::engine_api::OWNER_UNKNOWN.into());
+        return;
+    }
     // App.tsx:5127-5136: every column of the comparison on screen gets it, before any other way to send.
     if crate::compare_view::asked(s).is_some() {
         ask_comparison(s, &typed);
@@ -1275,6 +1282,10 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
 }
 
 pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, stop_now: bool) {
+    if crate::startup_engine_waiting(s) {
+        s.composer_note = Some(locust_core::engine_api::OWNER_UNKNOWN.into());
+        return;
+    }
     if s.queue_io.blocked() || s.queue_in_flight.is_some()
         || !crate::send_away::owns_queue(s)
         || queue_key_now(s).as_deref() != Some(key)
@@ -1298,6 +1309,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
     // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
     settle_steer(s);
+    if crate::startup_engine_waiting(s) { return; }
     if s.steering.is_pending() || s.queue_io.blocked() {
         return;
     }
@@ -1425,6 +1437,7 @@ pub(super) fn steerable_now(s: &State) -> Option<String> {
 /// also send it as the next turn, then given to the running turn. Only words go (`steerInto`, :7383-7394): a file or
 /// a slash command stays queued. True when it went to the run.
 pub(super) fn steer_queued_now(s: &mut State) -> bool {
+    if crate::startup_engine_waiting(s) { return false; }
     if s.steering.is_pending() || s.queue_io.blocked() {
         return false;
     }

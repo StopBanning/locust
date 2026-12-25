@@ -70,10 +70,12 @@ pub(crate) fn phase(s: &State, mission_id: &str, running: &HashSet<String>) -> &
         Some(m) if m.cancelled => "cancelled",
         Some(m) if m.failed => "failed",
         // No end in its record and not running now: it stopped short.
+        Some(m) if m.running && crate::startup_running_unknown(s) => "unknown",
         Some(m) if m.running => "interrupted",
         Some(_) => "completed",
         None => match s.recent.iter().find(|r| r.id == mission_id).map(|r| r.state.as_str()) {
             Some("failed") => "failed",
+            Some("running") if crate::startup_running_unknown(s) => "unknown",
             Some("running") => "interrupted",
             _ => "completed",
         },
@@ -92,6 +94,7 @@ pub(crate) struct MissionPhaseView {
 pub(crate) fn mission_phase_view(phase: &str, has_integrity_issues: bool) -> MissionPhaseView {
     match phase {
         "running" => MissionPhaseView { label: "Running", tone: "live", tag: "RUNNING" },
+        "unknown" => MissionPhaseView { label: "Not known yet", tone: "amber", tag: "NOT KNOWN YET" },
         "interrupted" => MissionPhaseView { label: "Interrupted", tone: "red", tag: "INTERRUPTED" },
         "failed" => MissionPhaseView { label: "Failed", tone: "red", tag: "FAILED" },
         "cancelled" => MissionPhaseView { label: "Cancelled", tone: "muted", tag: "CANCELLED" },
@@ -171,7 +174,7 @@ pub(crate) fn deletable(shown: &[Entry], running: &HashSet<String>) -> Vec<Entry
 
 /// Whether the screen can delete at all (Electron's `onDeleteMissions`): with no data folder it offers no selection.
 fn can_delete(s: &State) -> bool {
-    s.data.is_some() || s.demo
+    !crate::startup_running_unknown(s) && (s.data.is_some() || s.demo)
 }
 
 pub(crate) fn refresh_running(s: &mut State) {
@@ -462,7 +465,16 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
         );
     }
 
-    let list: El = if shown.is_empty() && s.recent.is_empty() {
+    let unknown = crate::startup_running_unknown(s);
+    if unknown {
+        body = body.child(band().key("missions-running-unanswered").role("status")
+            .child(text("Running conversations are not known yet.").font(type_::BODY).color(p.muted)));
+    }
+    let list: El = if shown.is_empty() && unknown {
+        // No answer cannot prove that there are no running conversations,
+        // even if the roster/history reader has not brought any rows yet.
+        col()
+    } else if shown.is_empty() && s.recent.is_empty() {
         crate::conversation_board::empty_state(
             &l,
             "missions-empty",

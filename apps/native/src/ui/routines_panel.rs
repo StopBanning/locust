@@ -2587,6 +2587,9 @@ pub(super) fn show_routine(s: &mut State, id: &str, tx: &mut Tx) {
 
 /// The runner and its host over this window's data folder, made the first time they are needed.
 fn engine(s: &mut State) -> Option<&mut Engine> {
+    // Recover and start scheduled work only after the owner is known.
+    // An empty local register before the join is not a routine end.
+    if crate::startup_engine_waiting(s) { return None; }
     let store = s.data.clone()?;
     let opened_at = s.routines.opened_at.with_timezone(&chrono::Utc);
     Some(s.routines.engine.get_or_insert_with(|| {
@@ -2610,6 +2613,10 @@ fn engine(s: &mut State) -> Option<&mut Engine> {
 
 /// Work for the runner, off the window's thread: a run, a decision or a settle can start a turn or copy a folder.
 fn background(s: &mut State, work: impl FnOnce(&Engine) -> Answer + std::marker::Send + 'static) {
+    if crate::startup_engine_waiting(s) {
+        s.routines.error = locust_core::engine_api::OWNER_UNKNOWN.into();
+        return;
+    }
     if engine(s).is_none() {
         s.routines.error = "Open a project folder before running routines.".into();
         return;

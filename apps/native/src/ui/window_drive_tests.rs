@@ -7909,3 +7909,182 @@ mod other_app_start_tests;
 #[cfg(unix)]
 #[path = "folder_line_drive_tests.rs"]
 mod folder_line_drive_tests;
+
+/// The real first roster worker has not selected any owner yet. Keep a
+/// synthetic shared answer behind a gate while the actual window keys,
+/// list and stale offered Stop are exercised.
+#[test]
+fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answers() {
+    const CHILD: &str = "LOCUST_JOB225_STARTUP_JOIN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answers", module_path!());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    use locust_core::engine_api::{self, EngineApi, PresentationReads, OWNER_UNKNOWN};
+    struct Joined;
+    impl EngineApi for Joined {
+        fn presentation_snapshot(&self) -> Option<Arc<PresentationReads>> {
+            let mut answer=PresentationReads::default();
+            answer.running.push("m_other_owner".into());
+            answer.live_mission_ids=Some(vec!["m_other_owner".into()]);
+            Some(Arc::new(answer))
+        }
+        fn send(&self,_:native::Send,_:native::Origin)->Result<engine::Started,String>{panic!("no automatic repeat of the held draft")}
+        fn stop(&self,_:&str)->Result<String,String>{panic!("no automatic repeat of the pending Stop")}
+        fn owns(&self,id:&str)->bool{id=="m_other_owner"}
+        fn running(&self)->Vec<String>{vec!["m_other_owner".into()]}
+        fn waiting(&self)->Vec<approval::Request>{vec![]}
+        fn decide(&self,_:&str,_:approval::Decision,_:Option<String>)->Result<(),String>{panic!("no decision")}
+        fn answer(&self,_:&str,_:Vec<(String,Vec<String>)>)->Result<(),String>{panic!("no answer")}
+        fn save_rule_and_decide(&self,_:&approval::Request,_:locust_core::approval_rules::RuleEffect)->Result<(),String>{panic!("no rule")}
+        fn carry(&self,_:&str,_:&str,_:Option<&str>)->Result<(String,Option<String>,String),String>{panic!("no carry")}
+        fn shut_down(&self){}
+        fn wait_for_shutdown(&self){}
+        fn room_notices(&self)->Vec<locust_core::room_tasks::RoomNotice>{vec![]}
+    }
+    // No production endpoint, runtime or provider: even a broken guard
+    // would only reach the exact local fake inside this isolated process.
+    let (dirs,store,rt)=window_without_browser_bridge("ask");
+    let mut rt=Box::new(rt);
+    let _hook=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    crate::prepare_window_engine(false);
+    rt.state.engine=None;
+    rt.state.engine_presentation=None;
+    rt.state.engine_presentation_known=false;
+    rt.state.home.splash_open=false;
+    rt.state.settings_panel.agents=Some(vec![]);
+    rt.state.route_can_run=true;
+    rt.state.nothing_installed=false;
+    rt.on_key=Some(crate::on_key);
+    let (sent,wakes)=std::sync::mpsc::channel();
+    let waker:Waker=Arc::new(move ||{let _=sent.send(());});
+    engine_api::on_change(waker.clone());
+    rt.state.team.set_waker(waker);
+    let (release,held)=std::sync::mpsc::channel();
+    let team=vec![teammate(&dirs.0,"ask")];
+    rt.state.team.request(team,move |team|{
+        held.recv_timeout(Duration::from_secs(30)).expect("release the synthetic join");
+        crate::finish_engine_join(true,Ok(Arc::new(Joined))).unwrap();
+        Ok((Kind::Native,team,None))
+    });
+    let says=|rt:&Runtime<State>, words:&str|rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains(words)));
+
+    rt.update(|s,_|{crate::read_engine_presentation(s);});
+    settle(&mut rt);
+    assert!(says(&rt,"Running not known yet"));
+    // Enter on the real message box leaves the original words and files
+    // intact and names the unknown owner (rather than reaching a door).
+    type_and_send(&mut rt,"Words to keep during startup");
+    assert_eq!(rt.state.draft.text,"Words to keep during startup");
+    assert_eq!(rt.state.composer_note.as_deref(),Some(OWNER_UNKNOWN));
+    assert!(rt.state.flight.is_none()&&!rt.state.sending.is_pending());
+    assert!(first_records(&store).is_empty());
+
+    // Palette item already offered by a prior frame: it still rechecks the
+    // owner on the actual press rather than pretending no turn runs.
+    rt.update(|s,_|{
+        s.palette_open=true;
+        s.palette_actions=default_palette_actions(&[],true,true);
+        s.palette_query.clear();
+    });
+    click(&mut rt,"palette-stop");
+    assert_eq!(rt.state.composer_note.as_deref(),Some(OWNER_UNKNOWN));
+    assert_eq!(rt.state.status,OWNER_UNKNOWN);
+    assert!(!rt.state.stopping.is_pending());
+    assert_eq!(crate::stop_press_ui::stop_by_id(true,"m_other_owner").unwrap_err(),OWNER_UNKNOWN);
+
+    rt.update(|s,_|{
+        s.recent.push(ConversationRow{id:"m_other_owner".into(),teammate:"Codec".into(),
+            title:"Outside turn".into(),started_by:"native".into(),state:"running".into(),
+            updated:"2026-01-01T00:00:00Z".into()});
+        crate::missions_screen::open(s);
+    });
+    settle(&mut rt);
+    assert!(says(&rt,"Running conversations are not known yet."));
+    assert!(says(&rt,"Not known yet"));
+    assert!(!says(&rt,"Interrupted"));
+    click(&mut rt,"missions-filter-running");
+    assert!(says(&rt,"Running conversations are not known yet."));
+    assert!(!says(&rt,"No conversations match this filter."));
+
+    let quit=rune::KeyEvent{key:rune::Key::Command('q'),mods:rune::Mods{cmd:true,..Default::default()}};
+    rt.key(quit.clone());
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    settle(&mut rt);
+    assert!(rt.find("quit-guard-cancel").is_some());
+    assert!(says(&rt,OWNER_UNKNOWN));
+    assert!(!rt.state.quit_guard.quit_requested);
+    click(&mut rt,"quit-guard-cancel");
+
+    // A single real selection publishes the correct owner. No input after
+    // release: the owner/roster jobs wake and land as usual.
+    while wakes.try_recv().is_ok(){}
+    release.send(()).unwrap();
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        rt.update(|s,_|{
+            crate::poll_team(s);
+            crate::missions_screen::refresh_running(s);
+        });
+        settle(&mut rt);
+        if rt.state.engine==Some(Kind::Native)&&says(&rt,"Outside turn"){break}
+        wakes.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the real join/roster answer wakes its window");
+    }
+    assert!(!says(&rt,"Running conversations are not known yet."));
+    assert!(says(&rt,"1 running"));
+    assert!(engine_api::api().running_now().unwrap().contains(&"m_other_owner".to_owned()));
+    rt.key(quit);
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
+    settle(&mut rt);
+    assert!(rt.find("quit-guard-cancel").is_some());
+    assert!(!says(&rt,OWNER_UNKNOWN));
+    assert!(!rt.state.quit_guard.quit_requested);
+    assert!(first_records(&store).is_empty());
+}
+
+
+#[test]
+fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_window() {
+    const CHILD: &str = "LOCUST_JOB225_FALLBACK_WINDOW_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name=format!("{}::job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_window",module_path!());
+        let out=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",name.split_once("::").unwrap().1,"--nocapture","--test-threads=1"])
+            .env(CHILD,"1").output().unwrap();
+        let stdout=String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success()&&stdout.contains("1 passed"),"{stdout}\n{}",String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    use locust_core::engine_api::{self,OWNER_UNKNOWN};
+    let (dirs,store,rt)=window_without_browser_bridge("ask");
+    let mut rt=Box::new(rt);
+    let _hook=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    crate::prepare_window_engine(false);
+    rt.state.engine=None;
+    rt.state.engine_presentation=None;
+    rt.state.engine_presentation_known=false;
+    rt.state.home.splash_open=false;
+    let (wake,woke)=std::sync::mpsc::channel();
+    engine_api::on_change(Arc::new(move ||{let _=wake.send(());}));
+    rt.update(|s,_|{crate::read_engine_presentation(s);});
+    settle(&mut rt);
+    assert!(rt.find("titlebar-running-unknown").is_some());
+    assert_eq!(engine_api::api().running_now().unwrap_err(),OWNER_UNKNOWN);
+    assert_eq!(crate::finish_engine_join(true,Err("The synthetic join was refused.".into())).unwrap_err(),"The synthetic join was refused.");
+    woke.recv_timeout(Duration::from_secs(30)).expect("the local owner choice wakes the window");
+    rt.update(|s,_|{
+        s.engine=Some(Kind::Native);
+        crate::read_engine_presentation(s);
+    });
+    settle(&mut rt);
+    assert!(rt.find("titlebar-running-unknown").is_none());
+    assert_eq!(engine_api::api().running_now().unwrap(),Vec::<String>::new());
+    // The ordinary local engine is still usable, not permanently pending.
+    assert!(engine_api::api().presentation_snapshot().is_some());
+    assert!(dirs.0.is_dir());
+}

@@ -937,7 +937,11 @@ fn build_title_bar(
                 .on_press(|s: &mut State| open_needs_you_menu(s)),
         );
     }
-    if running > 0 {
+    if crate::startup_running_unknown(s) {
+        right = right.child(text("Running not known yet")
+            .key("titlebar-running-unknown").role("status")
+            .font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("text-muted")));
+    } else if running > 0 {
         // TitleBar.tsx:44–48 mounts the dot only with a run. shell.css:478–492,7632–7635
         // pulse its primary ink from that mount with CSS's default ease, opacity only.
         let pulse = rune::LoopSpec::shifted_cycle(running_dot(), &[(0.0, 0.0), (1.0, 0.0)], rune::Easing::EASE);

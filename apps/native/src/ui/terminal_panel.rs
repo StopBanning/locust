@@ -1414,7 +1414,7 @@ fn resume_terminal(open_id: String, running: bool, owner: Option<(String, String
     // not just the window's last running picture. The old shown-live
     // check still refuses a press made while the shown run was active.
     let newest = native::real_tip(&open_id).ok();
-    let live = locust_core::engine_api::api().running();
+    let live = locust_core::engine_api::api().running_now()?;
     let running = running || live.iter().any(|id| id == &open_id || newest.as_ref() == Some(id));
     let place = if running { None } else { resolve_folder(store, &context).map(|f| f.to_string_lossy().into_owned()) };
     // The conversation's newest run, read from the ledger once, and only when it is asked for.

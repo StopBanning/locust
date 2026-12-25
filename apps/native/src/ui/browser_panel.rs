@@ -152,6 +152,9 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     }
     if !s.browser.initialized {
+        // Its one installation must know whether to offer the shared
+        // callback: the first prejoin frame is not a local-owner choice.
+        if crate::startup_engine_waiting(s) { return false; }
         let path = std::path::Path::new(if cfg!(target_os = "macos") {
             "/Library/Application Support/Locust/policy.json"
         } else {
