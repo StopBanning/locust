@@ -606,3 +606,54 @@ fn job222_b_a_second_windows_stale_send_cannot_claim_the_reserved_words() {
     assert_eq!(reopened.state.queue_rows[0].text,"First words.");
     assert_eq!(reopened.state.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
 }
+
+fn press_queue_edit(rt:&mut Runtime<State>){
+    let [x,y,w,h]=rt.elements().iter().find(|e|!e.exiting
+        && e.text.as_deref()==Some(composer::EDIT_LABEL)&&e.path.contains("/queued"))
+        .expect("the rendered queue's Edit").rect;
+    rt.pointer_down(x+w/2.,y+h/2.);rt.pointer_up(x+w/2.,y+h/2.);rt.frame(0.016);
+}
+
+#[test]
+fn job224_queue_edit_killed_before_its_handback_keeps_the_original_words_held(){
+    let disk=Disk::new(json!([
+        {"id":"one","key":"run_one","text":"First words.","attachments":["note.txt"]},
+        {"id":"two","key":"run_one","text":"Second words."},
+        {"id":"other","key":"run_other","text":"Other words."}
+    ]));
+    let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);
+    land(&mut rt,&ready);
+    press_queue_edit(&mut rt);
+    ready.recv_timeout(Duration::from_secs(30)).expect("Edit removal saved");
+    assert_eq!(disk.rows().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
+    assert!(rt.state.draft.text.is_empty(),"the handback answer has not yet landed");
+    // Drop the real window before its write acknowledgment. This is the
+    // same durable boundary as a process killed after replacing the file.
+    drop(rt);
+    let reopened=composer::queue_store::recover_queue(&disk.1).unwrap();
+    assert_eq!(reopened.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","two","other"]);
+    assert_eq!(reopened[0].text,"First words.");assert_eq!(reopened[0].attachments,["note.txt"]);
+    assert_eq!(reopened[1].text,"Second words.");
+    assert!(reopened[..2].iter().all(|r|r.restored&&r.held.as_deref()==Some(composer::queue::QUEUE_UNCERTAIN_NOTE)));
+}
+
+#[test]
+fn job224_queue_edit_hands_back_once_and_releases_its_receipt(){
+    let disk=Disk::new(json!([
+        {"id":"one","key":"run_one","text":"First words.","attachments":["note.txt"]},
+        {"id":"other","key":"run_other","text":"Other words."}
+    ]));
+    let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);land(&mut rt,&ready);
+    press_queue_edit(&mut rt);
+    ready.recv_timeout(Duration::from_secs(30)).expect("Edit removal saved");
+    rt.update(|s,tx|assert!(poll_queue_io(s,tx)));
+    assert_eq!(rt.state.draft.text,"First words.");assert_eq!(rt.state.attached,["note.txt"]);
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    while rt.state.queue_io.writing(){
+        assert!(std::time::Instant::now()<deadline,"Edit receipt did not settle");
+        rt.update(|s,tx|{poll_queue_io(s,tx);});
+        if rt.state.queue_io.writing(){let _=ready.recv_timeout(Duration::from_millis(20));}
+    }
+    drop(rt);
+    assert_eq!(composer::queue_store::recover_queue(&disk.1).unwrap().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
+}
