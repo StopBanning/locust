@@ -1475,7 +1475,7 @@ fn unreadable_scout_path_keeps_the_in_memory_change_only() {
 #[test]
 fn job223_checked_scout_keeps_unreadable_state_and_log_instead_of_a_fresh_scout(){
     let h=Harness::new("checked-scout",local_dt(2026,10,22,14,0,0));
-    let file=h.dir.0.join("scout.json");let log=h.dir.0.join("scout-looks.json");
+    let file=h.dir.0.join("scout.json");
     fs::write(&file,b"damaged").unwrap();
     assert!(h.scout.state_checked().is_err());
     assert!(h.scout.start_checked(0).is_err());
@@ -1493,6 +1493,19 @@ fn job223_checked_scout_keeps_unreadable_state_and_log_instead_of_a_fresh_scout(
     }
     fs::write(&file,json!({"settings":{"goal":"held goal"},"cards":[{}]}).to_string()).unwrap();
     assert!(h.scout.state_checked().is_err(),"bad cards cannot be silently replaced with an empty list");
+    let good=json!({"cardId":"card-known","at":"2026-10-22T14:00:00Z","key":"fixture","urgency":"now","said":"A known card"});
+    fs::write(&file,json!({"cards":[good.clone()]}).to_string()).unwrap();
+    // A valid legacy-shaped card is not refused merely because optional fields are absent.
+    assert!(h.scout.state_checked().is_ok());
+    fs::write(&file,json!({"cards":[good,{}]}).to_string()).unwrap();
+    assert!(h.scout.state_checked().is_err(),"a malformed row cannot disappear beside a valid row");
+    for bad in [json!({"notes":["kept",123]}),json!({"prs":[{}]})]{
+        fs::write(&file,bad.to_string()).unwrap();assert!(h.scout.state_checked().is_err());
+    }
+    // Use a fresh host to test the good seeded settings below; a previously
+    // initialized host intentionally retains its last known state.
+    let h=Harness::new("checked-scout-held",local_dt(2026,10,22,14,0,0));
+    let file=h.dir.0.join("scout.json");let log=h.dir.0.join("scout-looks.json");
     fs::write(&file,json!({"settings":{"goal":"held goal"}}).to_string()).unwrap();
     assert_eq!(h.scout.state_checked().unwrap().settings.goal.as_deref(),Some("held goal"));
     fs::write(&log,b"damaged").unwrap();assert!(h.scout.log_checked().is_err());
@@ -1502,4 +1515,25 @@ fn job223_checked_scout_keeps_unreadable_state_and_log_instead_of_a_fresh_scout(
     fs::write(&file,b"broken after a good read").unwrap();
     assert!(h.scout.state_checked().is_err());
     assert_eq!(h.scout.state().settings.goal.as_deref(),Some("held goal"));
+}
+
+#[cfg(unix)]
+#[test]
+fn job223_checked_scout_refuses_a_swapped_receipt_and_a_growing_one(){
+    use std::os::unix::fs::symlink;
+    let h=Harness::new("checked-scout-swap",local_dt(2026,10,22,14,0,0));
+    let file=h.dir.0.join("scout.json");
+    let elsewhere=h.dir.0.join("elsewhere.json");
+    fs::write(&file,b"{}").unwrap();fs::write(&elsewhere,b"{}").unwrap();
+    let swap=file.clone();
+    super::store::CHECKED_BEFORE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        fs::remove_file(&swap).unwrap();symlink(&elsewhere,&swap).unwrap();
+    })));
+    assert!(h.scout.state_checked().is_err(),"must refuse a file changed to a symlink before open");
+    fs::remove_file(&file).unwrap();fs::write(&file,b"{}").unwrap();
+    let grow=file.clone();
+    super::store::CHECKED_BEFORE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        let output=fs::OpenOptions::new().write(true).open(&grow).unwrap();output.set_len(8*1024*1024+1).unwrap();
+    })));
+    assert!(h.scout.state_checked().is_err(),"a file that grows before opening cannot exceed the read limit");
 }

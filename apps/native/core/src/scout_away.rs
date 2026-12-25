@@ -1477,11 +1477,9 @@ impl ScoutAway {
     pub fn status_checked(&self,check:bool)->Result<ScoutAwayStatus,String>{
         const BAD:&str="Scout’s away record could not be read.";
         let mut st=self.state.lock().unwrap();
-        let saved=match std::fs::symlink_metadata(&self.deps.file){
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
-            Ok(meta) if meta.is_file()&&meta.len()<=1024*1024=>{
-                let raw=fs::read_to_string(&self.deps.file).map_err(|_|BAD)?;
-                let value:Value=serde_json::from_str(&raw).map_err(|_|BAD)?;
+        let saved=match crate::scout::store::checked_receipt(&self.deps.file,1024*1024).map_err(|_|BAD)?{
+            None=>None,
+            Some(value)=>{
                 let saved=SavedAway::from_json(&value).ok_or(BAD)?;
                 if [&saved.pr,&saved.update].into_iter().flatten().any(|pr|
                     !pr.url.eq_ignore_ascii_case(&format!("https://github.com/{}/pull/{}",saved.repo,pr.number))){
@@ -1489,7 +1487,6 @@ impl ScoutAway {
                 }
                 Some(saved)
             }
-            _=>return Err(BAD.into()),
         };
         if !st.loaded{
             st.loaded=true;st.saved=saved;self.phone_snapshot(st.saved.as_ref());

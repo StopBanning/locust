@@ -2076,17 +2076,14 @@ impl Scout {
             ScoutFiles::Store(store)=>store.root().join(SCOUT_LOG_FILE),
             ScoutFiles::Paths{log_file,..}=>log_file.ok_or(BAD)?,
         };
-        let entries=match fs::symlink_metadata(&path){
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Vec::new(),
-            Ok(meta) if meta.is_file()&&meta.len()<=8*1024*1024=>{
-                let raw=fs::read_to_string(&path).map_err(|_|BAD)?;
-                let value:Value=serde_json::from_str(&raw).map_err(|_|BAD)?;
+        let entries=match self::store::checked_receipt(&path,8*1024*1024).map_err(|_|BAD)?{
+            None=>Vec::new(),
+            Some(value)=>{
                 let count=value.as_array().ok_or(BAD)?.len();
                 let entries=crate::scout::log::scout_log_from(&value);
                 if entries.len()!=count{return Err(BAD.into());}
                 entries
             }
-            _=>return Err(BAD.into()),
         };
         let mut state=self.state.lock().unwrap_or_else(|e|e.into_inner());
         if state.look_log.is_none(){state.look_log=Some(entries);state.log_to_disk=true;}
@@ -2704,20 +2701,16 @@ impl Scout {
         };
         let mut paths=vec![native];if let Some(electron)=files.electron_scout_path(){paths.push(electron);}
         for path in paths{
-            match fs::symlink_metadata(&path) {
-                Err(error) if error.kind()==std::io::ErrorKind::NotFound=>continue,
-                Ok(meta) if meta.is_file()&&meta.len()<=8*1024*1024=>{},
-                _=>return Err(REFUSED.into()),
-            }
-            let raw=fs::read_to_string(&path).map_err(|_|REFUSED)?;
-            let record:Value=serde_json::from_str(&raw).map_err(|_|REFUSED)?;
+            let Some(record)=self::store::checked_receipt(&path,8*1024*1024).map_err(|_|REFUSED)?else{continue;};
             if !record.is_object()
                 || record.get("settings").is_some_and(|v|!v.is_object())
                 || ["cards","notes","prs"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_array())){
                 return Err(REFUSED.into());
             }
             let parsed=Kept::from_json(&record);
-            if record["cards"].as_array().is_some_and(|rows|!rows.is_empty()&&parsed.cards.is_empty()){
+            if record["cards"].as_array().is_some_and(|rows|rows.len()!=parsed.cards.len())
+                || record["prs"].as_array().is_some_and(|rows|rows.len()!=parsed.prs.len())
+                || record["notes"].as_array().is_some_and(|rows|rows.iter().any(|row|!row.is_string())){
                 return Err(REFUSED.into());
             }
             return Ok(parsed);
