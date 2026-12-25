@@ -488,3 +488,32 @@ fn pull_request_news_and_watch_behave_as_electron_pins() {
 // --- a-pull-link-is-read-once.test.ts ---
 
 // Carried case by case in pull_link_read_once_tests.rs.
+
+#[test]
+fn job223_two_watched_folders_share_one_look_and_end_only_their_own_watch() {
+    let mut a=sample_pr();
+    let mut b=sample_pr();
+    b.url="https://github.com/acme/other/pull/4".into();
+    b.number=4;
+    let reads=Arc::new(Mutex::new(vec![a.clone(),b.clone()]));
+    let saw=Arc::new(Mutex::new(vec![]));
+    let watch=PullRequestWatch::new_many({
+        let reads=reads.clone(); move || lock(&reads).clone()
+    },{
+        let saw=saw.clone();move |news| lock(&saw).push(news)
+    });
+    watch.set_watching(&a.url,true);
+    watch.set_watching(&b.url,true);
+    assert!(watch.timer_armed());
+    watch.look();
+    a.state=PullRequestState::Merged;
+    *lock(&reads)=vec![a.clone(),b.clone()];
+    watch.look();
+    assert_eq!(lock(&saw).len(),1);
+    assert_eq!(lock(&saw)[0].url,a.url);
+    assert!(!watch.watching(&a.url));
+    assert!(watch.watching(&b.url));
+    assert!(watch.timer_armed());
+    watch.set_watching(&b.url,false);
+    assert!(!watch.timer_armed());
+}

@@ -352,6 +352,14 @@ pub(super) fn still_owns(shared:&Shared,store:&Store)->bool {
     owned(&shared.lock().unwrap_or_else(|e|e.into_inner()),store).is_ok()
 }
 
+/// A delayed mutation must revalidate this scope generation in the window
+/// that owns it after its worker has proved the target.
+pub(super) fn scope_stamp(shared:&Shared,store:&Store)->Result<u64,String>{
+    let view=shared.lock().unwrap_or_else(|e|e.into_inner());
+    owned(&view,store)?;
+    Ok(view.generation)
+}
+
 /// Keep the scope lock out of the work. A delayed old profile/folder
 /// answer may never be sent under a newer project's identity.
 pub(super) fn in_scope<T>(shared: &Shared, store: &Store, work: impl FnOnce(Option<&Path>,bool,Option<&PresentationReads>,Option<DeskValue>) -> Result<T,String>, channel: &str) -> Result<T,String> {

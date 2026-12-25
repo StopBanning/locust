@@ -933,6 +933,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         crate::claude_app_card::register_desk_reads(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_reads::register_actions(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_reads::register_projects(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::pull_request_chip::register_desk_watch(s,&mut handlers,store.clone(),link.desk_reads.clone(),link.waker.clone());
         crate::desk_folder_switch::register(&mut handlers,store.clone(),link.desk_folder_switch.clone(),link.waker.clone());
         crate::desk_conversations::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_conversations.clone(),link.waker.clone());
         crate::desk_team_ui::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
@@ -4025,6 +4026,7 @@ mod tests {
     include!("desk_compare_mount_tests.rs");
     include!("desk_panel_mount_tests.rs");
     include!("desk_project_mount_tests.rs");
+    include!("desk_pr_watch_mount_tests.rs");
     include!("desk_folder_switch_mount_tests.rs");
     include!("desk_conversations_mount_tests.rs");
     include!("desk_team_mount_tests.rs");

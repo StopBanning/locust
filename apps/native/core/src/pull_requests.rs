@@ -1022,7 +1022,7 @@ impl PullLinkReader {
 /// and what changed is said. One timer while anything is watched, none otherwise; a merged or closed
 /// one is no longer watched once that has been said.
 pub struct PullRequestWatch {
-    read: Box<dyn Fn() -> Option<FolderPullRequest> + Send + Sync>,
+    read: Box<dyn Fn() -> Vec<FolderPullRequest> + Send + Sync>,
     on_news: Box<dyn Fn(PullRequestNews) + Send + Sync>,
     every_ms: u64,
     watched: Mutex<HashSet<String>>,
@@ -1042,6 +1042,24 @@ impl PullRequestWatch {
 
     pub fn with_options(
         read: impl Fn() -> Option<FolderPullRequest> + Send + Sync + 'static,
+        on_news: impl Fn(PullRequestNews) + Send + Sync + 'static,
+        every_ms: u64,
+        on_timer_change: Option<Box<dyn Fn(bool, u64) + Send + Sync>>,
+    ) -> Self {
+        Self::with_many(move || read().into_iter().collect(), on_news, every_ms, on_timer_change)
+    }
+
+    /// One watch owner, one timer, even when watched URLs belong to several
+    /// folders. The caller reads only those folders' bound pull requests.
+    pub fn new_many(
+        read: impl Fn() -> Vec<FolderPullRequest> + Send + Sync + 'static,
+        on_news: impl Fn(PullRequestNews) + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_many(read,on_news,PULL_REQUEST_WATCH_MS,None)
+    }
+
+    fn with_many(
+        read: impl Fn() -> Vec<FolderPullRequest> + Send + Sync + 'static,
         on_news: impl Fn(PullRequestNews) + Send + Sync + 'static,
         every_ms: u64,
         on_timer_change: Option<Box<dyn Fn(bool, u64) + Send + Sync>>,
@@ -1070,6 +1088,13 @@ impl PullRequestWatch {
     }
 
     pub fn watch(&self, url: &str, on: bool) {
+        self.set_watching(url,on);
+        if on { self.look(); }
+    }
+
+    /// Register immediately without waiting on the network. The window
+    /// launches the first look on its existing worker afterwards.
+    pub fn set_watching(&self, url:&str, on:bool) {
         {
             let mut watched = lock(&self.watched);
             if on {
@@ -1080,9 +1105,6 @@ impl PullRequestWatch {
             }
         }
         self.sync_timer();
-        if on {
-            self.look();
-        }
     }
 
     pub fn watching(&self, url: &str) -> bool {
@@ -1111,8 +1133,7 @@ impl PullRequestWatch {
             }
             *looking = true;
         }
-        let now = (self.read)();
-        if let Some(now) = now {
+        for now in (self.read)() {
             let is_watched = lock(&self.watched).contains(&now.url);
             if is_watched {
                 let before = {
