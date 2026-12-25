@@ -2562,6 +2562,8 @@ fn thread_decision_scene_in(s: &mut State, light: bool) {
         pane.items.extend(transcript.items);
         pane.snapshot.items = pane.items.clone();
         pane.snapshot.running = false;
+        // What the ledger reader says of the newest turn; the sidebar's "Needs you" is read from it.
+        pane.snapshot.tip_decision = Some(locust_core::protocol_tags::parse_decision(reply));
         pane.snapshot.timings = vec![locust_core::time_marker::TurnTiming {
             before_item: 0,
             first_at: Some(at.into()),
