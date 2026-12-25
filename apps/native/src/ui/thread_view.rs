@@ -5,7 +5,8 @@ fn note_reply_box(s: &mut State, r: [f32; 4], tx: &mut Tx) {
     let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
     // SelectionAsk.tsx:74 hides its floating offer on window resize.
     // Even a height-only resize may leave the selected reply's own rect unchanged.
-    if changed && s.prompt_rail.viewport_rect[2] > 0.0 {
+    if (2..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5)
+        && s.prompt_rail.viewport_rect[2] > 0.0 {
         s.selection_ask = None;
         s.selection_ask_rect = None;
     }

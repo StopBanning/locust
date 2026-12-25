@@ -932,6 +932,10 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                                 tx.live_only();
                                 return;
                             }
+                            // Compare within the owning transcript, not the window. Another
+                            // pane or an ancestor may move the transcript as a whole.
+                            let r = [r[0] - s.prompt_rail.viewport_rect[0],
+                                r[1] - s.prompt_rail.viewport_rect[1], r[2], r[3]];
                             if let Some(was) = s.selection_ask_rect
                                 && (0..4).any(|i| (was[i] - r[i]).abs() > 0.5)
                             {
