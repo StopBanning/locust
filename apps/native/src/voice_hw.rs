@@ -6,6 +6,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use locust_core::{
     voice_audio::{Audio, AudioPeer, Playback, Recording, talk_runs_on},
     voice_capture::{Capture, Graph, Level, pcm},
+    voice_greeting::GreetingPeer,
     voice_typing::{MAX_PCM_SAMPLES, SAMPLE_RATE},
 };
 #[cfg(any(target_os = "macos", test))]
@@ -27,6 +28,8 @@ mod echo;
 mod keep;
 #[path = "voice_rtc.rs"]
 mod rtc;
+#[path = "voice_hello.rs"]
+mod hello;
 
 /// This computer, in the words `talk_runs_on` takes.
 const PLATFORM: &str = if cfg!(target_os = "macos") {
@@ -435,6 +438,12 @@ impl Audio for NativeAudio {
 
     fn can_call(&self) -> bool {
         self.peer.is_some()
+    }
+
+    fn greeting(&self, hello: &[u8], cancel: &AtomicBool) -> Result<Box<dyn GreetingPeer>, String> {
+        peer::check_cancel(cancel)?;
+        let factory = self.peer.as_ref().ok_or(peer::UNAVAILABLE)?;
+        hello::open(factory(cancel)?, self.call_devices.as_ref(), hello, cancel)
     }
 
     fn prepare_play(&self, audio: &[u8], cancel: Arc<AtomicBool>) -> Result<Box<dyn Playback>, String> {

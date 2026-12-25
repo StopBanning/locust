@@ -270,6 +270,16 @@ impl Panel {
         self.platform
     }
 
+    #[cfg(test)]
+    pub(crate) fn runs_on(&mut self, platform: &'static str) {
+        self.platform = Some(platform);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn calls_through(&mut self, service: VoiceCalls) {
+        self.service = Some(Arc::new(service));
+    }
+
     #[cfg(any(test, feature = "tooling"))]
     pub(super) fn picture() -> Self {
         let mut panel = Self::default();
@@ -651,6 +661,22 @@ fn codex_answered(s: &mut State, ready: bool) {
     }]);
 }
 
+/// The window's one owner of calls, a voice's first hello among them: it holds a hello back while a call is on.
+fn calls(s: &mut State) -> Option<Arc<VoiceCalls>> {
+    if s.voice.service.is_none() {
+        let host = NativeHost::new(s.data.clone()?, std::env::current_exe().ok()?);
+        s.voice.service = Some(Arc::new(VoiceCalls::new(Arc::new(host))));
+    }
+    s.voice.service.clone()
+}
+
+/// What places a voice's first hello (voice-call.ts:241-259): the calls' owner, and the folder Codex starts in.
+pub(super) fn hello_calls(s: &mut State) -> Option<(Arc<VoiceCalls>, std::path::PathBuf)> {
+    let folder = crate::thread_view::conversation_folder(s)
+        .or_else(|| s.home.folder_path.clone().map(Into::into)).unwrap_or_default();
+    Some((calls(s)?, folder))
+}
+
 fn talk(s: &mut State, tx: &mut Tx) {
     if s.voice.consent_for.take().is_some() {
         s.voice.note = None;
@@ -683,13 +709,8 @@ fn talk(s: &mut State, tx: &mut Tx) {
         s.voice.call_note = Some("Pick a folder first.".into());
         return;
     };
-    if s.voice.service.is_none() {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        s.voice.service = Some(Arc::new(VoiceCalls::new(Arc::new(NativeHost::new(
-            store, exe,
-        )))));
+    if calls(s).is_none() {
+        return;
     }
     s.voice.call_note = None;
     let (send, receive) = mpsc::channel();

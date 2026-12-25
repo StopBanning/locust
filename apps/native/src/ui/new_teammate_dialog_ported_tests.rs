@@ -1404,3 +1404,142 @@ fn a_held_greeting_cannot_start_after_the_dialog_voice_or_profile_changes() {
         assert_eq!(trace.started.load(Ordering::SeqCst), 0, "{change}");
     }
 }
+
+// index.ts:4918-4927 and 4871-4877: a preview is offered wherever Talk runs, and nowhere else.
+#[test]
+fn a_voice_can_be_heard_before_it_is_chosen_wherever_talk_runs() {
+    for (platform, heard) in [("darwin", true), ("win32", true), ("linux", false)] {
+        let (_dir, mut rt, _) = voice_preview_fixture(Some("sol"));
+        rt.update(move |s, _| s.voice.runs_on(platform));
+        rt.frame(0.0);
+        assert!(has(&rt, "team-voice"), "{platform}");
+        assert_eq!(has(&rt, "team-voice-play"), heard, "{platform}");
+    }
+}
+
+struct HelloCodex(std::path::PathBuf);
+impl locust_core::runtime::codex_voice::CallHost for HelloCodex {
+    fn discover(&self) -> Option<std::process::Command> {
+        let mut command = std::process::Command::new("python3");
+        command.env_clear().arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/fixtures/voice-app-server.py")).arg(&self.0).arg("");
+        Some(command)
+    }
+}
+
+/// A line whose voice says nothing until `answers`, speaks while it holds, and is quiet again after.
+#[derive(Default)]
+struct HelloLine {
+    answers: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicBool,
+    hung_up: std::sync::atomic::AtomicUsize,
+}
+struct HelloAudio(Arc<HelloLine>);
+struct HelloCall(Arc<HelloLine>);
+impl locust_core::voice_audio::Audio for HelloAudio {
+    fn record(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::Recording>, String> {
+        panic!("a hello never opens the microphone")
+    }
+    fn call(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::AudioPeer>, String> {
+        panic!("a hello is not a person's call")
+    }
+    fn can_call(&self) -> bool {
+        true
+    }
+    fn greeting(&self, hello: &[u8], _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_greeting::GreetingPeer>, String> {
+        assert!(hello.starts_with(b"RIFF"));
+        Ok(Box::new(HelloCall(self.0.clone())))
+    }
+    fn prepare_play(&self, _: &[u8], _: Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
+        panic!("nothing is kept yet")
+    }
+}
+impl Drop for HelloCall {
+    fn drop(&mut self) {
+        self.0.hung_up.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl locust_core::voice_audio::AudioPeer for HelloCall {
+    fn offer(&self) -> &str {
+        "v=0\r\noffer"
+    }
+    fn accept(&mut self, sdp: &str) -> Result<(), String> {
+        assert_eq!(sdp, "v=0\r\nanswer");
+        Ok(())
+    }
+    fn set_muted(&mut self, _: bool) {}
+    fn take_levels(&self) -> [f32; 2] {
+        [0.0, if self.0.answers.load(std::sync::atomic::Ordering::SeqCst) { 1.0 } else { 0.0 }]
+    }
+}
+impl locust_core::voice_greeting::GreetingPeer for HelloCall {
+    fn say_hello(&mut self) {
+        self.0.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn hello_said(&self) -> bool {
+        true
+    }
+    fn finish(self: Box<Self>) -> Option<Vec<u8>> {
+        let mut greeting = vec![7; 1000];
+        greeting[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+        Some(greeting)
+    }
+}
+
+fn first_hello_fixture() -> (Temp, Runtime<State>, Arc<HelloLine>) {
+    let (dir, mut rt, _) = voice_preview_fixture(Some("maple"));
+    let kept = dir.0.join("native/voice-previews");
+    std::fs::remove_file(kept.join("maple.webm")).unwrap();
+    // The computer's own speech was made before, so this test makes no sound file of its own.
+    let mut hello = vec![0; 100];
+    hello[..4].copy_from_slice(b"RIFF");
+    hello[8..12].copy_from_slice(b"WAVE");
+    std::fs::write(kept.join("hello.wav"), hello).unwrap();
+    std::fs::write(dir.0.join("notifications"), b"").unwrap();
+    let line = Arc::<HelloLine>::default();
+    let (audio, root) = (HelloAudio(line.clone()), dir.0.clone());
+    rt.update(move |s, _| {
+        s.home.folder_path = Some(root.to_string_lossy().into_owned());
+        s.voice.audio = Some(Arc::new(audio));
+        s.voice.calls_through(locust_core::runtime::codex_voice::VoiceCalls::new(Arc::new(HelloCodex(root))));
+    });
+    rt.frame(0.0);
+    (dir, rt, line)
+}
+
+// voicePreview.ts:83-199, VoicePlay.tsx:25-38: the first press calls the voice, says "Stop" once it speaks, and keeps
+// what it said, so the second is no call at all.
+#[test]
+fn the_first_hear_it_calls_the_voice_and_keeps_its_greeting() {
+    use std::sync::atomic::Ordering;
+    let (dir, mut rt, line) = first_hello_fixture();
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview_state(&mut rt, "the voice is never greeted", |_| line.asked.load(Ordering::SeqCst));
+    assert!(texts(&rt).iter().any(|t| t == "Getting Maple…"));
+    line.answers.store(true, Ordering::SeqCst);
+    wait_for_preview_state(&mut rt, "the button never says it is playing", |rt| texts(rt).iter().any(|t| t == "Stop"));
+    line.answers.store(false, Ordering::SeqCst);
+    wait_for_preview_state(&mut rt, "the greeting never ends", |rt| preview_button(rt).label.as_deref() == Some("Hear Maple"));
+    assert!(!has(&rt, "team-voice-preview-note"));
+    assert_eq!(line.hung_up.load(Ordering::SeqCst), 1);
+    let store = Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    assert_eq!(locust_core::voice_preview::saved(&store, "maple").unwrap()[4..], [7; 996]);
+    // What was asked of Codex: this voice, and a call with nothing of the person's in it.
+    let wire = std::fs::read_to_string(dir.0.join("wire")).unwrap();
+    let start = wire.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|sent| sent["method"] == "thread/realtime/start").expect("a call");
+    assert_eq!(start["params"]["voice"], "maple");
+    assert_eq!(start["params"]["includeStartupContext"], false);
+}
+
+#[test]
+fn stopping_a_first_hello_hangs_up_and_keeps_nothing() {
+    use std::sync::atomic::Ordering;
+    let (dir, mut rt, line) = first_hello_fixture();
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview_state(&mut rt, "the voice is never greeted", |_| line.asked.load(Ordering::SeqCst));
+    press_at(&mut rt, "team-voice-play");
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
+    wait_for_preview_state(&mut rt, "the call is never hung up", |_| line.hung_up.load(Ordering::SeqCst) == 1);
+    assert!(!has(&rt, "team-voice-preview-note"));
+    assert!(!dir.0.join("native/voice-previews/maple.webm").exists());
+}

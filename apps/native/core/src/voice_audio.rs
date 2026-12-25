@@ -45,6 +45,10 @@ pub trait Audio: Send + Sync {
     /// Whether `call` has anything to place a call with. Recording and playing need no peer, so having audio at all
     /// does not say.
     fn can_call(&self) -> bool { false }
+    /// A call that says `hello` (a WAV) in place of a microphone, which it neither opens nor asks for.
+    fn greeting(&self, _hello: &[u8], _cancel: &AtomicBool) -> Result<Box<dyn crate::voice_greeting::GreetingPeer>, String> {
+        Err("No voice can be called from here.".into())
+    }
     fn prepare_play(&self, audio: &[u8], cancel: Arc<AtomicBool>) -> Result<Box<dyn Playback>, String>;
     fn play(&self, audio: &[u8]) -> Result<Box<dyn Playback>, String> {
         let lease = self.prepare_play(audio, Arc::new(AtomicBool::new(false)))?;
