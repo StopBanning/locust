@@ -282,3 +282,28 @@ fn job226_collection_budget_refuses_incomplete_authority_before_unlinking(){
     assert!(bytes.metadata(MAX_SCAN_BYTES+1).is_err());
     assert!(f.row_path("old_before").is_file()&&f.blob(&before).is_file());
 }
+
+
+#[test]
+fn job226_completed_holds_wait_for_the_durable_birth_directory(){
+    for after in [false,true]{
+        let f=Fixture::new();
+        fs::write(f.work.join("note.txt"),"new before bytes").unwrap();
+        let managed=f.dir.join("managed-blobs");
+        if !after{FAIL_DIR_SYNC.with(|slot|*slot.borrow_mut()=Some(managed.clone()));}
+        let turn=Turn::begin(&f.store,&f.work);
+        if after{
+            fs::write(f.work.join("note.txt"),"new after bytes").unwrap();
+            FAIL_DIR_SYNC.with(|slot|*slot.borrow_mut()=Some(managed.clone()));
+            assert!(turn.finish(&f.store,"failed_sync").is_err());
+            assert!(!f.row_path("failed_sync").exists());
+        }else{
+            assert!(turn.before_text(&f.store,"note.txt").is_none(),"no before copy may be exposed after a failed birth-directory sync");
+            drop(turn);
+        }
+        assert!(FAIL_DIR_SYNC.with(|slot|slot.borrow().is_none()),"the real capture attempted that directory sync");
+        let path=fs::read_dir(f.dir.join("holds")).unwrap().next().unwrap().unwrap().path();
+        let held=read_json::<Held>(&f.store,&path).unwrap().unwrap();
+        assert!(matches!(held.phase,Phase::CapturingBefore|Phase::CapturingAfter),"failed sync is pending/unknown, not a completed durable state");
+    }
+}

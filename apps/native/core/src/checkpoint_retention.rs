@@ -101,7 +101,14 @@ pub(super) fn undo_lease(store:&Store,dir:&Path)->io::Result<Locked>{
 
 // A rename has to be durable before its predecessor is released. The Store
 // writer syncs the file; Unix also syncs the containing directory.
+#[cfg(test)]
+thread_local!{static FAIL_DIR_SYNC:std::cell::RefCell<Option<PathBuf>>=const{std::cell::RefCell::new(None)};}
 pub(super) fn sync_dir(dir:&Path)->io::Result<()>{
+    #[cfg(test)]
+    if FAIL_DIR_SYNC.with(|slot|{
+        let mut slot=slot.borrow_mut();
+        if slot.as_deref()==Some(dir){slot.take();true}else{false}
+    }){return Err(io::Error::other("Fixture directory sync failed."));}
     #[cfg(unix)]{File::open(dir)?.sync_all()?;}
     #[cfg(not(unix))]{let _=dir;}
     Ok(())
@@ -157,7 +164,11 @@ pub(super) fn save_blob(store:&Store,dir:&Path,digest:&str,bytes:&[u8])->io::Res
     if !valid_hash(digest){return Err(unknown());}
     let path=dir.join("blobs").join(digest);
     match metadata(&path)?{
-        None=>durable_save(store,&dir.join("managed-blobs"),digest,MANAGED_MARK)?,
+        // Marker data itself is synced by save. The capture has already
+        // durably held the unknown pending state, so the directories can
+        // be synced together once, before publishing the complete hold.
+        // A lost birth mark would only leave unowned, uncollectible bytes.
+        None=>save(store,&dir.join("managed-blobs"),digest,MANAGED_MARK)?,
         Some(m) if m.is_file()=>{},
         _=>return Err(unknown()),
     }
@@ -215,10 +226,17 @@ impl CaptureHold{
     fn persist(&self,store:&Store)->io::Result<()>{
         durable_save(store,&self.dir.join("holds"),&format!("{}.json",self.state.token),&serde_json::to_vec(&self.state).map_err(io::Error::other)?)
     }
+    fn sync_capture_dirs(&self)->io::Result<()>{
+        for kind in ["blobs","managed-blobs"]{
+            let dir=self.dir.join(kind);
+            if checked_dir(&dir)?{sync_dir(&dir)?;}
+        }
+        sync_dir(&self.dir)
+    }
     pub(super) fn before(&mut self,store:&Store,snapshot:&Snapshot)->io::Result<()>{
         self.state.before=snapshot.files.values().cloned().collect();
         self.state.phase=Phase::Before;
-        if checked_dir(&self.dir.join("blobs"))?{sync_dir(&self.dir.join("blobs"))?;sync_dir(&self.dir)?;}
+        self.sync_capture_dirs()?;
         self.persist(store)?;
         #[cfg(test)] pause_at("before-held");
         Ok(())
@@ -233,7 +251,7 @@ impl CaptureHold{
     pub(super) fn after(&mut self,store:&Store,snapshot:&Snapshot)->io::Result<()>{
         self.state.after=snapshot.files.values().cloned().collect();
         self.state.phase=Phase::After;
-        if checked_dir(&self.dir.join("blobs"))?{sync_dir(&self.dir.join("blobs"))?;sync_dir(&self.dir)?;}
+        self.sync_capture_dirs()?;
         self.persist(store)?;
         #[cfg(test)] pause_at("after-held");
         Ok(())
