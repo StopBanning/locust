@@ -2089,3 +2089,28 @@ fn job221_window_keep_cannot_pass_a_browser_held_operation(){
     drop(guard);
     assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
 }
+
+#[test]
+fn job223_compare_unknown_reopen_button_does_not_send(){
+    use locust_core::compare::{CompareRoute,CompareStore,CreateCompareInput,UNKNOWN_COMPARISON,ACKNOWLEDGED_UNKNOWN};
+    let (_dirs,store,rt)=window();let mut rt=Box::new(rt);
+    let compare=CompareStore::from_store(&store).unwrap().create(CreateCompareInput{
+        teammate_id:None,prompt:"Compare".into(),routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("claude","b")],
+        changes:false,changes_in:None,blind:false,base:None,rerun_of:None
+    }).unwrap();
+    let id=compare.compare_id.clone();
+    drop(locust_core::compare::begin_operation(&store,&id).unwrap());
+    std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+    std::fs::write(store.root().join("compare-operations").join(format!("{id}.lock")),b"begin start-a compare_send_1_2\n").unwrap();
+    assert!(matches!(locust_core::compare::begin_operation(&store,&id),Err(e) if e==UNKNOWN_COMPARISON));
+    rt.update(|s,_|{
+        crate::pages::show(s,crate::pages::Page::Compare);
+        s.compare.active_id=Some(id.clone());s.compare.compares=vec![compare.clone()];s.compare.loaded=true;
+        s.compare.problem=Some(UNKNOWN_COMPARISON.into());
+    });
+    click(&mut rt,"compare-reopen-unknown");
+    pump(&mut rt,"unknown acknowledged",|s|s.compare.problem.as_deref()==Some(ACKNOWLEDGED_UNKNOWN));
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
+    assert!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().next().is_none(),"acknowledgement never launches an agent");
+    assert!(rt.find("compare-reopen-unknown").is_none());
+}

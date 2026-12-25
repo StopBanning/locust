@@ -274,3 +274,30 @@ fn job223_exact_trashed_marker_says_it_started_without_reattaching_it(){
     let saved=store.get(&compare.compare_id).unwrap().unwrap();
     assert!(saved.slots[0].mission_ids.is_empty()&&saved.slots[0].refused.is_none());
 }
+
+#[test]
+fn job223_person_can_reopen_old_unknown_without_an_automatic_send_but_not_while_owner_is_held(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut op)=store.create_guarded(input()).unwrap();
+    let marker=op.begin_send("start-a").unwrap();drop(op);
+    std::fs::create_dir_all(f.store.ledger_dir().unwrap()).unwrap();
+    let lost=std::panic::catch_unwind(||{
+        let _=with_marked_admission(&f.store,&marker,||{
+            assert!(acknowledge_unknown(&f.store,&compare.compare_id).is_err(),"the person cannot release an active owner");
+            panic!("fixture engine stopped with no outcome");
+        });
+    });assert!(lost.is_err());
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    assert!(acknowledge_unknown(&f.store,&compare.compare_id).is_ok());
+    assert!(begin_operation(&f.store,&compare.compare_id).is_ok());
+    let saved=store.get(&compare.compare_id).unwrap().unwrap();
+    assert!(saved.slots[0].mission_ids.is_empty()&&saved.slots[0].refused.is_none());
+    assert!(with_marked_admission(&f.store,&marker,||panic!("acknowledgement replayed the old request")).is_err());
+
+    let old=pending(&f,&compare.compare_id,"judge-1",600);
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    assert!(acknowledge_unknown(&f.store,&compare.compare_id).is_ok());
+    assert!(begin_operation(&f.store,&compare.compare_id).is_ok());
+    assert!(old.starts_with("compare_send_1_"));
+    assert_eq!(store.get(&compare.compare_id).unwrap().unwrap(),saved);
+}

@@ -1144,7 +1144,7 @@ pub const ACKNOWLEDGED_UNKNOWN:&str="The earlier ask may already have been sent.
 pub fn acknowledge_unknown(store:&Store,id:&str)->Result<Compare,String>{
     if !valid_compare_id(id){return Err("That comparison is no longer here.".into());}
     let comparisons=CompareStore::from_store(store)?;
-    let cmp=comparisons.get(id)?.ok_or(UNKNOWN_COMPARISON)?;
+    comparisons.get(id)?.ok_or(UNKNOWN_COMPARISON)?;
     let gate=crate::shared_write::try_lock_at(store,&store.root().join(OPERATIONS),id).map_err(|_|OPERATION_BUSY.to_owned())?;
     let mut operation=CompareOperation::opened(gate,store,id)?;
     // Known outcomes always go through the same repair first.
@@ -1167,7 +1167,7 @@ pub fn acknowledge_unknown(store:&Store,id:&str)->Result<Compare,String>{
     }
     drop(admission);
     for key in pending.keys(){operation.finish_send(key)?;}
-    Ok(cmp)
+    comparisons.get(id)?.ok_or_else(||UNKNOWN_COMPARISON.into())
 }
 
 /// The exact words of a column's last admitted turn, from this profile.
