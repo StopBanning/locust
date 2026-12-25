@@ -1,0 +1,53 @@
+use super::*;
+
+#[test]
+fn queries_are_answered_at_their_cursor_once_across_reads_and_never_echo_titles() {
+    let (mut p, rx, pipe) = test_protocol(TerminalColors { foreground: [0x12,0x34,0x56], background: [0x78,0x9a,0xbc], cursor: [0xde,0xf0,0x01] });
+    p.process(b"abc\x1b[");
+    assert!(rx.try_recv().is_err());
+    p.process(b"6n\x1b[7;8H\x1b[?6n\x1b[5n\x1b[c\x1b[>c");
+    for expected in [b"\x1b[1;4R".as_slice(), b"\x1b[?7;8R", b"\x1b[0n", b"\x1b[?1;2c", b"\x1b[>0;276;0c"] {
+        assert_eq!(rx.try_recv().unwrap(),expected);
+    }
+    p.process(b"\x1b]10;?;?;?\x1b");
+    assert!(rx.try_recv().is_err());
+    p.process(b"\\");
+    for expected in [b"\x1b]10;rgb:1212/3434/5656\x1b\\".as_slice(), b"\x1b]11;rgb:7878/9a9a/bcbc\x1b\\", b"\x1b]12;rgb:dede/f0f0/0101\x1b\\"] {
+        assert_eq!(rx.try_recv().unwrap(),expected);
+    }
+    p.process(b"\x1b]0;private label?\x07\x1b]2;private title?\x07\x1b[21t\x1b[20t\x1b[?5n\x1b[1c\x1b[>1c\x1b[575n\x1b]52;c;?\x07\x1bPignored\x1b\\");
+    assert!(rx.try_recv().is_err(),"no title, clipboard or arbitrary response");
+    p.process(b"\x1b[?2004$p\x1b[?2004h\x1b[?2004$p\x1b[?1006h\x1b[?1006$p\x1b[?9000$p");
+    for expected in [b"\x1b[?2004;2$y".as_slice(),b"\x1b[?2004;1$y",b"\x1b[?1006;1$y",b"\x1b[?9000;0$y"] {
+        assert_eq!(rx.try_recv().unwrap(),expected);
+    }
+    pipe.close();
+    // The empty wake is a writer sentinel, never a PTY payload.
+    if let Ok(wake)=rx.try_recv(){assert!(wake.is_empty());}
+    p.process(b"\x1b[5n\x1b]11;?\x07");
+    assert!(rx.try_recv().is_err(),"a closed terminal cannot enqueue");
+}
+
+#[test]
+fn query_flood_is_bounded_and_user_input_gets_a_plain_refusal_instead_of_silent_loss() {
+    let (mut p, rx, pipe) = test_protocol(TerminalColors::default());
+    for _ in 0..10_000 { p.process(b"\x1b[5n"); }
+    assert!(pipe.input(b"typed").unwrap_err().contains("not sent"));
+    let replies:Vec<_>=rx.try_iter().collect();
+    assert_eq!(replies.len(),MAX_PENDING_INPUT);
+    assert!(replies.iter().all(|b| b == b"\x1b[0n"));
+    pipe.input(b"typed").unwrap();
+    assert_eq!(rx.try_recv().unwrap(),b"typed");
+}
+
+#[test]
+#[cfg(unix)]
+fn the_real_pty_receives_the_device_report_without_a_window_poll() {
+    let mut t=Terminal::open(&std::env::temp_dir(),Path::new("/bin/sh"),&[
+        "-c", "stty raw -echo; printf '\\033[5n'; r=$(dd bs=1 count=4 2>/dev/null); [ \"$r\" = \"$(printf '\\033[0n')\" ] && printf 'answer received'"]).unwrap();
+    // Not a UI poll: only the PTY's own reader and writer can supply the reply.
+    crate::load_waits::wait_for("the program received its status answer",||{
+        crate::invariants::lock(&t.screen).screen().contents().contains("answer received")
+    });
+    t.poll().unwrap();
+}
