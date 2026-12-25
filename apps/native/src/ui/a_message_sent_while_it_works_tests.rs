@@ -308,6 +308,7 @@ fn job224_old_steer_button_cannot_take_the_replacement_queue_words(){
     rt.update(|s,_|s.queue_rows=vec![queued_row("new","New words.",vec![])]);
     // The data answer arrived before the next frame replaces this closure.
     rt.pointer_up(x,y);
+    rt.frame(0.016); // execute the actual queued Press
     assert_eq!(rt.state.queue_rows,vec![queued_row("new","New words.",vec![])]);
     assert!(!rt.state.steering.is_pending());
 }

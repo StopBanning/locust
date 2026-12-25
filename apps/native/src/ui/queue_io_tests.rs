@@ -722,6 +722,7 @@ fn job224_old_edit_button_cannot_remove_the_row_that_replaced_it(){
     let replacement=composer::queue_store::write_observed(&disk.1,&old,&[replacement],None,&[],true).unwrap();
     rt.update(|s,_|{s.queue_io.observed=replacement.clone();s.queue_rows=replacement;});
     rt.pointer_up(x+w/2.,y+h/2.);
+    rt.frame(0.016); // queued Press runs before the replacement tree commits
     assert!(!rt.state.queue_io.writing());
     assert!(rt.state.draft.text.is_empty());
     assert_eq!(disk.rows()[0].id,"new");
