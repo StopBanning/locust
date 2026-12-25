@@ -69,9 +69,10 @@ pub struct Responses {
     colors: Arc<Mutex<TerminalColors>>,
     mouse:MouseMode,
     origin:bool,
+    osc_cancelled:bool,
 }
 impl Responses {
-    pub(super) fn new(pipe:InputPipe,colors:TerminalColors)->Self{Self{pipe,colors:Arc::new(Mutex::new(colors)),mouse:MouseMode::default(),origin:false}}
+    pub(super) fn new(pipe:InputPipe,colors:TerminalColors)->Self{Self{pipe,colors:Arc::new(Mutex::new(colors)),mouse:MouseMode::default(),origin:false,osc_cancelled:false}}
     pub(super) fn colors(&self)->Arc<Mutex<TerminalColors>>{self.colors.clone()}
     fn send(&self,bytes:impl Into<Vec<u8>>){self.pipe.answer(bytes.into());}
 }
@@ -85,9 +86,24 @@ impl LiveParser {
     pub fn set_size(&mut self,rows:std::num::NonZeroU16,cols:std::num::NonZeroU16){self.inner.set_size(rows,cols);}
     pub fn mouse_mode(&self)->MouseMode{self.inner.callbacks().mouse}
     pub fn process(&mut self,bytes:&[u8]){
+        // If a prior parser panic interrupted a cancellation, it cannot
+        // suppress a later frame's independent query.
+        self.inner.callbacks_mut().osc_cancelled=false;
         let mut start=0;
         for (i,b) in bytes.iter().copied().enumerate(){
-            if let Some(mode)=self.scan.advance(b,self.mouse_mode()){
+            let changed=self.scan.advance(b,self.mouse_mode());
+            if matches!(b,0x18|0x1a){
+                // xterm EscapeSequenceParser.ts:119,743–744 aborts OSC
+                // on CAN/SUB. vte dispatches its OSC callback on these
+                // controls as well as BEL/ESC, without exposing which
+                // terminator was used. Isolate just that control byte
+                // and suppress only its OSC response.
+                if start<i{self.inner.process(&bytes[start..i]);}
+                self.inner.callbacks_mut().osc_cancelled=true;
+                self.inner.process(&bytes[i..=i]);
+                self.inner.callbacks_mut().osc_cancelled=false;
+                start=i+1;
+            } else if let Some(mode)=changed{
                 self.inner.process(&bytes[start..=i]);
                 let responses=self.inner.callbacks_mut();
                 responses.mouse=mode;
@@ -147,6 +163,7 @@ impl vt100::Callbacks for Responses {
         }
     }
     fn unhandled_osc(&mut self,_:&mut vt100::Screen,params:&[&[u8]]){
+        if self.osc_cancelled{return}
         let Some((first,rest))=params.split_first()else{return};
         let offset=match *first{b"10"=>0,b"11"=>1,b"12"=>2,_=>return};
         let colors=*crate::invariants::lock(&self.colors);
