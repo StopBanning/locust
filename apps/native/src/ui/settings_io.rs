@@ -540,6 +540,7 @@ mod job225_tests {
         let (seen,release)=gate(&mut rt.state);
         press(&mut rt,"settings-theme-light");assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
         assert_eq!(rt.state.appearance,Some(false),"the pressed theme is immediate");
+        for _ in 0..24{rt.frame(0.016);} // Finish the first theme's visual transition while its write is held.
         // A first write refuses; later Look is a separate field. It may
         // not persist the first unconfirmed Theme.
         press(&mut rt,"settings-look-liquid");
@@ -552,6 +553,8 @@ mod job225_tests {
         std::fs::remove_dir(&file).unwrap();
         workspace_settings::save_appearance(&store,AppearancePrefs::default()).unwrap();
         release.send(()).unwrap();finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(rt.state.settings_panel.error.is_empty(),"the later Look write answered: {}",rt.state.settings_panel.error);
+        assert_eq!(rt.state.settings_panel.look,LookChoice::Liquid);
         let saved=workspace_settings::load_appearance(&store);
         assert_eq!(saved.theme,ThemeChoice::Dark);assert_eq!(saved.look,LookChoice::Liquid);
     }
@@ -599,6 +602,7 @@ mod job225_tests {
         redraw(&mut rt);
         for _ in 0..24{rt.frame(0.016);} // The newly mounted editor must be hittable.
         rt.update(|s,_|reload(s));answered(&rt.state);
+        rt.frame(0.016);
         let (x,y)=rt.find("settings-check-command").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);
         rt.frame(0.016);rt.paste("npm test");rt.frame(0.016);
         assert_eq!(rt.state.settings_panel.check_command.text,"npm test","the real editor accepts typing BEFORE the old receipt");
