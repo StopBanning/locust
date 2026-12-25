@@ -454,6 +454,20 @@ pub(super) fn register_actions(handlers:&mut HashMap<String,DeskHandler>,store:S
     }
     {
         let store=store.clone();let shared=shared.clone();
+        handlers.insert(locust_core::desk_recovery::RESUME.into(),Arc::new(move|_,args|{
+            let scope=owned(&shared.lock().unwrap_or_else(|e|e.into_inner()),&store)?;
+            #[cfg(test)]
+            let stand_in={shared.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone()};
+            #[cfg(test)]
+            let engine=stand_in.as_deref().unwrap_or_else(||locust_core::engine_api::api());
+            #[cfg(not(test))]
+            let engine=locust_core::engine_api::api();
+            locust_core::desk_recovery::resume(&store,scope.workspace.as_deref(),engine,args)
+        }));
+    }
+
+    {
+        let store=store.clone();let shared=shared.clone();
         handlers.insert(locust_core::desk_recovery::UNDO.into(),Arc::new(move|_,args|{
             owned(&shared.lock().unwrap_or_else(|e|e.into_inner()),&store)?;
             #[cfg(test)]

@@ -7,6 +7,7 @@ use std::{collections::{HashMap,HashSet},path::{Path,PathBuf}};
 
 pub const READ:&str="turn-undo:state";
 pub const UNDO:&str="turn-undo:undo";
+pub const RESUME:&str="mission:resume";
 const UNKNOWN:&str="The turn's Undo record could not be read.";
 
 struct Address{mission:String,folder:PathBuf}
@@ -71,6 +72,24 @@ pub fn act(engine:&dyn EngineApi,args:&[DeskValue])->Result<DeskValue,String>{
     // A mutation asks the owner again. No lost-answer retry, and no
     // pathname from the browser can cross the engine wire.
     engine.undo_recorded_turn(run).map(DeskValue::Json)
+}
+/// Electron's Resume request has only a source mission and route. The
+/// chosen folder is the host receipt, never a field in that browser packet.
+pub fn resume(store:&Store,folder:Option<&Path>,engine:&dyn EngineApi,args:&[DeskValue])->Result<DeskValue,String>{
+    let invalid=||DeskValue::Json(json!({"ok":false,"error":{"code":"INTERNAL_ERROR","message":"The resume request was rejected."}}));
+    let [DeskValue::Json(request)]=args else{return Ok(invalid());};
+    let Some(mission)=request["missionId"].as_str().filter(|m|crate::ledger::safe_id(m))else{return Ok(DeskValue::Json(json!({"ok":false,"error":{"code":"RUN_NOT_ACTIVE","message":"That mission id is not one this app wrote."}})));};
+    let Some(folder)=folder else{return Ok(DeskValue::Json(json!({"ok":false,"error":{"code":"NO_WORKSPACE","message":"Choose the folder your teammates work in first."}})));};
+    let runtime=request["runtime"].as_str().filter(|r|crate::mode_facts::runtime_capabilities(r).is_some()).unwrap_or("codex");
+    let mode=crate::native::requested_mode(request["mode"].as_str());
+    if mode==crate::approval::Mode::Auto{return Err(crate::desk::WINDOW_ONLY_SAYS.into());}
+    crate::desk_actions::desk_queue_destination(store,folder,mission)?;
+    let request=crate::native::ResumeRequest{mission:mission.into(),runtime:runtime.into(),mode:mode.as_str().into(),
+        model:request["model"].as_str().map(str::to_owned),effort:request["effort"].as_str().map(str::to_owned),
+        account:request["account"].as_str().map(str::to_owned),folder:folder.to_owned()};
+    engine.resume_recorded(request).map(DeskValue::Json).map_err(|why|if crate::desk_actions::unknown(&why){
+        "Resume not confirmed. Check the conversation before trying again.".into()
+    }else{why})
 }
 pub(crate) fn undo_at(store:&Store,run:&str)->Result<Value,String>{
     match Book::load(store)?.address(store,run)?{

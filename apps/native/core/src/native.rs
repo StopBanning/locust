@@ -2704,6 +2704,101 @@ fn resume_from_checkpoint(
         .map_err(|why| format!("The mission could not be resumed. {why}"))
 }
 
+/// A browser Resume has an explicit route, source and the host's chosen
+/// project. The owner rechecks the source; a wire client cannot make the
+/// ordinary carry API stand in for this operation.
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+pub struct ResumeRequest{
+    pub mission:String,pub runtime:String,pub mode:String,
+    pub model:Option<String>,pub effort:Option<String>,pub account:Option<String>,
+    pub folder:PathBuf,
+}
+struct ResumePrepared{anchor:String,mission:String,link:Value,omitted:Vec<String>}
+static RESUMING:Mutex<Vec<String>>=Mutex::new(Vec::new());
+struct ResumeClaim(String);
+impl Drop for ResumeClaim{
+    fn drop(&mut self){crate::invariants::lock(&RESUMING).retain(|m|m!=&self.0);}
+}
+pub fn resume_recorded(request:ResumeRequest)->Result<Value,String>{
+    let store=store().ok_or("Native data folder could not be determined.")?;
+    resume_recorded_with(&store,request,&|m|owns(m),|job,origin,prepared|send_inner_with_place(job,origin,None,None,Some(prepared)))
+}
+fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)->bool,
+    start:impl FnOnce(Send,Origin,&ResumePrepared)->Result<Started,String>)->Result<Value,String>{
+    let error=|code:&str,message:&str|json!({"ok":false,"error":{"code":code,"message":message}});
+    let refused=|message:&str|error("HANDOFF_REFUSED",message);
+    if !ledger::safe_id(&request.mission){return Ok(error("RUN_NOT_ACTIVE","That mission id is not one this app wrote."));}
+    let mission=&request.mission;
+    let mode=requested_mode(Some(&request.mode));
+    if mode==Mode::Auto{return Err(crate::desk::WINDOW_ONLY_SAYS.into());}
+    // A source may have been removed or carried elsewhere since the
+    // browser showed it. Reuse the existing local conversation authority.
+    if let Err(why)=crate::desk_actions::desk_queue_destination(store,&request.folder,mission){return Ok(refused(&why));}
+    let anchor=crate::desk_actions::conversation_root(store,mission)?;
+    if active(mission)||active(&anchor){return Ok(refused("That mission is still running, so there is nothing to resume."));}
+    if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str()){
+        return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
+    }
+    let _claim={
+        let mut claims=crate::invariants::lock(&RESUMING);
+        if claims.contains(mission){return Ok(refused("That mission is already being resumed."));}
+        claims.push(mission.clone());ResumeClaim(mission.clone())
+    };
+    if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str())||active(&anchor)||active(mission){
+        return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
+    }
+    let (path,record)=match crate::desk_actions::recorded_ledger(store,mission){
+        Ok(r)=>r,Err(_)=>return Ok(refused("That mission could not be read back from the local ledger, so there is nothing to continue from.")),
+    };
+    // Electron's data folder is read-only. A typed service must be able
+    // to vouch for the checkpoint it names in its response.
+    if !store.ledger_dir().is_ok_and(|d|path.starts_with(d)){
+        return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
+    }
+    let metadata=record.records.first().and_then(|r|r.get("metadata")).ok_or("The mission could not be reconciled, so nothing was resumed.")?;
+    let route=recorded_turn_route(metadata).ok_or("The conversation's route could not be read.")?;
+    let switching=route.runtime!=request.runtime||route.account!=request.account;
+    let epoch=record.records.iter().filter_map(|r|r["checkpoint"]["epoch"].as_u64()).max().unwrap_or(0)+1;
+    let events=record.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
+    let reason=if switching{"route-switch"}else{"manual"};
+    let checkpoint=crate::carry_on::reconcile(metadata,&events,false,reason,epoch,&crate::ledger_write::now());
+    if checkpoint["resumeSafety"]=="unsafe"{
+        return Ok(refused(&format!("This mission cannot be resumed: {}",checkpoint["safetyReason"].as_str().unwrap_or_default())));
+    }
+    let owners=crate::people::presentation_owners(store)?.0;
+    let mut teammate=match owners.get(mission){
+        Some(id)=>roster_in(store)?.into_iter().find(|t|t.id==*id).ok_or("That teammate is no longer in the team.")?,
+        None=>nobody(None,None),
+    };
+    let workspace=metadata["workspaceId"].as_str().filter(|s|!s.is_empty()&&*s!="native").ok_or("The conversation's folder could not be read.")?;
+    let folder=match run_folder_choice(store,store.electron(),&teammate,Some(request.folder.clone()),Some(workspace))?{
+        RunFolder::Here(path)=>path.canonicalize().map_err(|_|"The conversation's folder could not be read.")?,
+        why=>return Ok(refused(&why.refusal().unwrap_or_default())),
+    };
+    // The exact requested route (missing model/effort/account is the
+    // requested default, not the old account). Ordinary Send then applies
+    // its own policy, spend, mode and account admission checks.
+    teammate.runtime=Some(request.runtime.clone());teammate.model=request.model.clone();teammate.account=request.account.clone();
+    let original=metadata["prompt"].as_str().unwrap_or_default();
+    let file=crate::carry_on::long_task_file(original,&folder,mission);
+    let Some(brief)=crate::carry_on::compose_handoff_brief(original,&checkpoint,crate::carry_on::display_name(&route.runtime),
+        None,&[],crate::carry_on::how_turn_ended(&events),&[],file.as_deref())else{return Ok(refused("The original request is too long to carry into a resumed run."));};
+    let prompt=match &file{Some(file)=>crate::attachments::with_attachments(&brief.prompt,std::slice::from_ref(file)),None=>brief.prompt};
+    if crate::ledger_write::append_checkpoint(&path,&checkpoint).is_err(){
+        return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
+    }
+    let prepared=ResumePrepared{anchor:anchor.clone(),mission:mission.clone(),link:json!({"missionId":mission,"checkpointEpoch":epoch,"reason":if switching{"route-switch"}else{"follow-up"}}),omitted:brief.omitted};
+    let job=Send{teammate,conversation:Some(anchor.clone()),prompt,model:request.model,effort:request.effort};
+    let origin=Origin{mode:Some(mode),folder:Some(folder),started_by:Some(json!({"kind":"resume","epoch":epoch})),
+        runtime:Some(request.runtime),account:Some(request.account),..Default::default()};
+    let started=match start(job,origin,&prepared){
+        Ok(started)=>started,
+        Err(why)=>return Ok(error("RUNTIME_START_FAILED",&format!("The mission could not be resumed. {why}"))),
+    };
+    crate::desk_actions::resume_receipt(store,started,&anchor,mission,epoch)
+        .ok_or("Resume not confirmed. Check the conversation before trying again.".into())
+}
+
 /// main/carry-on.ts onRunEnded: when the person picked an agent in Settings and turned on Without asking, a turn
 /// that stopped on its plan, provider or process is carried on to it at once; when that cannot be, the stopped turn
 /// says why in its own thread.
@@ -3461,7 +3556,7 @@ pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
 }
 
 fn send_inner(job: Send, origin: Origin, handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
-    send_inner_with_place(job, origin, handoff, None)
+    send_inner_with_place(job, origin, handoff, None, None)
 }
 
 /// An explicitly addressed cloud send never falls through to the local
@@ -3475,7 +3570,7 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
         return Err(CloudDispatchError::RuntimeStartFailed { message: crate::cloud_service::OFF_REASON.into() });
     }
     let mut cloud_error = None;
-    send_inner_with_place(job, origin, None, Some(&mut cloud_error))
+    send_inner_with_place(job, origin, None, Some(&mut cloud_error), None)
         .map_err(|message| cloud_error.unwrap_or(CloudDispatchError::RuntimeStartFailed { message }))
 }
 
@@ -3483,7 +3578,7 @@ pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_tur
 #[path = "native/cloud_native.rs"]
 mod cloud_native;
 
-fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>) -> Result<Started, String> {
+fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>, checkpoint_resume:Option<&ResumePrepared>) -> Result<Started, String> {
     let cloud = cloud_error.is_some();
     if CLOSING.load(Ordering::SeqCst) {
         return Err(SHUTTING_DOWN.into());
@@ -3786,6 +3881,15 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         let tip = prior.metadata["missionId"].as_str().ok_or(live_handoff::NOT_ACTIVE)?.to_owned();
         switched = Some(route_switch_from(&store, &tip, prior, None, &origin.left_out_by_you, origin.folder.as_deref(), true)?);
         (None, None, Some(tip))
+    } else if let Some(prepared)=checkpoint_resume {
+        // Explicit Resume is a new session briefed from the actual
+        // checkpoint, even on the same runtime (codex-mission.ts:3792–3808).
+        // Do not enter ordinary follow-up or route-switch reconciliation.
+        if real_tip(&prepared.anchor).ok().as_deref()!=Some(prepared.mission.as_str())||owns(&prepared.mission){
+            return Err("A later turn continues this conversation, so this one is not resumed.".into());
+        }
+        rewind_link=Some(prepared.link.clone());
+        (None,None,Some(prepared.mission.clone()))
     } else if let Some(side) = &side_req {
         let prepared = crate::side_question::prepare(&side.of, runtime_name, mode, &job.prompt)?;
         side_prompt = Some(prepared.runtime_prompt);
@@ -4333,6 +4437,13 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let flag = Arc::new(AtomicBool::new(false));
     let registered = register_turn(&id, &anchor, &job.teammate, &folder, runtime_name, effective_account.as_deref(),
         side_slot.as_deref(), compare_slot.as_deref(), &flag, handoff.as_deref(), false)?;
+    // Now the ordinary anchor is reserved: a competing start cannot slip
+    // between the final exact-tip read and the new ledger's admission.
+    if let Some(prepared)=checkpoint_resume{
+        if real_tip(&prepared.anchor).ok().as_deref()!=Some(prepared.mission.as_str()){
+            return Err("A later turn continues this conversation, so this one is not resumed.".into());
+        }
+    }
     drop(account_starting);
     let channel = approvals_channel();
     // Claude Code asks through the bridge in every mode but Auto, as Electron's host has it: a connector, a web fetch
@@ -4471,6 +4582,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     }
     if let Some(link) = &rewind_link {
         extra["continuesFrom"] = link.clone();
+    }
+    if let Some(prepared)=checkpoint_resume{
+        extra["resumeOmittedBriefing"]=json!(prepared.omitted);
     }
     if let Some(switch) = &switched {
         extra["continuesFrom"] = switch.link.clone();

@@ -138,7 +138,7 @@ const DESKTOP_SEND: &str = "This kind of message must be sent from Locust on you
 pub(crate) fn recorded(store: &Store, id: &str) -> Result<Value, String> {
     Ok(recorded_ledger(store,id)?.1.records[0]["metadata"].clone())
 }
-fn recorded_ledger(store: &Store, id: &str) -> Result<(PathBuf,crate::ledger::Recovered), String> {
+pub(crate) fn recorded_ledger(store: &Store, id: &str) -> Result<(PathBuf,crate::ledger::Recovered), String> {
     use std::io::ErrorKind;
     if !crate::ledger::safe_id(id) { return Err(BAD_CONVERSATION.into()); }
     // Native wins; only a missing file may fall back. No browser path, no
@@ -382,6 +382,9 @@ fn start_error_code(error: &str) -> &'static str {
 /// never the browser's requested route. Native's admission writes the same
 /// ids as the engine returns (`ledger_write.rs:1167–1195`).
 fn start_receipt(store: &Store, started: Started, conversation: Option<&str>, previous: Option<&str>) -> Option<Value> {
+    start_receipt_kind(store,started,conversation,previous,false)
+}
+fn start_receipt_kind(store:&Store,started:Started,conversation:Option<&str>,previous:Option<&str>, explicit_resume:bool)->Option<Value>{
     let mission = started.turn.filter(|id| crate::ledger::safe_id(id))?;
     if started.conversation_id != conversation.unwrap_or(&mission) || previous == Some(mission.as_str()) { return None; }
     let path = store.check(&store.ledger_dir().ok()?.join(format!("{mission}.jsonl"))).ok()?;
@@ -423,7 +426,7 @@ fn start_receipt(store: &Store, started: Started, conversation: Option<&str>, pr
     if let Some(account) = metadata["account"].as_str() { data["account"] = json!(account); }
     let link = &metadata["continuesFrom"];
     if link["missionId"].as_str() != previous { return None; }
-    if let Some(prior) = previous {
+    if let Some(prior) = previous.filter(|_|!explicit_resume) {
         if link["reason"] == "route-switch" {
             let record = recorded(store,prior).ok()?;
             let mut switched = json!({"missionId":prior,"runtime":record["runtime"].as_str()?,
@@ -438,6 +441,30 @@ fn start_receipt(store: &Store, started: Started, conversation: Option<&str>, pr
         } else { return None; }
     }
     Some(json!({"ok":true,"data":data}))
+}
+
+/// An explicit Resume includes the complete ordinary start receipt, plus
+/// the one checkpoint actually written to the source and named by the
+/// successor (codex-mission.ts:3817–3825). It is not an ordinary follow-up
+/// or a carry-on response reconstructed from requested options.
+pub(crate) fn resume_receipt(store:&Store,started:Started,anchor:&str,source:&str,epoch:u64)->Option<Value>{
+    let mission=started.turn.clone()?;
+    let mut result=start_receipt_kind(store,started,Some(anchor),Some(source),true)?;
+    let actual=recorded(store,&mission).ok()?;
+    let link=&actual["continuesFrom"];
+    if actual["startedBy"]["kind"]!="resume"||actual["startedBy"]["epoch"]!=epoch||link["checkpointEpoch"]!=epoch{return None;}
+    if !matches!(link["reason"].as_str(),Some("follow-up"|"route-switch"))||link.get("runtimeThreadId").is_some(){return None;}
+    let (_,old)=recorded_ledger(store,source).ok()?;
+    let checkpoint=old.records.iter().filter_map(|r|r.get("checkpoint")).find(|c|c["epoch"]==epoch)?;
+    let safety=checkpoint["resumeSafety"].as_str().filter(|s|matches!(*s,"safe"|"approval-required"))?;
+    let count=checkpoint["unsettledActions"].as_array()?.len();
+    let omitted=actual["resumeOmittedBriefing"].as_array()?.clone();
+    if !omitted.iter().all(Value::is_string){return None;}
+    result["data"]["continuesFrom"]=json!({"missionId":source,"checkpointEpoch":epoch});
+    result["data"]["resumeSafety"]=json!(safety);
+    result["data"]["omittedBriefing"]=json!(omitted);
+    result["data"]["unsettledCount"]=json!(count);
+    Some(result)
 }
 
 fn stop(engine: &dyn EngineApi, request: &Value) -> Result<Value, String> {
