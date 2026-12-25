@@ -693,7 +693,8 @@ fn job222_discovery_log_records_real_probe_starts_and_late_finishes_in_order(){
     let rows=log.replay().unwrap();
     assert_eq!(rows.iter().map(|r|r["kind"].as_str().unwrap()).collect::<Vec<_>>(),["started","probe.started","probe.finished","finished"]);
     assert_eq!(rows[1]["bin"],"cursor-agent");assert_eq!(rows[1]["id"],"cursor");assert_eq!(rows[2]["outcome"],"missing");
-    log.reasked("cursor");assert_eq!(log.replay().unwrap().last().unwrap()["kind"],"reasked");
+    assert!(discover_one_logged(&machine,"cursor",&log).is_some());assert_eq!(log.replay().unwrap().last().unwrap()["kind"],"reasked");
+    let before=log.replay();assert!(discover_one_logged(&machine,"unknown-runtime",&log).is_none());assert_eq!(before,log.replay());
     let (release,wait)=std::sync::mpsc::channel();
     let (finished,heard)=std::sync::mpsc::channel();
     let antigravity=SweepCheck{id:"antigravity".into(),pending:Box::new(||pending_found("antigravity","Antigravity")),

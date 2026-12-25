@@ -170,11 +170,12 @@ fn job222_browser_mcp_reads_only_the_existing_door_and_claude_status(){
     let (entered,heard)=std::sync::mpsc::channel();let (release,held)=std::sync::mpsc::channel();
     let held=std::sync::Mutex::new(Some(held));
     let available=Arc::new(std::sync::atomic::AtomicBool::new(true));let online=available.clone();
+    let enabled=Arc::new(std::sync::atomic::AtomicBool::new(true));let on=enabled.clone();
     let old=crate::TEST_DOOR.with(|host|host.replace(Some(Arc::new(move|change|{
         assert_eq!(change,DoorChange::Read);assert_ne!(std::thread::current().id(),here);
         if let Some(wait)=held.lock().unwrap().take(){entered.send(()).unwrap();wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}
         if !online.load(Ordering::Acquire){return Err("opaque-fixture".into());}
-        Ok(locust_core::door::State{settings:locust_core::door::Settings{enabled:true,own_mode:true,editor_seen:true,..Default::default()},
+        Ok(locust_core::door::State{settings:locust_core::door::Settings{enabled:on.load(Ordering::Acquire),own_mode:true,editor_seen:true,..Default::default()},
             claude_command:Some("fixture setup".into()),codex_config:Some("fixture config".into()),
             openclaw_command:Some("fixture openclaw".into()),message:None})
     }))));
@@ -204,13 +205,17 @@ fn job222_browser_mcp_reads_only_the_existing_door_and_claude_status(){
         job219_request("valid-state-bad-claude","locust-mcp:claude-app",json!({"enable":true}))]));
     pump_until(&mut rt,"arguments refuse while state valid",|_|["valid-state-bad-door","valid-state-bad-claude"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
     for id in ["valid-state-bad-door","valid-state-bad-claude"] {assert_eq!(job219_desk_answer(&relay,&browser,id).unwrap()["ok"],false);}
+    enabled.store(false,Ordering::Release);
+    desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"off","channel":"locust-mcp:get","args":"[]"}]));
+    pump_until(&mut rt,"off has no setup",|_|job219_desk_answer(&relay,&browser,"off").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"off"),json!({"enabled":false,"ownMode":true,"editorSeen":true}));
     std::fs::write(&marks,json!({"changedAt":"invalid"}).to_string()).unwrap();
-    desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"malformed-marks","channel":"locust-mcp:claude-app","args":"[]"}]));
+    desk_frame(&relay,&browser,4,json!([{"kind":"call","id":"malformed-marks","channel":"locust-mcp:claude-app","args":"[]"}]));
     pump_until(&mut rt,"malformed marks",|_|job219_desk_answer(&relay,&browser,"malformed-marks").is_some());
     assert_eq!(job219_desk_answer(&relay,&browser,"malformed-marks").unwrap()["ok"],false);
     available.store(false,Ordering::Release);
     std::fs::write(&marks,"bad").unwrap();
-    desk_frame(&relay,&browser,4,json!([
+    desk_frame(&relay,&browser,5,json!([
         {"kind":"call","id":"unknown-door","channel":"locust-mcp:get","args":"[]"},
         {"kind":"call","id":"unknown-claude","channel":"locust-mcp:claude-app","args":"[]"},
         job219_request("bad-door","locust-mcp:get",json!({"enable":true})),

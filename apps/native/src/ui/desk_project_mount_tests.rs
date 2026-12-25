@@ -79,4 +79,9 @@ fn job222_browser_paste_needs_the_active_browser_then_downloads_only_the_saved_a
     pump_until(&mut rt,"download",|_|job219_desk_answer(&relay,&browser,"download").is_some()&&job219_desk_answer(&relay,&browser,"outside").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"download"),json!({"ok":true,"name":"note.bin","bytes":{"$bytes":"AQID"}}));
     assert_eq!(job219_read_value(&relay,&browser,"outside")["ok"],false);
+    rt.update(|s,_|{s.home.folder_invented=true;mirror_desk(s);});
+    desk_frame(&relay,&browser,5,json!([job219_request("invented","workspace:paste",json!({"name":"other.bin","bytes":{"$bytes":"AQID"}}))]));
+    pump_until(&mut rt,"invented folder refused",|_|job219_desk_answer(&relay,&browser,"invented").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"invented")["ok"],false);
+    assert!(!project.join(".locust/attachments/other.bin").exists());
 }

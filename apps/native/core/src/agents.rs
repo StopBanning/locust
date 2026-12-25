@@ -1536,10 +1536,12 @@ fn answered_late(id: &str, found: Option<&Found>) {
 /// One agent asked alone, for real: the same lookups and bounded checks a sweep gives it (discoverInstalledRuntimes
 /// with `only`).
 pub fn discover_one_now(id: &str) -> Option<Found> {
-    let machine = Machine::this_mac();
+    discover_one_logged(&Machine::this_mac(),id,&crate::discovery_service::discovery_log())
+}
+fn discover_one_logged(machine:&Machine,id:&str,log:&crate::discovery_service::DiscoveryLog)->Option<Found>{
     let find = |c: &str| (machine.find)(c);
     let answer=discover_one(id, &machine.seams(&find));
-    if answer.is_some(){crate::discovery_service::discovery_log().reasked(id);}
+    if answer.is_some(){log.reasked(id);}
     answer
 }
 
