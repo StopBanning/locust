@@ -335,3 +335,64 @@ fn job219_desk_history_at_most_twenty_small_records_have_their_events() {
     assert_eq!(rows.iter().filter(|r| r.get("digest").is_some()).count(), 20);
     assert!(rows[20..].iter().all(|r| r["events"] == json!([]) && r["eventCount"] == 1));
 }
+
+// mission-history.ts:54,471–543: the cap is 2,000 files, with at most 200
+// extra ancestor identity rows. Neither boundary may make a chain's root
+// a different title merely because its old transcript is off the page.
+#[test]
+fn job219_desk_history_caps_the_list_and_keeps_the_bounded_ancestor_chain() {
+    let f = Fixture::new();
+    let writer = f.writer("m_template", &Value::Null, None);
+    drop(writer);
+    let template_path = f.file("m_template");
+    let template = ledger::read_ledger(&template_path).unwrap().records.remove(0);
+    fs::remove_file(template_path).unwrap();
+    let write = |id: &str, parent: Option<&str>, old: bool| {
+        let mut row = template.clone();
+        row["metadata"]["missionId"] = json!(id);
+        row["metadata"]["runId"] = json!(format!("run_{id}"));
+        if let Some(parent) = parent {
+            row["metadata"]["continuesFrom"] = json!({"missionId":parent,"checkpointEpoch":1,"reason":"follow-up"});
+        }
+        let path = f.file(id);
+        fs::write(&path, format!("{row}\n")).unwrap();
+        if old { fs::File::open(path).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10)).unwrap(); }
+    };
+    for i in 0..220 {
+        let parent = (i > 0).then(|| format!("old_{:03}", i - 1));
+        write(&format!("old_{i:03}"), parent.as_deref(), true);
+    }
+    for i in 0..2_000 {
+        write(&format!("m_{i:04}"), (i == 1_999).then_some("old_219"), false);
+    }
+    let answer = f.page(&PresentationReads::default(), &[]);
+    assert_eq!(answer["ok"], true);
+    let data = &answer["data"];
+    assert_eq!(data["listedMissions"], 2_000);
+    assert_eq!(data["totalMissions"], 2_220);
+    let rows = data["missions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2_200);
+    assert_eq!(rows[2_000]["missionId"], "old_219");
+    assert_eq!(rows[2_199]["missionId"], "old_020");
+    assert!(rows[2_000..].iter().all(|r| r["events"] == json!([]) && r.get("digest").is_none()));
+}
+
+#[cfg(unix)]
+#[test]
+fn job219_desk_history_an_external_file_link_is_not_a_mission_record() {
+    let f = Fixture::new();
+    let writer = f.writer("m_one", &Value::Null, None);
+    drop(writer);
+    // A fake neighbouring data file contains a valid-looking mission id,
+    // but is outside either recorded ledger root.
+    let outside = f.root.join("elsewhere.jsonl");
+    let mut data = ledger::read_ledger(&f.file("m_one")).unwrap().records.remove(0);
+    data["metadata"]["missionId"] = json!("m_link");
+    data["metadata"]["runId"] = json!("run_m_link");
+    fs::write(&outside, format!("{data}\n")).unwrap();
+    std::os::unix::fs::symlink(&outside, f.file("m_link")).unwrap();
+    let page = f.page(&PresentationReads::default(), &[]);
+    assert_eq!(page["ok"], true);
+    assert_eq!(page["data"]["missions"].as_array().unwrap().len(), 1);
+    assert_eq!(f.one("m_link"), unavailable(false).to_json_lossy());
+}

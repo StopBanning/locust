@@ -126,9 +126,6 @@ fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Option<Value>
         || !matches!(source["operation"].as_str(), Some("append" | "replace"))
         || !source["text"].is_string() || !source["final"].is_boolean()) { return None; }
     let mut payload = field_map(source, keys);
-    for key in ["plan", "output", "usage"] {
-        if let Some(v) = payload.get_mut(key) { redact_tree(v); }
-    }
     for (key, allowed) in [
         ("patch", &["text", "added", "removed", "truncated"][..]),
         ("question", &["question", "options", "multiSelect", "askedAtStep"][..]),
@@ -137,6 +134,9 @@ fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Option<Value>
             "startedAt", "finishedAt"][..]),
     ] {
         if let Some(v) = payload.get_mut(key) { *v = fields(v, allowed); }
+    }
+    for key in ["plan", "output", "usage", "text", "message", "command", "title", "patch", "question", "process"] {
+        if let Some(v) = payload.get_mut(key) { redact_tree(v); }
     }
     if let Some(evidence) = source.get("evidence").filter(|v| v.is_object()) {
         let mut public = fields(evidence, &["transportSequence", "runtimeEventType", "redacted"]);
