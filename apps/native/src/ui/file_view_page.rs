@@ -361,7 +361,14 @@ pub(super) fn chrome(s: &State, l: &Look, head: El) -> El {
         let target = crate::browser_panel::viewer_action_active(l, &icons::TARGET, "file-reader/point", name, name, false, pointing);
         head = head.child(target.checked(pointing).on_press_tx({
             let place = place.clone();
-            move |s: &mut State, tx| { point(s, &place); tx.wake_after(Duration::ZERO); }
+            move |s: &mut State, tx| {
+                let starting = s.file_view_page.picking.is_none();
+                point(s, &place);
+                if starting && s.file_view_page.picking.is_some() {
+                    tx.focus_key("file-reader/frame");
+                }
+                tx.wake_after(Duration::ZERO);
+            }
         })).child(crate::browser_panel::viewer_action(l, &icons::REFRESH, "file-reader/reload", RELOAD, RELOAD, false)
             .on_press_tx({
                 let place = place.clone();
@@ -420,6 +427,7 @@ pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
     let hint = hint(s, l, &owner);
     Some(col().key("file-reader/pagewrap").w_full().grow(1.0).min_h(0.0).fill(rune::Color::WHITE)
         .child(col().key("file-reader/frame").label(format!("{}, running", crate::file_menu::file_base_name(&owner.path)))
+            .focusable(s.file_view_page.picking.is_some())
             .w_full().grow(1.0).min_h(0.0)
             .on_layout_tx(move |s: &mut State, rect, tx| {
                 if visible(s, &owner) && let Some(host) = &s.file_view_page.host {

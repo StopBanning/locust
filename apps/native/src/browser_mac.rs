@@ -881,6 +881,8 @@ const POINT_WORLD: &str = "locust-native-point";
 /// made-up page in a test. Each answer comes once, on the main thread.
 #[allow(non_snake_case)] // WebKit's own name for the call.
 trait PointView: Clone + 'static {
+    /// Give the picker the page keyboard before it starts (FileViewer.tsx:127).
+    fn take_keyboard(&self);
     /// The page's address; none when the page is gone.
     fn address(&self) -> Option<String>;
     /// Runs `body` as a function body in `POINT_WORLD`: the JSON string it returned, read (none when it said something
@@ -891,6 +893,16 @@ trait PointView: Clone + 'static {
 }
 
 impl PointView for Retained<WKWebView> {
+    fn take_keyboard(&self) {
+        // A hidden/replaced tab must never steal the keyboard from the page now shown.
+        let view: &NSView = self;
+        unsafe {
+            if !view.isHidden() && let Some(window) = view.window() {
+                window.makeFirstResponder(Some(view));
+            }
+        }
+    }
+
     fn address(&self) -> Option<String> {
         let url = unsafe { self.URL() }?;
         Some(url.absoluteString().map(|s| s.to_string()).unwrap_or_default())
@@ -938,6 +950,7 @@ impl PointView for Retained<WKWebView> {
 /// rect alone.
 fn point(view: &impl PointView, reply: std::sync::mpsc::SyncSender<locust_core::browser_point::PointAnswer>, mtm: MainThreadMarker) {
     use locust_core::browser_point::{BROWSER_PICKER_SCRIPT, BROWSER_POINT_PROBE, PointAnswer, point_answer};
+    view.take_keyboard();
     let url = view.address().unwrap_or_default();
     let probe = format!("return JSON.stringify({BROWSER_POINT_PROBE})");
     let picker = format!("return {BROWSER_PICKER_SCRIPT}.then(function (picked) {{ return JSON.stringify(picked === undefined ? null : picked) }})");
