@@ -1019,7 +1019,7 @@ pub(super) fn link_chips_for_text(s: &State, body: &str, p: &Palette) -> Option<
     if chips.is_empty() {
         return None;
     }
-    let mut strip = row().gap(8.0).wrap();
+    let mut strip = row().gap(8.0).flex_wrap();
     for chip in chips {
         strip = strip.child(chip);
     }

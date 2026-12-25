@@ -2122,18 +2122,19 @@ fn poll_admissions(s: &mut State) -> bool {
     let mut changed = reset_draft_on_profile_change(s);
     if s.compare.draft_resolution.as_ref().is_some_and(|held|!held.job.is_pending()){
         let held=s.compare.draft_resolution.take().unwrap();
-        if held.same_store(s){
-            match held.job.take(){
-                Some(Ok(receipt))=>{
-                    s.compare.draft_operation=receipt.operation;
-                    if let Some(answer)=receipt.answer{finish_draft_in_window(s,answer);}
-                    else if receipt.uncertain && s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent){
-                        s.compare.problem=Some(DRAFT_STOP_UNKNOWN.into());
-                    }
-                },
-                Some(Err(why))=>finish_draft_in_window(s,Err(why)),
-                None=>finish_draft_in_window(s,Err(locust_core::compare::UNKNOWN_COMPARISON.into())),
-            }
+        // A resolution owns the admitted draft's wait scope. The profile
+        // reset above drops both the wait and this job before any answer can
+        // land in another profile; it cannot leave a mismatched resolution.
+        match held.job.take(){
+            Some(Ok(receipt))=>{
+                s.compare.draft_operation=receipt.operation;
+                if let Some(answer)=receipt.answer{finish_draft_in_window(s,answer);}
+                else if receipt.uncertain && s.compare.draft_wait.as_ref().is_some_and(|wait|wait.stop_sent){
+                    s.compare.problem=Some(DRAFT_STOP_UNKNOWN.into());
+                }
+            },
+            Some(Err(why))=>finish_draft_in_window(s,Err(why)),
+            None=>finish_draft_in_window(s,Err(locust_core::compare::UNKNOWN_COMPARISON.into())),
         }
         changed=true;
     }
@@ -2901,6 +2902,59 @@ impl NativeRerunsHost {
         let waker=self.waker.lock().unwrap_or_else(|e|e.into_inner()).clone();
         if let Some(waker)=waker{waker();}
     }
+    fn tidy_copy(&self,compare:&Compare,recovery:bool){
+        let copy_root=compare_root(&self.store);
+        if compare.changes&&compare.changes_in.is_none(){
+            let slots:Vec<_>=compare.slots.iter().map(|c|c.slot).collect();
+            // A recovery uses the same saved worktree's repository as
+            // startup, not the folder a window happens to show now.
+            if recovery{
+                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id,&slots,&copy_root);
+            }else if let Some(folder)=self.folder.as_deref(){
+                discard_compare_worktrees(folder,&compare.compare_id,&slots,&copy_root);
+            }
+        }
+        let _=remove_compare_copies(&compare.compare_id,&copy_root);
+    }
+    /// Startup and a deliberate Run again share the same checked child
+    /// recovery. Holding the parent's operation for the latter does not
+    /// replace the child's own gate or its fresh receipt read.
+    fn recover_checked_leftover(&self,store:&locust_core::compare::CompareStore,listed:&Compare,expected_origin:Option<&str>)->Result<Option<Compare>,String>{
+        let (_operation,compare,linked)=store.recovery_operation(&listed.compare_id)?;
+        if let Some(origin)=expected_origin && (!linked||compare.rerun_of.as_deref()!=Some(origin)){
+            return Err(locust_core::compare::UNKNOWN_COMPARISON.into());
+        }
+        let ids:Vec<_>=compare.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
+            .chain(compare.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
+        let checked_cleanup=expected_origin.is_some()&&compare.changes&&compare.changes_in!=Some(ChangesIn::Folder)
+            &&compare.slots.iter().any(|c|!c.mission_ids.is_empty());
+        if checked_cleanup{
+            locust_core::desk_compare::checked_project(&self.store,self.folder.as_deref(),&compare)?;
+        }
+        // A durable linked child has exact admission/column history.
+        // Its earlier snapshot may have omitted a just-repaired run.
+        // An old, unlinked interrupted row retains the pre-existing
+        // Electron startup cleanup (including a killed ledger without end).
+        if linked{
+            let live=if let Some(owner)=&self.recovery_live{(owner.fresh)()}else{self.engine().running_missions_now()}
+                .map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?;
+            if live.iter().any(|id|ids.contains(id)){return Ok(None);}
+            for id in &ids{self.phase_checked(id)?;}
+            if locust_core::desk_compare::checked_recovery_copies_absent(&self.store,&compare,self.folder.as_deref())?{
+                // Cleanup had already completed. This road does not call
+                // tidy or let an absent path authorize a new deletion.
+                return store.settle(&compare.compare_id).map(Some);
+            }
+            for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,&compare,col)?;}
+        }else if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
+        self.tidy_copy(&compare,expected_origin.is_none());
+        // The existing tidy helpers may ignore a git or file-removal
+        // failure. A deliberate press may not call that a recovered copy.
+        if checked_cleanup&&!locust_core::desk_compare::checked_recovery_copies_absent(&self.store,&compare,self.folder.as_deref())?{
+            return Err(locust_core::compare::UNKNOWN_COMPARISON.into());
+        }
+        store.settle(&compare.compare_id).map(Some)
+    }
     fn start_column(&self, compare:&Compare, col:&locust_core::compare::CompareSlot,
         retry:bool,operation:&mut locust_core::compare::CompareOperation)->Result<(),String>{
         let tm=locust_core::desk_compare::teammate(&self.store,compare.teammate_id.as_deref(),&col.route)?;
@@ -2986,20 +3040,7 @@ impl CompareRerunsHost for NativeRerunsHost {
             Err(_)=>Err(locust_core::compare::UNKNOWN_COMPARISON.into()),
         }
     }
-    fn tidy(&self,compare:&Compare){
-        let copy_root=compare_root(&self.store);
-        if compare.changes&&compare.changes_in.is_none(){
-            let slots:Vec<_>=compare.slots.iter().map(|c|c.slot).collect();
-            // A running batch owns its original checked project. On
-            // restart only, use the saved worktree's own repository.
-            if self.recovery_live.is_some(){
-                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id,&slots,&copy_root);
-            }else if let Some(folder)=self.folder.as_deref(){
-                discard_compare_worktrees(folder,&compare.compare_id,&slots,&copy_root);
-            }
-        }
-        let _=remove_compare_copies(&compare.compare_id,&copy_root);
-    }
+    fn tidy(&self,compare:&Compare){self.tidy_copy(compare,self.recovery_live.is_some());}
     fn tidy_checked(&self,compare:&Compare,held:bool)->Result<(),String>{
         let _operation=if held{None}else{Some(locust_core::compare::begin_operation(&self.store,&compare.compare_id)?)};
         if held{for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,compare,col)?;}}
@@ -3007,21 +3048,7 @@ impl CompareRerunsHost for NativeRerunsHost {
         Ok(())
     }
     fn recover_leftover(&self,store:&locust_core::compare::CompareStore,listed:&Compare)->Result<Option<Compare>,String>{
-        let (_operation,compare,linked)=store.recovery_operation(&listed.compare_id)?;
-        let ids:Vec<_>=compare.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
-            .chain(compare.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
-        // A durable linked child has exact admission/column history.
-        // Its earlier snapshot may have omitted a just-repaired run.
-        // An old, unlinked interrupted row retains the pre-existing
-        // Electron startup cleanup (including a killed ledger without end).
-        if linked{
-            let owner=self.recovery_live.as_ref().ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
-            if (owner.fresh)()?.iter().any(|id|ids.contains(id)){return Ok(None);}
-            for id in &ids{self.phase_checked(id)?;}
-            for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,&compare,col)?;}
-        }else if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
-        self.tidy(&compare);
-        store.settle(&compare.compare_id).map(Some)
+        self.recover_checked_leftover(store,listed,None)
     }
     fn tell(&self,_compares:Vec<Compare>,progress:Vec<RerunProgress>){
         *self.progress.lock().unwrap_or_else(|e|e.into_inner())=progress;
@@ -3042,18 +3069,13 @@ impl RerunOwner {
     fn start(&self,store:&crate::store::Store,chosen:Option<&Path>,id:&str,times:usize,wait:bool,
         engine:Option<Arc<dyn locust_core::engine_api::EngineApi>>)->Result<Compare,String>{
         if self.host.store.root()!=store.root()||self.host.store.electron()!=store.electron(){return Err("That comparison is no longer here.".into());}
+        if !locust_core::compare::RERUN_TIMES.contains(&times){return Err("Run it again once, or three times.".into());}
         if self.runner.progress().iter().any(|p|p.origin_id==id){
             return Err("It is running again already. Stop it, or wait for it to finish.".into());
         }
         let operation=locust_core::compare::begin_operation(store,id)?;
         let cmp=self.host.cmp_store.get(id)?.ok_or("That comparison is no longer here.")?;
         if let Some(why)=locust_core::compare::rerun_refusal_of(&cmp){return Err(why.into());}
-        for child in &cmp.reruns {
-            let previous=self.host.cmp_store.get(child)?.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
-            if previous.rerun_of.as_deref()!=Some(id) || !previous.settled {
-                return Err(locust_core::compare::UNKNOWN_COMPARISON.into());
-            }
-        }
         let folder=locust_core::desk_compare::checked_project(store,chosen,&cmp)?;
         let host=Arc::new(NativeRerunsHost{store:store.clone(),cmp_store:self.host.cmp_store.clone(),
             folder:Some(folder),progress:self.host.progress.clone(),dirty:self.host.dirty.clone(),
@@ -3063,6 +3085,19 @@ impl RerunOwner {
         if !host.live_checked(&ids)?.is_empty(){return Err("Wait for the comparison to finish before running it again.".into());}
         for id in &ids{let snap=locust_core::desk_compare::snapshot(store,id)?;
             if snap.run_end.is_none()||snap.running{return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}}
+        // The origin has been checked in its own folder and owns the
+        // parent gate. A deliberate new batch may repair an earlier
+        // linked child; no background read, timer or retry does this.
+        for child in &cmp.reruns {
+            let previous=self.host.cmp_store.get(child)?.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+            if previous.settled {
+                if previous.rerun_of.as_deref()!=Some(id){return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}
+            }else{
+                let over=host.recover_checked_leftover(&self.host.cmp_store,&previous,Some(id))?
+                    .ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+                host.tell(vec![over],self.runner.progress());
+            }
+        }
         self.runner.start_checked(cmp,times,wait,host,operation)
     }
     fn checked(&self,origin:&str,cmp:&str)->Result<bool,String>{
@@ -3098,10 +3133,23 @@ pub(super) fn desk_rerun_owner(s:&State)->Option<RerunOwner>{
 }
 
 pub(super) fn start_benchmark_rerun(s:&mut State,times:usize){
-    if s.compare.startup_recovery || s.compare.rerun_start.is_pending(){return;}
+    // App.tsx:5303–5314 and CompareBenchmark.tsx:96,115 keep each
+    // refused press's reason in its benchmark. Recovery owns the old
+    // cleanup; an ignored press must neither replay nor look like it went.
+    let origin=s.compare.active_id.clone().map(|id|{
+        s.compare.compares.iter().find(|c|c.compare_id==id).and_then(|c|c.rerun_of.clone()).unwrap_or(id)
+    });
+    let held=if s.compare.startup_recovery {
+        Some("Locust is still cleaning up earlier runs. Wait for it to finish, then run again.")
+    }else if s.compare.rerun_start.is_pending(){
+        Some("Locust is still starting a benchmark. Wait for its answer, then run again.")
+    }else{None};
+    if let Some(why)=held{
+        if let Some(id)=origin{s.compare.benchmark_problem=Some((id,why.into()));}
+        return;
+    }
     s.compare.recover_when_joined=false;
-    let Some(id)=s.compare.active_id.clone() else{return};
-    let id=s.compare.compares.iter().find(|c|c.compare_id==id).and_then(|c|c.rerun_of.clone()).unwrap_or(id);
+    let Some(id)=origin else{return};
     let Some(folder)=active_folder(s) else{s.compare.benchmark_problem=Some((id,"No conversation folder.".into()));return;};
     let Some(store)=s.data.clone() else{return};
     let Some(owner)=ensure_reruns(s) else{return};
@@ -3953,6 +4001,7 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
     let lead = crate::look::controls::glyph(l, glyph, 14.0, Some(ink));
     let chip = crate::look::controls::composer_footer_chip(l, Some(lead), words, true, 6.0, hovered)
         .key("compare-mode-chip")
+        .focusable(!locked)
         .expanded(s.compare.mode_menu)
         .on_hover_change(|s: &mut State, over, _| s.chat_mode_chip_hover = over)
         .role("button")
@@ -4940,7 +4989,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
 
         if !prose.is_empty() {
-            jbox = jbox.child(text(prose).font(l.ty.body).color(p.text).wrap());
+            jbox = jbox.child(text(prose).font(l.ty.body.prose()).color(p.text).wrap());
         } else if any_running {
             jbox = jbox.child(text("Starting the judge…").font(l.ty.body).color(p.muted));
         }
@@ -5069,7 +5118,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             let drafter = judges.first().and_then(|key| choices.iter().find(|choice| &choice.key == key));
             if let Some(drafter) = drafter {
                 let name = if drafter.model == "account-default" { runtime_display_name(&drafter.runtime) } else { drafter.label.as_str() };
-                let mut draft = row().key("compare-draft-line").w_full().wrap().center_y().gap(l.t.px("space-1"));
+                let mut draft = row().key("compare-draft-line").w_full().flex_wrap().center_y().gap(l.t.px("space-1"));
                 if drafting {
                     draft = draft.role("status")
                         .child(crate::working_spark::working_spark(&l, "compare-draft-spark"))
@@ -5490,7 +5539,7 @@ fn cols_row_with_question(l: &crate::look::controls::Look, grid_width: f32, inde
         .child(row().w_full().justify_center().child(
             text(prompt).key(if index == 0 { "compare-question".to_owned() } else { format!("compare-question-{index}") })
                 .max_w(720.0f32.min(grid_width * 0.9))
-                .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING).prose())
                 .color(l.c("text-primary")).pretty_lines().px(l.t.px("space-5")).py(l.t.px("space-4"))
                 .fill(l.c("bg-bubble-user")).radius(l.t.px("radius-card")),
         ))

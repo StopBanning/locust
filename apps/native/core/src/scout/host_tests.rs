@@ -959,7 +959,7 @@ fn scout_feed_fixture(tag: &str) -> (HostTemp, ScoutHost) {
         next.pending_looks.insert("look_feed".into(), super::PendingLook {
             teammate_id: mate, prompt: "Synthetic prompt".into(), card_ids: vec!["card_feed".into()],
             team, run_id: "look_feed".into(), tried: Vec::new(), at,
-            deadline_ms: at.timestamp_millis() + super::ANSWER_WAIT_MS as i64, stop_requested: false, expires_handle: None,
+            deadline_ms: at.timestamp_millis() + super::ANSWER_WAIT_MS as i64, stop_requested: false, retrying:false, expires_handle: None,
         });
         next
     });

@@ -1,22 +1,32 @@
 //! The file-type drawings used by the finished Files card.
 use rune::{El, Image, ImageCache, row};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
 const SIZE: f32 = 14.0;
 /// The windows set up in this process (one in the app). An icon decodes off the window's thread, so a Files card
 /// drawn before its icons are ready is drawn again once they land, not only when something else redraws.
-static WAKERS: Mutex<Vec<rune::Waker>> = Mutex::new(Vec::new());
+type WeakWaker = Weak<dyn Fn() + Send + Sync>;
+static WAKERS: Mutex<Vec<WeakWaker>> = Mutex::new(Vec::new());
+fn live_wakers(saved: &mut Vec<WeakWaker>) -> Vec<rune::Waker> {
+    saved.retain(|wake| wake.strong_count() > 0);
+    saved.iter().filter_map(Weak::upgrade).collect()
+}
 static CACHE: LazyLock<ImageCache> = LazyLock::new(|| {
     ImageCache::new(Arc::new(|| {
-        for wake in WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
-            wake();
-        }
+        let wakes = live_wakers(&mut WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for wake in wakes { wake(); }
     }))
 });
 
 /// Called from the window's setup with its waker.
 pub(crate) fn wake_on_ready(waker: rune::Waker) {
-    WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(waker);
+    register_waker(&mut WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &waker);
+}
+
+fn register_waker(saved: &mut Vec<WeakWaker>, waker: &rune::Waker) {
+    saved.retain(|wake| wake.strong_count() > 0);
+    let weak = Arc::downgrade(waker);
+    if !saved.iter().any(|known| known.ptr_eq(&weak)) { saved.push(weak); }
 }
 const LICENSE: &[u8] = include_bytes!("../../assets/file-icons/LICENSE");
 
@@ -191,3 +201,43 @@ pub(super) fn badge(path: &str, dark: bool) -> El {
 #[cfg(test)]
 #[path = "file_icons_tests.rs"]
 mod file_icons_tests;
+
+#[cfg(test)]
+#[test]
+fn job225_file_icon_setup_keeps_only_distinct_live_windows() {
+    let mut saved = Vec::new();
+    let wake: rune::Waker = Arc::new(|| {});
+    let old = Arc::downgrade(&wake);
+    register_waker(&mut saved, &wake);
+    register_waker(&mut saved, &wake);
+    assert_eq!(saved.iter().filter(|w| w.ptr_eq(&old)).count(), 1);
+    drop(wake);
+    assert_eq!(old.strong_count(), 0, "the icons do not own the window");
+    let next: rune::Waker = Arc::new(|| {});
+    let live = Arc::downgrade(&next);
+    register_waker(&mut saved, &next);
+    assert!(!saved.iter().any(|w| w.ptr_eq(&old)));
+    assert!(saved.iter().any(|w| w.ptr_eq(&live)));
+}
+
+#[cfg(test)]
+#[test]
+fn job225_an_icon_answer_prunes_a_closed_window_without_new_setup() {
+    let mut saved = Vec::new();
+    let wake: rune::Waker = Arc::new(|| {});
+    let old = Arc::downgrade(&wake);
+    register_waker(&mut saved, &wake);
+    drop(wake);
+    let _ = live_wakers(&mut saved);
+    assert!(!saved.iter().any(|w| w.ptr_eq(&old)));
+}
+
+#[cfg(test)]
+#[test]
+fn job225_window_setup_uses_the_distinct_registration() {
+    let wake: rune::Waker = Arc::new(|| {});
+    let reference = Arc::downgrade(&wake);
+    wake_on_ready(wake.clone());
+    wake_on_ready(wake.clone());
+    assert_eq!(WAKERS.lock().unwrap().iter().filter(|w| w.ptr_eq(&reference)).count(), 1);
+}

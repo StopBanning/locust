@@ -449,6 +449,7 @@ fn a_new_choice_in_settings_changes_the_open_carry_on_card() {
     rt.update(|s, _| crate::settings_panel::set_plan(s, Some(PlanRunsOut { runtime: "cursor".into(), model: None, automatic: false })));
     rt.frame(0.0);
     assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with Cursor Agent"), "{:?}", words(&rt.elements()));
+    crate::settings_panel::finish_io_test(&mut rt.state);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

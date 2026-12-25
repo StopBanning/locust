@@ -37,7 +37,7 @@ pub(super) fn check_disabled(update: &AppUpdateState, busy: bool) -> bool {
 pub(super) fn check(s: &mut State, _: &mut Tx) {
     if !showing(s) { return; }
     let p = &mut s.settings_panel;
-    if p.update_jobs.checking() || p.update_installing {
+    if p.update_jobs.checking() || p.update_installing || p.install_pending {
         return;
     }
     let Some(service) = p.update_service.clone() else { return };
@@ -77,7 +77,7 @@ fn take_lane(service: Service, file: Option<PathBuf>, every_build: bool, wake: O
 pub(super) fn choose_lane(s: &mut State, _: &mut Tx) {
     if !showing(s) { return; }
     let p = &mut s.settings_panel;
-    if p.update_installing || p.update.phase == AppUpdatePhase::Unsupported {
+    if p.update_installing || p.install_pending || p.update.phase == AppUpdatePhase::Unsupported {
         return;
     }
     let next = !p.update.every_build;
@@ -171,6 +171,7 @@ pub(super) fn wait_for_work(s: &mut State, tx: &mut Tx) {
         job.recv().expect("the update worker completed");
         tick(s, tx);
     }
+    crate::update_banner::finish_install_test(s,tx);
 }
 
 #[cfg(test)]

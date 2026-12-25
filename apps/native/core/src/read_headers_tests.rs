@@ -85,3 +85,16 @@ fn a_ledger_that_grew_keeps_its_header_and_one_written_again_is_read_again() {
     assert_eq!(second.heads, 1, "the grown ledger's header is kept; the one written shorter is read again");
     assert_eq!(snapshot.tip, "m_05", "what the rewritten header says is what the chain follows");
 }
+
+#[test]
+fn job225_header_memos_are_bounded_and_removed_files_leave_the_session_cache() {
+    let folder = folder();
+    let (mut session, _) = opened(&folder, "m_open");
+    let path = folder.0.join("m_open.jsonl");
+    read_headers::bounded_headers_for_test(&folder.0, &fs::metadata(path).unwrap(), metadata(&header("m_open", None)).unwrap());
+    let gone = folder.0.join("m_07.jsonl");
+    fs::remove_file(gone).unwrap();
+    assert_eq!(session.chain().unwrap().last().unwrap().0, "m_open");
+    assert_eq!(session.cached_headers(), OTHERS);
+    assert!(!session.headers.contains_key(&folder.0.join("m_07.jsonl")));
+}

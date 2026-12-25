@@ -1256,6 +1256,10 @@ impl ScoutDeps for ScoutHostDeps {
         self.init_fixes(None).apply(fix_id)
     }
 
+    fn fix_check_folder(&self,fix_id:&str,folder:&Path)->Result<(),String>{
+        self.init_fixes(None).check_folder(fix_id,folder)
+    }
+
     fn fix_apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
         self.init_fixes(None).apply_in(fix_id,folder)
     }

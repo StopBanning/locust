@@ -49,6 +49,7 @@ fn window(fails: bool) -> (Temp, Runtime<State>, String, Receiver<()>) {
     s.data = Some(data);
     let id = store(&s).unwrap().add("Acme Chat", "https://llm.example.com/v1", "acme-70b", None, false).unwrap().own_id;
     reload(&mut s);
+    finish_list_test(&mut s);
     use_fetch(&mut s, Arc::new(Host(fails)));
     let (tx, rx) = mpsc::channel();
     s.own_models.set_waker(Arc::new(move || { let _ = tx.send(()); }));
@@ -73,12 +74,16 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
+    finish_list_test(&mut rt.state);
+    rt.invalidate();settle(rt);
 }
 
 fn answer(rt: &mut Runtime<State>, rx: &Receiver<()>) {
     rx.recv_timeout(Duration::from_secs(5)).expect("the background request woke the window");
     rt.update(|s, _| assert!(poll(s), "app model poll took its answer"));
-    settle(rt);
+    finish_list_test(&mut rt.state);
+    while rx.try_recv().is_ok(){}
+    rt.invalidate();settle(rt);
 }
 
 fn css<'a>(source: &'a str, key: &str) -> &'a str {
@@ -521,4 +526,33 @@ fn job218_a_panicking_add_wakes_the_window_with_a_refusal_and_keeps_the_form() {
     assert_eq!(element(&rt, "own-model-model").text.as_deref(), Some("fixture-model"));
     assert_eq!(element(&rt, "own-model-address").text.as_deref(), Some("https://fixture.example.invalid/v1"));
     assert_eq!(store(&rt.state).unwrap().list().unwrap().len(),1);
+}
+
+#[test]
+fn job225_a_held_model_list_keeps_the_old_model_and_does_not_land_in_another_profile(){
+    let (_dir,mut rt,id,_)=window(false);
+    let (entered,seen)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    let held=std::sync::Mutex::new(Some(held));
+    rt.state.own_models.list_gate=Some(Arc::new(move||{
+        if let Some(held)=held.lock().unwrap().take(){
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+    }));
+    rt.update(|s,_|reload(s));
+    seen.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(rt.find(&format!("own-model-remove-{id}")).is_some());
+    // The actual model form is interactive while the old list is held.
+    let p=rt.find("own-model-name").unwrap();
+    rt.pointer_down(p.0,p.1);rt.pointer_up(p.0,p.1);rt.frame(0.0);
+    rt.paste("Another draft");rt.frame(0.0);
+    assert_eq!(rt.state.own_models.name.text,"Another draft");
+    let other=Temp(std::env::temp_dir().join(format!("locust-list-replace-{}",locust_core::invariants::unique_nanos())));
+    rt.state.data=Some(crate::store::Store::new(other.0.join("native"),other.0.join("electron")).unwrap());
+    let new=store(&rt.state).unwrap().add("Other kept","https://example.invalid/v1","other",None,false).unwrap();
+    rt.state.own_models.models=vec![new.clone()];
+    release.send(()).unwrap();finish_list_test(&mut rt.state);rt.invalidate();rt.frame(0.0);
+    assert!(rt.find(&format!("own-model-remove-{}",new.own_id)).is_some());
+    assert!(rt.find(&format!("own-model-remove-{id}")).is_none());
 }

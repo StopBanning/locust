@@ -504,10 +504,14 @@ repository's.
 
 ## Fonts
 
-Compiled in from `apps/native/assets/fonts`: `Figtree-Italic-Variable.ttf`, `Figtree-Variable.ttf`, `Geist-Medium.ttf`, `Geist-Regular.ttf`, `GeistMono-Variable.ttf`, `PaperMono-Variable.ttf`. Their licences:
+Compiled in from `apps/native/assets/fonts`: `AtkinsonHyperlegibleMono-Variable.ttf`, `AtkinsonHyperlegibleNext-Italic-Variable.ttf`, `AtkinsonHyperlegibleNext-Variable.ttf`, `Figtree-Italic-Variable.ttf`, `Figtree-Variable.ttf`, `Geist-Italic-Variable.ttf`, `Geist-Medium.ttf`, `Geist-Regular.ttf`, `Geist-Variable.ttf`, `GeistMono-Variable.ttf`, `Inter-Italic-Variable.ttf`, `Inter-Variable.ttf`, `JetBrainsMono-Variable.ttf`, `PaperMono-Variable.ttf`. Their licences:
 
+- ATKINSON-MONO-OFL.txt (text-1587066741)
+- ATKINSON-NEXT-OFL.txt (text-3984b456b9)
 - FIGTREE-LICENSE.txt (text-45558612bd)
 - GEIST-LICENSE.txt (text-6ccc431587)
+- INTER-OFL.txt (text-90c3c482b3)
+- JETBRAINS-MONO-OFL.txt (text-c878350914)
 - PAPER-MONO-OFL.txt (text-09fb951924)
 
 Fonts a library brings (Rune's, KaTeX's) are under that library above.

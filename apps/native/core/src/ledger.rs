@@ -2863,7 +2863,7 @@ pub struct Session {
 /// own, so opening a conversation the window had not read yet opened every ledger in both folders to find its chain.
 mod read_headers {
     use super::{FileStamp, Metadata};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};
     /// A header as read: the identity, length and write time of its file.
@@ -2872,19 +2872,110 @@ mod read_headers {
         metadata: Metadata,
     }
 
-    static KEPT: LazyLock<Mutex<HashMap<PathBuf, Kept>>> = LazyLock::new(Default::default);
+    // Typical 300-turn conversations and ordinary imported history fit. A panel can contain 200k words,
+    // so the byte estimate also bounds the memo, rather than multiplying that size by the row limit.
+    const MAX_HEADERS: usize = 16_384;
+    const MAX_HEADER_BYTES: usize = 64 * 1024 * 1024;
+    fn estimated_bytes(path: &Path, header: &Kept) -> usize {
+        use std::mem::size_of;
+        let m = &header.metadata;
+        let strings = [&m.mission_id, &m.prompt, &m.runtime, &m.model, &m.created_at, &m.resolved_route_id, &m.sandbox]
+            .into_iter().map(|s| s.capacity()).sum::<usize>();
+        let optional = [&m.run_id,&m.effort,&m.parent,&m.cli_version,&m.workspace_id,&m.mode,&m.continues_reason,
+            &m.started_by_kind,&m.started_by_routine,&m.carried_on_for,&m.cwd].into_iter()
+            .filter_map(|s| s.as_ref()).map(|s| s.capacity()).sum::<usize>();
+        let vector = |v: &Vec<String>| v.capacity() * size_of::<String>() + v.iter().map(|s| s.capacity()).sum::<usize>();
+        let relay = m.relay.as_ref().map_or(0, |r| {
+            r.root_mission_id.as_ref().map_or(0, String::capacity) + vector(&r.relayed_to) + vector(&r.answering)
+                + r.last_mission_of.capacity() * size_of::<(String,String)>()
+                + r.last_mission_of.iter().map(|(a,b)| a.capacity() + b.capacity()).sum::<usize>()
+        });
+        // Includes the two path copies and a conservative bucket/allocation allowance; this is a charged byte
+        // budget, not a claim about an allocator's RSS. The checkpoint map is normally empty on headers.
+        size_of::<Kept>() + 2 * (size_of::<PathBuf>() + path.as_os_str().len()) + 128 + strings + optional
+            + vector(&m.omitted_briefing) + vector(&m.left_out_by_you) + relay
+            + m.check_fix.as_ref().map_or(0, |f| f.command.capacity()) + m.checkpoint_unsettled.len() * 96
+    }
+    #[derive(Default)]
+    struct Cache {
+        entries: HashMap<PathBuf, Kept>,
+        order: VecDeque<PathBuf>,
+        bytes: usize,
+    }
+    impl Cache {
+        fn keep(&mut self, path: &Path, header: Kept, limit: usize, byte_limit: usize) {
+            if let Some(old) = self.entries.remove(path) {
+                self.bytes -= estimated_bytes(path, &old);
+                self.order.retain(|p| p != path);
+            }
+            let size = estimated_bytes(path, &header);
+            if size > byte_limit { return; }
+            while self.entries.len() >= limit || self.bytes.saturating_add(size) > byte_limit {
+                let Some(old) = self.order.pop_front() else { return };
+                if let Some(header) = self.entries.remove(&old) { self.bytes -= estimated_bytes(&old, &header); }
+            }
+            self.bytes += size;
+            self.order.push_back(path.to_owned());
+            self.entries.insert(path.to_owned(), header);
+        }
+    }
+    static KEPT: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 
     /// The header read from `path` before, while it is the same file grown or as it was.
     pub(super) fn kept(path: &Path, now: &std::fs::Metadata) -> Option<Metadata> {
         let kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        kept.get(path)
+        kept.entries.get(path)
             .filter(|kept| kept.stamp.preserves_prefix(&FileStamp::of(now)))
             .map(|kept| kept.metadata.clone())
     }
 
     pub(super) fn keep(path: &Path, now: &std::fs::Metadata, metadata: &Metadata) {
         let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        kept.insert(path.to_owned(), Kept { stamp: FileStamp::of(now), metadata: metadata.clone() });
+        kept.keep(path, Kept { stamp: FileStamp::of(now), metadata: metadata.clone() }, MAX_HEADERS, MAX_HEADER_BYTES);
+    }
+
+    #[cfg(test)]
+    pub(super) fn bounded_headers_for_test(path: &Path, now: &std::fs::Metadata, metadata: Metadata) {
+        let mut cache = Cache::default();
+        let make = || Kept { stamp: FileStamp::of(now), metadata: metadata.clone() };
+        let a = path.join("a");
+        let b = path.join("b");
+        let c = path.join("c");
+        cache.keep(&a, make(), 2, usize::MAX);
+        cache.keep(&b, make(), 2, usize::MAX);
+        // Re-reading a rewritten header replaces it, rather than creating a duplicate eviction receipt.
+        cache.keep(&a, make(), 2, usize::MAX);
+        assert_eq!(cache.order.len(), 2);
+        cache.keep(&c, make(), 2, usize::MAX);
+        assert_eq!(cache.entries.len(), 2);
+        assert!(!cache.entries.contains_key(&b));
+        assert_eq!(cache.entries.get(&a).unwrap().metadata.mission_id, metadata.mission_id);
+        assert!(cache.entries.contains_key(&c));
+        // A rewritten header may change its byte charge without reaching either limit. Keeping a stale
+        // charge or duplicate order entry here would eventually evict unrelated live memo rows.
+        let mut cache = Cache::default();
+        cache.keep(&a, make(), 9, usize::MAX);
+        let mut rewritten = make();
+        rewritten.metadata.prompt = "A different recorded prompt".repeat(100);
+        let changed_charge = estimated_bytes(&a, &rewritten);
+        assert_ne!(cache.bytes, changed_charge);
+        cache.keep(&a, rewritten, 9, usize::MAX);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.order.len(), 1);
+        assert_eq!(cache.bytes, changed_charge);
+        let budget = estimated_bytes(&a, &make());
+        let mut cache = Cache::default();
+        cache.keep(&a, make(), 9, budget);
+        cache.keep(&b, make(), 9, budget);
+        assert!(!cache.entries.contains_key(&a));
+        assert!(cache.entries.contains_key(&b));
+        assert_eq!(cache.bytes, budget);
+        let mut panel = make();
+        panel.metadata.prompt = "a".repeat(200_000);
+        assert!(estimated_bytes(&c, &panel) > budget);
+        cache.keep(&c, panel, 9, budget);
+        assert!(cache.entries.contains_key(&b));
+        assert!(!cache.entries.contains_key(&c));
     }
 }
 
@@ -3396,17 +3487,16 @@ impl Session {
                 // a turn read as ended in between has no diff yet. Until then its notes wear no outcome, never a wrong one.
                 let recorded = self.checkpoints.as_ref().is_none_or(|(s, w)| crate::checkpoints::turn_recorded(s, w, &reader.id));
                 if reader.edits.is_none() && recorded {
-                    let cp = self
-                        .checkpoints
-                        .as_ref()
-                        .and_then(|(s, w)| crate::checkpoints::turn_diffs(s, w, &reader.id).ok())
-                        .unwrap_or_default();
-                    let folder = self.folder.as_deref();
-                    reader.edits = Some(crate::diff_notes::edited_files(
-                        reader.transcript.events.values(),
-                        folder,
-                        &cp,
-                    ));
+                    // The collector may take the lease between the
+                    // readiness probe and this reader. A failed read is
+                    // still unknown, not a permanent empty checkpoint.
+                    let cp=self.checkpoints.as_ref().map_or_else(||Ok(Vec::new()),|(s,w)|crate::checkpoints::turn_diffs(s,w,&reader.id));
+                    if let Ok(cp)=cp{
+                        let folder=self.folder.as_deref();
+                        reader.edits=Some(crate::diff_notes::edited_files(
+                            reader.transcript.events.values(),folder,&cp,
+                        ));
+                    }
                 }
                 reader.edits.clone()
             };
@@ -3565,6 +3655,9 @@ impl Session {
                 found.push((path, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
             }
         }
+        // A retired file is not an active history item. The next scan can read its header again if restored.
+        let present: HashSet<_> = found.iter().map(|(path, _)| path).collect();
+        self.headers.retain(|path, _| present.contains(path));
         // Read from the cached headers in place: cloning each file's header, and looking for a turn's follow-ups among
         // every file, made a scan cost the files times the turns (SOAK-NOTES row 5). A later file with the same
         // mission id replaces an earlier one, as before.

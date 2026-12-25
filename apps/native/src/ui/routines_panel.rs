@@ -763,7 +763,7 @@ fn may_do_view(s: &State, p: &Palette) -> Option<El> {
         choice = choice.child(
             button(label, p)
                 .key(key)
-                .role("radio")
+                .role("radio").focusable(true).checked(chosen)
                 .label(format!("{label}{}", if chosen { ", chosen" } else { "" }))
                 .fill(if chosen { p.selected } else { p.raised })
                 .on_press(move |s: &mut State| s.routines.reads_only = Some(only)),
@@ -1168,7 +1168,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
     ] {
         let selected =
             panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
-        editor=editor.child(button(label,p).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
+        editor=editor.child(button(label,p).key(format!("routine-schedule-kind-{kind}")).role("radio").label(label)
+            .focusable(true).checked(selected).fill(if selected{p.selected}else{p.raised}).on_press(move|s:&mut State|{
             if s.routines.schedule["kind"]==kind {return;}
             s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":(chrono::Local::now()+chrono::Duration::days(1)).format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
             let value=if kind=="every"{"4".into()}else if kind=="once"{s.routines.schedule["on"].as_str().unwrap_or("").to_owned()}else if kind=="files"{"inbox".into()}else if kind=="hook"{String::new()}else{"09:00".into()};s.routines.fields[1]=field(&value);
@@ -1253,7 +1254,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
                 .as_array()
                 .is_some_and(|ds| ds.contains(&json!(day)));
             days = days.child(
-                button(label, p)
+                button(label, p).key(format!("routine-schedule-day-{day}")).role("button").label(label)
+                    .focusable(true).checked(selected)
                     .fill(if selected { p.selected } else { p.raised })
                     .on_press(move |s: &mut State| {
                         let mut ds = s.routines.schedule["days"]
@@ -2035,7 +2037,7 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
         };
         let ids: Vec<String> = s.teammates.iter().map(|t| t.id.clone()).filter(|id| *id != owner).collect();
         choices = choices
-            .child(button(&format!("Takes step {}: {who}", i + 1), p).key(format!("routine-step-who-{i}")).label(format!("Who takes step {}", i + 1)).on_press(move |s: &mut State| {
+            .child(button(&format!("Takes step {}: {who}", i + 1), p).key(format!("routine-step-who-{i}")).role("button").focusable(true).label(format!("Who takes step {}: {who}", i + 1)).on_press(move |s: &mut State| {
                 let at = hand_off(s, i);
                 let now = at["teammateId"].as_str().map(str::to_owned);
                 let next = match now.and_then(|n| ids.iter().position(|id| *id == n)) {
@@ -2048,7 +2050,7 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
                     _ => {}
                 }
             }))
-            .child(button(&tick_box(entry["check"] == true, "Checker: must approve"), p).key(format!("routine-step-check-{i}")).on_press(move |s: &mut State| {
+            .child(button(&tick_box(entry["check"] == true, "Checker: must approve"), p).key(format!("routine-step-check-{i}")).role("checkbox").focusable(true).label("Checker: must approve").checked(entry["check"] == true).on_press(move |s: &mut State| {
                 let at = hand_off(s, i);
                 let on = at["check"] == true;
                 if let Some(o) = at.as_object_mut() {
@@ -2061,7 +2063,7 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
         choices = choices.child(text(format!("Role: {role}")).key(format!("routine-step-role-{i}")).font(type_::LABEL).color(p.muted));
     }
     if i > 0 {
-        choices = choices.child(button(&tick_box(entry["askFirst"] == true, "Wait for my OK first"), p).key(format!("routine-step-ok-{i}")).on_press(move |s: &mut State| {
+        choices = choices.child(button(&tick_box(entry["askFirst"] == true, "Wait for my OK first"), p).key(format!("routine-step-ok-{i}")).role("checkbox").focusable(true).label("Wait for my OK first").checked(entry["askFirst"] == true).on_press(move |s: &mut State| {
             let at = hand_off(s, i);
             let on = at["askFirst"] == true;
             if let Some(o) = at.as_object_mut() {
@@ -2154,13 +2156,13 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
     let tries = entry["untilCheck"]["tries"].as_u64();
     let mut places = row().gap(6.0).child(text("Where it works").font(type_::LABEL).color(p.secondary));
     for (copy, label) in [(false, "In the folder"), (true, "In a copy, you keep")] {
-        places = places.child(button(label, p).role("radio").label(format!("{label}{}", if in_copy == copy { ", chosen" } else { "" })).fill(if in_copy == copy { p.selected } else { p.raised }).key(format!("routine-in-copy-{copy}")).on_press(move |s: &mut State| {
+        places = places.child(button(label, p).role("radio").focusable(true).checked(in_copy == copy).label(format!("{label}{}", if in_copy == copy { ", chosen" } else { "" })).fill(if in_copy == copy { p.selected } else { p.raised }).key(format!("routine-in-copy-{copy}")).on_press(move |s: &mut State| {
             s.routines.entry["inCopy"] = json!(copy);
         }));
     }
     let check = s.routines.check_command.clone();
     let mut goal = row().gap(6.0).child(text("When its steps are done").font(type_::LABEL).color(p.secondary));
-    goal = goal.child(button("Stop", p).role("radio").label(format!("Stop{}", if tries.is_none() { ", chosen" } else { "" })).fill(if tries.is_none() { p.selected } else { p.raised }).on_press(|s: &mut State| {
+    goal = goal.child(button("Stop", p).key("routine-goal-stop").role("radio").focusable(true).checked(tries.is_none()).label(format!("Stop{}", if tries.is_none() { ", chosen" } else { "" })).fill(if tries.is_none() { p.selected } else { p.raised }).on_press(|s: &mut State| {
         s.routines.entry["untilCheck"] = Value::Null;
     }));
     // With no check command it cannot be chosen (a goal saved before stays shown, so it can be turned off).
@@ -2169,7 +2171,7 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
         .role("radio")
         .label(format!("Keep going until the check passes{}", if tries.is_some() { ", chosen" } else { "" }))
         .fill(if tries.is_some() { p.selected } else { p.raised })
-        .key("routine-goal");
+        .key("routine-goal").focusable(can_choose).checked(tries.is_some());
     if can_choose {
         keep_going = keep_going.on_press(move |s: &mut State| {
             // at most 1 to 5 fixes, round again; three first, as RoutineDialog starts.
@@ -2587,6 +2589,9 @@ pub(super) fn show_routine(s: &mut State, id: &str, tx: &mut Tx) {
 
 /// The runner and its host over this window's data folder, made the first time they are needed.
 fn engine(s: &mut State) -> Option<&mut Engine> {
+    // Recover and start scheduled work only after the owner is known.
+    // An empty local register before the join is not a routine end.
+    if crate::startup_engine_waiting(s) { return None; }
     let store = s.data.clone()?;
     let opened_at = s.routines.opened_at.with_timezone(&chrono::Utc);
     Some(s.routines.engine.get_or_insert_with(|| {
@@ -2610,6 +2615,10 @@ fn engine(s: &mut State) -> Option<&mut Engine> {
 
 /// Work for the runner, off the window's thread: a run, a decision or a settle can start a turn or copy a folder.
 fn background(s: &mut State, work: impl FnOnce(&Engine) -> Answer + std::marker::Send + 'static) {
+    if crate::startup_engine_waiting(s) {
+        s.routines.error = locust_core::engine_api::OWNER_UNKNOWN.into();
+        return;
+    }
     if engine(s).is_none() {
         s.routines.error = "Open a project folder before running routines.".into();
         return;
@@ -4082,6 +4091,56 @@ mod automation_audit_tests {
         job220_settle(rt);
         assert!(rt.accessibility_action(key, rune::accesskit::Action::Click, None), "missing clickable {key}");
         job220_settle(rt);
+    }
+
+    #[test]
+    fn job226_routine_save_with_a_lost_worker_answer_speaks_and_releases_editor() {
+        use std::sync::{Arc, Mutex, mpsc};
+        // A panic while disposing the unused read hook is outside the
+        // write's own catch and makes Latest finish without a receipt.
+        // No production code or worker semantics are altered.
+        struct LostReply;
+        impl Drop for LostReply { fn drop(&mut self) { panic!("fixture lost the routine worker's answer"); } }
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("lost-routine-answer-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{"teammateId":"codec","name":"Codec","role":"Code","hue":"lime","createdAt":"2026-09-05T05:00:00Z","folder":root,"route":{"runtime":"codex","model":"account-default","mode":"ask"}}]})).unwrap();
+        store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[]})).unwrap();
+        s.routines.file = crate::routines::list(&store).unwrap();
+        s.data = Some(store.clone());
+        edit(&mut s, json!({"name":"Fixture draft","teammateId":"codec","steps":["Read the fixture"]}));
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        rt.state.routines.write_gate = Some(Arc::new(move || {
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        let lost = LostReply;
+        rt.state.routines.write_read_gate = Some(Arc::new(move || { let _ = &lost; }));
+        job220_press(&mut rt, "routine-save");
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        job220_settle(&mut rt);
+        assert!(!element(&rt, "routine-save").focusable);
+        // The writer will refuse, so the post-write read hook is never
+        // called. The last owner is dropped on the worker after that refusal.
+        rt.state.routines.write_read_gate = None;
+        let path = store.root().join("routines.json"); // existing profile file
+        std::fs::write(&path, b"not a routine list").unwrap();
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now()+Duration::from_secs(30);
+        while rt.state.routines.write_job.is_pending() {
+            assert!(std::time::Instant::now()<deadline,"the fixture worker never finished");
+            std::thread::yield_now();
+        }
+        rt.update(|s,_|{poll(s);});
+        job220_settle(&mut rt);
+        assert_eq!(element(&rt,"routine-editor-error").text.as_deref(),Some("That routine change could not be confirmed. Check the list before trying again."));
+        assert_eq!(rt.state.routines.fields[0].text,"Fixture draft");
+        assert!(element(&rt,"routine-save").focusable,"the editor is released after the unanswered write");
+        assert_eq!(std::fs::read(&path).unwrap(),b"not a routine list");
+        let _=std::fs::remove_dir_all(root);
     }
 
     // RoutineDialog.tsx:221,755–763; App.tsx:6973–7000. A Save waits

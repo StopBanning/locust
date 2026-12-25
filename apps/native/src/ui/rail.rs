@@ -217,7 +217,7 @@ fn place(l: &crate::look::controls::Look, icon: &'static rune::Icon, words: &str
         .radius(crate::look::shape::RAIL_PLACE_CORNER)
         .hover(l.c("hover-surface"))
         .child(crate::look::controls::glyph(l, icon, 14.0, Some(l.c("text-secondary"))))
-        .role("button")
+        .role("button").focusable(true)
         .key(format!("rail-place-{}", words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")))
         .label(words.to_owned())
         .help(words.to_owned())
@@ -260,7 +260,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                         .color(l.c("text-primary").alpha(0.95))
                         .a11y_hidden(),
                 )
-                .role("button")
+                .role("button").focusable(true)
                 .label("Home")
                 .help("Home")
                 .on_press(|s: &mut State| {
@@ -350,7 +350,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
         let state_words = views.get(&teammate.id).map(locust_core::face_status::state_in_words).unwrap_or_else(|| "idle".into());
         let menu_id = teammate.id.clone();
         faces = faces.child(
-            slot.role("button")
+            slot.role("button").focusable(true).expanded(open)
                 .on_secondary_press(move |s: &mut State, at, _| {
                     context_menu::open_teammate_menu(s, &menu_id, (at.x, at.y));
                 })
@@ -584,7 +584,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 line = line.child(sidebar::app_origin_mark(s, &l, format!("rail-app-{}", mission.mission_id)));
             }
             line = line.child(
-                text(mission.title.clone()).key(format!("rail-title-{}", mission.mission_id))
+                text(sidebar::conversation_row_title(&mission.title).as_ref()).key(format!("rail-title-{}", mission.mission_id))
                     .font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_CONVERSATION_PX, 400.0))
                     .color(if live || active { l.c("text-name") } else { l.c("text-secondary") })
                     .grow(1.0)
@@ -932,12 +932,16 @@ fn build_title_bar(
                 .child(el().key("titlebar-needs-you-dot").size(TITLE_DOT, TITLE_DOT).radius(crate::look::shape::disc_radius(TITLE_DOT)).fill(l.c("amber-text")))
                 .child(text(chip.clone()).font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("amber-text"))
                     .key("titlebar-needs-you-words"))
-                .role("button")
+                .role("button").focusable(true)
                 .label(chip)
                 .on_press(|s: &mut State| open_needs_you_menu(s)),
         );
     }
-    if running > 0 {
+    if crate::startup_running_unknown(s) {
+        right = right.child(text("Running not known yet")
+            .key("titlebar-running-unknown").role("status")
+            .font(crate::look::type_::TITLE_RUN_STATE).color(l.c("text-muted")));
+    } else if running > 0 {
         // TitleBar.tsx:44–48 mounts the dot only with a run. shell.css:478–492,7632–7635
         // pulse its primary ink from that mount with CSS's default ease, opacity only.
         let pulse = rune::LoopSpec::shifted_cycle(running_dot(), &[(0.0, 0.0), (1.0, 0.0)], rune::Easing::EASE);

@@ -158,7 +158,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             for (id, state) in states {
                 let retry = s.turn_undo.retries.entry(id.clone()).or_default();
                 retry.tries += 1;
-                retry.due = (matches!(state, UndoState::None) && retry.tries < 20)
+                retry.due = ((matches!(state, UndoState::None)||matches!(&state,UndoState::Unknown(why) if why==checkpoints::CHECKPOINT_BUSY)) && retry.tries < 20)
                     .then_some(now + RETRY_SECONDS);
                 s.turn_undo.states.insert(id, state);
             }
@@ -231,6 +231,10 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
     let l = crate::look::controls::Look::of(p);
     match s.turn_undo.states.get(mission)? {
         UndoState::None | UndoState::Shared => None,
+        UndoState::Unknown(why)=>Some(
+            text(why.clone()).key(format!("{scope}/undo")).role("status").font(words_style())
+                .color(l.c("text-muted")).w_full().wrap()
+        ),
         UndoState::Undone { restored, left_alone } => {
             let said = match restored.len() {
                 0 => "Nothing was put back.".to_owned(),

@@ -125,5 +125,6 @@ fn startup_and_theme_picks_apply_the_native_appearance_and_system_stays_live() {
     assert_eq!(ground(&mut rt), Palette::new(true).bg);
     rt.set_system_dark(false);
     assert_eq!(ground(&mut rt), Palette::new(false).bg);
+    crate::settings_panel::finish_io_test(&mut rt.state);
     APPLIED.with_borrow(|picks| assert_eq!(picks.as_slice(), [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System]));
 }

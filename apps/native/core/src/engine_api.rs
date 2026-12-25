@@ -15,6 +15,7 @@ use crate::{
     native::{self, Origin, Send},
 };
 use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A coherent presentation answer, not permission to act. A missing snapshot
 /// means that the engine has not answered this generation; it does not mean
@@ -496,22 +497,108 @@ impl EngineApi for InProcess {
     }
 }
 
-static INSTALLED: OnceLock<Arc<dyn EngineApi>> = OnceLock::new();
+/// Before a window's owner has answered, no process-local register can
+/// establish that nothing runs. An action refused at this boundary never
+/// reached any engine and can be deliberately pressed again after selection.
+pub const OWNER_UNKNOWN: &str = "Locust's engine is not known yet.";
 
-/// The engine this process talks to: the one [`install`]ed, else the one in this process.
+struct AwaitingOwner;
+impl EngineApi for AwaitingOwner {
+    fn send(&self, _: Send, _: Origin) -> Result<Started, String> { Err(OWNER_UNKNOWN.into()) }
+    fn cloud_send(&self, _: Send, _: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+        Err(crate::cloud_turn_dispatch::CloudDispatchError::RuntimeStartFailed { message: OWNER_UNKNOWN.into() })
+    }
+    fn stop(&self, _: &str) -> Result<String, String> { Err(OWNER_UNKNOWN.into()) }
+    fn stop_mission(&self, _: &str) -> Result<String, String> { Err(OWNER_UNKNOWN.into()) }
+    fn room_post(&self, _: &crate::store::Store, _: &str, _: &str, _: Option<&[String]>, _: Option<&std::path::Path>)
+        -> Result<crate::rooms::RoomPostOutcome, String> { Err(OWNER_UNKNOWN.into()) }
+    fn run_panel(&self, _: &str, _: &std::path::Path, _: &str, _: &str) -> Result<String, String> { Err(OWNER_UNKNOWN.into()) }
+    // Legacy infallible queries supply no evidence. The presentation and
+    // fresh authority reads below are explicitly unavailable; no caller
+    // may take this lack of an answer as a completed turn.
+    fn owns(&self, _: &str) -> bool { false }
+    fn running(&self) -> Vec<String> { Vec::new() }
+    fn running_now(&self) -> Result<Vec<String>, String> { Err(OWNER_UNKNOWN.into()) }
+    fn running_missions_now(&self) -> Result<Vec<String>, String> { Err(OWNER_UNKNOWN.into()) }
+    fn running_checks_now(&self) -> Result<Vec<(String,String)>, String> { Err(OWNER_UNKNOWN.into()) }
+    fn waiting(&self) -> Vec<Request> { Vec::new() }
+    fn decide(&self, _: &str, _: Decision, _: Option<String>) -> Result<(), String> { Err(OWNER_UNKNOWN.into()) }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { Err(OWNER_UNKNOWN.into()) }
+    fn save_rule_and_decide(&self, _: &Request, _: RuleEffect) -> Result<(), String> { Err(OWNER_UNKNOWN.into()) }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { Err(OWNER_UNKNOWN.into()) }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn shutdown_receipt(&self) -> Result<(), String> { Err(OWNER_UNKNOWN.into()) }
+    fn cloud_request(&self, _: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> { Err(OWNER_UNKNOWN.into()) }
+    fn door(&self, _: DoorChange) -> Result<crate::door::State, String> { Err(OWNER_UNKNOWN.into()) }
+    fn accounts(&self, _: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> { Err(OWNER_UNKNOWN.into()) }
+    fn chat(&self, _: crate::chat_apps::ChatAppId, _: crate::chat_host::ChatChange) -> Result<crate::chat_apps::ChatAppSettings, String> { Err(OWNER_UNKNOWN.into()) }
+    fn undo_checkpoint(&self, _: &std::path::Path, _: &str) -> Result<serde_json::Value, String> { Err(OWNER_UNKNOWN.into()) }
+    fn put_back_checkpoint(&self, _: &std::path::Path, _: &[String]) -> Result<serde_json::Value, String> { Err(OWNER_UNKNOWN.into()) }
+    fn may_tell_of_end(&self, _: &str) -> Option<bool> { None }
+    fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> { Vec::new() }
+}
+
+enum Owner {
+    Shared(Arc<dyn EngineApi>),
+    Local,
+}
+
+static OWNER: OnceLock<Owner> = OnceLock::new();
+static EXPECT_JOIN: AtomicBool = AtomicBool::new(false);
+static LOCAL: InProcess = InProcess;
+static AWAITING: AwaitingOwner = AwaitingOwner;
+
+/// A real window must declare that it will look for an owner before
+/// opening. Engine servers, standalone tools and normal test fixtures
+/// never declare it, retaining their in-process owner.
+pub fn expect_join() {
+    EXPECT_JOIN.store(true, Ordering::Release);
+}
+
+pub fn startup_join_expected() -> bool { EXPECT_JOIN.load(Ordering::Acquire) }
+pub fn awaiting_owner() -> bool { startup_join_expected() && OWNER.get().is_none() }
+
+/// The engine chosen for this process. The declaration cannot turn back
+/// into Local between the shared answer and its publication: the owner
+/// decision itself is stored once. An earlier borrowed AwaitingOwner
+/// remains a refusal, even if a join has since answered.
 pub fn api() -> &'static dyn EngineApi {
-    static LOCAL: InProcess = InProcess;
-    INSTALLED.get().map(|a| a.as_ref()).unwrap_or(&LOCAL)
+    match OWNER.get() {
+        Some(Owner::Shared(engine)) => engine.as_ref(),
+        Some(Owner::Local) => &LOCAL,
+        None if startup_join_expected() => &AWAITING,
+        None => &LOCAL,
+    }
 }
 
-/// Is this process talking to the shared engine (an installed one), not keeping turns of its own?
+/// Existing owner switches use this as "do not run a local owner":
+/// checkpoints, account changes, the chat host and ACP receipts must not
+/// create local authority while the shared owner is still unknown.
+/// For establishing a transport, use `joined_shared` instead.
 pub fn shared() -> bool {
-    INSTALLED.get().is_some()
+    match OWNER.get() {
+        Some(Owner::Shared(_)) => true,
+        Some(Owner::Local) => false,
+        None => startup_join_expected(),
+    }
 }
 
-/// Choose the engine once, at startup (E3: a client of `locust-native --engine`). A second call is refused.
+/// A shared client has actually answered selection.
+pub fn joined_shared() -> bool { matches!(OWNER.get(), Some(Owner::Shared(_))) }
+
+/// Choose the owner once, at startup. A second choice is refused.
 pub fn install(engine: Arc<dyn EngineApi>) -> Result<(), String> {
-    INSTALLED.set(engine).map_err(|_| "The engine was already chosen for this process.".to_string())
+    OWNER.set(Owner::Shared(engine)).map_err(|_| "The engine was already chosen for this process.".to_string())?;
+    changed();
+    Ok(())
+}
+
+/// Called only after the join has definitely failed (or the roster
+/// selected Electron's door rather than the native engine). A successful
+/// shared choice can never be replaced by this fallback.
+pub fn choose_local_after_join() {
+    if startup_join_expected() && OWNER.set(Owner::Local).is_ok() { changed(); }
 }
 
 /// A window's wake: the same shape as Rune's `Waker`, so the window hands its own over.
@@ -567,6 +654,53 @@ pub(crate) fn wake_for_test(wake: Wake) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job225_the_pending_owner_refuses_and_fallback_restores_the_in_process_engine() {
+        const CHILD: &str = "LOCUST_JOB225_OWNER_FALLBACK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name = format!("{}::job225_the_pending_owner_refuses_and_fallback_restores_the_in_process_engine", module_path!());
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        assert!(api().presentation_snapshot().is_some(), "ordinary in-process tools retain their owner");
+        expect_join();
+        let held = api();
+        assert!(awaiting_owner() && shared() && !joined_shared(), "owner switches may not grant a local writer");
+        assert!(held.presentation_snapshot().is_none(), "an unchosen owner cannot publish an empty answer");
+        assert_eq!(held.running_now().unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.quit_running_now().unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.running_missions_now().unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.running_checks_now().unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.stop("m_synthetic").unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.stop_mission("m_synthetic").unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.shutdown_receipt().unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.undo_checkpoint(std::path::Path::new("."), "m_synthetic").unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.put_back_checkpoint(std::path::Path::new("."), &["m_synthetic".into()]).unwrap_err(), OWNER_UNKNOWN);
+        assert_eq!(held.door(DoorChange::Read).err().as_deref(), Some(OWNER_UNKNOWN));
+        assert_eq!(held.may_tell_of_end("m_synthetic"), None);
+        // The unsupported stand-in runtime cannot reach a real agent even
+        // if a break accidentally sends the job to the local engine.
+        let job = Send {
+            teammate: crate::engine::Teammate {
+                id: "tm_fixture".into(), name: "Fixture".into(), role: "Fixture".into(),
+                runtime: Some("synthetic-unsupported".into()), model: None, account: None,
+                busy: false, runs_in: "ask".into(), folder: None,
+            },
+            conversation: None, prompt:"A fixture prompt".into(), model: None, effort: None,
+        };
+        assert!(matches!(held.send(job, Origin::default()), Err(why) if why==OWNER_UNKNOWN));
+        choose_local_after_join();
+        assert!(!awaiting_owner() && !shared());
+        assert!(api().presentation_snapshot().is_some());
+        assert!(api().running_now().is_ok());
+        assert_eq!(held.running_now().unwrap_err(), OWNER_UNKNOWN, "a stale pending borrow is not a local owner");
+        assert!(install(Arc::new(InProcess)).is_err(), "a definite local choice cannot later coexist with a shared owner");
+    }
 
     #[test]
     fn the_default_engine_is_the_one_in_this_process() {

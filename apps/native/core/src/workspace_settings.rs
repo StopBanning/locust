@@ -42,7 +42,9 @@ pub struct WorkspaceSettings {
     pub metal_bend: bool,
     pub terminal_faces: bool,
     pub plush: bool,
-    /// `geist` (default) or `paper`: the face for code and the machine's words; read at start.
+    /// Figtree by default; the conversation's prose, never the UI face.
+    pub reply_font: String,
+    /// The code face, including the two native-only choices.
     pub code_font: String,
     pub account_on_chip: bool,
     /// `normal` (default) or `verbose`: how a conversation's steps are drawn (transcriptView.ts). Electron keeps it in
@@ -73,6 +75,7 @@ impl Default for WorkspaceSettings {
             metal_bend: false,
             terminal_faces: true,
             plush: false,
+            reply_font: "figtree".into(),
             code_font: "geist".into(),
             account_on_chip: false,
             transcript_view: "normal".into(),
@@ -190,6 +193,7 @@ pub fn parse_settings(raw: &Value) -> WorkspaceSettings {
         },
         terminal_faces: raw.get("terminalFaces") != Some(&Value::Bool(false)),
         plush: raw.get("plush") == Some(&Value::Bool(true)),
+        reply_font: "figtree".into(),
         code_font: one_of(raw.get("codeFont").unwrap_or(&Value::Null), &["geist", "paper"], "geist"),
         account_on_chip: raw["accountOnChip"] == true,
         transcript_view: one_of(raw.get("transcriptView").unwrap_or(&Value::Null), &["normal", "verbose"], "normal"),
@@ -218,7 +222,7 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
         "metalBend": settings.metal_bend,
         "terminalFaces": settings.terminal_faces,
         "plush": settings.plush,
-        "codeFont": settings.code_font,
+        "codeFont": if settings.code_font == "paper" { "paper" } else { "geist" },
         "accountOnChip": settings.account_on_chip,
         "transcriptView": settings.transcript_view,
         "claudeOwnSkills": settings.claude_own_skills,
@@ -243,6 +247,7 @@ pub fn load(store: &Store) -> Result<WorkspaceSettings, String> {
     if !auto_allowed() {
         settings.auto_mode = false;
     }
+    apply_native_fonts(store, &mut settings);
     Ok(settings)
 }
 
@@ -270,6 +275,70 @@ pub fn ask_sizes(reply_size: &str) -> AskSizes {
         "largest" => AskSizes { said: 17.0, ask: 15.0, ask_foot: 12.5 },
         _ => AskSizes { said: 14.5, ask: 12.0, ask_foot: 10.5 },
     }
+}
+
+/// Native's extra reader faces belong to a separate preference receipt. Older
+/// Electron versions reconstruct their settings object (teammate-store.ts
+/// parsedCodeFont and writeSettings) and drop unfamiliar fields. A native
+/// choice must survive that ordinary rewrite of the shared teammates file.
+pub const READING_FONTS_FILE: &str = "reading-fonts.json";
+pub const REPLY_FONTS: &[&str] = &["figtree", "geist", "inter", "atkinson", "system"];
+pub const CODE_FONTS: &[&str] = &["geist", "paper", "jetbrains", "atkinson"];
+const NATIVE_CODE_FONTS: &[&str] = &["jetbrains", "atkinson"];
+
+fn native_fonts(store: &Store) -> Value {
+    // Native-only, bounded checked descriptor read. A symlink, a swapped
+    // FIFO or a damaged preference cannot block startup/read a foreign
+    // profile. Unknown choices fall back without refusing ordinary use.
+    crate::scout::store::checked_receipt(&store.root().join(READING_FONTS_FILE), 4096)
+        .ok().flatten().unwrap_or(Value::Null)
+}
+
+fn apply_native_fonts(store: &Store, settings: &mut WorkspaceSettings) {
+    let raw = native_fonts(store);
+    settings.reply_font = one_of(&raw["replyFont"], REPLY_FONTS, "figtree");
+    if let Some(value) = raw["codeFont"].as_str().filter(|v| NATIVE_CODE_FONTS.contains(v)) {
+        settings.code_font = value.to_owned();
+    }
+}
+
+/// A desktop reader-font press, not a browser setting patch. The ordinary
+/// shared-file gate orders this alongside other window/profile changes.
+pub fn write_native_font(store: &Store, key: &str, value: &str) -> Result<WorkspaceSettings, String> {
+    let _lock = crate::people::hold_writes_for(store)?;
+    let file = crate::people::team_locked(store)?;
+    let mut settings = parse_settings(&file["settings"]);
+    if !auto_allowed() { settings.auto_mode = false; }
+    let raw = native_fonts(store);
+    let mut reply = one_of(&raw["replyFont"], REPLY_FONTS, "figtree");
+    let mut code = raw["codeFont"].as_str().filter(|v| NATIVE_CODE_FONTS.contains(v)).map(str::to_owned);
+    match key {
+        "replyFont" => {
+            reply = one_of(&json!(value), REPLY_FONTS, "figtree");
+        }
+        "codeFont" => {
+            let picked = one_of(&json!(value), CODE_FONTS, "geist");
+            if NATIVE_CODE_FONTS.contains(&picked.as_str()) {
+                code = Some(picked);
+            } else {
+                // Preserve the established Electron-readable codeFont choice.
+                // If a native override existed, it stays effective until its
+                // companion write succeeds; no browser write can clear it.
+                settings = write_settings_locked(store, &json!({"codeFont":picked}))?.0;
+                settings.code_font = picked;
+                code = None;
+            }
+        }
+        _ => return Ok(settings),
+    }
+    // Avoid creating a companion for an ordinary legacy-font write on a
+    // fresh profile. A prior receipt is replaced atomically, even on reset.
+    if raw != Value::Null || reply != "figtree" || code.is_some() {
+        store.save_json(READING_FONTS_FILE, &json!({"replyFont":reply, "codeFont":code}))?;
+    }
+    settings.reply_font = reply;
+    if let Some(code) = code { settings.code_font = code; }
+    Ok(settings)
 }
 
 /// The code font to start with: the saved one, or Geist Mono when there is no store or the file does not read.
@@ -324,7 +393,8 @@ const A_BROWSER_MAY_CHANGE: [&str; 16] = [
 /// What a settings change from a browser may set, whatever else it names (workspace-settings-change.ts).
 pub fn settings_change_kept(change: &Value) -> Value {
     Value::Object(change.as_object().into_iter().flatten()
-        .filter(|(key, _)| A_BROWSER_MAY_CHANGE.contains(&key.as_str()))
+        .filter(|(key, value)| A_BROWSER_MAY_CHANGE.contains(&key.as_str())
+            && (key.as_str() != "codeFont" || !value.as_str().is_some_and(|v| NATIVE_CODE_FONTS.contains(&v))))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect())
 }
@@ -343,6 +413,10 @@ pub fn write_settings_read_back(store: &Store, patch: &Value) -> Result<(Workspa
         return Err(crate::secrets::about_you_secret_refusal(kind, None));
     }
     let _lock = crate::people::hold_writes_for(store)?;
+    write_settings_locked(store, patch)
+}
+
+fn write_settings_locked(store: &Store, patch: &Value) -> Result<(WorkspaceSettings, Value), String> {
     let mut file = crate::people::team_locked(store)?;
     let mut combined = file["settings"]
         .as_object()
@@ -381,6 +455,7 @@ pub fn write_settings_read_back(store: &Store, patch: &Value) -> Result<(Workspa
     }
     file["settings"] = merged.clone();
     store.save_json("teammates.json", &file)?;
+    apply_native_fonts(store, &mut next);
     Ok((next, merged))
 }
 
@@ -463,8 +538,9 @@ pub fn load_theme(store: &Store) -> ThemeChoice {
 }
 
 pub fn save_theme(store: &Store, theme: ThemeChoice) -> Result<(), String> {
+    let _lock=crate::shared_write::lock(store,"appearance.json")?;
     let empty = json!({"theme":"dark","look":"standard","glassGround":"desktop"});
-    let mut file = store.seeded_json("appearance.json", empty)?;
+    let mut file = store.seeded_json_locked("appearance.json", empty)?;
     file["theme"] = json!(theme.as_str());
     if file.get("look").is_none() {
         file["look"] = json!("standard");
@@ -627,16 +703,34 @@ pub fn read_theme_str(raw: Result<&str, ()>) -> ThemeChoice {
     ThemeChoice::from_str(val["theme"].as_str().unwrap_or("dark"))
 }
 
+fn appearance_from(value:&Value)->Result<AppearancePrefs,String>{
+    if !value.is_object(){return Err("The saved appearance could not be read.".into());}
+    Ok(AppearancePrefs {
+        theme: ThemeChoice::from_str(value["theme"].as_str().unwrap_or("dark")),
+        look: LookChoice::from_str(value["look"].as_str().unwrap_or("standard")),
+        glass_ground: GlassGround::from_str(value["glassGround"].as_str().unwrap_or("desktop")),
+    })
+}
+pub fn load_appearance_checked(store:&Store)->Result<AppearancePrefs,String>{
+    appearance_from(&store.seeded_json("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?)
+}
 pub fn load_appearance(store: &Store) -> AppearancePrefs {
-    let empty = json!({"theme":"dark","look":"standard","glassGround":"desktop"});
-    match store.seeded_json("appearance.json", empty) {
-        Ok(file) => AppearancePrefs {
-            theme: ThemeChoice::from_str(file["theme"].as_str().unwrap_or("dark")),
-            look: LookChoice::from_str(file["look"].as_str().unwrap_or("standard")),
-            glass_ground: GlassGround::from_str(file["glassGround"].as_str().unwrap_or("desktop")),
-        },
-        Err(_) => AppearancePrefs::default(),
-    }
+    load_appearance_checked(store).unwrap_or_default()
+}
+
+/// The native window changes one field on its settings worker. Hold the
+/// process-shared file gate from the checked read through the atomic save,
+/// so two desktop owners changing different fields cannot lose either.
+pub fn change_appearance(store:&Store,change:impl FnOnce(&mut AppearancePrefs))->Result<AppearancePrefs,String>{
+    let _lock=crate::shared_write::lock(store,"appearance.json")?;
+    let mut file=store.seeded_json_locked("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?;
+    let mut prefs=appearance_from(&file)?;
+    change(&mut prefs);
+    file["theme"]=json!(prefs.theme.as_str());
+    file["look"]=json!(prefs.look.as_str());
+    file["glassGround"]=json!(prefs.glass_ground.as_str());
+    store.save_json("appearance.json",&file)?;
+    Ok(prefs)
 }
 
 /// Load appearance for startup, applying `first_theme` when this is a brand-new Linux profile.
@@ -656,6 +750,7 @@ pub fn load_appearance_for_platform(store: &Store, platform: &str) -> Appearance
 }
 
 pub fn save_appearance(store: &Store, prefs: AppearancePrefs) -> Result<(), String> {
+    let _lock=crate::shared_write::lock(store,"appearance.json")?;
     store.save_json(
         "appearance.json",
         &json!({
@@ -740,6 +835,73 @@ mod tests {
         assert_eq!(held(), Some(json!([good])));
         write_settings(&store, &json!({"aboutYouSuggestions": [{"id": "bad", "text": "x"}]})).unwrap();
         assert_eq!(held(), None);
+    }
+
+    #[test]
+    fn job225_the_native_fonts_survive_an_electron_settings_rewrite_and_legacy_browser_change() {
+        let (_dir, store) = temp_store();
+        assert_eq!((load(&store).unwrap().reply_font.as_str(), load(&store).unwrap().code_font.as_str()), ("figtree","geist"));
+        assert!(!store.root().join(READING_FONTS_FILE).exists(), "the unpicked default creates no receipt");
+        write_native_font(&store, "replyFont", "inter").unwrap();
+        write_native_font(&store, "codeFont", "jetbrains").unwrap();
+        write_native_font(&store, "replyFont", "atkinson").unwrap();
+        // Electron's writer at teammate-store.ts:1102–1175 reconstructs
+        // the known settings keys; parsedCodeFont only recognizes paper.
+        let mut file = crate::people::team(&store).unwrap();
+        assert!(file["settings"].get("replyFont").is_none());
+        assert_ne!(file["settings"]["codeFont"], "jetbrains");
+        file["settings"] = json!({"codeFont":"geist","replySize":"large","relay":true});
+        store.save_json("teammates.json", &file).unwrap();
+        let saved = load(&store).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("atkinson","jetbrains","large"));
+        // The browser's old, allowed settings are still Electron-readable.
+        // It cannot choose a new face or clear the native override.
+        let asked = json!({"replyFont":"geist","codeFont":"atkinson","reading-fonts.json":{"replyFont":"inter"}});
+        assert_eq!(settings_change_kept(&asked), json!({}));
+        let (saved, public) = write_settings_read_back(&store,&settings_change_kept(&json!({"codeFont":"paper","replySize":"largest"}))).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("atkinson","jetbrains","largest"));
+        assert_eq!(public["codeFont"], "paper");
+        assert!(public.get("replyFont").is_none());
+        let saved = write_native_font(&store,"codeFont","geist").unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str()),("atkinson","geist"));
+        assert_eq!(load(&store).unwrap().code_font,"geist");
+        for value in CODE_FONTS {
+            assert_eq!(write_native_font(&store,"codeFont",value).unwrap().code_font,*value);
+        }
+        for value in REPLY_FONTS {
+            assert_eq!(write_native_font(&store,"replyFont",value).unwrap().reply_font,*value);
+        }
+    }
+
+    #[test]
+    fn job225_unknown_native_font_values_fall_back_without_erasing_another_saved_setting() {
+        let (_dir,store)=temp_store();
+        write_settings(&store,&json!({"codeFont":"paper","replySize":"largest"})).unwrap();
+        store.save_json(READING_FONTS_FILE,&json!({"replyFont":"invented","codeFont":"unknown"})).unwrap();
+        let saved=load(&store).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("figtree","paper","largest"));
+        std::fs::write(store.root().join(READING_FONTS_FILE),b"malformed").unwrap();
+        assert_eq!(load(&store).unwrap().reply_font,"figtree");
+        std::fs::write(store.root().join(READING_FONTS_FILE),vec![b'x';4097]).unwrap();
+        assert_eq!(load(&store).unwrap().code_font,"paper");
+        assert_eq!(write_native_font(&store,"replyFont","not-a-face").unwrap().reply_font,"figtree");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job225_foreign_or_fifo_font_receipt_is_not_opened() {
+        let (_dir,store)=temp_store();
+        let path=store.root().join(READING_FONTS_FILE);
+        let elsewhere=store.electron().join("foreign-reader");
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::write(&elsewhere,b"{\"replyFont\":\"inter\",\"codeFont\":\"jetbrains\"}").unwrap();
+        std::os::unix::fs::symlink(&elsewhere,&path).unwrap();
+        assert_eq!(load(&store).unwrap().reply_font,"figtree");
+        std::fs::remove_file(&path).unwrap();
+        use std::os::unix::ffi::OsStrExt;
+        let name=std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe{libc::mkfifo(name.as_ptr(),0o600)},0);
+        assert_eq!(load(&store).unwrap().code_font,"geist");
     }
 
     #[test]
@@ -968,3 +1130,38 @@ mod workspace_settings_reply_size_tests;
 #[cfg(test)]
 #[path = "check_command_127_cases.rs"]
 mod check_command_127_cases;
+
+#[cfg(test)]
+mod job225_appearance_gate_tests {
+    use super::*;
+    use std::{sync::mpsc,time::Duration};
+
+    #[test]
+    fn job225_two_appearance_writers_keep_each_others_field_under_the_same_file_gate(){
+        let root=std::env::temp_dir().join(format!("locust-appearance-{}",crate::invariants::unique_nanos()));
+        let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+        save_appearance(&store,AppearancePrefs::default()).unwrap();
+        let (entered,active)=mpsc::channel();let (release,held)=mpsc::channel();
+        let first=store.clone();
+        let a=std::thread::spawn(move||change_appearance(&first,|prefs|{
+            prefs.theme=ThemeChoice::Light;
+            entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        active.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (event,see)=mpsc::channel();let other=store.clone();
+        let b=std::thread::spawn(move||{
+            let report=event.clone();
+            crate::shared_write::on_contention_for_test(move||{report.send("waiting").unwrap();});
+            let result=change_appearance(&other,|prefs|prefs.look=LookChoice::Liquid);
+            event.send("finished").unwrap();
+            result
+        });
+        let first_event=see.recv_timeout(Duration::from_secs(30));
+        release.send(()).unwrap();
+        a.join().unwrap().unwrap();b.join().unwrap().unwrap();
+        assert_eq!(first_event.unwrap(),"waiting","the second real writer must hold the same file gate");
+        let saved=load_appearance_checked(&store).unwrap();
+        assert_eq!((saved.theme,saved.look),(ThemeChoice::Light,LookChoice::Liquid));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

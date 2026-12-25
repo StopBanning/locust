@@ -280,6 +280,8 @@ struct KeeperInner {
 impl KeeperInner {
     fn lock_for(&self, path: &Path) -> Arc<Mutex<()>> {
         let mut map = self.path_locks.lock().unwrap_or_else(|e| e.into_inner());
+        // A holder or a waiter has an Arc of its own; keep that exact gate. Closed folders need none.
+        map.retain(|_, lock| Arc::strong_count(lock) > 1);
         map.entry(path.to_path_buf())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()

@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{RichLayoutOptions, Span, TextSystem};
+use super::{FontSource, RichLayoutOptions, Span, TextSystem};
 
 mod ink;
 pub use ink::{TextInk, ink};
@@ -20,6 +20,8 @@ struct Fonts {
     /// The `generation` that last changed the fonts.
     fonts_generation: u64,
     fonts: Vec<&'static [u8]>,
+    extra: Vec<FontSource>,
+    prose: Option<String>,
     families: (String, String),
     /// Zero for the process-wide state; a [`with_families`] scope's own number otherwise.
     scope: u64,
@@ -62,20 +64,20 @@ fn with_state<R>(f: impl FnOnce(&mut Option<Fonts>) -> R) -> R {
     }
 }
 
-fn apply_fonts(slot: &mut Option<Fonts>, fonts: &[&'static [u8]], families: (&str, &str)) {
-    let same_fonts = slot.as_ref().is_some_and(|f| f.fonts == fonts);
-    if same_fonts && slot.as_ref().is_some_and(|f| f.families.0 == families.0 && f.families.1 == families.1) {
+fn apply_fonts(slot: &mut Option<Fonts>, fonts: &[&'static [u8]], extra: &[FontSource], families: (&str, &str), prose: Option<&str>) {
+    let same_fonts = slot.as_ref().is_some_and(|f| super::families::same_bytes(&f.fonts, fonts) && f.extra == extra);
+    if same_fonts && slot.as_ref().is_some_and(|f| f.families.0 == families.0 && f.families.1 == families.1 && f.prose.as_deref() == prose) {
         return;
     }
     let generation = slot.as_ref().map_or(1, |f| f.generation + 1);
     let fonts_generation = match slot.as_ref() { Some(f) if same_fonts => f.fonts_generation, _ => generation };
     let scope = slot.as_ref().map_or(0, |f| f.scope);
     let families = (families.0.to_owned(), families.1.to_owned());
-    *slot = Some(Fonts { generation, fonts_generation, fonts: fonts.to_vec(), families, scope });
+    *slot = Some(Fonts { generation, fonts_generation, fonts: fonts.to_vec(), extra: extra.to_vec(), prose: prose.map(str::to_owned), families, scope });
 }
 
 /// Called by every [`TextSystem::new`]; the next measurement uses these fonts.
-pub(super) fn note_fonts(fonts: &[&'static [u8]], families: (&str, &str)) {
+pub(super) fn note_palette(fonts: &[&'static [u8]], extra: &[FontSource], families: (&str, &str), prose: Option<&str>) {
     // `thread-fonts` (Locust's test builds): a thread that makes its own window measures with that window's fonts and
     // families from then on, as if under a `with_families` guard that lasts as long as the thread. A test process runs
     // many windows on many threads at once; without this one test's window switched what another test measured with
@@ -84,18 +86,24 @@ pub(super) fn note_fonts(fonts: &[&'static [u8]], families: (&str, &str)) {
     #[cfg(feature = "thread-fonts")]
     if OVERRIDE.with_borrow(Option::is_none) {
         let mut own = None;
-        apply_fonts(&mut own, fonts, families);
+        apply_fonts(&mut own, fonts, extra, families, prose);
         if let Some(f) = own.as_mut() {
             f.scope = SCOPES.fetch_add(1, Ordering::Relaxed);
         }
         OVERRIDE.with_borrow_mut(|o| *o = own);
         // A thread with no window of its own (a helper a test spawns) still measures with the last window's fonts.
         if let Ok(mut slot) = FONTS.lock() {
-            apply_fonts(&mut slot, fonts, families);
+            apply_fonts(&mut slot, fonts, extra, families, prose);
         }
         return;
     }
-    with_state(|slot| apply_fonts(slot, fonts, families));
+    with_state(|slot| apply_fonts(slot, fonts, extra, families, prose));
+}
+
+/// An app's font catalogue changed. No old optional face stays owned by the
+/// view's measurement cache after leaving its preview or switching selection.
+pub(super) fn discard_measurer() {
+    MEASURER.with_borrow_mut(|slot| *slot = None);
 }
 
 /// Called by [`TextSystem::set_families`]; the next measurement uses these families.
@@ -171,6 +179,8 @@ pub fn with_families(sans: &str, mono: &str) -> FamiliesGuard {
             generation: f.generation + 1,
             fonts_generation: f.fonts_generation,
             fonts: f.fonts.clone(),
+            extra: f.extra.clone(),
+            prose: f.prose.clone(),
             families: (sans.to_owned(), mono.to_owned()),
             scope,
         })
@@ -240,16 +250,17 @@ pub(super) fn with_text<R>(f: impl FnOnce(&mut TextSystem) -> R) -> R {
     MEASURER.with_borrow_mut(|m| {
         let current = font_epoch();
         if m.as_ref().is_none_or(|m| m.generation != current) {
-            let wanted = with_state(|f| f.as_ref().map(|f| (f.fonts_generation, f.fonts.clone(), f.families.clone())));
+            let wanted = with_state(|f| f.as_ref().map(|f| (f.fonts_generation, f.fonts.clone(), f.extra.clone(), f.families.clone(), f.prose.clone())));
             match (m.as_mut(), &wanted) {
                 // Only the families changed: the loaded fonts stay.
-                (Some(m), Some((fonts_generation, _, (sans, mono)))) if m.fonts_generation == *fonts_generation => {
+                (Some(m), Some((fonts_generation, _, _, (sans, mono), prose))) if m.fonts_generation == *fonts_generation => {
                     m.text.set_families(sans, mono);
+                    m.text.set_prose(prose.as_deref());
                     m.generation = font_epoch();
                 }
                 _ => {
                     let text = match &wanted {
-                        Some((_, fonts, (sans, mono))) => TextSystem::new(fonts, (sans, mono)),
+                        Some((_, fonts, extra, (sans, mono), prose)) => TextSystem::new_with_palette(fonts, extra, (sans, mono), prose.as_deref()),
                         None => TextSystem::default(),
                     };
                     // Building a text system notes its fonts, so read the generation it settled on.
@@ -341,6 +352,7 @@ pub fn measured_text_runs(text:&str,spans:&[Span],style:TextStyle,width:f32,wrap
                     if words.is_empty(){return Some(());}
                     let family=match font.family{
                         Family::Sans=>t.sans.clone(),
+                        Family::Prose=>t.prose.as_ref().unwrap_or(&t.sans).clone(),
                         Family::Mono|Family::SystemMono=>t.mono.clone(),
                         Family::Named(name)=>name.to_owned(),
                     };

@@ -280,6 +280,16 @@ impl<S: 'static> Runtime<S> {
         self.logical_wake_deadline()
     }
 
+    /// The actual retained animation lanes from the last frame, not a guessed
+    /// source inferred from a visible loop or a moving rectangle.
+    pub fn wake_audit_animations(&self) -> Vec<&'static str> { AnimSource::names(self.anim_sources) }
+
+    /// Passive attribution for the next data, paint, and declarative-loop
+    /// deadlines, all on the same unscaled clock as `wake_deadline`.
+    pub fn wake_audit_deadlines(&self) -> [Option<f64>; 3] {
+        [self.wake_deadlines.first().copied(), self.paint_deadlines.first().copied(), self.loop_wake.map(|v| v.0)]
+    }
+
     /// The native window or overlay's frame counts; `None` headless.
     pub fn surface_stats(&self) -> Option<crate::SurfaceStats> {
         self.surface_stats.as_deref().map(crate::frame::surface_stats::read)
@@ -713,6 +723,7 @@ impl<S: 'static> Runtime<S> {
                 self.scene.trace_namespace(node.id, node.trace_namespace);
             }
         }
+        self.hold_covered_loops();
         for (id, track) in &self.loops {
             let t = self.loop_times(*id, track.while_unfocused()).0;
             let offset = track.shift_y_at(t, self.reduced_motion).map(|y| rune_motion::Vec2::new(0.0, y))

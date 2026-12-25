@@ -74,6 +74,8 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     for _ in 0..40 {
         rt.frame(0.016);
     }
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
 }
 
 fn words(rt: &rune::Runtime<State>) -> String {
@@ -86,23 +88,23 @@ fn reply_text_size_is_chosen_in_appearance_said_for_each_choice_and_kept() {
     let mut rt = settings_window(Some(store.clone()));
     let said = words(&rt);
     assert!(said.contains("Reply text size"), "{said}");
-    assert!(said.contains("Standard. The size a reply has always been set at."), "{said}");
+    assert!(said.contains("Standard. The size a reply starts at."), "{said}");
     assert!(said.contains("How big to set a reply"), "{said}");
     for (key, size, lede) in [
         ("settings-reply-size-largest", "largest", "Largest. For reading at a distance, or a long reply you want to sit with."),
         ("settings-reply-size-large", "large", "Large. A step up without turning the thread into a slide."),
-        ("settings-reply-size-standard", "standard", "Standard. The size a reply has always been set at."),
+        ("settings-reply-size-standard", "standard", "Standard. The size a reply starts at."),
     ] {
         press(&mut rt, key);
         assert_eq!(rt.state.settings_panel.settings.reply_size, size);
         assert_eq!(locust_core::workspace_settings::load(&store).unwrap().reply_size, size, "kept");
         assert!(words(&rt).contains(lede), "{size}");
-        // The choice is the one drawn chosen.
-        let p = Palette::new(true);
+        // The choice is the one drawn chosen: raised, as every segment is (shell.css:3630-3635), not a grey of its own.
+        let raised = crate::look::controls::Look::new(true).c("segment-thumb");
         let fill = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().fill;
         for other in ["standard", "large", "largest"] {
             let drawn = fill(&format!("settings-reply-size-{other}"));
-            assert_eq!(drawn == p.selected, other == size, "{other} while {size} is chosen");
+            assert_eq!(drawn == raised, other == size, "{other} while {size} is chosen");
         }
     }
 }

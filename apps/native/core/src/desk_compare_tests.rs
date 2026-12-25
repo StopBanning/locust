@@ -84,3 +84,61 @@ fn job220_desk_compare_in_place_uses_the_current_folder_and_changes_refusal_is_u
     assert!(std::process::Command::new("git").args(["init","-q"]).current_dir(&f.folder).status().unwrap().success());
     assert_eq!(in_place(Some(&f.folder),Some(limits)).unwrap().to_json_lossy(),false);
 }
+
+#[test]
+fn job225_absent_rerun_copy_receipts_distinguish_no_copy_from_unknown_project(){
+    let f=Fixture::new();
+    let root=compare_copies::compare_root(&f.store);
+    let no_copy=f.create(false,None);
+    assert!(!root.exists());
+    assert_eq!(checked_recovery_copies_absent(&f.store,&no_copy,None),Ok(false));
+    let copies=CompareStore::from_store(&f.store).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    for (n,kind,expected) in [(0,Some(ChangesIn::Copy),true),(1,None,false)]{
+        let cmp=f.create(true,kind);
+        let id=format!("m_absent_{n}");
+        let path=root.join(crate::compare::compare_tree_id(&cmp.compare_id,CompareSlotId::A));
+        let mut writer=LedgerWriter::create_runtime_with(&f.store,&id,"Question","model","fixture","codex",&[],None,
+            &json!({"workspaceId":crate::people::workspace_id(&f.folder),"cwd":path.to_string_lossy()})).unwrap();
+        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+        let saved=copies.add_turn(&cmp.compare_id,CompareSlotId::A,&id).unwrap();
+        assert_eq!(checked_recovery_copies_absent(&f.store,&saved,None),Ok(expected));
+    }
+}
+
+#[test]
+fn job225_absence_probe_refuses_a_present_or_unreadable_directory_entry(){
+    let f=Fixture::new();
+    let leaf=f.root.join("missing");
+    assert!(missing_copy_at(&leaf).is_ok());
+    std::fs::write(&leaf,"not a directory").unwrap();
+    assert!(missing_copy_at(&leaf).is_err());
+    #[cfg(unix)]
+    assert!(missing_copy_at(&leaf.join("child")).is_err(),"an unreadable parent is not ENOENT");
+    #[cfg(unix)]{
+        std::fs::remove_file(&leaf).unwrap();
+        std::os::unix::fs::symlink(f.root.join("gone"),&leaf).unwrap();
+        assert!(missing_copy_at(&leaf).is_err(),"a dangling symlink is an entry");
+    }
+}
+
+#[test]
+fn job225_git_absence_parser_refuses_malformed_or_incomplete_receipts(){
+    let f=Fixture::new();
+    let prefix="cmp_fixture-";
+    let good=format!("worktree {}\0HEAD fixture\0detached\0\0",f.folder.display());
+    assert_eq!(absent_git_worktrees(prefix,&good),Ok(true));
+    let live=format!("{good}worktree {}\0HEAD fixture\0detached\0\0",f.folder.join("cmp_fixture-a").display());
+    assert_eq!(absent_git_worktrees(prefix,&live),Ok(false));
+    for broken in [String::new(),good.trim_end_matches('\0').to_owned(),format!("bogus\0\0"),
+        "worktree relative\0\0".into(),format!("worktree {}\0worktree something\0\0",f.folder.display()),
+        format!("worktree {}\u{fffd}\0\0",f.folder.display())]{
+        assert!(absent_git_worktrees(prefix,&broken).is_err(),"{broken:?} is not a complete worktree receipt");
+    }
+    assert_eq!(absent_git_branches(prefix,""),Ok(true));
+    assert_eq!(absent_git_branches(prefix,"refs/heads/locust/unrelated\n"),Ok(true));
+    assert_eq!(absent_git_branches(prefix,"refs/heads/locust/cmp_fixture-a\n"),Ok(false));
+    for broken in ["refs/heads/locust/cmp_fixture-a","bogus\n","refs/heads/locust/\u{fffd}\n"]{
+        assert!(absent_git_branches(prefix,broken).is_err(),"{broken:?} is not a complete branch receipt");
+    }
+}

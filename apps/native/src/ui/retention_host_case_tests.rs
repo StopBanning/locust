@@ -184,6 +184,7 @@ fn settings_keeps_the_native_storage_report_and_its_date() {
     };
     let mut s = p.state();
     reload(&mut s);
+    crate::backup_section::finish_privacy_test_work(&mut s);
     assert_eq!(s.settings_panel.privacy.storage, Some(Ok(expected)));
 }
 
@@ -196,6 +197,7 @@ fn settings_keeps_a_storage_error_not_an_empty_report() {
     fs::write(&p.history, b"not a directory").unwrap();
     let mut s = p.state();
     reload(&mut s);
+    crate::backup_section::finish_privacy_test_work(&mut s);
     assert_eq!(s.settings_panel.privacy.storage, Some(Err("The local mission history could not be measured.".into())));
 }
 
@@ -242,4 +244,15 @@ fn deleting_old_turns_and_restoring_ask_what_is_running_at_the_press() {
         assert!(matches!(&s.settings_panel.privacy.backup, BackupUiState::Error(why) if why == restore_says), "{fresh:?}: {:?}", s.settings_panel.privacy.backup);
         assert!(!p.store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE).exists());
     }
+}
+
+#[test]
+fn job225_retention_review_refuses_an_unknown_engine_instead_of_measuring_as_idle(){
+    let p=Profile::new();let path=p.turn("mission_1",&at(3651));
+    let mut s=p.state();
+    s.settings_panel.own_copies=Some(crate::own_copies::with_fresh_answer(Err("engine not known".into())));
+    crate::backup_section::preview_retention(&mut s);
+    crate::backup_section::finish_privacy_test_work(&mut s);
+    assert!(matches!(&s.settings_panel.privacy.retention,RetentionUiState::Error(why) if why=="The local mission history could not be measured."));
+    assert!(path.is_file());
 }

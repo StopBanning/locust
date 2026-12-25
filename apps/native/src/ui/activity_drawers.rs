@@ -509,7 +509,7 @@ pub(super) fn plan_answer(steps: &[ledger::PlanStep], scope: &str, p: &Palette) 
                         .w(gutter)
                         .key(format!("{scope}/plan-ordinal/{index}")),
                 )
-                .child(text(step.text.clone()).font(ANSWER_STEP).color(l.c("text-primary")).grow(1.0).shrink().wrap().key(format!("{scope}/plan-answer-step/{index}"))),
+                .child(text(step.text.clone()).font(type_::plan_prose(ANSWER_STEP)).color(l.c("text-primary")).grow(1.0).shrink().wrap().key(format!("{scope}/plan-answer-step/{index}"))),
         );
     }
     // The thread keys each item it draws, so the list's own key sits one level in; `.lc-plan.is-answer { margin:
@@ -633,7 +633,7 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
         let ink_words = if is_running { l.c("text-primary") } else if is_done { l.c("text-secondary") } else { l.c("text-muted") };
         let mut line = row().w_full().items_start()
             .gap(l.t.px("space-4")).child(marker)
-            .child(text(step.text.clone()).font(words).color(ink_words).grow(1.0).shrink().wrap());
+            .child(text(step.text.clone()).font(type_::plan_prose(words)).color(ink_words).grow(1.0).shrink().wrap());
         if finished && !is_done {
             line = line.opacity(0.55);
         }
@@ -1140,13 +1140,13 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 let finished=finished || *ended;
                 for (n, step) in steps.iter().enumerate() {
                     let mark = if step.state=="done" {"✓"} else if step.state=="running" && !finished {"●"} else {"○"};
-                    body=body.child(text(format!("{mark} {}. {}", n+1, step.text)).font(type_::LABEL).color(if step.state=="running" && !finished {p.text} else {p.muted}).wrap_anywhere());
+                    body=body.child(text(format!("{mark} {}. {}", n+1, step.text)).font(type_::LABEL.prose()).color(if step.state=="running" && !finished {p.text} else {p.muted}).wrap_anywhere());
                 }
             }
             ledger::Item::Thought { text: words, .. }
                 // Multi-item thought rows keep the full text under the headline button (ActivityCard.tsx:866).
                 if !words.is_empty() => {
-                    body=body.child(Markdown::new(words.clone()).selectable(true).render(&markdown_style(p)).w_full());
+                    body=body.child(Markdown::new(words.clone()).selectable(true).render(&markdown_style(p).prose_family()).w_full());
                 }
             _=>{}
         }
@@ -1907,7 +1907,7 @@ fn step_thought_words(words: &str, p: &Palette, l: &crate::look::controls::Look)
     let size = l.t.px("text-control");
     let style = markdown_style(p).text(l.c("text-muted"))
         .body_font(l.ty.control.lh(size * type_::PROSE_LEADING))
-        .list_font(l.ty.control.lh(size * type_::LEADING));
+        .list_font(l.ty.control.lh(size * type_::LEADING)).prose_family();
     Markdown::new(without_headline(words).trim().to_owned()).selectable(true).render(&style).w_full()
 }
 

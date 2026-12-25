@@ -2202,6 +2202,32 @@ fn gemini_reply_picture(s: &mut State, prompt: &str, item: &str, reply: &str) {
     finished_picture_turn_on(s, prompt, rows, "antigravity", "gemini-4-neon");
 }
 
+/// One reply with everything a face has to carry, in each pair of Settings, Appearance's fonts: to look at, not locked.
+#[cfg(any(test, feature = "tooling"))]
+fn reading_picture(s: &mut State, reply_font: &str, code_font: &str) {
+    gemini_reply_picture(s, "Why does the list jump when I open a chat?", "reply-reading", READING_REPLY);
+    s.settings_panel.settings.reply_font = reply_font.into();
+    s.settings_panel.settings.code_font = code_font.into();
+}
+
+#[cfg(any(test, feature = "tooling"))]
+const READING_REPLY: &str = "## It was the scroll, not the list\n\nThe list keeps its place by **row number**, and a new chat \
+pushes every row down one. So the row you were reading is *still there*, just 41 points lower. I'll have it follow the \
+chat instead; `keep_anchor` already does this in the file list.\n\n1. Remember the chat at the top, not its number.\n\
+2. After a change, put that chat back where it was.\n\n```rust\nlet top = rows.iter().find(|r| r.id == anchor.id);\n\
+scroll.set(top.map_or(0.0, |r| r.y - anchor.offset)); // 0O 1lI\n```\n\n| Chats | Before | After |\n|---|---|---|\n\
+| 40 | 41 pt | 0 pt |\n| 1,500 | 1,630 pt | 0 pt |\n\n> It only shows while something new arrives. \u{201c}Quiet\u{201d} lists never moved.\n\n*(Nothing else in `lists/` or \
+`cards/` was changed.)*";
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) const READING_SCENES: [(&str, fn(&mut State)); 5] = [
+    ("reading-figtree", |s| reading_picture(s, "figtree", "geist")),
+    ("reading-geist", |s| reading_picture(s, "geist", "paper")),
+    ("reading-inter", |s| reading_picture(s, "inter", "jetbrains")),
+    ("reading-atkinson", |s| reading_picture(s, "atkinson", "atkinson")),
+    ("reading-system", |s| reading_picture(s, "system", "geist")),
+];
+
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn thread_gemini_reply_light_scene(s: &mut State) {
     thread_gemini_reply_scene(s);

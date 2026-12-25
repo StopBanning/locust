@@ -9,11 +9,11 @@ use locust_core::protocol_tags::{self, NextStep};
 /// That is `type_::REPLY_LIST`: the body's `--lc-text-body` on `--lc-leading-prose`, as a reply's list items keep it.
 const WORDS: rune::TextStyle = type_::REPLY_LIST;
 /// The brief under a suggested task's title: the inherited 13.5 on Electron's 1.45 lines (`.lc-nextstep__brief`).
-const BRIEF: rune::TextStyle = WORDS.lh(type_::REPLY_BASE_PX * 1.45);
+const BRIEF: rune::TextStyle = WORDS.lh(type_::REPLY_BASE_PX * 1.45).prose();
 /// Lines of it shown before "…" (`-webkit-line-clamp: 2`).
 const BRIEF_LINES: usize = 2;
 /// `.lc-nextstep__title { font-weight: 500 }` (shell.css:7001) on the body's type.
-const TITLE: rune::TextStyle = rune::TextStyle { weight: 500.0, ..WORDS };
+const TITLE: rune::TextStyle = rune::TextStyle { weight: 500.0, ..WORDS }.prose();
 /// `.lc-nextsteps { max-width: 560px; margin-top: 10px }` (shell.css:6961).
 const BOX_MAX_W: f32 = 560.0;
 const BOX_MARGIN_TOP: f32 = 10.0;

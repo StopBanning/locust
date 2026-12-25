@@ -5,7 +5,8 @@ fn note_reply_box(s: &mut State, r: [f32; 4], tx: &mut Tx) {
     let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
     // SelectionAsk.tsx:74 hides its floating offer on window resize.
     // Even a height-only resize may leave the selected reply's own rect unchanged.
-    if changed && s.prompt_rail.viewport_rect[2] > 0.0 {
+    if (2..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5)
+        && s.prompt_rail.viewport_rect[2] > 0.0 {
         s.selection_ask = None;
         s.selection_ask_rect = None;
     }
@@ -359,6 +360,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let field = apart(|| text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
+            .label("Message")
             .tab_index(1)
             .disabled(composer_running(s) && has_queued)
             .placeholder(placeholder, p.muted)
@@ -569,7 +571,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             ),
         }
             .key("model-chip")
-            .focusable(matches!(handoff, crate::live_handoff::Availability::Available(_)))
+            .focusable(!handoff.locked())
             .expanded(s.model_menu.as_deref() == Some(id.as_str()) || crate::compare_view::checklist_open(s))
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
@@ -736,7 +738,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 && s.at_dismissed.as_deref() != Some(s.draft.text.as_str()))
         { composer_stack = apart(|| {
             let mut menu = col()
-                .key("at-menu")
+                .key("at-menu").role("listbox").label("Files")
                 .w_full()
                 .max_h(220.0)
                 .scroll(ScrollSpec {
@@ -791,9 +793,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                     col()
                                         .gap(2.0)
                                         .child(text(title).font(type_::LABEL).color(p.text))
-                                        .child(text(detail).font(type_::LABEL).color(p.muted)),
+                                        .child(text(detail.clone()).font(type_::LABEL).color(p.muted)),
                                 )
                                 .key(format!("tag-choice-{id}"))
+                                .role("option").label(format!("@{name}: {detail}")).focusable(true).focus_selected(active)
                                 .help(tag_title)
                                 // Composer.tsx:949–954,963–980: the clicked completion closes
                                 // and the next typing belongs to the message field.
@@ -834,6 +837,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         menu = menu.child(
                             el().w_full()
                                 .key(format!("file-completion-{index}"))
+                                .role("option").label(path.clone()).focusable(true).focus_selected(active)
                                 .help(path.clone())
                                 .padding(6.0)
                                 .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
@@ -907,6 +911,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 actions = actions.child(
                     el().padding(6.0)
                         .key("queued-stop-and-send")
+                        .role("button").label(composer::STOP_AND_SEND_NOW_LABEL).focusable(true)
                         .help(format!("Stops {} and sends this now ({} while typing)", working_name(s), crate::sidebar::window_keys("Ctrl+Enter")))
                         .child(
                             text(composer::STOP_AND_SEND_NOW_LABEL)
@@ -931,6 +936,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             actions = actions
                 .child(
                     el().padding(6.0)
+                        .key("queued-edit").role("button").label(composer::EDIT_LABEL).focusable(true)
                         .child(text(composer::EDIT_LABEL).font(type_::LABEL).color(p.text))
                         .on_press(move |s: &mut State| {
                             if queue_front(s).is_some_and(|held| held.key==edit_key&&held.id==edit_id){unqueue(s, true);}
@@ -1313,6 +1319,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let footer = apart(|| {
         let mut mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover && !mode_locked)
             .key("mode-chip")
+            .focusable(!mode_locked)
             .expanded(s.mode_menu)
             .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
@@ -1349,6 +1356,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
                             new_folder.as_deref(), s.folder_chip_hover, narrow || comparing_slots)
                             .expanded(s.reference_menu)
+                            .focusable(true)
                             .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
                             .on_press(|s: &mut State| {
                                 let open = s.reference_menu;
@@ -1663,16 +1671,24 @@ pub(super) fn model_picker_for(
             .radius(l.t.px("radius-control"))
             // RoutePicker.tsx:603: `.lc-picker__check`, before the dot.
             .children(ticked.map(|ticked| crate::compare_view::pick_check(l, ticked)))
-            .child(dot)
-            .child(text(label).font(l.ty.control).color(l.c("text-primary")));
+            .child(dot);
+        // .lc-picker__text and .lc-picker__label (shell.css:14276–14294):
+        // the name has at most 60% of the text seat, not of the window or
+        // the row including its dot and tag. Keep the full name for the
+        // row's own tooltip/choice; only its drawing gives way to detail.
+        let mut words = row().grow(1.0).min_w(0.0).gap(10.0).center_y()
+            .child(text(label).font(l.ty.control).color(l.c("text-primary"))
+                .max_w_frac(0.6).truncate().shrink_weight(0.0));
         let spare = col().grow(1.0);
         if plain {
-            r = r.min_h(PICKER_PLAIN_ROW_MIN_H).child(spare);
+            r = r.min_h(PICKER_PLAIN_ROW_MIN_H);
+            words = words.child(spare);
         } else {
             // .lc-picker__detail (shell.css:14296–14304) shrinks and ellipsizes; the tag stays in the row.
-            r = r.child(spare.shrink().min_w(0.0).child(text(detail).font(l.ty.body)
+            words = words.child(spare.shrink().min_w(0.0).child(text(detail).font(l.ty.body)
                 .color(l.c("text-muted")).shrink().truncate()));
         }
+        r = r.child(words);
         if active {
             // Picking what to compare, the route in use is only named (RoutePicker.tsx:523 `!comparing`).
             if ticked.is_none() {
@@ -1682,7 +1698,7 @@ pub(super) fn model_picker_for(
         }
         // `.lc-picker__row:disabled { opacity: 0.75 }`, and no hover (shell.css:14250–14262).
         r = if can { r.hover(l.c("bg-selected")) } else { r.opacity(0.75).disabled(true) };
-        r.role("button")
+        r.role("button").focusable(can)
     };
     // Presses of the rows a search leaves: Enter takes the one model left (RoutePicker.tsx:505–518).
     let presses: std::cell::RefCell<Vec<std::rc::Rc<dyn Fn(&mut State)>>> = Default::default();
@@ -1785,7 +1801,8 @@ pub(super) fn model_picker_for(
         // status.ts:1230: a shortcut is its row copied whole, so a signed-out agent's is not a button either.
         let can = !needs_sign_in(&agent.runtime, None);
         let look = RowLook { active, plain: false, can, ticked: None };
-        let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id));
+        let said = compared_row_label(&label, active, if !can { Some("sign in") } else { s.limited_runtimes.contains_key(&agent.runtime).then_some("at limit") }, None);
+        let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id)).label(said);
         if !can {
             list = list.child(drawn);
             continue;
@@ -1968,10 +1985,11 @@ pub(super) fn model_picker_for(
                 None => row_key,
             };
             let tip_key = format!("{row_key}-tip");
-            let said = compared.is_some().then(|| compared_row_label(&row_label, active && !checklist,
-                if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref()));
-            let mut drawn = row_of(row_label, detail, RowLook { active, plain: true, can, ticked }).key(row_key);
-            if let Some(said) = said { drawn = drawn.label(said); }
+            // RoutePicker.tsx:547–555: an ordinary route is a named button
+            // just as a compared route is. The name and state are said once.
+            let said = compared_row_label(&row_label, active && !checklist,
+                if group_auth_required { Some("sign in") } else if limit.is_some() { Some("at limit") } else { None }, refused.as_deref());
+            let mut drawn = row_of(row_label, detail, RowLook { active, plain: true, can, ticked }).key(row_key).label(said);
             if let Some(ticked) = ticked { drawn = drawn.checked(ticked); }
             if group_auth_required {
                 drawn = drawn.child(text("SIGN IN").font(l.ty.mono).color(l.c("red-text")));
@@ -2078,6 +2096,7 @@ pub(super) fn model_picker_for(
         .child(
             text_input(&s.model_query, l.ty.control.lh(l.ty.control.size * type_::LEADING))
                 .key("model-search")
+                .label("Search runtimes and models")
                 .grow(1.0)
                 .color(l.c("text-primary"))
                 .placeholder("Search runtimes and models", l.c("text-muted"))
@@ -2102,7 +2121,8 @@ pub(super) fn model_picker_for(
     // keeps its keys, as `isTypingTarget` leaves them. A press anywhere else in the picker gives it the keys, as a press
     // off the field leaves Electron's focus on the page.
     let digit_rows = digit_rows.into_inner();
-    let card = picker_card_with(l, Some(head), list, Some(foot)).focusable(true).no_focus_ring().on_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
+    let card = picker_card_with(l, Some(head), list, Some(foot))
+        .label("Choose runtime and model").focusable(true).no_focus_ring().on_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
         use crate::look::select_keys::{Held, menu_row_from_digit};
         let Key::Text(typed) = &event.key else { return false };
         let held = Held { ctrl: event.mods.ctrl, meta: event.mods.cmd, alt: event.mods.alt, shift: event.mods.shift };

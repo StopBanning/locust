@@ -263,6 +263,7 @@ fn job216_a_held_team_receipt_cannot_restore_a_rule_removed_after_its_read() {
     wait.recv_timeout(Duration::from_secs(30)).unwrap();
     store.save_json("approval-rules.json",&json!({"schemaVersion":1,"rules":[]})).unwrap();
     rt.update(|s,_| reload_rules(s));
+    finish_rule_read_test(&mut rt.state);
     release.send(()).unwrap();
     landed(&mut rt,&wake);
     assert!(rt.state.people_panel.rules.is_empty());

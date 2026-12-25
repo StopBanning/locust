@@ -340,7 +340,7 @@ pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) ->
         .color(l.c("text-muted"))
         .wrap()
         .w_full();
-    let mut parts_row = row().w_full().wrap().center_y().gap(6.0);
+    let mut parts_row = row().w_full().flex_wrap().center_y().gap(6.0);
     for (name, words) in sections {
         let omitted = s.left_out_by_you.iter().any(|x| x == name);
         if omitted {

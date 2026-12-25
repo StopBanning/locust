@@ -867,3 +867,22 @@ fn a_listing_under_way_is_waited_for_and_never_started_twice() {
     assert_eq!(reader.join().unwrap().as_deref(), Some("linear: ready"));
     assert_eq!(started.load(Ordering::SeqCst), 1, "one listing");
 }
+
+#[test]
+fn job225_released_connector_grants_leave_no_dead_folder_lock() {
+    let io = MemIo::new(&[], &[]);
+    let keeper = CursorConnectorKeeper::new(io.clone(), None);
+    let held_path = Path::new("C:/held").join(CURSOR_PROJECT_CONFIG);
+    let held = keeper.inner.lock_for(&held_path);
+    let _guard = held.lock().unwrap();
+    for index in 0..64 {
+        let folder = PathBuf::from(format!("C:/folder-{index}"));
+        let grant = keeper.allow(&folder, &["example"]);
+        assert!(!grant.added.is_empty());
+        assert!(keeper.holds(&folder));
+        grant.release();
+        assert!(!keeper.holds(&folder));
+        assert!(Arc::ptr_eq(&held, &keeper.inner.lock_for(&held_path)));
+    }
+    assert_eq!(keeper.inner.path_locks.lock().unwrap().len(), 1);
+}

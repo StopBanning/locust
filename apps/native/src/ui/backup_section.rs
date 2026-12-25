@@ -3,6 +3,7 @@
 
 use super::*;
 use chrono::{Local, Utc};
+#[cfg(not(test))]
 use locust_core::engine_api;
 use locust_core::profile_backup::{self, BackupCounts, BackupReading};
 use locust_core::retention::{self, PruneResult, StorageReport};
@@ -47,6 +48,11 @@ enum PrivacyAnswer {
 
 pub(crate) struct PrivacyPanelState {
     pub storage: Option<Result<StorageReport, String>>,
+    storage_job: rune::Latest<StorageReading>,
+    storage_root: Option<PathBuf>,
+    record_path: Option<String>,
+    #[cfg(test)]
+    storage_reader: Option<std::sync::Arc<dyn Fn(&Store) + Send + Sync>>,
     pub retention_days: i64,
     pub retention: RetentionUiState,
     pub backup: BackupUiState,
@@ -59,6 +65,11 @@ impl Default for PrivacyPanelState {
     fn default() -> Self {
         Self {
             storage: None,
+            storage_job: Default::default(),
+            storage_root: None,
+            record_path: None,
+            #[cfg(test)]
+            storage_reader: None,
             retention_days: 90,
             retention: RetentionUiState::Idle,
             backup: BackupUiState::Idle,
@@ -101,18 +112,64 @@ pub(super) fn restore_notice_banner(s: &State, p: &Palette) -> Option<El> {
     )
 }
 
+struct StorageReading {
+    root: PathBuf,
+    record_path: Option<String>,
+    storage: Result<StorageReport, String>,
+    trash: Result<Vec<locust_core::trash::TrashedMission>, String>,
+    trash_before: Option<Result<Vec<locust_core::trash::TrashedMission>,String>>,
+}
+
+fn read_storage(store: Store,trash_before:Option<Result<Vec<locust_core::trash::TrashedMission>,String>>) -> StorageReading {
+    let dir = store.ledger_dir();
+    let record_path = dir.as_ref().ok().map(|path| path.display().to_string());
+    let trash = dir.as_ref().map_err(|_| locust_core::trash::ERR_READ.to_string())
+        .and_then(|path| locust_core::trash::list_trashed_missions(path));
+    let storage = dir.map_err(|e| e.to_string())
+        .and_then(|dir| retention::read_storage_report_kept(&dir));
+    StorageReading { root: store.root().to_path_buf(), record_path, storage, trash, trash_before }
+}
+
+/// Screens.tsx:3693–3713: the host measures in the background. Keep the last
+/// same-profile measurement while refreshing; a different profile has no measurement.
 pub(super) fn reload(s: &mut State) {
-    crate::trash_section::reload(s);
+    let privacy = &mut s.settings_panel.privacy;
+    let root = s.data.as_ref().map(|store| store.root().to_path_buf());
+    if privacy.storage_root != root {
+        privacy.storage = None;
+        privacy.record_path = None;
+        privacy.trash.held = None;
+        privacy.storage_root = root;
+    }
     let Some(store) = s.data.clone() else {
-        s.settings_panel.privacy.storage = None;
+        privacy.storage_job.cancel();
         return;
     };
-    s.settings_panel.privacy.storage = Some(
-        store
-            .ledger_dir()
-            .map_err(|e| e.to_string())
-            .and_then(|dir| retention::read_storage_report_kept(&dir)),
-    );
+    #[cfg(test)]
+    let reader = privacy.storage_reader.clone();
+    let trash_before=privacy.trash.held.clone();
+    privacy.storage_job.request((store,trash_before), move |(store,trash_before)| {
+        #[cfg(test)]
+        if let Some(reader) = reader { reader(&store); }
+        read_storage(store,trash_before)
+    });
+}
+
+fn poll_storage(s: &mut State) -> bool {
+    let privacy = &mut s.settings_panel.privacy;
+    let Some(answer) = privacy.storage_job.take() else { return false };
+    if s.data.as_ref().map(|store| store.root()) != Some(answer.root.as_path()) {
+        return false;
+    }
+    privacy.record_path = answer.record_path;
+    privacy.storage = Some(answer.storage);
+    if privacy.trash.held==answer.trash_before {
+        if answer.trash.as_ref().is_ok_and(|list| list.is_empty()) {
+            privacy.trash.armed = false;
+        }
+        privacy.trash.held = Some(answer.trash);
+    }
+    true
 }
 
 fn action_button(label: &str, p: &Palette) -> El {
@@ -153,13 +210,15 @@ fn start(s: &mut State, kind: PrivacyWork, work: impl FnOnce() -> PrivacyAnswer 
 
 /// The worker wakes the window when it has its answer.
 pub(super) fn set_waker(s: &State, waker: crate::Waker) {
+    s.settings_panel.privacy.storage_job.set_waker(waker.clone());
     s.settings_panel.privacy.job.set_waker(waker);
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
+    let storage_changed = poll_storage(s);
     let privacy = &mut s.settings_panel.privacy;
-    let Some(kind) = privacy.pending else { return false };
-    if privacy.job.is_pending() { return false; }
+    let Some(kind) = privacy.pending else { return storage_changed };
+    if privacy.job.is_pending() { return storage_changed; }
     let answer = match privacy.job.take() {
         Some(answer) => answer,
         None if kind == PrivacyWork::Retention => PrivacyAnswer::Retention(
@@ -190,16 +249,30 @@ pub(crate) fn finish_privacy_test_work(s: &mut State) {
     let job = &s.settings_panel.privacy.job;
     job.set_waker(std::sync::Arc::new(move || { let _ = send.send(()); }));
     if job.is_pending() {
-        receive.recv_timeout(std::time::Duration::from_secs(5)).expect("Privacy work completes");
+        receive.recv_timeout(std::time::Duration::from_secs(30)).expect("Privacy work completes");
     }
     poll(s);
+    let (send, receive) = std::sync::mpsc::channel();
+    let job = &s.settings_panel.privacy.storage_job;
+    job.set_waker(std::sync::Arc::new(move || { let _ = send.send(()); }));
+    if job.is_pending() {
+        receive.recv_timeout(std::time::Duration::from_secs(30)).expect("Storage measurement completes");
+    }
+    poll_storage(s);
 }
 
 fn preview_retention(s: &mut State) {
     let days = s.settings_panel.privacy.retention_days;
     let store = s.data.clone();
+    #[cfg(test)]
+    let live=crate::own_copies::running_now(s);
     start(s, PrivacyWork::Retention, move || {
-        PrivacyAnswer::Retention(match request_retention(store.as_ref(), Some(days as f64), None, None, Utc::now(), || engine_api::api().running()) {
+        #[cfg(not(test))]
+        let live=engine_api::api().quit_running_now();
+        let result = live
+            .map_err(|_| "The local mission history could not be measured.".to_owned())
+            .and_then(|runs| request_retention(store.as_ref(), Some(days as f64), None, None, Utc::now(), || runs));
+        PrivacyAnswer::Retention(match result {
             Ok(result) => RetentionUiState::Preview { days, summary: retention::prune_preview_summary(&result), ids: result.deleted },
             Err(msg) => RetentionUiState::Error(msg),
         })
@@ -215,7 +288,7 @@ fn confirm_retention(s: &mut State) {
     let live = crate::own_copies::running_now(s);
     start(s, PrivacyWork::Retention, move || {
         #[cfg(not(test))]
-        let live = engine_api::api().running_now();
+        let live = engine_api::api().quit_running_now();
         let result = live.map_err(|_| "The missions could not be pruned.".to_owned())
             .and_then(|live| request_retention(store.as_ref(), Some(days as f64), Some(false), Some(&ids), Utc::now(), || live));
         PrivacyAnswer::Retention(match result {
@@ -328,7 +401,7 @@ pub(crate) fn confirm_restore(s: &mut State) {
     let live = crate::own_copies::running_now(s);
     start(s, PrivacyWork::Restore, move || {
         #[cfg(not(test))]
-        let live = engine_api::api().running_now();
+        let live = engine_api::api().quit_running_now();
         let result = request_restore_for_relaunch(&folder, store.root(), live, Utc::now());
         PrivacyAnswer::Backup(match result {
             Ok(_) => BackupUiState::Restarting,
@@ -450,6 +523,11 @@ fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
     network
 }
 
+fn storage_here(s:&State)->Option<&Result<StorageReport,String>>{
+    (s.settings_panel.privacy.storage_root.as_deref()==s.data.as_ref().map(|store|store.root()))
+        .then_some(s.settings_panel.privacy.storage.as_ref()).flatten()
+}
+
 fn privacy_receipt(s: &State, l: &crate::look::controls::Look) -> El {
     // shell.css:2826–2850,9514–9516,13160–13167: a flush two-column facts grid.
     // The shared label width is measured from the widest label, just like max-content;
@@ -462,14 +540,13 @@ fn privacy_receipt(s: &State, l: &crate::look::controls::Look) -> El {
             .child(text(label).font(type_::BODY).color(l.c("text-secondary")).w(label_w))
             .child(col().min_w(0.0).grow(1.0).shrink().max_w(max).child(value))
     };
-    let record = s.data.as_ref().and_then(|store| store.ledger_dir().ok())
-        .map(|path| path.display().to_string()).unwrap_or_else(|| "in this profile".into());
+    let record = if s.settings_panel.privacy.storage_root.as_deref()==s.data.as_ref().map(|store|store.root()){s.settings_panel.privacy.record_path.clone()}else{None}.unwrap_or_else(|| "in this profile".into());
     let mono = |key: &'static str, value: String| {
         text(value).key(key).font(type_::BODY.mono()).color(l.c("text-secondary")).wrap_anywhere()
     };
     col().key("privacy-receipt").w_full().gap(6.0)
         .child(fact(labels[0], mono("privacy-record-value", record)))
-        .child(fact(labels[1], mono("privacy-disk-value", on_disk(s.settings_panel.privacy.storage.as_ref()))))
+        .child(fact(labels[1], mono("privacy-disk-value", on_disk(storage_here(s)))))
         .child(fact(labels[2], network_receipt(s, l)))
 }
 
@@ -531,7 +608,7 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
         );
     }
     let working = priv_state.pending == Some(PrivacyWork::Retention);
-    let review_disabled = priv_state.pending.is_some() || priv_state.storage.as_ref()
+    let review_disabled = priv_state.pending.is_some() || storage_here(s)
         .is_some_and(|report| report.as_ref().is_ok_and(|report| report.mission_count == 0));
     let mut review = crate::look::controls::button(&l, if working { "Working…" } else { "Review" }, crate::look::controls::Tone::Neutral, review_disabled)
         .key("retention-review");
@@ -703,6 +780,7 @@ mod storage_cache_wire_tests {
         let mut s = State::default();
         s.data = Some(store);
         reload(&mut s);
+        finish_privacy_test_work(&mut s);
         let first = s.settings_panel.privacy.storage.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(first.oldest_updated_at.as_deref(), Some(old));
 
@@ -711,6 +789,7 @@ mod storage_cache_wire_tests {
         std::fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
 
         reload(&mut s);
+        finish_privacy_test_work(&mut s);
         let second = s.settings_panel.privacy.storage.as_ref().unwrap().as_ref().unwrap();
         assert_eq!(second.oldest_updated_at.as_deref(), Some(old));
         assert_eq!(second.unreadable_count, 0);
@@ -982,5 +1061,84 @@ fn a_failed_backup_is_said_in_red() {
         rt.frame(0.0);
         let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("backup-error")).unwrap();
         assert_eq!(said.text_color, Some(crate::look::tokens(dark).color("red-text")));
+    }
+}
+
+#[cfg(test)]
+mod job225_storage_tests {
+    use super::*;
+    use std::{sync::{Arc, mpsc}, time::Duration};
+
+    fn held() -> (mpsc::Receiver<()>, mpsc::Sender<()>, Arc<dyn Fn(&Store) + Send + Sync>) {
+        let (entered, active) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = std::sync::Mutex::new(Some(held));
+        let gate = Arc::new(move |_: &Store| {
+            if let Some(held) = held.lock().unwrap().take() {
+                entered.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+        });
+        (active, release, gate)
+    }
+
+    #[test]
+    fn job225_privacy_measurement_keeps_its_drawn_receipt_while_the_reader_is_held() {
+        let root = std::env::temp_dir().join(format!("locust-privacy-{}", locust_core::native::uuid_v4().unwrap()));
+        let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+        let dir = store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let (active, release, gate) = held();
+        let mut s = State { data: Some(store.clone()), ..Default::default() };
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
+        s.settings_panel.privacy.storage_root = Some(store.root().to_path_buf());
+        s.settings_panel.privacy.record_path = Some(dir.display().to_string());
+        s.settings_panel.privacy.storage = Some(Ok(StorageReport { mission_count: 3, ..Default::default() }));
+        s.settings_panel.privacy.storage_reader = Some(gate);
+        let mut rt = rune::Runtime::new(s, |s, _| storage_and_retention_section(s, &Palette::new(true)),
+            (1100.0, 900.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|s,_| reload(s));
+        active.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.frame(0.0);
+        let words = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some("privacy-disk-value")).unwrap().text.unwrap();
+        assert!(words(&rt).starts_with("3 turns"), "last same-profile measurement stays visible");
+        let p = rt.find("privacy-network-fold").unwrap();
+        rt.pointer_down(p.0,p.1); rt.pointer_up(p.0,p.1); rt.frame(0.0);
+        assert!(rt.find("settings-voice-call-disclosure").is_some(), "the real control still presses while the disk reader is held");
+        release.send(()).unwrap();
+        finish_privacy_test_work(&mut rt.state);
+        rt.invalidate(); rt.frame(0.0);
+        assert!(words(&rt).starts_with("0 turns"), "only the completed measurement can say zero");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job225_a_new_profile_is_not_the_previous_profiles_measurement_or_an_empty_history() {
+        let root = std::env::temp_dir().join(format!("locust-privacy-move-{}", locust_core::native::uuid_v4().unwrap()));
+        let first = Store::new(root.join("one"), root.join("electron")).unwrap();
+        let other = Store::new(root.join("two"), root.join("electron")).unwrap();
+        std::fs::create_dir_all(first.ledger_dir().unwrap()).unwrap();
+        std::fs::create_dir_all(other.root()).unwrap();
+        std::fs::write(other.ledger_dir().unwrap(), "not a directory").unwrap();
+        let (active, release, gate) = held();
+        let mut s = State { data: Some(first.clone()), ..Default::default() };
+        s.settings_panel.privacy.storage_root = Some(first.root().to_path_buf());
+        s.settings_panel.privacy.storage = Some(Ok(StorageReport { mission_count: 3, ..Default::default() }));
+        s.settings_panel.privacy.record_path = Some(first.ledger_dir().unwrap().display().to_string());
+        s.settings_panel.privacy.storage_reader = Some(gate);
+        reload(&mut s); active.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(on_disk(s.settings_panel.privacy.storage.as_ref()).starts_with("3 turns"));
+        s.data = Some(other.clone());
+        reload(&mut s);
+        assert_eq!(on_disk(s.settings_panel.privacy.storage.as_ref()), "measuring…");
+        assert!(s.settings_panel.privacy.record_path.is_none());
+        release.send(()).unwrap();
+        finish_privacy_test_work(&mut s);
+        assert_eq!(s.settings_panel.privacy.storage_root.as_deref(), Some(other.root()));
+        assert_eq!(s.settings_panel.privacy.storage, Some(Err("The local mission history could not be measured.".into())));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

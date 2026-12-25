@@ -60,6 +60,8 @@ fn job221_unknown_send_marker_survives_lost_worker_and_never_grants_an_empty_rec
     {
         let mut op=begin_operation(&f.store,"cmp_unknown").unwrap();
         marker_a=op.begin_send("start-a").unwrap();
+        // The same start is never begun twice while its first answer is not known.
+        assert!(op.begin_send("start-a").is_err());
         op.begin_send("start-b").unwrap();
         op.finish_send("start-b").unwrap();
         assert!(op.has_uncertain());

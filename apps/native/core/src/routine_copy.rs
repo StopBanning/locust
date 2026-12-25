@@ -261,13 +261,17 @@ impl RoutineCopies {
         self.keep_at(routine_id,folder,false)
     }
 
-    pub(crate) fn keep_in(&self,routine_id:&str,expected:&Path)->Result<BringIn,String>{
+    pub(crate) fn checked_source(&self,routine_id:&str,expected:&Path)->Result<PathBuf,String>{
         let folder=expected.canonicalize().map_err(|_|"The folder could not be read.")?;
         let recorded=self.source(routine_id).ok_or("Where this copy came from is not recorded, so it cannot be kept.")?;
         // The receipt names the exact canonical source when make() runs.
         // A replaced symlink or a different project does not grant writes.
         if recorded!=folder||!folder.is_dir(){return Err("That fix was prepared for another folder. Nothing was changed.".into());}
-        self.keep_at(routine_id,folder,true)
+        Ok(folder)
+    }
+
+    pub(crate) fn keep_in(&self,routine_id:&str,expected:&Path)->Result<BringIn,String>{
+        self.keep_at(routine_id,self.checked_source(routine_id,expected)?,true)
     }
 
     fn keep_at(&self,routine_id:&str,folder:PathBuf,checked:bool)->Result<BringIn,String>{

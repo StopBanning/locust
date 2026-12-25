@@ -342,7 +342,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
             .min(reports.len().saturating_sub(1));
 
         if reports.len() > 1 {
-            let mut switcher = row().w_full().gap(4.0).wrap().mb(10.0);
+            let mut switcher = row().w_full().gap(4.0).flex_wrap().mb(10.0);
             for (idx, r) in reports.iter().enumerate() {
                 let on = idx == selected_idx;
                 let label = format!("Turn {} · {}", idx + 1, inspector::runtime_display_name(&r.runtime));

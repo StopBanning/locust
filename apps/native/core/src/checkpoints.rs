@@ -1,5 +1,6 @@
 //! Bounded byte checkpoints owned by native. Never resets a user's index or branch.
-use crate::{changes, store::Store};
+use crate::store::Store;
+#[cfg(test)] use crate::changes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,6 +13,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+#[path="checkpoint_retention.rs"]
+mod retention;
+#[path="checkpoint_stat_cache.rs"]
+mod stat_cache;
+
 const MAX_FILE: u64 = 10 * 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 const MAX_BYTES: u64 = 300 * 1024 * 1024;
@@ -24,24 +30,52 @@ fn hash(bytes: &[u8]) -> String {
 }
 fn base(store: &Store, workspace: &Path) -> io::Result<PathBuf> {
     let workspace = workspace.canonicalize()?;
-    store.check(
-        &store
-            .ledger_dir()?
-            .parent()
-            .ok_or_else(|| io::Error::other("No data folder"))?
-            .join("checkpoints")
-            .join(format!(
-                "{}.plain",
-                &hash(workspace.to_string_lossy().to_lowercase().as_bytes())[..32]
-            )),
-    )
+    let expected=store.root().join("checkpoints").join(format!(
+        "{}.plain",
+        &hash(workspace.to_string_lossy().to_lowercase().as_bytes())[..32]
+    ));
+    if store.check(&expected)?!=expected{return Err(io::Error::other("Checkpoint data moved."));}
+    Ok(expected)
 }
 /// Write beside, then rename into place so a reader never sees half a file (Electron `writeWhole`).
 /// A leftover corrupt final name is replaced; a complete match is left alone.
 fn save(store: &Store, dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    save_with(store, dir, name, bytes, |file| {
+        #[cfg(test)]
+        FORCED_SAVES.with(|n| n.set(n.get() + 1));
+        file.sync_all()
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCED_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Hand one of many copies to the drive without waiting for the drive to empty its own cache. On a Mac that wait is
+/// about 3 ms a file (measured), so a first copy of 5,000 files held the first message back 15 s. Whoever saves this way
+/// flushes the drive once, before anything relies on the copies: `CaptureHold::sync_capture_dirs`.
+fn hand_over(file: &fs::File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        if unsafe { libc::fsync(file.as_raw_fd()) } < 0 { return Err(io::Error::last_os_error()); }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        file.sync_all()
+    }
+}
+
+fn save_with(store: &Store, dir: &Path, name: &str, bytes: &[u8], settle: fn(&fs::File) -> io::Result<()>) -> io::Result<()> {
     let path = dir.join(name);
     if path.is_file()
         && fs::read(&path)
+            .inspect(|bytes| {
+                #[cfg(test)] if dir.file_name().and_then(|n|n.to_str())==Some("blobs"){stat_cache::metrics::blob_read(bytes.len() as u64);}
+                #[cfg(not(test))] let _=bytes;
+            })
             .ok()
             .is_some_and(|existing| existing == bytes)
     {
@@ -61,7 +95,8 @@ fn save(store: &Store, dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut file = store.create_new_file_in(dir, &tmp)?;
     let result = (|| {
         file.write_all(bytes)?;
-        file.sync_all()?;
+        settle(&file)?;
+        #[cfg(test)] retention::pause_temporary(dir);
         fs::rename(dir.join(&tmp), &path)
     })();
     if result.is_err() {
@@ -106,6 +141,31 @@ fn bytes(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("file too large"));
     }
     Ok(out)
+}
+fn read_copy(path: &Path) -> io::Result<(Vec<u8>,fs::Metadata,fs::Metadata)> {
+    #[cfg(test)] stat_cache_tests::before_open(path);
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path)?;
+    let before=file.metadata()?;
+    if !before.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut out = Vec::new();
+    Read::by_ref(&mut file)
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut out)?;
+    if out.len() as u64 > MAX_FILE {
+        return Err(io::Error::other("file too large"));
+    }
+    #[cfg(test)] stat_cache_tests::after_read(path);
+    let after=file.metadata()?;
+    Ok((out,before,after))
 }
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> io::Result<()> {
     if depth > 32 {
@@ -152,41 +212,72 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> io::Res
 pub struct Snapshot {
     pub files: Files,
     pub not_kept: Vec<String>,
+    // A direct public capture has no Turn hold or final record. Keep its
+    // shared lease alive for as long as the returned snapshots are used.
+    _lease: Option<Arc<crate::shared_write::Locked>>,
 }
-pub fn take(store: &Store, workspace: &Path) -> io::Result<Snapshot> {
-    take_with_git(
-        store,
-        workspace,
-        changes::git(workspace, &["--version"]).is_ok(),
-    )
+pub fn take(store:&Store,workspace:&Path)->io::Result<Snapshot>{
+    let dir=base(store,workspace)?;
+    if dir.starts_with(workspace){return Err(io::Error::other("Checkpoint data cannot be inside the folder being kept."));}
+    let lease=retention::capture_lease(store,&dir)?;
+    let mut snapshot=take_copy(store,workspace,stat_cache::git_here(workspace),std::time::Instant::now(),false)?;
+    snapshot._lease=Some(Arc::new(lease));
+    Ok(snapshot)
 }
+fn take_held(store:&Store,workspace:&Path)->io::Result<Snapshot>{
+    take_copy(store,workspace,stat_cache::git_here(workspace),std::time::Instant::now(),true)
+}
+
 /// How long a folder found too big to keep is believed, before it is listed again (TOO_BIG_REMEMBERED_MS): finding
 /// it out lists and stats every file, 0.35 s a turn in a 300 MB folder, to say the same thing every turn.
 const TOO_MANY_FILES: &str = "This folder has more than 20,000 files, too many to keep a copy of before each turn.";
 const TOO_MANY_BYTES: &str = "This folder holds more than 300 MB of files, too much to keep a copy of before each turn.";
 pub(crate) const PRE_FLIGHT_NOTE: &str = "host.checkpoint-not-kept";
 pub const TOO_BIG_REMEMBERED: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-static TOO_BIG: OnceLock<Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, String)>>> = OnceLock::new();
+type Refusals = std::collections::HashMap<PathBuf, (std::time::Instant, String)>;
+static TOO_BIG: OnceLock<Mutex<Refusals>> = OnceLock::new();
+const MAX_REMEMBERED_REFUSALS: usize = 256;
+
+fn remember_refusal(known: &mut Refusals, dir: &Path, why: String, until: std::time::Instant, real_now: std::time::Instant) {
+    known.retain(|_, (expires, _)| *expires > real_now);
+    if !known.contains_key(dir) && known.len() >= MAX_REMEMBERED_REFUSALS {
+        if let Some(oldest) = known.iter().min_by_key(|(_, (expires, _))| *expires).map(|(path, _)| path.clone()) {
+            known.remove(&oldest);
+        }
+    }
+    known.insert(dir.to_path_buf(), (until, why));
+}
 
 /// Refuse a folder for being too big, and remember it for that folder alone.
 fn too_big(dir: &Path, why: String, now: std::time::Instant) -> io::Error {
     if let Ok(mut known) = TOO_BIG.get_or_init(Mutex::default).lock() {
-        known.insert(dir.to_path_buf(), (now + TOO_BIG_REMEMBERED, why.clone()));
+        remember_refusal(&mut known, dir, why.clone(), now + TOO_BIG_REMEMBERED, std::time::Instant::now());
     }
     io::Error::other(why)
 }
 
+#[cfg(test)]
 fn take_with_git(store: &Store, workspace: &Path, git_here: bool) -> io::Result<Snapshot> {
     take_with_git_at(store, workspace, git_here, std::time::Instant::now())
 }
 
+#[cfg(test)]
 fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::time::Instant) -> io::Result<Snapshot> {
+    take_copy(store,workspace,git_here,now,false)
+}
+fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::Instant, held:bool) -> io::Result<Snapshot> {
     let dir = base(store, workspace)?;
     let believed = TOO_BIG
         .get_or_init(Mutex::default)
         .lock()
         .ok()
-        .and_then(|known| known.get(&dir).filter(|(until, _)| now < *until).map(|(_, why)| why.clone()));
+        .and_then(|mut known| {
+            // Other folders expire by the real clock, even while a different project is opened. The
+            // explicit clock argument is a seam for this folder only.
+            known.retain(|_, (expires, _)| *expires > std::time::Instant::now());
+            if known.get(&dir).is_some_and(|(expires, _)| *expires <= now) { known.remove(&dir); }
+            known.get(&dir).map(|(_, why)| why.clone())
+        });
     if let Some(why) = believed {
         return Err(io::Error::other(why));
     }
@@ -200,14 +291,8 @@ fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::t
     // exactly as Electron's checkpoint store does. No project filters are executed.
     if git_here {
         let git_dir = dir.join("listing.git");
-        // Create the directory safely before asking git to initialise its own metadata.
-        save(store, &git_dir, "locust-owner", b"native")?;
-        changes::git(
-            workspace,
-            &["init", "-q", "--bare", &git_dir.to_string_lossy()],
-        )
-        .map_err(io::Error::other)?;
-        let output = changes::git(
+        stat_cache::ensure_listing(store,workspace,&git_dir)?;
+        let output = stat_cache::git(
             workspace,
             &[
                 &format!("--git-dir={}", git_dir.display()),
@@ -268,35 +353,44 @@ fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::t
     }
     let mut files = Files::new();
     let mut copied = 0u64;
+    let mut cache=stat_cache::Cache::load(store,&dir);
     for p in kept {
         let Ok(full) = safe(workspace, &p) else { continue };
-        // A file it could not read is not kept: Undo must leave it alone, never take it for one the turn made.
-        let content = match bytes(&full) {
-            Ok(content) => content,
-            Err(_) => {
-                not_kept.push(p);
-                continue;
-            }
+        // Check current metadata again: preflight may have raced a writer.
+        let reused=fs::symlink_metadata(&full).ok().and_then(|m|
+            cache.reuse(&dir,&p,&m).map(|hash|(hash,m.len())));
+        let (hash,size)=if let Some(reused)=reused {reused}else{
+            // A file it could not read is not kept: Undo must leave it alone, never take it for one the turn made.
+            let (content,before,after)=match read_copy(&full) {
+                Ok(content) => content,
+                Err(_) => { not_kept.push(p); continue; }
+            };
+            let size=content.len() as u64;
+            #[cfg(test)] stat_cache::metrics::read(size);
+            if copied+size>MAX_BYTES{return Err(too_big(&dir,TOO_MANY_BYTES.into(),now));}
+            let hash=hash(&content);
+            if held{retention::save_blob(store,&dir,&hash,&content)?;}
+            else{save(store,&dir.join("blobs"),&hash,&content)?;}
+            cache.kept(&dir,&p,&hash,size,&before,&after,std::time::SystemTime::now());
+            (hash,size)
         };
-        // A file may grow between the size check and the read. The budget still applies.
-        copied += content.len() as u64;
-        if copied > MAX_BYTES {
-            return Err(too_big(&dir, TOO_MANY_BYTES.into(), now));
-        }
-        let hash = hash(&content);
-        save(store, &dir.join("blobs"), &hash, &content)?;
-        files.insert(p, hash);
+        // A file may grow between the size check and copy. Reused bytes also count.
+        copied+=size;
+        if copied>MAX_BYTES{return Err(too_big(&dir,TOO_MANY_BYTES.into(),now));}
+        files.insert(p,hash);
     }
-    Ok(Snapshot { files, not_kept })
+    cache.persist(store,&dir);
+    Ok(Snapshot { files, not_kept, _lease:None })
 }
 pub struct Turn {
     workspace: PathBuf,
     before: io::Result<Snapshot>,
     shared: Arc<AtomicBool>,
+    hold: Option<retention::CaptureHold>,
 }
 impl Turn {
     pub fn begin(store: &Store, workspace: &Path) -> Self {
-        Self::begin_with(store, workspace, take)
+        Self::begin_with(store, workspace, take_held)
     }
 
     fn begin_with(
@@ -321,11 +415,20 @@ impl Turn {
         } else {
             shared.store(true, Ordering::SeqCst)
         }
-        Self {
-            before: snapshot(store, &workspace),
-            workspace,
-            shared,
-        }
+        // A capture may not even start until its durable hold and shared
+        // lease exist. An ordinary read/write failure before a runtime sees
+        // a before copy can discard the unused hold; a crash cannot.
+        let (before,hold)=match retention::CaptureHold::begin(store,&workspace){
+            Ok(mut hold)=>match snapshot(store,&workspace){
+                Ok(before)=>match hold.before(store,&before){
+                    Ok(())=>(Ok(before),Some(hold)),
+                    Err(e)=>(Err(e),Some(hold)),
+                },
+                Err(e)=>{let _=hold.release();(Err(e),None)}
+            },
+            Err(e)=>(Err(e),None),
+        };
+        Self { before, workspace, shared, hold }
     }
     /// The same reasons Electron returns on caps. Never forward a path-bearing OS error to the thread.
     pub(crate) fn refusal(&self) -> Option<&'static str> {
@@ -370,11 +473,11 @@ impl Turn {
     /// As `finish_reporting_edits`, with the paths the host itself saw change (A2.17): None when another run shared
     /// the folder, since then the host cannot say whose change a path was.
     pub fn finish_reporting_changes(self, store: &Store, id: &str) -> io::Result<(bool, Option<Vec<String>>)> {
-        self.finish_with(store, id, take)
+        self.finish_with(store, id, take_held)
     }
 
     fn finish_with(
-        self,
+        mut self,
         store: &Store,
         id: &str,
         snapshot: fn(&Store, &Path) -> io::Result<Snapshot>,
@@ -384,20 +487,37 @@ impl Turn {
             .before
             .as_ref()
             .map_err(|e| io::Error::other(e.to_string()))?;
-        let after = snapshot(store, &self.workspace)?;
+        let hold=self.hold.as_mut().ok_or_else(||io::Error::other("Checkpoint hold unavailable"))?;
+        hold.starting_after(store,id)?;
+        let after = match snapshot(store, &self.workspace){
+            Ok(after)=>after,
+            Err(e)=>{
+                // The runtime is over and no after snapshot exists: no
+                // consumer could use this incomplete turn's bytes.
+                if let Some(hold)=self.hold.take(){let _=hold.release();}
+                return Err(e);
+            }
+        };
+        hold.after(store,&after)?;
         let edited = before.files != after.files;
         let mut not = before.not_kept.clone();
         not.extend(after.not_kept);
         not.sort();
         not.dedup();
-        let value = json!({"workspace":self.workspace,"before":before.files,"after":after.files,"notKept":not,"shared":self.shared.load(Ordering::SeqCst)});
-        save(
+        let value = json!({"workspace":self.workspace,"before":before.files,"after":after.files,"notKept":not,"shared":self.shared.load(Ordering::SeqCst),"holdId":hold.token()});
+        #[cfg(test)] retention::pause_at("before-record");
+        retention::durable_save(
             store,
             &base(store, &self.workspace)?.join("turns"),
             &format!("{}.json", valid_id(id)?),
             value.to_string().as_bytes(),
         )?;
+        #[cfg(test)] retention::pause_at("record-written");
         let seen = (!self.shared.load(Ordering::SeqCst)).then(|| changed(&value));
+        // The write is durable before releasing its hold. The operation's
+        // existing worker can collect only once the lease is no longer held.
+        if let Some(hold)=self.hold.take(){let _=hold.release();}
+        let _=retention::collect(store,&self.workspace);
         Ok((edited, seen))
     }
 }
@@ -418,25 +538,29 @@ fn valid_id(id: &str) -> io::Result<&str> {
     }
 }
 pub fn records(store: &Store, workspace: &Path) -> io::Result<Vec<(String, Value)>> {
-    let dir = base(store, workspace)?.join("turns");
-    if !dir.exists() {
-        return Ok(vec![]);
-    }
-    let mut out: Vec<(String, Value)> = vec![];
-    for e in fs::read_dir(dir)? {
-        let e = e?;
-        if let Some(id) = e.path().file_stem().and_then(|p| p.to_str()) {
-            let mut value: Value = serde_json::from_slice(&fs::read(e.path())?)?;
-            let receipt = base(store, workspace)?
-                .join("receipts")
-                .join(format!("{id}.json"));
-            if receipt.exists() {
-                value["undone"] = serde_json::from_slice(&fs::read(receipt)?)?;
-            }
-            out.push((id.into(), value));
+    let root=base(store,workspace)?;
+    let Some(_lease)=retention::read_lease(store,&root)? else{return Ok(vec![])};
+    let dir=root.join("turns");
+    let entries=match fs::read_dir(dir){
+        Ok(entries)=>entries,
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(vec![]),
+        Err(e)=>return Err(e),
+    };
+    let mut out=vec![];
+    for e in entries {
+        let e=e?;
+        let path=e.path();
+        let Some(id)=path.file_stem().and_then(|p|p.to_str()).filter(|s|valid_id(s).is_ok()) else{continue};
+        let mut value:Value=retention::read_json(store,&path)?.ok_or_else(||io::Error::other("The turn's Undo record could not be read."))?;
+        if !value.is_object(){return Err(io::Error::other("The turn's Undo record could not be read."));}
+        if let Some(receipt)=retention::receipt(store,&root,id)?{
+            value["undone"]=receipt;
+        }else if retention::claim_exists(store,&root,id)?{
+            value["undoUnknown"]=json!(true);
         }
+        out.push((id.to_owned(),value));
     }
-    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.sort_by(|a,b|b.0.cmp(&a.0));
     Ok(out)
 }
 
@@ -444,9 +568,15 @@ pub fn records(store: &Store, workspace: &Path) -> io::Result<Vec<(String, Value
 /// Whether a turn's own checkpoint has been written. The engine finishes it after the turn's last ledger record, so a
 /// window that reads the turn as ended a moment earlier would find no diff and take "nothing changed" for an answer.
 pub fn turn_recorded(store: &Store, workspace: &Path, id: &str) -> bool {
-    let Ok(id) = valid_id(id) else { return false };
-    let workspace = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
-    base(store, &workspace).is_ok_and(|dir| dir.join("turns").join(format!("{id}.json")).exists())
+    let Ok(id)=valid_id(id) else{return false};
+    let Ok(workspace)=workspace.canonicalize() else{return false};
+    let Ok(dir)=base(store,&workspace) else{return false};
+    let Ok(Some(_lease))=retention::read_lease(store,&dir) else{return false};
+    match fs::symlink_metadata(dir.join("turns").join(format!("{id}.json"))){
+        Ok(meta)=>meta.is_file(),
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>retention::retired(store,&dir,&workspace,id).is_ok_and(|r|r.is_some()),
+        Err(_)=>false,
+    }
 }
 
 pub fn turn_diffs(
@@ -457,16 +587,20 @@ pub fn turn_diffs(
     let id = valid_id(id)?;
     let workspace = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
     let dir = base(store, &workspace)?;
-    let turn_path = dir.join("turns").join(format!("{id}.json"));
-    if !turn_path.exists() {
+    let Some(_lease)=retention::read_lease(store,&dir)? else{return Ok(Vec::new())};
+    #[cfg(test)] retention::pause_at("reader-held");
+    let turn_path=dir.join("turns").join(format!("{id}.json"));
+    let Some(value)=retention::read_json::<Value>(store,&turn_path)? else{
+        // A retired record is known finished but has no retained copy;
+        // an invalid retirement receipt is a read failure, not empty.
+        retention::retired(store,&dir,&workspace,id)?;
         return Ok(Vec::new());
-    }
-    let value: Value = serde_json::from_slice(&fs::read(turn_path)?)?;
+    };
     if value["shared"] == true {
         return Ok(Vec::new());
     }
-    let before: Files = serde_json::from_value(value["before"].clone()).unwrap_or_default();
-    let after: Files = serde_json::from_value(value["after"].clone()).unwrap_or_default();
+    let before: Files = serde_json::from_value(value["before"].clone())?;
+    let after: Files = serde_json::from_value(value["after"].clone())?;
     let mut out = Vec::new();
     for path in changed(&value) {
         let b_hash = before.get(&path);
@@ -480,11 +614,11 @@ pub fn turn_diffs(
             _ => "MODIFIED",
         };
         let b_bytes = match b_hash {
-            Some(h) => blob(&dir, h).unwrap_or_default(),
+            Some(h) => blob(&dir, h)?,
             None => Vec::new(),
         };
         let a_bytes = match a_hash {
-            Some(h) => blob(&dir, h).unwrap_or_default(),
+            Some(h) => blob(&dir, h)?,
             None => Vec::new(),
         };
         let hunks = if b_bytes.contains(&0) || a_bytes.contains(&0) {
@@ -628,80 +762,95 @@ pub(crate) fn unified_hunks(old: &str, new: &str) -> Vec<crate::changes::Hunk> {
 /// Undo's receipt for a turn, if it was undone: what was put back and what was left (read only; no lock is taken).
 pub fn undone(store: &Store, workspace: &Path, id: &str) -> Option<Value> {
     let workspace = workspace.canonicalize().ok()?;
-    let receipt = base(store, &workspace).ok()?.join("receipts").join(format!("{}.json", valid_id(id).ok()?));
-    serde_json::from_slice(&fs::read(receipt).ok()?).ok()
+    let dir=base(store,&workspace).ok()?;
+    let _lease=retention::read_lease(store,&dir).ok()??;
+    retention::receipt(store,&dir,valid_id(id).ok()?).ok()?
 }
 /// What a turn's foot may offer (Electron checkpoints.ts `state`, TurnUndo): nothing, nothing because the folder was
 /// shared, Undo for so many files, or what Undo already did.
+pub const CHECKPOINT_BUSY:&str="Checkpoint copies are in use. Try again when the turn has finished.";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoState {
     None,
     Shared,
+    Unknown(String),
     Ready { files: usize, not_kept: Vec<String> },
     Undone { restored: Vec<String>, left_alone: Vec<(String, String)> },
 }
 
 /// The turn's undo state, in Electron's order: undone first, then shared, then ready when it changed a file.
 pub fn undo_state(store: &Store, workspace: &Path, id: &str) -> UndoState {
-    let Ok(id) = valid_id(id) else { return UndoState::None };
-    let Ok(workspace) = workspace.canonicalize() else { return UndoState::None };
-    let Ok(dir) = base(store, &workspace) else { return UndoState::None };
-    let Some(record) = fs::read(dir.join("turns").join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
-        return UndoState::None;
-    };
-    if let Some(receipt) = undone(store, &workspace, id) {
-        return UndoState::from_receipt(&receipt);
+    fn read(store:&Store,workspace:&Path,id:&str)->io::Result<UndoState>{
+        let id=valid_id(id)?;
+        let workspace=workspace.canonicalize()?;
+        let dir=base(store,&workspace)?;
+        let Some(_lease)=retention::read_lease(store,&dir)? else{return Ok(UndoState::None)};
+        let state=undo_read(store,&dir,&workspace,id)?;
+        if let Some(record)=state.record.as_ref(){validate_undo_record(record,&workspace)?;}
+        if let Some(receipt)=state.receipt{return Ok(UndoState::from_receipt(&receipt));}
+        if state.claimed{return Err(io::Error::other(retention::CLAIMED));}
+        let Some(record)=state.record else{return Ok(UndoState::None)};
+        if record["shared"]==true{return Ok(UndoState::Shared);}
+        match changed(&record).len(){
+            0=>Ok(UndoState::None),
+            files=>Ok(UndoState::Ready{files,not_kept:strings(&record["notKept"])}),
+        }
     }
-    if record["shared"] == true {
-        return UndoState::Shared;
-    }
-    match changed(&record).len() {
-        0 => UndoState::None,
-        files => UndoState::Ready { files, not_kept: strings(&record["notKept"]) },
-    }
+    read(store,workspace,id).unwrap_or_else(|e|{
+        let why=e.to_string();
+        UndoState::Unknown(if why==retention::CLAIMED||why==CHECKPOINT_BUSY{why}else{"The turn's Undo record could not be read.".into()})
+    })
 }
-
-/// Browser-facing state (main/index.ts:3442–3452). A missing record is
-/// different from a corrupt/unreadable record or a claimed but unfinished
-/// Undo. The latter cannot be offered again and must not say "none".
-pub fn undo_state_checked(store:&Store,workspace:&Path,id:&str)->io::Result<Value>{
+struct UndoRead{record:Option<Value>,receipt:Option<Value>,claimed:bool}
+fn undo_read(store:&Store,dir:&Path,workspace:&Path,id:&str)->io::Result<UndoRead>{
     let unknown=||io::Error::other("The turn's Undo record could not be read.");
-    fn read(path:&Path)->io::Result<Option<Value>>{
-        let metadata=match fs::symlink_metadata(path){
-            Ok(m) if m.is_file()=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
-            _=>return Err(io::Error::other("The turn's Undo record could not be read.")),
-        };
-        const LIMIT:u64=32*1024*1024;
-        if metadata.len()>LIMIT{return Err(io::Error::other("The turn's Undo record could not be read."));}
-        let mut bytes=Vec::new();fs::File::open(path)?.take(LIMIT+1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64>LIMIT{return Err(io::Error::other("The turn's Undo record could not be read."));}
-        serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other)
+    let record=retention::read_json::<Value>(store,&dir.join("turns").join(format!("{id}.json")))?;
+    let receipt=retention::receipt(store,dir,id)?;
+    let claimed=retention::claim_exists(store,dir,id)?;
+    let retired=retention::retired(store,dir,workspace,id)?;
+    if record.is_none(){
+        // A deliberately retired turn is known to have no retained copy.
+        // A lost record with a claim or receipt, or a lost known receipt,
+        // must not be confused with that known answer.
+        if retired==Some(true)&&receipt.is_none(){return Err(unknown());}
+        if receipt.is_some()&&retired!=Some(true){return Err(unknown());}
+        if claimed&&receipt.is_none(){return Err(io::Error::other(retention::CLAIMED));}
     }
+    if retired==Some(true)&&receipt.is_none(){return Err(unknown());}
+    Ok(UndoRead{record,receipt,claimed})
+}
+/// Browser-facing state (main/index.ts:3442–3452). Unreadable/claimed is
+/// unknown, not a missing record. Retired receipts retain their result.
+pub fn undo_state_checked(store:&Store,workspace:&Path,id:&str)->io::Result<Value>{
     let id=valid_id(id)?;
     let workspace=workspace.canonicalize()?;
     let dir=base(store,&workspace)?;
-    let record=read(&dir.join("turns").join(format!("{id}.json")))?;
-    let receipt=read(&dir.join("receipts").join(format!("{id}.json")))?;
-    let claimed=match fs::symlink_metadata(dir.join("claims").join(format!("{id}.json"))){
-        Ok(_)=>true,Err(e) if e.kind()==io::ErrorKind::NotFound=>false,Err(_)=>return Err(unknown()),
-    };
-    let Some(record)=record else{
-        if receipt.is_some()||claimed{return Err(unknown());}
-        return Ok(json!({"kind":"none"}));
-    };
-    if record["workspace"].as_str().map(Path::new)!=Some(workspace.as_path())
-        || !record["shared"].is_boolean()
-        || !record["notKept"].as_array().is_some_and(|rows|rows.iter().all(Value::is_string))
-        || !["before","after"].iter().all(|key|record[key].as_object().is_some_and(|rows|rows.values().all(|h|
-            h.as_str().is_some_and(|h|h.len()==64&&h.bytes().all(|b|b.is_ascii_hexdigit())))))
-    {return Err(unknown());}
-    if let Some(receipt)=receipt{return typed_undo_receipt(&receipt);}
-    if claimed{return Err(io::Error::other("Undo was started but its answer was not confirmed. Check the files before asking again."));}
+    let Some(_lease)=retention::read_lease(store,&dir)? else{return Ok(json!({"kind":"none"}))};
+    undo_state_unleased(store,&dir,&workspace,id)
+}
+fn undo_state_unleased(store:&Store,dir:&Path,workspace:&Path,id:&str)->io::Result<Value>{
+    let state=undo_read(store,dir,workspace,id)?;
+    if let Some(record)=state.record.as_ref(){validate_undo_record(record,workspace)?;}
+    if let Some(receipt)=state.receipt{return typed_undo_receipt(&receipt);}
+    if state.claimed{return Err(io::Error::other(retention::CLAIMED));}
+    let Some(record)=state.record else{return Ok(json!({"kind":"none"}));};
     if record["shared"]==true{return Ok(json!({"kind":"shared"}));}
     let files=changed(&record).len();
     if files==0{Ok(json!({"kind":"none"}))}
     else{Ok(json!({"kind":"ready","files":files,"notKept":record["notKept"]}))}
 }
+
+fn validate_undo_record(record:&Value,workspace:&Path)->io::Result<()>{
+    let unknown=||io::Error::other("The turn's Undo record could not be read.");
+    if record["workspace"].as_str().map(Path::new)!=Some(workspace)
+        || !record["shared"].is_boolean()
+        || !record["notKept"].as_array().is_some_and(|rows|rows.iter().all(Value::is_string))
+        || !["before","after"].iter().all(|key|record[key].as_object().is_some_and(|rows|rows.values().all(|h|
+            h.as_str().is_some_and(|h|h.len()==64&&h.bytes().all(|b|b.is_ascii_hexdigit())))))
+    {return Err(unknown());}
+    Ok(())
+}
+
 fn typed_undo_receipt(receipt:&Value)->io::Result<Value>{
     let malformed=||io::Error::other("The turn's Undo receipt could not be read.");
     let at=receipt["at"].as_str().ok_or_else(||io::Error::other("This Undo receipt did not record its time."))?;
@@ -789,23 +938,21 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
     {
         return Err(io::Error::other("A turn is still running in this folder."));
     }
+    let id=valid_id(id)?;
+    let dir=base(store,workspace)?;
+    let _lease=retention::undo_lease(store,&dir)?;
     if typed {
-        let state=undo_state_checked(store,workspace,id)?;
+        let state=undo_state_unleased(store,&dir,workspace,id)?;
         if state["kind"]!="ready"{return Ok(state);}
     }
-    let dir = base(store, workspace)?;
-    let value: Value = serde_json::from_slice(&fs::read(
-        dir.join("turns").join(format!("{}.json", valid_id(id)?)),
-    )?)?;
-    let receipt = dir.join("receipts").join(format!("{id}.json"));
-    if receipt.exists() {
-        let mut saved:Value=serde_json::from_slice(&fs::read(receipt)?)?;
+    let state=undo_read(store,&dir,workspace,id)?;
+    if let Some(mut saved)=state.receipt{
         if typed{return typed_undo_receipt(&saved);}
-        // Keep the desktop legacy raw result byte shape; the actual
-        // receipt on disk retains its timestamp for typed callers.
         if let Some(object)=saved.as_object_mut(){object.remove("at");}
         return Ok(saved);
     }
+    if state.claimed{return Err(io::Error::other(retention::CLAIMED));}
+    let value=state.record.ok_or_else(||io::Error::other("No record of what this turn changed was kept."))?;
     if value["shared"] == true {
         return Err(io::Error::other(
             "This turn shared its folder with another run.",
@@ -814,9 +961,7 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
     let before: Files = serde_json::from_value(value["before"].clone())?;
     let after: Files = serde_json::from_value(value["after"].clone())?;
     // Claim before any filesystem mutation: an interrupted Undo is never retried.
-    let mut claim = store.create_new_file_in(&dir.join("claims"), &format!("{id}.json"))?;
-    claim.write_all(b"Undo started; do not retry")?;
-    claim.sync_all()?;
+    retention::claim(store,&dir,id)?;
     let mut restored = vec![];
     let mut left = vec![];
     for p in changed(&value) {
@@ -853,8 +998,9 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
             Err(e) => left.push(json!({"path":p,"why":e.to_string()})),
         }
     }
+    #[cfg(test)] retention::pause_at("undo-written");
     let receipt = json!({"at":crate::ledger_write::now(),"restored":restored,"leftAlone":left});
-    save(
+    retention::durable_save(
         store,
         &dir.join("receipts"),
         &format!("{id}.json"),
@@ -905,8 +1051,8 @@ pub fn file_at(store: &Store, workspace: &Path, id: &str, rel: &str) -> Option<S
     let workspace = workspace.canonicalize().ok()?;
     safe(&workspace, rel).ok()?;
     let dir = base(store, &workspace).ok()?;
-    let record_text = fs::read_to_string(dir.join("turns").join(format!("{valid}.json"))).ok()?;
-    let record: Value = serde_json::from_str(&record_text).ok()?;
+    let _lease=retention::read_lease(store,&dir).ok()??;
+    let record:Value=retention::read_json(store,&dir.join("turns").join(format!("{valid}.json"))).ok()??;
     let hash = record["before"][rel].as_str()?;
     let bytes = blob(&dir, hash).ok()?;
     read_utf8_up_to(&bytes, 2 * 1024 * 1024)
@@ -925,22 +1071,33 @@ fn blob(dir: &Path, hash_wanted: &str) -> io::Result<Vec<u8>> {
 /// back; a file that changed since the newest turn left it, or whose turns' records do not follow one another, cannot
 /// go back exactly.
 pub fn plan_put_back(store: &Store, workspace: &Path, turns: &[String]) -> io::Result<PutBackPlan> {
-    let workspace = workspace.canonicalize()?;
-    let dir = base(store, &workspace)?;
+    let workspace=workspace.canonicalize()?;
+    let dir=base(store,&workspace)?;
+    let _lease=retention::read_lease(store,&dir)?;
+    plan_put_back_unleased(store,&workspace,&dir,turns)
+}
+fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String])->io::Result<PutBackPlan>{
     let mut chains: BTreeMap<String, Vec<(String, Option<String>, Option<String>)>> = BTreeMap::new();
     let mut plan = PutBackPlan::default();
+    let mut undone = Vec::new();
     for id in turns {
         if valid_id(id).is_err() {
             plan.cannot.push((id.clone(), "it is not a reply of this folder".into()));
             continue;
         }
-        if dir.join("receipts").join(format!("{id}.json")).exists() {
-            continue;
-        }
-        let Some(value) = fs::read(dir.join("turns").join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
-            plan.cannot.push((format!("a reply ({id})"), "no record of what it changed was kept".into()));
+        let state=match undo_read(store,dir,workspace,id){
+            Ok(state)=>state,
+            Err(why)=>{plan.cannot.push((format!("a reply ({id})"),why.to_string()));continue;}
+        };
+        if state.receipt.is_some(){undone.push(id);continue;}
+        if state.claimed{plan.cannot.push((format!("a reply ({id})"),retention::CLAIMED.into()));continue;}
+        let Some(value)=state.record else{
+            plan.cannot.push((format!("a reply ({id})"),"no record of what it changed was kept".into()));
             continue;
         };
+        if let Err(why)=validate_undo_record(&value,workspace){
+            plan.cannot.push((format!("a reply ({id})"),why.to_string()));continue;
+        }
         let paths = changed(&value);
         if value["shared"] == true && !paths.is_empty() {
             plan.cannot.extend(paths.into_iter().map(|p| (p, "the reply shared this folder with another run".into())));
@@ -984,7 +1141,8 @@ pub fn plan_put_back(store: &Store, workspace: &Path, turns: &[String]) -> io::R
         }
     }
     plan.files = plan.steps.iter().map(|s| s.path.clone()).collect();
-    for id in turns {
+    // One already undone keeps its own claim and receipt: a second claim is refused, and nothing would go back.
+    for id in turns.iter().filter(|id| !undone.contains(id)) {
         let own: Vec<String> = plan.steps.iter().map(|s| s.path.clone()).filter(|p| changed_by(&dir, id, p)).collect();
         if !own.is_empty() {
             plan.turns.push((id.clone(), own));
@@ -1016,28 +1174,53 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
     if ACTIVE.get_or_init(Mutex::default).lock().map_err(|_| io::Error::other("Undo unavailable"))?.contains_key(workspace) {
         return Err(io::Error::other("A turn is still running in this folder."));
     }
-    let plan = plan_put_back(store, workspace, turns)?;
+    let dir=base(store,workspace)?;
+    let _lease=retention::undo_lease(store,&dir)?;
+    let plan=plan_put_back_unleased(store,workspace,&dir,turns)?;
     let words = |held: &[(String, String)]| held.iter().map(|(path, why)| json!({"path": path, "why": why})).collect::<Vec<_>>();
     if !plan.cannot.is_empty() {
         return Ok(json!({"putBack": [], "leftAlone": words(&plan.cannot), "heldBack": plan.files}));
+    }
+    // A multi-turn put-back is an Undo too. A crash after any write may
+    // leave an unknown result, so claim all its exact turns first.
+    let mut claims:Vec<&str>=vec![];
+    for (id,_) in &plan.turns{
+        if let Err(e)=retention::claim(store,&dir,id){
+            // No working file has been touched yet. Our already-created
+            // claims can be released; that failing claim remains unknown.
+            for id in &claims{let _=retention::release_claim(&dir,id);}
+            return Err(e);
+        }
+        claims.push(id);
     }
     let mut done: Vec<&PutBackStep> = Vec::new();
     for step in &plan.steps {
         if let Err(error) = restore(workspace, &step.path, step.expected.as_ref(), step.target.as_deref()) {
             // The ones already written go back to how they were, so the folder is never half put back.
+            let mut restored=true;
             for undo in done.iter().rev() {
-                let _ = restore(workspace, &undo.path, undo.target_hash.as_ref(), undo.now.as_deref());
+                restored&=restore(workspace,&undo.path,undo.target_hash.as_ref(),undo.now.as_deref()).is_ok();
             }
+            // The failed step may itself have an uncertain result. Only
+            // a full proof of unchanged original bytes releases claims.
+            let original=plan.steps.iter().all(|step|{
+                safe(workspace,&step.path).ok().is_some_and(|path|match bytes(&path){
+                    Ok(now)=>Some(hash(&now))==step.expected,
+                    Err(e) if e.kind()==io::ErrorKind::NotFound=>step.expected.is_none(),
+                    Err(_)=>false,
+                })
+            });
+            if restored&&original{for id in &claims{let _=retention::release_claim(&dir,id);}}
             let others: Vec<&String> = plan.files.iter().filter(|p| **p != step.path).collect();
             return Ok(json!({"putBack": [], "leftAlone": [{"path": step.path, "why": format!("it could not be written ({error})")}], "heldBack": others}));
         }
         done.push(step);
     }
+    #[cfg(test)] retention::pause_at("put-back-written");
     // Each turn's files are back: Undo has nothing to do on it, and the panel shows it undone.
-    let dir = base(store, workspace)?;
     for (id, own) in &plan.turns {
         let receipt = json!({"at":crate::ledger_write::now(),"restored": own, "leftAlone": [], "putBackByEdit": true});
-        if let Err(error) = save(store, &dir.join("receipts"), &format!("{id}.json"), receipt.to_string().as_bytes()) {
+        if let Err(error) = retention::durable_save(store, &dir.join("receipts"), &format!("{id}.json"), receipt.to_string().as_bytes()) {
             eprintln!("The put-back receipt for {id} was not kept: {error}");
         }
     }
@@ -1085,6 +1268,17 @@ mod tests {
         fs::write(ws.join("notes"), b"one\r\nTWO\r\n").unwrap();
         fs::remove_file(ws.join("gone")).unwrap();
         fs::write(ws.join("made"), b"new\n").unwrap();
+    }
+    /// An Undo that was started for a turn whose record is gone is not "nothing to undo".
+    #[test]
+    fn a_started_undo_without_its_record_is_not_called_none() {
+        let (_t, s, w) = setup();
+        assert_eq!(undo_state_checked(&s, &w, "run_1").unwrap()["kind"], "none");
+        let claims = base(&s, &w.canonicalize().unwrap()).unwrap().join("claims");
+        fs::create_dir_all(&claims).unwrap();
+        fs::write(claims.join("run_1.json"), b"{}").unwrap();
+        assert!(undo_state_checked(&s, &w, "run_1").is_err());
+        assert_eq!(undo_state_checked(&s, &w, "run_2").unwrap()["kind"], "none", "only that turn");
     }
     #[test]
     fn restores_bytes_edits_additions_and_deletions_once() {
@@ -1510,3 +1704,7 @@ fn restore(
 #[cfg(test)]
 #[path = "too_big_remembered_tests.rs"]
 mod too_big_remembered_tests;
+
+#[cfg(test)]
+#[path="checkpoint_stat_cache_tests.rs"]
+mod stat_cache_tests;

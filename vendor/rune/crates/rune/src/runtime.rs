@@ -336,7 +336,7 @@ use a11y_actions::A11yAct;
 mod a11y_tests;
 #[path = "runtime/paint_probe.rs"]
 mod paint_probe;
-pub use elements::{ElementInfo, Pick, Picked, Pose};
+pub use elements::{ElementInfo, LayoutAuditProbe, Pick, Picked, Pose};
 #[path = "runtime/paint/cache_layer.rs"]
 mod cache_layer;
 use cache_layer::{ActiveCache, NodeCache};
@@ -619,6 +619,8 @@ pub struct Runtime<S: 'static> {
     menu_scroll_watch: Option<(NodeId, u64, Option<NodeId>, Vec<(NodeId, [f64; 2])>)>,
     modal_members: Vec<bool>,
     loops: HashMap<NodeId, rune_motion::LoopTrack>,
+    // Sampled clocks of declarative loops covered by the active modal.
+    modal_loop_holds: HashMap<NodeId, (f64, f64)>,
     liquid_surfaces: HashMap<NodeId, crate::liquid::Surface>,
     loop_clock: loop_clock::LoopClock,
     loops_active: bool,
@@ -994,6 +996,7 @@ impl<S: 'static> Runtime<S> {
             menu_scroll_watch: None,
             modal_members: Vec::new(),
             loops: HashMap::default(),
+            modal_loop_holds: HashMap::default(),
             liquid_surfaces: HashMap::default(),
             loop_clock: Default::default(),
             loops_active: false,

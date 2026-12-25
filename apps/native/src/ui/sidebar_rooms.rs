@@ -111,6 +111,8 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
     } else {
         text(room.name.clone()).color(l.c("text-name"))
     };
+    let open_id = rid.clone();
+    let open = move |s: &mut State, _: &mut Tx| crate::room_screen::open_room(s, open_id.clone());
     row()
         .key(format!("sidebar-room-{rid}"))
         .w_full()
@@ -122,8 +124,8 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .radius(crate::look::shape::SIDEBAR_ROOMS_ROOM_ROW_CORNER)
         .fill(if here { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover(l.c("hover-surface"))
-        .role("button")
-        .label(room.name.clone())
+        .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .label(room.name.clone()).current_page(here) // Sidebar.tsx:824, current room.
         .description(format!("{}: a room with {}", room.name, members.join(" and ")))
         .help(format!("Open {}", room.name))
         // The dot's slot at the left, as a conversation's (Sidebar.tsx `roomRow`): its footprint kept empty while an
@@ -146,7 +148,7 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
                 .truncate()
                 .key(format!("sidebar-room-title-{rid}")),
         )
-        .on_press(move |s: &mut State| crate::room_screen::open_room(s, rid.clone()))
+        .on_press_tx(open.clone()).on_key(crate::sidebar::enter_on_conversation_button(open))
 }
 
 #[cfg(test)]

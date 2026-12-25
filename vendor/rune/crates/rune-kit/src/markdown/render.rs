@@ -328,6 +328,9 @@ impl Renderer {
         // Lines keep their own 22.4 points, as a page's do, so a long list doesn't drift a
         // point per item.
         let e = self.with_reveal(rich(inl.text.clone(), self.inline_spans(inl, style, prose)).font(style).color(color).exact_lines()).w_full();
+        // Locust patch: a hash, a token or a long address breaks inside itself rather than running past the column, as a
+        // page's `overflow-wrap: break-word` does. Only a line holding one asks, so every other keeps its own wrapping.
+        let e = if has_long_word(&inl.text) { e.wrap_anywhere() } else { e };
         self.select_inline(e, inl, map)
     }
 
@@ -633,6 +636,15 @@ impl Renderer {
                 let item_font = s.list_body.unwrap_or(s.body);
                 let marker_font = s.marker_font.unwrap_or(item_font);
                 let space = if s.list_outside { rune::text::measure("x x", &[], marker_font, None).0 - rune::text::measure("xx", &[], marker_font, None).0 } else { 0.0 };
+                // An ordered list has one marker column, large enough for the widest
+                // number in the actual marker face. An outside marker may stand to
+                // the left of that column, like CSS ::marker: do not move the item
+                // body (or the marker's right edge) to make a wider numeral fit.
+                let marker_width = start.map_or(indent, |first| (0..items.len()).fold(indent, |width, k| {
+                    let marker = format!("{}.", first + k as u64);
+                    width.max(rune::text::measure(&marker, &[], marker_font, None).0 + space)
+                }));
+                let indent = if s.list_outside { indent } else { marker_width };
                 self.flow.set(Flow { lists: flow.lists + 1, inset: flow.inset + indent, ..flow });
                 let mut c = col().role("list").w_full().gap(s.list_gap);
                 let n = items.len();
@@ -662,8 +674,16 @@ impl Renderer {
                                 Some(n) => format!("{}.", n + k as u64),
                                 None => "•".into(),
                             };
-                            let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(indent);
-                            if s.list_outside { marker.align(Align::End).pr(space) } else { marker.align(Align::Center) }
+                            let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(marker_width);
+                            if s.list_outside {
+                                let marker = marker.align(Align::End).pr(space);
+                                if marker_width > indent {
+                                    // Keep the old in-flow indent and line height. The full,
+                                    // right-aligned marker is an outside child of that seat.
+                                    el().w(indent).h(marker_font.line_px()).child(
+                                        self.with_reveal(marker.absolute(indent - marker_width, 0.0)).a11y_hidden())
+                                } else { marker }
+                            } else { marker.align(Align::Center) }
                         }
                     };
                     // The item's place in the list says what its marker shows.
@@ -727,4 +747,10 @@ pub(super) fn hash_of(v: impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
+}
+
+/// Whether `text` holds a piece no ordinary break falls inside (a space, or after a slash or a hyphen) that could be wider
+/// than a narrow column: 30 characters are about 300 points at the largest reading size.
+fn has_long_word(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '/' | '-')).any(|piece| piece.chars().nth(29).is_some())
 }

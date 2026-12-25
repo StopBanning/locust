@@ -37,12 +37,13 @@ struct Fake {
     damaged: AtomicBool,
     omit_peer: AtomicBool,
     bad_tail: AtomicBool,
+    wrong_run: AtomicBool,
     peer_failed: AtomicBool,
     peer: Mutex<Option<crate::workroom::Message>>,
 }
 impl Fake {
     fn new(store: Store) -> Arc<Self> { Arc::new(Self { store, asked: Mutex::default(), unknown: AtomicBool::new(false),
-        damaged: AtomicBool::new(false), omit_peer: AtomicBool::new(false), bad_tail: AtomicBool::new(false),
+        damaged: AtomicBool::new(false), omit_peer: AtomicBool::new(false), bad_tail: AtomicBool::new(false), wrong_run: AtomicBool::new(false),
         peer_failed: AtomicBool::new(false), peer: Mutex::default() }) }
     fn got(&self) -> std::sync::MutexGuard<'_, Vec<Asked>> { self.asked.lock().unwrap() }
 }
@@ -82,11 +83,20 @@ impl EngineApi for Fake {
             if let Some(peer) = self.peer.lock().unwrap().as_ref().filter(|_| !self.omit_peer.load(Ordering::Acquire)) {
                 writer.write_peer_link("received", &peer.message_id, &peer.from.teammate_id, &peer.posted_at).unwrap();
             }
-            if self.bad_tail.load(Ordering::Acquire) {
+            if self.bad_tail.load(Ordering::Acquire) || self.wrong_run.load(Ordering::Acquire) {
                 use std::io::Write;
                 drop(writer);
                 let path=self.store.ledger_dir().unwrap().join(format!("{mission}.jsonl"));
-                writeln!(std::fs::OpenOptions::new().append(true).open(path).unwrap(),"not a ledger record").unwrap();
+                if self.wrong_run.load(Ordering::Acquire) {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let (header, tail) = text.split_once('\n').unwrap();
+                    let mut header: Value = serde_json::from_str(header).unwrap();
+                    header["metadata"]["runId"] = json!("run_m_other");
+                    std::fs::write(&path, format!("{header}\n{tail}")).unwrap();
+                }
+                if self.bad_tail.load(Ordering::Acquire) {
+                    writeln!(std::fs::OpenOptions::new().append(true).open(path).unwrap(),"not a ledger record").unwrap();
+                }
             }
         }
         Ok(Started {conversation_id:conversation.unwrap_or_else(||mission.into()), mode:origin.mode.unwrap_or_default().as_str().into(), turn:Some(mission.into())})
@@ -540,4 +550,21 @@ fn job220_desk_first_edit_does_not_retire_the_earlier_conversation_and_route_wit
     assert_eq!(response["ok"],true,"{response}");
     assert!(response["data"].get("followsUp").is_none());
     assert!(matches!(&port.got()[0],Asked::Continue{conversation:None,rewind:Some(r),..} if r.before.is_none()&&r.set_aside.is_empty()));
+}
+
+#[test]
+fn job226_browser_start_with_wrong_run_id_is_unknown_not_an_invented_receipt() {
+    let t=Temp::make();t.team();let store=t.store();let port=Fake::new(store.clone());
+    port.wrong_run.store(true,Ordering::Release);
+    let h=Harness::new(store.clone(),Some(t.work()),port.clone());h.take("browser");
+    let request=json!({"prompt":"Task"});
+    let answer=h.send("browser","start",START,request.clone());
+    let read=crate::ledger::read_ledger(&store.ledger_dir().unwrap().join("m_admitted.jsonl")).unwrap();
+    assert!(!read.unreadable && read.issues.is_empty(), "the other run ID is in an otherwise readable record");
+    assert_eq!(read.records[0]["metadata"]["missionId"],"m_admitted");
+    assert_eq!(read.records[0]["metadata"]["runId"],"run_m_other");
+    assert!(matches!(answer,Some(DeskTell::ResErr{refused:false,message,..}) if message==UNKNOWN_START),
+        "an answer for another run cannot confirm this send");
+    assert!(matches!(h.send("browser","start",START,request),Some(DeskTell::ResErr{refused:true,..})));
+    assert_eq!(port.got().len(),1);
 }

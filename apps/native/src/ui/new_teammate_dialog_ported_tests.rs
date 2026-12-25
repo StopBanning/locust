@@ -888,25 +888,32 @@ fn job182_a15_the_mounted_opening_note_and_role_cards_keep_the_css_line_boxes() 
 // case: The short member of an equal-height Role row centers its contents inside the button (NewTeammateDialog.tsx:771–783; shell.css:11134–11170).
 #[test]
 fn job182_a15_a_short_role_centers_beside_a_wrapping_description() {
-    let rt = draw_screen(state(None), (470.0, 800.0));
+    // The dialog's own cards are wide enough for every description in Figtree, so the grid is drawn alone, narrower.
     let mut uneven = false;
-    for pair in ROLE_CARDS.chunks_exact(2) {
-        let box_parts = |(role, _): (&str, &str)| {
-            (info(&rt, &format!("team-role-{role}")).rect,
-             info(&rt, &format!("team-role-name-{role}")).rect,
-             info(&rt, &format!("team-role-desc-{role}")).rect)
-        };
-        let boxes = [box_parts(pair[0]), box_parts(pair[1])];
-        let [(a, _, ad), (b, _, bd)] = boxes;
-        assert!(near(a[3], b[3]), "the CSS grid gives both buttons the same row height");
-        uneven |= !near(ad[3], bd[3]);
-        for (card, name, desc) in boxes {
-            let above = name[1] - card[1];
-            let below = card[1] + card[3] - desc[1] - desc[3];
-            assert!(near(above, below), "the button centers its content: top {above}, bottom {below}");
+    for width in [300.0, 340.0, 380.0, 420.0] {
+        let mut rt = Box::new(Runtime::new(state(None), |s: &State, _| {
+            crate::look::configure_fonts(&s.settings_panel.settings, false);
+            col().w_full().child(role_section(s, &Look::new(true)))
+        }, (width, 1200.0), Env::new(true, 1.0)));
+        rt.frame(0.0);
+        for pair in ROLE_CARDS.chunks_exact(2) {
+            let box_parts = |(role, _): (&str, &str)| {
+                (info(&rt, &format!("team-role-{role}")).rect,
+                 info(&rt, &format!("team-role-name-{role}")).rect,
+                 info(&rt, &format!("team-role-desc-{role}")).rect)
+            };
+            let boxes = [box_parts(pair[0]), box_parts(pair[1])];
+            let [(a, _, ad), (b, _, bd)] = boxes;
+            assert!(near(a[3], b[3]), "the CSS grid gives both buttons the same row height");
+            uneven |= !near(ad[3], bd[3]);
+            for (card, name, desc) in boxes {
+                let above = name[1] - card[1];
+                let below = card[1] + card[3] - desc[1] - desc[3];
+                assert!(near(above, below), "the button centers its content: top {above}, bottom {below}");
+            }
         }
     }
-    assert!(uneven, "the narrow fixture must contain unequal descriptions");
+    assert!(uneven, "one of these widths wraps one description of a pair and not the other");
 }
 
 #[derive(Default)]

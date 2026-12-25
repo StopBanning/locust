@@ -572,13 +572,14 @@ mod anchored {
             let name=c("exclude")?;
             let fd=unsafe{libc::openat(info.file.as_raw_fd(),name.as_ptr(),libc::O_RDWR|libc::O_CREAT|libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_NONBLOCK,0o600)};
             if fd<0{return Err(io::Error::last_os_error());}
-            let mut f=unsafe{File::from_raw_fd(fd)};
+            let f=unsafe{File::from_raw_fd(fd)};
             if !f.metadata()?.is_file()||f.metadata()?.nlink()!=1||!file_authority::opened_here(&f,&info.path.join("exclude"),std::slice::from_ref(&self.root))?{
                 return Err(io::Error::other("Could not keep the attachment out of Git"));
             }
             f.try_lock().map_err(|_|io::Error::other("Git exclude file is busy"))?;
+            let mut f=crate::shared_write::Locked::new(f);
             let mut text=String::new();
-            (&mut f).take(1024*1024+1).read_to_string(&mut text)?;
+            (&mut *f).take(1024*1024+1).read_to_string(&mut text)?;
             if text.len()>1024*1024{return Err(io::Error::other("Git exclude file is too large"));}
             if let Some(next)=crate::attachments::exclude_with(&text){
                 // exclude_with preserves the old exact prefix. Append

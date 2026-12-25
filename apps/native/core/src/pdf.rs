@@ -185,6 +185,23 @@ pub fn readable_pdf_with(
     max_pictures: usize,
     read: impl FnOnce(&[u8]) -> Result<PdfReading, String>,
 ) -> Result<ReadablePdf, String> {
+    readable_pdf_inner(folder, pdf, name, max_pictures, false, read).map(|(readable, _)| readable)
+}
+
+/// The viewer wants the actual source's PNG bytes even when the agent's on-disk artifacts already
+/// exist. Read them from the same source bytes under the same lock, not a second mutable path.
+pub fn readable_pdf_snapshot(folder: &Path, pdf: &str, name: &str) -> Result<(ReadablePdf, PdfReading), String> {
+    readable_pdf_snapshot_with(folder, pdf, name, read_pdf_bytes)
+}
+
+fn readable_pdf_snapshot_with(folder: &Path, pdf: &str, name: &str,
+    read: impl FnOnce(&[u8]) -> Result<PdfReading, String>) -> Result<(ReadablePdf, PdfReading), String> {
+    let (readable, reading) = readable_pdf_inner(folder, pdf, name, MAX_PICTURES, true, read)?;
+    Ok((readable, reading.ok_or_else(|| pages_refusal("could-not").to_owned())?))
+}
+
+fn readable_pdf_inner(folder: &Path, pdf: &str, name: &str, max_pictures: usize, snapshot: bool,
+    read: impl FnOnce(&[u8]) -> Result<PdfReading, String>) -> Result<(ReadablePdf, Option<PdfReading>), String> {
     // One reading of a PDF at a time (Electron's `createPdfReadings`): the attach button starts one
     // (`read_attached_pdfs`), and a Send that comes before it is done -- in this process, or in the engine's, where
     // turns run -- waits here for it, then is answered from what it wrote below rather than reading the PDF again.
@@ -203,7 +220,8 @@ pub fn readable_pdf_with(
     if let Some((text, pictures, pages)) = kept(&kept_path, &digest)
         && text.iter().chain(pictures.iter()).all(|path| folder.join(path).is_file())
     {
-        return Ok(ReadablePdf { pdf: pdf.to_owned(), text, pictures, pages });
+        let reading = if snapshot { Some(read(&bytes)?) } else { None };
+        return Ok((ReadablePdf { pdf: pdf.to_owned(), text, pictures, pages }, reading));
     }
     let reading = read(&bytes)?;
     let has_text = reading.text.iter().any(|t| !t.trim().is_empty());
@@ -224,7 +242,8 @@ pub fn readable_pdf_with(
     };
     let record = serde_json::json!({ "digest": digest, "readable": { "pages": reading.pages, "pictures": pictures, "text": text } });
     fs::write(&kept_path, serde_json::to_string_pretty(&record).unwrap_or_default()).map_err(|e| e.to_string())?;
-    Ok(ReadablePdf { pdf: pdf.to_owned(), text, pictures, pages: reading.pages })
+    let readable = ReadablePdf { pdf: pdf.to_owned(), text, pictures, pages: reading.pages };
+    Ok((readable, snapshot.then_some(reading)))
 }
 
 /// The PDF held (an advisory lock on the file, which every process sees) until what this returns is dropped. A file
@@ -535,6 +554,34 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job226_viewer_snapshot_reads_source_even_if_artifact_exists_without_using_page_spelling() {
+        let dir = std::env::temp_dir().join(format!("locust-pdf-owned-{}", crate::invariants::unique_nanos()));
+        fs::create_dir_all(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(dir.clone());
+        fs::write(dir.join("a.pdf"), b"source bytes").unwrap();
+        let reads = std::cell::Cell::new(0);
+        let actual = |bytes: &[u8]| {
+            assert_eq!(bytes, b"source bytes");
+            reads.set(reads.get() + 1);
+            Ok(PdfReading { pages: 1, text: vec!["source words".into()], pictures: vec![b"source raster".to_vec()] })
+        };
+        let (readable, first) = readable_pdf_snapshot_with(&dir, "a.pdf", "a.pdf", actual).unwrap();
+        assert_eq!(first.pictures, vec![b"source raster".to_vec()]);
+        assert_eq!(reads.get(),1);
+        // An existing artifact with a reused filename is not the open viewer's raster authority.
+        fs::write(dir.join(&readable.pictures[0]), b"different artifact").unwrap();
+        let (same, second) = readable_pdf_snapshot_with(&dir, "a.pdf", "a.pdf", actual).unwrap();
+        assert_eq!(same, readable);
+        assert_eq!(second, first);
+        assert_eq!(reads.get(),2);
+        let ordinary = readable_pdf_with(&dir, "a.pdf", "a.pdf", MAX_PICTURES, |_| panic!("the agent still uses its exact kept artifact")).unwrap();
+        assert_eq!(ordinary, readable);
+        assert_eq!(fs::read(dir.join(&ordinary.pictures[0])).unwrap(), b"different artifact");
+    }
 
     #[test]
     fn picture_names_and_path_checks() {

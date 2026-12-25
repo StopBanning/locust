@@ -6,7 +6,7 @@
 //! builders) or `tokens(dark)` (a named Locust token); a screen never writes a colour, size or radius of its own.
 //!
 //! Fonts: Figtree and Geist Mono, as TrueType copies of the faces Electron ships as `.woff2` (which Rune's text stack
-//! cannot read); see `assets/fonts/README.md`. A reply's Anthropic Sans waits on a licence check.
+//! cannot read); see `assets/fonts/README.md`. A reply is in Figtree too, by choice (Colin, 11 Dec 2026).
 
 pub mod bot_stage;
 pub mod bots;
@@ -62,7 +62,92 @@ pub const FAMILIES: (&str, &str) = ("Figtree, Geist", "Geist Mono");
 /// The families for the person's chosen code font (`codeFont` in the workspace settings): Geist Mono by default,
 /// Paper Mono when picked, with Geist Mono behind it. The same slots are used at launch and on a live switch.
 pub fn families_for(code_font: &str) -> (&'static str, &'static str) {
-    if code_font == "paper" { (FAMILIES.0, "Paper Mono, Geist Mono") } else { FAMILIES }
+    let mono = match code_font {
+        "paper" => "Paper Mono, Geist Mono",
+        "jetbrains" => "JetBrains Mono, Geist Mono",
+        "atkinson" => "Atkinson Hyperlegible Mono, Geist Mono",
+        _ => FAMILIES.1,
+    };
+    (FAMILIES.0, mono)
+}
+
+/// The five registrations always needed by chrome/default code. FONTS
+/// remains the old byte catalogue for fixtures; Paper is no longer a
+/// default font registration in any production AppSpec.
+pub const BASE_FONTS: &[&[u8]] = &[FONTS[0], FONTS[1], FONTS[2], FONTS[4], FONTS[5]];
+
+use rune::text::FontSource;
+const PAPER: FontSource = FontSource { bytes: FONTS[3], alias: None };
+const GEIST_REPLY_FAMILY: &str = "Locust Reading Geist";
+const GEIST_REPLY: [FontSource; 2] = [
+    FontSource { bytes: include_bytes!("../../assets/fonts/Geist-Variable.ttf"), alias: Some(GEIST_REPLY_FAMILY) },
+    FontSource { bytes: include_bytes!("../../assets/fonts/Geist-Italic-Variable.ttf"), alias: Some(GEIST_REPLY_FAMILY) },
+];
+const INTER_REPLY: [FontSource; 2] = [
+    FontSource { bytes: include_bytes!("../../assets/fonts/Inter-Variable.ttf"), alias: None },
+    FontSource { bytes: include_bytes!("../../assets/fonts/Inter-Italic-Variable.ttf"), alias: None },
+];
+const ATKINSON_REPLY: [FontSource; 2] = [
+    FontSource { bytes: include_bytes!("../../assets/fonts/AtkinsonHyperlegibleNext-Variable.ttf"), alias: None },
+    FontSource { bytes: include_bytes!("../../assets/fonts/AtkinsonHyperlegibleNext-Italic-Variable.ttf"), alias: None },
+];
+const JETBRAINS: FontSource = FontSource { bytes: include_bytes!("../../assets/fonts/JetBrainsMono-Variable.ttf"), alias: None };
+const ATKINSON_MONO: FontSource = FontSource { bytes: include_bytes!("../../assets/fonts/AtkinsonHyperlegibleMono-Variable.ttf"), alias: None };
+
+pub(crate) fn reply_face(font: &str) -> &'static str {
+    match font {
+        "geist" => "Locust Reading Geist, Figtree, Geist",
+        "inter" => "Inter, Figtree, Geist",
+        "atkinson" => "Atkinson Hyperlegible Next, Figtree, Geist",
+        "system" => {
+            static SYSTEM: OnceLock<String> = OnceLock::new();
+            SYSTEM.get_or_init(|| format!("{}, Figtree, Geist", rune::text::system_ui_family()))
+        }
+        _ => FAMILIES.0,
+    }
+}
+pub(crate) fn preview_reply_face(font: &str) -> rune::Family {
+    rune::Family::Named(match font {
+        "geist" => GEIST_REPLY_FAMILY,
+        "inter" => "Inter",
+        "atkinson" => "Atkinson Hyperlegible Next",
+        "system" => rune::text::system_ui_family(),
+        _ => "Figtree",
+    })
+}
+
+/// Only these chosen families are parsed, or all nine extra sources while
+/// the font previews are actually on screen. The cache holds descriptors
+/// to static file-backed bytes, not parsed face objects.
+pub(crate) fn extra_faces(reply: &str, code: &str, previews: bool) -> &'static [FontSource] {
+    let reply = locust_core::workspace_settings::REPLY_FONTS.iter().position(|&f| f == reply).unwrap_or(0);
+    let code = locust_core::workspace_settings::CODE_FONTS.iter().position(|&f| f == code).unwrap_or(0);
+    static EXTRAS: [OnceLock<Vec<FontSource>>; 21] = [const { OnceLock::new() }; 21];
+    EXTRAS[if previews { 20 } else { reply * 4 + code }].get_or_init(|| {
+        let mut files = Vec::new();
+        if previews || code == 1 { files.push(PAPER); }
+        if previews || reply == 1 { files.extend(GEIST_REPLY); }
+        if previews || reply == 2 { files.extend(INTER_REPLY); }
+        if previews || reply == 3 { files.extend(ATKINSON_REPLY); }
+        if previews || code == 2 { files.push(JETBRAINS); }
+        if previews || code == 3 { files.push(ATKINSON_MONO); }
+        files
+    })
+}
+
+thread_local! {
+    static DEFAULT_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+pub(crate) fn default_reply_face() -> bool { DEFAULT_READING.get() }
+
+/// One palette for every reading run in this view; UI remains Figtree.
+/// Declaring it at the root is early enough for the view's own table and
+/// picture measurements, and the runtime follows before laying out text.
+pub(crate) fn configure_fonts(settings: &locust_core::workspace_settings::WorkspaceSettings, previews: bool) {
+    let (sans, mono) = families_for(&settings.code_font);
+    let prose = reply_face(&settings.reply_font);
+    DEFAULT_READING.set(prose == FAMILIES.0);
+    rune::text::set_font_palette(BASE_FONTS, extra_faces(&settings.reply_font, &settings.code_font, previews), sans, mono, prose);
 }
 
 /// Every `--lc-*` token for one appearance, as the CSS writes it (without `--lc-`).
@@ -545,6 +630,10 @@ mod message_box_tests;
 #[cfg(test)]
 #[path = "ui_face_tests.rs"]
 mod ui_face_tests;
+
+#[cfg(test)]
+#[path = "prose_face_tests.rs"]
+mod prose_face_tests;
 
 #[cfg(test)]
 #[path = "stop_button_tests.rs"]

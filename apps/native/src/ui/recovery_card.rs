@@ -133,7 +133,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         // ResumeCard.tsx:51–57, shell.css:1619–1639,9461–9465.
         let checkpoint_time = pane.snapshot.recovery_checkpoint_label.as_deref().unwrap_or("time not recorded");
         card = card
-            .child(row().w_full().gap(gap).wrap().justify_between().center_y().key("resume-head")
+            .child(row().w_full().gap(gap).flex_wrap().justify_between().center_y().key("resume-head")
                 .child(row().gap(l.t.px("space-3")).center_y().key("resume-title")
                     .child(diff_icon(&l, "text-primary").key("resume-title-icon"))
                     .child(text("Interrupted — the last checkpoint was kept").font(type_::REPLY_HEADING_3.lh(type_::BODY_INHERITED.size * type_::LEADING))
@@ -161,7 +161,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
             let tip = tip.clone();
             let painted = offer.clone();
             let conversation = pane.conversation.conversation_id.clone();
-            let mut actions = row().w_full().gap(gap).wrap().center_y().child(
+            let mut actions = row().w_full().gap(gap).flex_wrap().center_y().child(
                 resume_button(&l, label, s.flight.is_some() || s.sending.is_pending() || pane.snapshot.running)
                     .key("resume-from-checkpoint")
                     .on_press(move |s: &mut State| resume_current(s, &tip, conversation.as_deref(), &runtime, &painted)),

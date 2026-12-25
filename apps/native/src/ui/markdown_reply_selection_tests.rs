@@ -126,6 +126,38 @@ fn job206_a_scroll_hides_ask_without_changing_the_draft() {
     assert_eq!(rt.state.draft.text, "Keep these drafted words");
 }
 
+// An enclosing scroller translates the whole transcript without changing the
+// selected reply's position inside its own scroller.
+#[test]
+fn job226_scrolling_another_viewport_does_not_dismiss_the_thread_offer() {
+    fn view(s: &State, cx: &mut Cx<State>) -> El {
+        col().w_full().h_full().key("outer-scroll").scroll(ScrollSpec { stick_bottom: false })
+            .child(el().h(64.0).w_full().key("outer-row"))
+            .child(col().w_full().h(800.0).child(crate::view(s, cx)))
+            .child(el().h(160.0).w_full())
+    }
+    let state = job206_ask_window().state;
+    let mut rt = rune::Runtime::new(state, view, (1215., 800.), rune::Env::new(true, 1.));
+    for _ in 0..20 { frame(&mut rt); }
+    rt.update(|_, tx| tx.scroll_to_instant("messages", 0., 0.));
+    for _ in 0..10 { frame(&mut rt); }
+    job206_show_selection(&mut rt);
+    let position = |rt: &rune::Runtime<State>| {
+        let y = reply_text(rt, PROSE).rect[1];
+        let viewport = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("messages")).unwrap().rect[1];
+        (y, viewport)
+    };
+    let before = position(&rt);
+    let (x, y) = rt.find("outer-row").unwrap();
+    rt.wheel(x, y, -40.0);
+    for _ in 0..20 { frame(&mut rt); }
+    let after = position(&rt);
+    assert!(before.1 - after.1 > 10., "the other scroller really moved the transcript");
+    assert!(((before.0-before.1) - (after.0-after.1)).abs() < 1., "the reply did not scroll inside its transcript");
+    assert!(rt.find("selection-ask").is_some(), "the offer belongs to the transcript, not the scroller around it");
+    assert_eq!(rt.state.draft.text, "Keep these drafted words");
+}
+
 // SelectionAsk.tsx:74: a resize also dismisses, even without scrolling.
 #[test]
 fn job206_a_resize_hides_ask_in_the_real_thread() {

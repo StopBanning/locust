@@ -753,15 +753,8 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
                 "region:content/Edited 2 files, created a file",
                 "resized",
-                "Big Brother",
-                "2026-12-19"
-            ],
-            [
-                "thread-end",
-                "region:content/Edited 5 files, created a file, deleted a file",
-                "moved",
-                "Big Brother",
-                "2026-12-19"
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
             ],
             [
                 "thread-stopped",
@@ -797,6 +790,118 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "behaviour",
                 "Big Brother",
                 "2026-12-24"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/region:content from Code font",
+                "stepped",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Reply font",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Figtree",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Geist",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Inter",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Atkinson",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/System",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/The face for messages, replies and documents.",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Paper",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Geist Mono",
+                "words",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Paper Mono",
+                "words",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/The face for code, paths and commands. Replies and the rest of the app keep theirs.",
+                "resized",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Send button",
+                "missing",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/On hover. Silver, still until you point at it.",
+                "missing",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Standard. The size a reply has always been set at.",
+                "words",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "*",
+                "region:content/label:Copy code block *",
+                "extra",
+                "Big Brother",
+                "2026-12-25"
             ],
         ])
     );

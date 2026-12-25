@@ -380,6 +380,8 @@ fn press_key(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
 }
 
 fn said(rt: &Runtime<State>) -> Vec<String> {
@@ -530,7 +532,8 @@ fn skills_and_saved_approvals_have_standalone_settings_chrome() {
 
 #[test]
 fn the_own_skills_switch_draws_electrons_knob_travel_and_ink_timing() {
-    let mut rt = window(SettingsPageId::Teammates);
+    let dir = std::env::temp_dir().join(format!("settings-motion-{}", locust_core::invariants::unique_nanos()));
+    let mut rt = window_with_store(SettingsPageId::Teammates, &dir);
     let read = |rt: &Runtime<State>| {
         let nodes = shown(rt);
         let track = keyed(&nodes, "settings-own-skills");
@@ -554,4 +557,7 @@ fn the_own_skills_switch_draws_electrons_knob_travel_and_ink_timing() {
     near(read(&rt).0, 16.0);
     near(read(&rt).1, 1.0);
     assert!(!keyed(&shown(&rt), "settings-own-skills").focus_visible);
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    assert!(saved(&dir).claude_own_skills);
+    std::fs::remove_dir_all(dir).unwrap();
 }

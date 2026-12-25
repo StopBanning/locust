@@ -63,6 +63,8 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
 }
 
 // case: keeps Plans, the look and what teammates remember
@@ -105,6 +107,7 @@ fn a_browser_turns_plans_off_and_the_window_shows_it_and_does_not_undo_it() {
 
     // The window writes a setting of its own before it has read the browser's: only that one key is written.
     crate::settings_panel::toggle_transcript_view(&mut state);
+    crate::settings_panel::finish_io_test(&mut state);
     let now = file();
     assert_eq!(now["transcriptView"], "verbose");
     assert_eq!((&now["keepATodoList"], &now["replySize"], &now["aboutYou"]), (&json!(false), &json!("large"), &json!("Short answers.")));
@@ -160,4 +163,31 @@ fn every_switch_in_settings_writes_only_its_own_key() {
         let changed: Vec<&str> = after.as_object().unwrap().iter().filter(|(k, v)| before.get(k.as_str()) != Some(*v)).map(|(k, _)| k.as_str()).collect();
         assert_eq!(changed, [name], "{key}");
     }
+}
+
+#[test]
+fn job225_paired_browser_cannot_select_or_clear_native_only_fonts() {
+    let root=Data(std::env::temp_dir().join(format!("locust-reader-desk-{}",locust_core::invariants::unique_nanos())));
+    let store=locust_core::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    use locust_core::workspace_settings as prefs;
+    prefs::write_native_font(&store,"replyFont","inter").unwrap();
+    prefs::write_native_font(&store,"codeFont","jetbrains").unwrap();
+    let mut s=State::default();s.data=Some(store.clone());
+    let host=desk_host(&mut s,Arc::new(||Some("Fixture computer".into())));
+    host.handle("browser",&[DeskAsk::Take{id:"take".into()}]);
+    let call=|id:&str,args:serde_json::Value|host.handle("browser",&[DeskAsk::Call{id:id.into(),channel:"workspace-settings:change".into(),args:json!([args]).to_string()}]);
+    // All the access checks are real. New local keys and values are not a browser setting.
+    call("new",json!({"replyFont":"atkinson","codeFont":"atkinson","nativeCodeFont":"paper"}));
+    let (saved,public)=take_desk_settings(&mut s).unwrap();
+    assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str()),("inter","jetbrains"));
+    assert!(public.get("replyFont").is_none());
+    assert_ne!(public["codeFont"],"jetbrains");
+    call("old",json!({"codeFont":"paper","replySize":"large"}));
+    let (saved,public)=take_desk_settings(&mut s).unwrap();
+    assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str()),("inter","jetbrains"));
+    assert_eq!(public["codeFont"],"paper");
+    // Nor can a browser reset something it didn't know existed by naming a new value.
+    prefs::write_native_font(&store,"codeFont","paper").unwrap();
+    call("unknown",json!({"codeFont":"jetbrains"}));
+    assert_eq!(prefs::load(&store).unwrap().code_font,"paper");
 }

@@ -1,6 +1,7 @@
 //! Element inspection (`Runtime::elements`, `presented`, `presented_pose`) and point picking
 //! (`Runtime::element_at`, `contains`, `find`).
 use super::*;
+use crate::TextStyle;
 
 /// What tools see of one element.
 #[derive(Clone, Debug)]
@@ -37,6 +38,8 @@ pub struct ElementInfo {
     pub border: Color,
     pub border_width: f32,
     pub text_color: Option<Color>,
+    /// Font role of this actual text run, when it has one.
+    pub text_style: Option<TextStyle>,
     pub hover: f32,
     pub press: f32,
     pub moving: bool,
@@ -80,6 +83,31 @@ pub struct ElementInfo {
     /// Its system backdrop material ([`El::system_material`]), whether or not a native view
     /// draws it this frame. Locust patch (RUNE.md in Locust's apps/native), not upstream Rune.
     pub material: Option<crate::SystemMaterial>,
+}
+
+/// Passive facts from the retained view's real layout and input target table.
+/// Kept separate from ElementInfo: ordinary frames and element inspection do
+/// no additional shaping, measurement, hit-testing, or allocation for these.
+#[derive(Clone, Debug)]
+pub struct LayoutAuditProbe {
+    pub path: String,
+    pub parent: Option<String>,
+    /// Horizontal flex, as laid out, not guessed from a child's coordinates.
+    pub row: bool,
+    pub absolute: bool,
+    pub clip: bool,
+    pub scroll_x: bool,
+    pub scroll_y: bool,
+    pub wraps_text: bool,
+    pub cuts_text: bool,
+    /// (Widest actual laid-out line, inner available width), in layout points.
+    pub text_width: Option<(f32, f32)>,
+    /// Has a real enabled primary press or an editable field.
+    pub pressable: bool,
+    /// The real pointer-down route accepts the centre here or on its text.
+    pub centre_hits: bool,
+    /// Real primary target at the centre (not simply the top painted box).
+    pub centre_target: Option<String>,
 }
 
 /// An element [`Runtime::element_at`] found.
@@ -213,7 +241,7 @@ impl<S: 'static> Runtime<S> {
         let animating = |id: NodeId| store.is_animating(id, prop::FRAME) || store.is_animating(id, prop::TRAVEL)
             || store.is_animating(id, prop::PRESENCE) || store.is_animating(id, prop::OFFSET) || store.is_animating(id, prop::SCALE) || store.is_animating(id, P_PRESS_SCALE)
             || store.is_animating(id, P_SCALE) || store.is_animating(id, prop::ROTATION) || paint_pose_springing(store, id)
-            || (!self.reduced_motion && self.loops.get(&id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(id, l.while_unfocused()).0)));
+            || (!self.reduced_motion && !self.modal_loop_holds.contains_key(&id) && self.loops.get(&id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(id, l.while_unfocused()).0)));
         let sel_ranges = self.selection_ranges();
         let mut elements: Vec<_> = self.nodes
             .iter()
@@ -327,6 +355,7 @@ impl<S: 'static> Runtime<S> {
                     fill: self.color(n.id, P_FILL, n.vis.fill),
                     border: self.color(n.id, P_BORDER, n.vis.border),
                     border_width: n.vis.border_width,
+                    text_style: n.text.as_ref().map(|t| t.style),
                     text_color: n.text.as_ref().map(|t| t.color).or(n.vis.icon.map(|(_, c)| c)).map(|c| self.color(n.id, P_TEXT, c)),
                     hover: if n.focus.highlight.is_some() && self.highlight_visible(i) { 1.0 }
                         else { self.scene.get(n.id, P_HOVER).unwrap_or(0.0) },
@@ -368,7 +397,7 @@ impl<S: 'static> Runtime<S> {
                 focusable: false, focused: false, focus_visible: false, inert: true, exiting: false,
                 key: Some(path.clone()), path, role: "text", label: None, text: None,
                 rect: [r.x, r.y, r.w, r.h], target: [t.x, t.y, t.w, t.h],
-                opacity: f.source_alpha, scale: 1.0, blur: 0.0, radius: 0.0, fill: Color::TRANSPARENT, border: Color::TRANSPARENT, border_width: 0.0, text_color: None,
+                opacity: f.source_alpha, scale: 1.0, blur: 0.0, radius: 0.0, fill: Color::TRANSPARENT, border: Color::TRANSPARENT, border_width: 0.0, text_color: None, text_style: None,
                 hover: 0.0, press: 0.0, moving: true, parent: None,
                 visible: [r.x.max(c[0]), r.y.max(c[1]), (r.edges()[2].min(c[2]) - r.x.max(c[0])).max(0.0),
                     (r.edges()[3].min(c[3]) - r.y.max(c[1])).max(0.0)],
@@ -379,6 +408,53 @@ impl<S: 'static> Runtime<S> {
         self.link_elements(&mut elements);
         self.highlight_elements(&mut elements);
         elements
+    }
+
+    /// A diagnostic inspection of the retained layout and primary pointer
+    /// targets from the finished frame. This calls no handlers and changes no
+    /// state; in particular the audit cannot activate an account or a network
+    /// action by examining a pressable's centre.
+    pub fn layout_audit(&self) -> Vec<LayoutAuditProbe> {
+        self.nodes.iter().enumerate().filter_map(|(i,n)| {
+            if self.subtree_exiting(i) || self.scene.presented(n.id).is_none() {
+                return None;
+            }
+            let style = self.layout.style(n.taffy);
+            let text = n.text.as_ref();
+            let text_width = n.text_layout.as_ref().filter(|_| n.run_layout.is_none()).map(|l| {
+                let width = l.lines().map(|line| {
+                    let m = line.metrics();
+                    m.advance - m.hanging_advance
+                }).fold(0.0f32, f32::max) / self.env.scale;
+                (width, (n.local.w - n.inset[0] - n.inset[2]).max(0.0))
+            });
+            let pressable = !n.a11y.disabled && self.allowed(i)
+                && (n.input.is_some() || n.handlers.on_press.is_some() || n.handlers.on_double_press.is_some());
+            let centre_target = if pressable {
+                self.drawn.get(i).and_then(|r| {
+                    let (x,y)=(r[0]+r[2]/2.0,r[1]+r[3]/2.0);
+                    self.in_viewport(x,y).then(|| self.primary_target(x,y)).flatten()
+                })
+            } else { None };
+            let centre_hits = centre_target.is_some_and(|target| {
+                std::iter::successors(Some(target), |&at| self.nodes[at].parent).any(|at| at == i)
+            });
+            Some(LayoutAuditProbe {
+                path:n.path.clone(),
+                parent:n.parent.map(|p|self.nodes[p].path.clone()),
+                row:matches!(style.flex_direction(), FlexDirection::Row | FlexDirection::RowReverse),
+                absolute:style.position()==Position::Absolute,
+                clip:n.vis.clip.is_some() || n.vis.clip_radius.is_some() || n.vis.clip_corners.is_some(),
+                scroll_x:n.scroll.is_some() && n.scroll_axes.x(),
+                scroll_y:n.scroll.is_some() && n.scroll_axes.y(),
+                wraps_text:text.is_some_and(|t|t.wrap || t.wrap_anywhere),
+                cuts_text:text.is_some_and(|t|t.truncate || t.truncate_fade || t.max_lines>0 || t.fit_line.is_some()) || n.elided.is_some(),
+                text_width,
+                pressable,
+                centre_hits,
+                centre_target:centre_target.map(|p|self.nodes[p].path.clone()),
+            })
+        }).collect()
     }
 
     /// Centre of the first element whose key is `key`, or whose path ends with `key` when it
@@ -510,7 +586,7 @@ impl<S: 'static> Runtime<S> {
             || std::iter::successors(Some(i), |&p| step_up(&self.nodes, p)).any(|p| {
                 let id = self.nodes[p].id;
                 paint_pose_springing(store, id)
-                    || (!self.reduced_motion && self.loops.get(&id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(id, l.while_unfocused()).0)))
+                    || (!self.reduced_motion && !self.modal_loop_holds.contains_key(&id) && self.loops.get(&id).is_some_and(|l| self.loop_active_here(l) && l.active(self.loop_times(id, l.while_unfocused()).0)))
             });
         Some(Pose {
             rotation: self.scene.get(n.id, prop::ROTATION).unwrap_or(n.vis.rotate),

@@ -332,3 +332,75 @@ fn job223_queued_old_watch_receipts_cannot_replace_a_new_subscription(){
     assert!(is_watched(&s,URL));
     let _=std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn job226_expired_browser_watch_backlog_refuses_the_next_real_request_at_16() {
+    use locust_core::{desk_host::{DeskEvent, DeskValue},folder_commit::Network};
+    use serde_json::json;
+    use std::path::Path;
+    struct Gh;
+    impl Network for Gh {
+        fn run(&self,program:&str,args:&[String],_:&Path)->Result<String,String>{
+            assert_eq!(program,"gh");
+            match args.first().map(String::as_str) {
+                Some("auth")=>Ok("signed in".into()),
+                Some("pr")=>Ok(json!({"isDraft":false,"number":42,"state":"OPEN","statusCheckRollup":[],"url":URL,"title":"Fixture"}).to_string()),
+                _=>Err("unexpected stand-in call".into())
+            }
+        }
+    }
+    let root=std::env::temp_dir().join(format!("locust-pr-watch-backlog-{}",locust_core::invariants::unique_nanos()));
+    let store=locust_core::store::Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+    let project=root.join("work");std::fs::create_dir_all(&project).unwrap();
+    let project=project.canonicalize().unwrap();
+    let git=|args:&[&str]|{
+        let output=std::process::Command::new("git").args(args).current_dir(&project).output().unwrap();
+        assert!(output.status.success(),"{args:?}: {:?}",output.stderr);
+    };
+    git(&["init","-q","-b","main"]);
+    git(&["config","user.email","fixture@example.invalid"]);
+    git(&["config","user.name","Fixture"]);
+    std::fs::write(project.join("notes"),"fixture").unwrap();
+    git(&["add","."]);git(&["commit","-qm","fixture"]);
+    git(&["remote","add","origin","https://github.com/acme/notes.git"]);
+    git(&["checkout","-qb","feature"]);
+    let mut s=Box::new(State::default());
+    s.data=Some(store.clone());s.home.folder_path=Some(project.to_string_lossy().into_owned());
+    s.home.folder_invented=false;
+    s.pr.commits=Arc::new(FolderCommits::new(Box::new(Gh)));
+    let desk=crate::desk_reads::Shared::default();crate::desk_reads::publish(&s,&desk);
+    let generation=crate::desk_reads::scope_stamp(&desk,&store).unwrap();
+    let lane=s.pr.browser_watch.clone();
+    // DeskHost serializes these actions. However, each window receipt
+    // which times out changes the admitted state from 0 to 2 and leaves
+    // its entry for the window's next poll. Recreate sixteen expired
+    // receipts rather than taking eight minutes to time them out.
+    for _ in 0..16 {
+        let (answer,receiver)=channel();drop(receiver);
+        lane.lock().unwrap().push(BrowserWatchCall{store:store.clone(),folder:project.clone(),chosen:project.clone(),
+            generation,desk:desk.clone(),url:URL.into(),on:true,
+            admitted:Arc::new(std::sync::atomic::AtomicU8::new(2)),answer});
+    }
+    let (signal,received)=channel();
+    #[derive(Debug)]
+    enum Outcome { Enqueued, Answer(Result<DeskValue,String>) }
+    let wake=signal.clone();
+    let mut handlers=HashMap::new();
+    register_desk_watch(&s,&mut handlers,store.clone(),desk,Some(Arc::new(move||{let _=wake.send(Outcome::Enqueued);})));
+    let handler=handlers.remove(WATCH_CHANNEL).unwrap();
+    let worker=std::thread::spawn(move||{
+        let answer=handler(&DeskEvent{sender_id:1,sender_frame_id:1,process_id:1},
+            &[DeskValue::Json(json!(URL)),DeskValue::Json(json!(true))]);
+        signal.send(Outcome::Answer(answer)).unwrap();
+    });
+    let result=received.recv_timeout(Duration::from_secs(30)).unwrap();
+    let queued=lane.lock().unwrap().len();
+    // If a mutation incorrectly enqueues a seventeenth request, releasing
+    // its sender ends the blocked worker without waiting for its timeout.
+    lane.lock().unwrap().clear();
+    worker.join().unwrap();
+    let _=std::fs::remove_dir_all(root);
+    assert!(matches!(result,Outcome::Answer(Err(ref why)) if why=="The watch could not be confirmed."),
+        "the registered action must refuse a full backlog before waking the window");
+    assert_eq!(queued,16);
+}

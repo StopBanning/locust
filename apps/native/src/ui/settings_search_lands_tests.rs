@@ -178,7 +178,8 @@ fn the_index_is_electrons_word_for_word() {
         let id = block.split('\'').next().unwrap();
         assert_eq!(id, page.id.as_str(), "the pages are in Electron's order");
         let listed = block.split_once("headings: [").unwrap().1.split_once(']').unwrap().0;
-        let ours: Vec<String> = page.headings.iter().map(|h| (*h).to_owned()).collect();
+        // The one heading Electron's Appearance has no row for: the face replies are read in.
+        let ours: Vec<String> = page.headings.iter().filter(|h| **h != "Reply font").map(|h| (*h).to_owned()).collect();
         assert_eq!(ours, quoted(listed), "{id}: headings");
         let mut words: Vec<(String, Vec<String>)> = Vec::new();
         if let Some(known) = block.split_once("alsoKnownAs: {") {
@@ -192,7 +193,9 @@ fn the_index_is_electrons_word_for_word() {
         let mut ours: Vec<(String, Vec<String>)> = page
             .also_known_as
             .iter()
-            .map(|(h, w)| ((*h).to_owned(), w.iter().map(|w| (*w).to_owned()).collect()))
+            .filter(|(h, _)| *h != "Reply font")
+            // Nor the two code fonts Electron does not offer.
+            .map(|(h, w)| ((*h).to_owned(), w.iter().filter(|w| !matches!(**w, "jetbrains mono" | "atkinson hyperlegible mono")).map(|w| (*w).to_owned()).collect()))
             .collect();
         ours.sort();
         assert_eq!(ours, words, "{id}: the words each heading is also known by");

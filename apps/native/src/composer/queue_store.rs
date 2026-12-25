@@ -631,6 +631,66 @@ mod tests {
     }
 
     #[test]
+    fn job226_busy_receipt_returns_the_reserved_words_waiting_not_uncertain() {
+        let root=std::env::temp_dir().join(format!("queue-busy-receipt-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([
+            {"id":"busy","key":"m_one","text":"Wait for my turn"},
+            {"id":"later","key":"m_one","text":"Later words"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        let owner=store.hold_queue_dispatch("m_one").unwrap();
+        let remaining=write_observed(&store,&rows,&rows[1..],Some(&rows[..1]),&[],true).unwrap();
+        assert!(read_for_desk(&store).is_err());
+        // The real Busy receipt's backoff and observed transaction are the
+        // same as composer_wiring::requeue_detached and persist_observed.
+        let retry=crate::composer::queue::retried_after_busy(&rows[0],"m_one",1_000);
+        let mut returning=vec![retry];returning.extend(remaining.clone());
+        let saved=write_observed(&store,&remaining,&returning,None,&["busy".into()],true).unwrap();
+        assert_eq!(saved[0].retry_at,Some(1_500));
+        assert_eq!(saved[0].tries,Some(1));
+        assert!(saved[0].held.is_none(),"an explicit Busy receipt is not an unconfirmed send");
+        drop(owner);
+        let disk=read_for_desk(&store).unwrap();
+        assert_eq!(disk.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["busy","later"]);
+        assert_eq!(disk[0].text,"Wait for my turn");
+        assert!(disk[0].held.is_none(),"no false uncertainty survives reopening");
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job226_a_reserved_visible_queue_row_cannot_be_edited_by_a_stale_window() {
+        let root=std::env::temp_dir().join(format!("queue-reserved-visible-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([
+            {"id":"one","key":"m_one","text":"Original words"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        // Supported overlapping journal: removal had not committed yet.
+        // A live owner still holds the dispatch lease so recovery may not
+        // change this packet to a held row before the other window opens.
+        let owner=store.hold_queue_dispatch("m_one").unwrap();
+        write_dispatch(&store,&rows,&rows).unwrap();
+        let visible=recover_queue(&store).unwrap();
+        assert_eq!(visible,rows);
+        assert!(read_for_desk(&store).is_err());
+        let path=queue_path(&store).unwrap();
+        let bytes=std::fs::read(&path).unwrap();
+        let mut edited=visible.clone();
+        edited[0].text="Different words".into();
+        assert_eq!(write_observed(&store,&visible,&edited,None,&[],false),Err(QUEUE_CHANGED.into()));
+        assert_eq!(std::fs::read(path).unwrap(),bytes);
+        drop(owner);
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.len(),1);
+        assert_eq!(recovered[0].text,"Original words");
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn job222_b_stale_edits_and_unreadable_queue_are_not_authority() {
         let root=std::env::temp_dir().join(format!("queue-conflict-{}",new_queue_id()));
         std::fs::create_dir_all(root.join("electron")).unwrap();
@@ -679,6 +739,8 @@ mod tests {
         write_queue(&store,&rows).unwrap();
         // Another window only saw next, but the disk now has first before it.
         assert!(write_observed(&store,&rows[1..],&[],Some(&rows[1..]),&[],true).is_err());
+        // A row can't be handed to a send and stay in the list too: it would go twice.
+        assert_eq!(write_observed(&store,&rows,&rows,Some(&rows[..1]),&[],true).unwrap_err(),QUEUE_CHANGED);
         let saved=write_observed(&store,&rows,&rows[1..],Some(&rows[..1]),&[],true).unwrap();
         // A new row with a reserved ID is not a restoration by this owner.
         assert!(write_observed(&store,&saved,&rows,None,&[],false).is_err());

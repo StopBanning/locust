@@ -146,6 +146,75 @@ mod tests {
         (Root(path),store,project)
     }
     #[test]
+    fn job227_e1_browser_where_refuses_a_failed_repository_read_not_a_missing_repo() {
+        let (_root,store,project)=fixture();
+        // Every one of these reads can fail to execute while the others
+        // still produce valid data. The failed read must not be projected
+        // into dirty=false or absent repository/branch/ahead fields.
+        for failed in ["remote","rev-parse","rev-list","status"] {
+            let read=answer(&store,Some(&project),false,"cloud:where",&[],
+                || CloudTaskService::from_runners(cloud_task_service::store_path_of(&store),
+                    |_,_| panic!("no cloud command for an unreadable repository"),
+                    |args,cwd|{
+                        assert_eq!(cwd,project);
+                        if args[0]==failed{return Err("fixture Git did not answer".into());}
+                        Ok(Ran::ok(match args[0]{
+                            "remote"=>"https://github.com/fixture/project",
+                            "rev-parse"=>"main","rev-list"=>"2","status"=>"",
+                            _=>panic!("unexpected read"),
+                        }))
+                    }).with_ready(||false),
+                ||panic!("no Claude owner for Codex"));
+            assert_eq!(read,Err("The project repository could not be read.".into()),"{failed}");
+        }
+        // A real nonzero exit is not the same as a lost subprocess answer.
+        let read=answer(&store,Some(&project),false,"cloud:where",&[],
+            ||CloudTaskService::from_runners(cloud_task_service::store_path_of(&store),|_,_|panic!("no cloud command"),
+                |_,_|Ok(Ran::new(1,"","not a repository"))).with_ready(||false),
+            ||panic!("no Claude owner")).unwrap();
+        assert_eq!(read,value(json!({"dirty":false,"codexReady":false,"folderName":"project"})));
+    }
+
+    #[test]
+    fn job227_e1_browser_claude_check_distinguishes_oversized_change_from_no_change() {
+        let (_root,store,project)=fixture();
+        let record=json!({"sessions":[{"id":"cc_a","folder":project,"prompt":"Fixture",
+            "startedAt":"2026-01-01T00:00:00Z","sessionId":"session_abcdefgh1234"}]});
+        std::fs::write(claude_cloud::store_path_of(&store),record.to_string()).unwrap();
+        for (size,expected_too_big) in [(0,false),(4*1024*1024+1,true)] {
+            let read=answer(&store,Some(&project),false,"claude-cloud:check",&[value(json!("cc_a"))],
+                ||panic!("no Codex owner"),|| {
+                    let git_root=project.join(".git").to_string_lossy().into_owned();
+                    ClaudeCloud::new(claude_cloud::store_path_of(&store),CloudPlatform::Darwin,||Some(ClaudeLaunch{
+                        discovered_path:"fixture".into(),executable_path:"fixture".into(),prefix_args:vec![],env:None}))
+                        .with_process_env(Vec::new).with_claude_home(project.join("fixture-claude-home"))
+                        .with_now(||"2026-01-02T00:00:00Z".into())
+                        .with_git(move|args,_,_|GitRan{code:0,stderr:String::new(),stdout:match args{
+                            ["rev-parse","--path-format=absolute","--git-common-dir"]=>git_root.clone(),
+                            ["rev-parse","HEAD"]|["merge-base","HEAD",_]=>"fixture-base".into(),
+                            ["diff","--binary",_,"HEAD"]=>"x".repeat(size),
+                            _=>String::new(),
+                        }})
+                        .with_terminal(|run|{
+                            let at=PathBuf::from(run.stop_when_written.as_ref().expect("transcript destination"));
+                            std::fs::create_dir_all(&at).unwrap();
+                            std::fs::write(at.join("fixture.jsonl"),concat!(
+                                r#"{"type":"user","entrypoint":"cli","promptSource":"sdk","remoteSourced":true,"timestamp":"2026-01-01T20:00:01.000Z","message":{"role":"user","content":"Fixture question"}}"#,
+                                "\n",
+                                r#"{"type":"assistant","entrypoint":"cli","timestamp":"2026-01-01T20:00:09.000Z","message":{"role":"assistant","model":"claude-fixture","stop_reason":"end_turn","content":[{"type":"text","text":"Fixture reply."}]}}"#
+                            )).unwrap();
+                            PseudoTerminalResult::Ok{drawn:"Session resumed".into()}
+                        })
+                }).unwrap().to_json_lossy();
+            assert_eq!(read["ok"],true,"{read}");
+            assert_eq!(read["exchanges"][0]["answer"],"Fixture reply.");
+            assert!(read.get("diff").is_none(),"neither no change nor oversized changes yield bytes");
+            if expected_too_big {assert_eq!(read["changeTooBig"],true,"the browser must know why the bytes are absent");}
+            else {assert!(read.get("changeTooBig").is_none(),"an empty change is not too big");}
+        }
+    }
+
+    #[test]
     fn job224_b_maker_refresh_diff_and_check_discard_a_changed_record(){
         let(_root,store,project)=fixture();
         let task=|prompt:&str|json!({"taskId":"task_fixture","url":"https://fixture.invalid/task","runtime":"codex","repo":"fixture/project",

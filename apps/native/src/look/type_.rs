@@ -110,12 +110,19 @@ pub fn prose_px(reply_size: &str) -> f32 {
 
 /// A reply's paragraph at the standard size: 16 px at weight 400 on a 22.4 line. The window draws `prose(reply_size)`.
 #[cfg(test)]
-pub const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(16.0 * PROSE_LEADING);
+pub const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(16.0 * PROSE_LEADING).prose();
 
 /// A reply's paragraph at the person's reply size.
 pub fn prose(reply_size: &str) -> TextStyle {
     let px = prose_px(reply_size);
-    TextStyle::new(px, 400.0).lh(px * PROSE_LEADING)
+    TextStyle::new(px, 400.0).lh(px * PROSE_LEADING).prose()
+}
+
+/// Human-readable plan words historically use the machine face here. Keep
+/// that exact default paint; an explicit new reading face also takes the
+/// words of the plan, not its small markers/counters.
+pub fn plan_prose(style: TextStyle) -> TextStyle {
+    if super::default_reply_face() { style } else { style.prose() }
 }
 
 /// A closed step line between a reply's paragraphs ("Ran 2 commands, read a file"): one under the reply's words, on a line
@@ -125,7 +132,7 @@ pub const STEP_LINE: TextStyle = TextStyle::new(15.0, 400.0).lh(16.0 * PROSE_LEA
 /// Reply tables inherit body leading, at two points under the chosen reply size.
 pub fn reply_table(reply_size: &str) -> TextStyle {
     let px = prose_px(reply_size) - 2.0;
-    TextStyle::new(px, 400.0).lh(px * LEADING)
+    TextStyle::new(px, 400.0).lh(px * LEADING).prose()
 }
 
 /// Words the person says or picks outside a conversation's own bubbles (a card's options, a call's captions, a terminal
@@ -147,7 +154,7 @@ pub const REPLY_HEADING_3: TextStyle = TextStyle::new(REPLY_BASE_PX, 600.0).lh(R
 /// A heading inside a reply scales with the chosen paragraph size.
 pub fn reply_heading(reply_size: &str, em: f32) -> TextStyle {
     let size = prose_px(reply_size) * em;
-    TextStyle::new(size, 600.0).lh(size * 1.3)
+    TextStyle::new(size, 600.0).lh(size * 1.3).prose()
 }
 
 /// A fenced block in a reply, `.lc-code` (shell.css, the later rule): `--lc-text-mono-caption` (11.5) in the mono face
@@ -485,6 +492,7 @@ pub const DISPLAY_MATH_PX: f32 = 22.0;
 pub const INLINE_MATH_PX: f32 = 16.0;
 /// Electron shell.css:92–117 (.lc-runstate / .lc-needsyou), tokens.css:551 (--lc-text-mono-caption).
 pub const TITLE_RUN_STATE_PX: f32 = 11.5;
+pub const TITLE_RUN_STATE: TextStyle = TextStyle::new(TITLE_RUN_STATE_PX, 400.0).mono();
 /// Code Buddy, the floating companion (buddy_view.rs). Rust-only: no Electron surface, so these keep its drawn values.
 pub const BUDDY_PILL_WORDS: TextStyle = TextStyle::new(14.0, 500.0);
 pub const BUDDY_PILL_NAME: TextStyle = TextStyle::new(14.0, 600.0);

@@ -395,3 +395,47 @@ fn job222_b_managed_send_now_preserves_unknown_but_not_confirmed_steering() {
         assert!(rig.calls.try_recv().is_err());
     }
 }
+
+#[test]
+fn job226_failed_managed_steer_holds_exact_rows_without_asking_the_engine() {
+    if !child("job226_failed_managed_steer_holds_exact_rows_without_asking_the_engine") { return; }
+    let rig=Rig::new(true);
+    let (_temp,store)=crate::org::tests::temp_store();
+    let _hooks=native::hooks::install(store.clone(),None);
+    let mut s=thread_scene();
+    s.data=Some(store.clone());
+    rig.setup(&mut s);
+    let rows=composer::queue_store::saved_queued_messages(&serde_json::json!([
+        {"id":"one","key":ID,"text":"First words"},
+        {"id":"two","key":ID,"text":"Second words"},
+        {"id":"elsewhere","key":"m_elsewhere","text":"Other words"}
+    ])).unwrap();
+    composer::write_queue(&store,&rows).unwrap();
+    composer_wiring::begin_queue_for_test(&mut s);
+    let mut rt=Box::new(rune::Runtime::new(s,crate::view,(1440.,1000.),rune::Env::new(true,1.)));
+    let land=|rt:&mut rune::Runtime<State>|{
+        let deadline=Instant::now()+LIMIT;
+        loop {
+            rt.update(|s,tx|{ composer_wiring::poll_queue_io(s,tx); });
+            settle(rt);
+            if !rt.state.queue_io.blocked(){break;}
+            rig.wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("queue receipt wakes");
+        }
+    };
+    land(&mut rt);
+    let lease=store.hold_queue_dispatch(ID).unwrap();
+    press(&mut rt,"queued-steer-now");
+    land(&mut rt);
+    assert!(rig.calls.try_recv().is_err(),"no words go to the engine without a durable reservation");
+    assert!(rt.state.queue_error.as_ref().is_some_and(|why| why.contains("This queue change was not saved.")));
+    assert_eq!(rt.state.queue_rows.len(),3);
+    for id in ["one","two"] {
+        let row=rt.state.queue_rows.iter().find(|r|r.id==id).unwrap();
+        assert_eq!(row.held.as_deref(),Some("not sent — press Send to try again"),"{id}");
+    }
+    assert!(rt.state.queue_rows.iter().find(|r|r.id=="elsewhere").unwrap().held.is_none());
+    assert!(words(&rt,"Not sent — press Send to try again"));
+    drop(lease);
+    let stored=composer::queue_store::read_for_desk(&store).unwrap();
+    assert_eq!(composer::queue_store::serialize_queued(&stored).unwrap(),composer::queue_store::serialize_queued(&rows).unwrap());
+}

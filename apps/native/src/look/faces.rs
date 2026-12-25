@@ -414,6 +414,7 @@ pub fn bot_face_with_look(
     DRAWN_SHAPE.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), shape.clone()));
     let hover_slot = slot_key.to_owned();
     let pointer_slot = slot_key.to_owned();
+    let visible_slot = slot_key.to_owned();
     // The stage keeps the drawing and redraws it as the face moves, so a moving face rebuilds nothing (speed-2 row 1).
     let live = s.bot_stage.live_face_styled(slot_key, drawing, shape.clone(), opts.stock_eyes);
     let spec_of = |snap, face, ring| BotDrawSpec {
@@ -441,6 +442,12 @@ pub fn bot_face_with_look(
     }
         .key(format!("bot-{slot_key}"))
         .size(size, size)
+        .on_intersection(move |st: &mut crate::State, on, tx| {
+            if st.bot_stage.set_visible(&visible_slot, on) && !st.reduced_motion.get() {
+                tx.paint_after(std::time::Duration::ZERO);
+            }
+            tx.live_only();
+        })
         .on_hover_change(move |st: &mut crate::State, over: bool, tx: &mut Tx| {
             st.bot_stage.set_hover(&hover_slot, over);
             if !st.reduced_motion.get() {

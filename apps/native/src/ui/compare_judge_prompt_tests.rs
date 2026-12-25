@@ -1247,6 +1247,8 @@ fn job224_mounted_draft_deadline_stops_once_holds_on_unknown_and_reopens_after_o
     }
     assert_eq!(&*engine.6.lock().unwrap(),&["fixture_judge_1"]);
     assert!(rt.state.compare.drafting,"unknown owner is not an ended draft");
+    settle(&mut rt);
+    assert!(words(&rt).contains(DRAFT_STOP_UNKNOWN),"the actual unresolved draft warning is drawn");
     assert!(matches!(locust_core::compare::begin_operation(&store,&id),Err(why) if why==locust_core::compare::OPERATION_BUSY));
     settle(&mut rt);press(&mut rt,"compare-check-draft");
     let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
@@ -1275,4 +1277,5 @@ fn job224_mounted_draft_deadline_stops_once_holds_on_unknown_and_reopens_after_o
     assert_eq!(engine.0.lock().unwrap().len(),1,"an unknown or timed-out draft is never asked again automatically");
     assert!(rt.find("compare-draft-points").is_some());
     assert!(words(&rt).contains(DRAFT_TOO_LONG)||words(&rt).contains(DRAFT_UNREADABLE));
+    assert!(!words(&rt).contains(DRAFT_STOP_UNKNOWN),"the old unknown warning must leave with the confirmed end");
 }

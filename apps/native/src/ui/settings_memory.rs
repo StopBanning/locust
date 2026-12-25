@@ -43,14 +43,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             .on_press(move |s: &mut State| {
                 if !is_showing(s) { return; }
                 // App.tsx:4726–4734 writes only memoryMode and keeps the prior choice on a refusal.
-                let Some(store) = s.data.as_ref().filter(|store| Some(store.root()) == profile.as_deref()) else { return };
-                match workspace_settings::write_settings(store, &serde_json::json!({ "memoryMode": value })) {
-                    Ok(saved) => {
-                        s.settings_panel.settings.memory_mode = saved.memory_mode;
-                        s.settings_panel.error.clear();
-                    }
-                    Err(error) => s.settings_panel.error = error,
-                }
+                if !s.data.as_ref().is_some_and(|store|Some(store.root())==profile.as_deref()){return;}
+                super::write_patch(s,serde_json::json!({"memoryMode":value}));
             })
     };
     let note = |key, words: String| text(words).key(key).font(type_::BODY.lh(type_::BODY.size * 1.42))

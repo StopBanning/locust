@@ -387,6 +387,16 @@ pub(crate) fn enter(
     Guard(true)
 }
 
+/// A root view may declare a different font palette before building children.
+/// Discard anything measured under the previous fonts, including flattened memos.
+pub(crate) fn clear_active_font_memos() {
+    SCOPES.with_borrow_mut(|scopes| {
+        if let Some(scope) = scopes.last_mut() {
+            scope.cache.clear();
+        }
+    });
+}
+
 pub(crate) fn virtual_row_tag(list_path: &str, row_key: &str) -> u64 {
     hash_of(&(list_path, row_key)).max(1)
 }

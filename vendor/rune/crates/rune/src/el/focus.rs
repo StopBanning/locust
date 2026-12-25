@@ -14,6 +14,7 @@ pub(crate) struct FocusSpec {
     pub selected: bool,
     pub reveal_selected: bool,
     pub preserve_on_press: crate::runtime::selectable::OnPress,
+    pub selection_action: bool,
     pub ring: Option<Outline>,
     /// Optional outer paint behind the focused edge.
     pub within_glow: Option<Outline>,
@@ -55,6 +56,7 @@ impl crate::cold::Empty for FocusSpec {
         selected: false,
         reveal_selected: false,
         preserve_on_press: crate::runtime::selectable::OnPress { focus: false, selection: false },
+        selection_action: false,
         ring: None,
         within_glow: None,
         hover_ring: None,

@@ -180,11 +180,13 @@ fn chat_app_status_notes_use_electrons_reading_width() {
             let mut rt = window(dark, smoothing);
             rt.update(|s, _| {
                 s.chat_apps.discord.message = Some(message.clone());
-                s.chat_apps.read_for_test = Some(|app| {
+                s.chat_apps.read_for_test = Some(std::sync::Arc::new(|app| {
                     (app != ChatAppId::Discord).then(ChatAppSettings::default)
-                });
+                }));
                 reload(s);
             });
+            finish_read_test(&mut rt.state);
+            rt.invalidate();
             rt.frame(0.0);
             let row = element(&rt, "chat-app-discord");
             let note = element(&rt, "chat-app-message-discord");

@@ -649,6 +649,8 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
             // press-down cleared the selection, the next frame dropped the chip (`selection_ask = None` in messages.rs
             // `on_selection_change`) and the release found nothing to press: a person's click did nothing.
             .keeps_text_selection()
+            .selection_action()
+            .focusable(true)
             .pin(None, None, Some(22.0), Some(14.0))
             .px(12.0)
             .py(6.0)
@@ -664,7 +666,7 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
             .label("Ask about this")
             // Electron's App: the quote goes into the conversation's own message box (Composer `quoteIn`), above
             // whatever is being written there. The side chat opens from its own button.
-            .on_press(move |s: &mut State| {
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if s.selection_ask.as_ref().is_none_or(|ask| ask.scope != selected_scope || ask.text != selected_text) {
                     return;
                 }
@@ -678,6 +680,8 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
                 s.draft.focused = true;
                 s.selection_ask = None;
                 s.selection_ask_rect = None;
+                tx.clear_text_selection();
+                tx.focus_key("composer");
             }),
     ))
 }
@@ -718,7 +722,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                     .fill(p.your_bubble)
                     .child(
                         text(turn.prompt.clone())
-                            .font(type_::BODY)
+                            .font(type_::BODY.prose())
                             .color(p.text)
                             .w_full()
                             .wrap_anywhere(),

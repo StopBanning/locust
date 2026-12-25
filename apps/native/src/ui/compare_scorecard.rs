@@ -79,7 +79,7 @@ pub(super) fn view(
         .child(head).child(rule("border-hairline"));
     for (at, point) in scorecard.points.iter().enumerate() {
         let weight = scorecard.weights.as_ref().and_then(|w| w.get(at).copied()).unwrap_or(1);
-        let mut prompt = row().wrap().center_y().gap(py).child(text(point.clone()).font(medium).color(secondary).shrink().wrap());
+        let mut prompt = row().center_y().gap(py).child(text(point.clone()).font(medium).color(secondary).shrink().wrap());
         if weight > 1 {
             prompt = prompt.child(text(format!("×{weight}")).font(type_::BENCHMARK_RUN_STATE).color(l.c("text-muted"))
                 .help(format!("Counts {weight} times in the score")));

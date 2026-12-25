@@ -63,8 +63,14 @@ pub(super) fn poll(s:&mut State,shared:&Shared)->bool{
                     if theme==ThemeChoice::System&&s.phone_anywhere_link.desk_system_dark.get().is_none(){
                         let _=call.reply.send(Err("The computer's appearance is not known yet.".into()));continue;
                     }
-                    crate::settings_panel::set_theme(s,theme);
+                    // Its answer is the save's own: a browser told before it hears of a theme that never landed.
+                    let reply=call.reply;
+                    crate::settings_panel::set_theme_then(s,theme,Arc::new(move|s,saved|{
+                        let _=reply.send(saved.and_then(|()|super::current_appearance(s).map(super::appearance_json)
+                            .ok_or("The computer's appearance is not known yet.".into())));
+                    }));
                     changed=true;
+                    continue;
                 }
                 let answer=super::current_appearance(s).map(super::appearance_json)
                     .ok_or("The computer's appearance is not known yet.".into());

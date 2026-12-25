@@ -140,10 +140,13 @@ pub(crate) fn segmented_choice_on_thumb(l: &Look, track: &str, key: &str, words:
 /// A font preview is itself the keyed radio. Install activation there before adding
 /// the ancestor that supplies the glyphs’ hover colour (shell.css:3624–3644).
 pub(crate) fn segmented_font_choice<S: 'static>(
-    l: &Look, key: &str, words: &str, checked: bool, family: rune::Family,
+    l: &Look, key: &str, words: &str, full: &str, checked: bool, family: rune::Family,
     press: impl Fn(&mut S, &mut rune::Tx) + 'static,
 ) -> El {
-    let radio = choice(l, key, words, checked, Some(family), if checked { Raise::Whole } else { Raise::No })
+    // The face's whole name is read out and shown on hover; the row has room for the short one.
+    let mut radio = choice(l, key, words, checked, Some(family), if checked { Raise::Whole } else { Raise::No }).label(full.to_owned());
+    if words != full { radio = radio.help(full.to_owned()); }
+    let radio = radio
         .on_press_tx(press);
     crate::look::press::hover_fade(row().hover_group(), crate::look::press::Fade::SEGMENT).child(radio)
 }

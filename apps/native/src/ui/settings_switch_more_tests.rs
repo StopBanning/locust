@@ -162,7 +162,8 @@ fn the_door_off_says_the_server_is_not_listening_in_its_lede() {
 #[test]
 fn auto_mode_says_what_it_does_and_its_lede_follows_the_switch() {
     // Screens.tsx:2863–2889: the state stays in the lede when How it works opens.
-    let mut rt = window(State::default(), SettingsPageId::Teammates);
+    let mut fixture=State::default();fixture.demo=true; // session-only drawing, not a durable profile
+    let mut rt = window(fixture, SettingsPageId::Teammates);
     assert!(says(&rt, AUTO_OFF));
     assert!(!has_key(&rt, "how-it-works-auto-mode-text"));
     press(&mut rt, "how-it-works-auto-mode");

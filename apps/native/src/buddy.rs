@@ -1309,7 +1309,7 @@ pub fn scenes() -> AppSpec<State> {
             ("buddy-list", list_scene),
             ("buddy-setup", setup_scene),
         ],
-        fonts: crate::look::FONTS,
+        fonts: crate::look::BASE_FONTS,
         families: crate::look::FAMILIES,
         ..AppSpec::new("Locust Buddy", SCENE_SIZE, State::default, crate::buddy_view::view)
     }
@@ -1719,7 +1719,7 @@ pub fn run() {
     let paths = SetupPaths::production(store.as_ref().map(|store| store.root()));
     let token = listener_token(&paths.header_file);
 
-    let host = AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES, ..AppSpec::new("Locust Buddy", (1.0, 1.0), || (), |_, _| rune::el()) };
+    let host = AppSpec { fonts: crate::look::BASE_FONTS, families: crate::look::FAMILIES, ..AppSpec::new("Locust Buddy", (1.0, 1.0), || (), |_, _| rune::el()) };
     let mut app = App::new(host).args(Vec::new()).windowless().on_quit(close_setup_on_quit);
     let port = settings.port;
     let voice = store.as_ref().map(|store| store.root().join(locust_core::buddy::VOICE_DIR));

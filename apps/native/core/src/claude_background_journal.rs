@@ -3,6 +3,7 @@
 //! boundary. An exact provider receipt is journaled before writing the normal
 //! list; an unclear launch is never correlated by prompt, time or another run.
 use super::*;
+use crate::shared_write::Locked;
 use sha2::{Digest, Sha256};
 use std::{fs::{File, OpenOptions}, io::{self, Write}};
 
@@ -51,10 +52,10 @@ fn open_lock(path: &Path) -> io::Result<File> {
     Ok(locked)
 }
 
-fn lock_file(path: &Path) -> io::Result<File> {
+fn lock_file(path: &Path) -> io::Result<Locked> {
     let locked = open_lock(path)?;
     locked.try_lock().map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(locked)
+    Ok(Locked::new(locked))
 }
 
 #[cfg(test)]
@@ -66,18 +67,18 @@ fn tell_list_contention() {
     if let Some(hook) = ON_LIST_CONTENTION.with(|h| h.borrow_mut().take()) { hook(); }
 }
 
-pub(super) fn list_lock(file: &Path) -> io::Result<File> {
+pub(super) fn list_lock(file: &Path) -> io::Result<Locked> {
     let parent = file.parent().ok_or_else(|| io::Error::other("No receipt folder"))?;
     fs::create_dir_all(parent)?;
     bounded_lock(&file.with_extension("json.lock"), true)
 }
 
-fn bounded_lock(path: &Path, list: bool) -> io::Result<File> {
+fn bounded_lock(path: &Path, list: bool) -> io::Result<Locked> {
     let locked = open_lock(path)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
     loop {
         match locked.try_lock() {
-            Ok(()) => return Ok(locked),
+            Ok(()) => return Ok(Locked::new(locked)),
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 #[cfg(test)]
                 if list { tell_list_contention(); }
@@ -95,7 +96,7 @@ pub(super) struct Admission {
     // Unlike the short journal write lock, this descriptor says the
     // launch/reconciliation is still being attempted in this process.
     // A second window must not ask about absence while that call is running.
-    _in_flight: File,
+    _in_flight: Locked,
 }
 impl Admission {
     pub(super) fn begin(file: &Path, run: &BackgroundRun, reconcile: impl FnOnce(&BackgroundRun) -> bool) -> Result<Self, String> {
@@ -339,6 +340,8 @@ fn a_briefly_held_list_gate_retries_the_receipt_write_without_a_second_launch() 
         list_lock(&file)
     });
     reached.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    // As a program being started holds it for a moment: the gate is free all the same.
+    let _copy = gate.try_clone().unwrap();
     drop(gate);
     release.send(()).unwrap();
     let result = worker.join().unwrap();

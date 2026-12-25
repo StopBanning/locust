@@ -33,21 +33,28 @@ fn list_markers_use_the_mono_caption_glyphs_not_the_body_glyphs() {
     let css = last_rule(".lc-list li::marker", "font-size");
     assert_eq!(value(css, "font-family"), "var(--lc-font-mono)");
     let size = px(value(css, "font-size"));
+    // The window first: it is what puts the app's own fonts behind the slots, for the reference too.
+    let rt = window("5. One entry\n6. Another entry");
     let mut reference = rune::Runtime::new(size, |size, _| {
         text("5.").font((rune::TextStyle { size: *size, weight: 400.0, ..type_::BODY }).mono())
     }, (120.0, 100.0), rune::Env::new(true, 1.0));
     reference.frame(0.0);
     let glyphs = |inst: &[rune::render::Instance], within: Option<[f32; 4]>| {
         inst.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH)
-            .filter(|i| within.is_none_or(|r| i.rect[0] >= r[0] && i.rect[0] < r[0] + r[2]
+            .filter(|i| within.is_none_or(|r| i.rect[0] >= r[0] - 1.0 && i.rect[0] < r[0] + r[2]
                 && i.rect[1] >= r[1] && i.rect[1] < r[1] + r[3]))
             .map(|i| [i.rect[2], i.rect[3]])
             .collect::<Vec<_>>()
     };
-    let rt = window("5. One entry\n6. Another entry");
     let want = glyphs(&reference.instances, None);
     assert_eq!(want.len(), 2);
-    assert_eq!(glyphs(&rt.instances, Some(words(&rt, "5.").rect)), want);
+    let mark = words(&rt, "5.");
+    let style = mark.text_style.unwrap();
+    assert_eq!((style.family, style.size), (rune::Family::Mono, size));
+    // Drawn as that face draws them. A glyph's box is whole pixels, so one starting elsewhere on its pixel may differ by one.
+    let got = glyphs(&rt.instances, Some(mark.rect));
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    assert!(got.iter().zip(&want).all(|(g, w)| (g[0] - w[0]).abs() <= 1.0 && (g[1] - w[1]).abs() <= 1.0), "{got:?} vs {want:?}");
 }
 
 #[test]

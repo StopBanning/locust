@@ -67,7 +67,7 @@ type InvalidPictures = Vec<(PictureKey, PathBuf, Option<Stamp>)>;
 type Resolution = Result<(PathBuf, Stamp), &'static str>;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-enum PictureKind { Direct, Linked, Column((String, String, String)) }
+enum PictureKind { Direct, Linked, Column((String, String, String)), ViewerPdf(u64) }
 
 /// A small preview's own key: the comparison column it belongs to, if any, and the picture under `small_key`.
 type SmallKey = (Option<(String, String, String)>, PictureKey);
@@ -106,6 +106,9 @@ pub(super) struct PictureChecks {
     // pool. Scope retirement drops the slots, including any unread answers.
     first: std::cell::RefCell<HashMap<(PictureKind, PictureKey), Latest<FirstRead>>>,
     columns: std::cell::RefCell<HashMap<((String, String, String), PictureKey), Option<rune::Image>>>,
+    // Path-only PDF reads (including headless fixtures) are owned by the installed viewer,
+    // never the conversation cache. The normal viewer uses its worker-owned PNGs directly.
+    viewer: std::cell::RefCell<HashMap<PictureKey, Option<rune::Image>>>,
     decoding: std::cell::RefCell<Vec<(PictureKind, PictureKey, rune::Image)>>,
     /// The small previews at the end of a closed step line: the ones being read, and what each read came to.
     small_reads: std::cell::RefCell<HashMap<SmallKey, Latest<SmallRead>>>,
@@ -132,13 +135,24 @@ fn clear_scope(s: &State) {
     s.picture_checks.scan.cancel();
     s.thread_pictures.borrow_mut().clear();
     s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-    s.picture_checks.first.borrow_mut().clear();
+    s.picture_checks.first.borrow_mut().retain(|(kind, _), _| matches!(kind, PictureKind::ViewerPdf(_)));
     s.picture_checks.columns.borrow_mut().clear();
-    s.picture_checks.decoding.borrow_mut().clear();
+    s.picture_checks.decoding.borrow_mut().retain(|(kind, _, _)| matches!(kind, PictureKind::ViewerPdf(_)));
     s.picture_checks.small_reads.borrow_mut().clear();
     s.picture_checks.small.borrow_mut().clear();
     s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
+
+/// Replacing or closing one viewer drops its path readers and strong decoded handles immediately.
+/// Their asynchronous answers belong to that generation; a later PDF with the same path owns a new read.
+pub(super) fn clear_viewer(s: &State) {
+    s.picture_checks.viewer.borrow_mut().clear();
+    s.picture_checks.first.borrow_mut().retain(|(kind, _), _| !matches!(kind, PictureKind::ViewerPdf(_)));
+    s.picture_checks.decoding.borrow_mut().retain(|(kind, _, _)| !matches!(kind, PictureKind::ViewerPdf(_)));
+}
+
+#[cfg(test)]
+pub(super) fn viewer_handles_for_test(s: &State) -> usize { s.picture_checks.viewer.borrow().len() }
 
 fn scope(s: &State, folder: &Path) {
     let (visit, owner, mission) = scope_id(s);
@@ -151,8 +165,11 @@ fn scope(s: &State, folder: &Path) {
 }
 
 fn column_is_current(s: &State, kind: &PictureKind) -> bool {
-    let PictureKind::Column(key) = kind else { return true; };
-    super::compare_view::column_picture_current(s, key)
+    match kind {
+        PictureKind::Column(key) => super::compare_view::column_picture_current(s, key),
+        PictureKind::ViewerPdf(epoch) => s.file_view.is_some() && *epoch == s.file_view_generation,
+        _ => true,
+    }
 }
 
 fn image_with_stamp(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, path: PathBuf, stamp: Option<Stamp>) -> rune::Image {
@@ -167,7 +184,7 @@ fn image_with_stamp(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey,
 /// Legacy scene and one-frame tests capture a settled frame, by waiting
 /// for the *worker*, never by resolving the path on the drawing thread.
 /// A live test explicitly exercises the real nonwaiting draw below.
-fn capture_pictures(#[cfg_attr(not(test), allow(unused_variables))] s: &State) -> bool {
+pub(super) fn capture_pictures(#[cfg_attr(not(test), allow(unused_variables))] s: &State) -> bool {
     // HEADLESS is the whole process's, and tests that share one set it: a test says for itself.
     #[cfg(test)]
     return !s.picture_checks.live_capture;
@@ -217,13 +234,21 @@ fn first_picture(
     }
     let answer = job.take()?;
     first.remove(&slot_key);
-    Some(read_image(s, cache, key, answer))
+    Some(read_image(s, cache, &kind, key, answer))
 }
 
-fn read_image(s: &State, cache: &rune::ImageCache, key: &PictureKey, answer: FirstRead) -> Result<rune::Image, &'static str> {
+fn read_image(s: &State, cache: &rune::ImageCache, kind: &PictureKind, key: &PictureKey, answer: FirstRead) -> Result<rune::Image, &'static str> {
     #[cfg(test)]
     s.picture_checks.worker_checks.set(s.picture_checks.worker_checks.get() + answer.checks);
-    answer.resolved.map(|(path, stamp)| image_with_stamp(cache, &s.picture_checks.stamps, key, path, Some(stamp)))
+    answer.resolved.map(|(path, stamp)| {
+        if matches!(kind, PictureKind::ViewerPdf(_)) {
+            // A viewer path read is a settled snapshot, not a conversation picture to invalidate later.
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            Some(stamp).hash(&mut hash);
+            cache.file_revision(&path, PICTURE_MAX_HEIGHT, 2.0, hash.finish())
+        } else { image_with_stamp(cache, &s.picture_checks.stamps, key, path, Some(stamp)) }
+    })
 }
 
 fn save_answer(s: &State, kind: &PictureKind, key: &PictureKey, answer: Result<rune::Image, &'static str>) {
@@ -234,6 +259,9 @@ fn save_answer(s: &State, kind: &PictureKind, key: &PictureKey, answer: Result<r
         PictureKind::Direct => { s.thread_pictures.borrow_mut().insert(key.clone(), answer.ok()); }
         PictureKind::Linked => { s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.clone(), Some(answer)); }
         PictureKind::Column(column) => { s.picture_checks.columns.borrow_mut().insert((column.clone(), key.clone()), answer.ok()); }
+        PictureKind::ViewerPdf(epoch) => {
+            if *epoch == s.file_view_generation && s.file_view.is_some() { s.picture_checks.viewer.borrow_mut().insert(key.clone(), answer.ok()); }
+        }
     }
 }
 
@@ -246,7 +274,6 @@ fn poll_first(s: &State) -> bool {
     }) {
         clear_scope(s);
         *s.picture_checks.scope.borrow_mut() = None;
-        return false;
     }
     let Some(cache) = s.image_cache.as_ref() else { return false; };
     let mut changed = false;
@@ -258,7 +285,7 @@ fn poll_first(s: &State) -> bool {
         if !column_is_current(s, kind) { return false; }
         if job.is_pending() { return true; }
         let Some(answer) = job.take() else { return true; };
-        save_answer(s, kind, key, read_image(s, cache, key, answer));
+        save_answer(s, kind, key, read_image(s, cache, kind, key, answer));
         changed = true;
         false
     });
@@ -421,7 +448,7 @@ pub(super) fn set_waker(s: &State, waker: Waker) {
 pub(super) fn poll_changed(s: &mut State, now: f64) -> bool {
     // Checking pending first means an answer cannot be lost by replacing
     // its slot just as it finishes. An unchanged/unknown answer does not wake.
-    let changed_first = poll_first(s);
+    let changed_first = poll_first(s) | crate::pdf_pages_ui::poll_viewer_ready(s);
     if s.picture_checks.scan.is_pending() { return changed_first; }
     let changed = s.picture_checks.scan.take().is_some_and(|invalid| invalidate_changed(s, invalid)) | changed_first;
     if now < s.picture_checks.due { return changed; }
@@ -455,7 +482,7 @@ fn invalidate_changed(s: &mut State, invalid: InvalidPictures) -> bool {
         s.thread_pictures.borrow_mut().remove(&key);
         s.picture_checks.columns.borrow_mut().retain(|(_, picture), _| picture != &key);
         s.picture_checks.small.borrow_mut().retain(|(_, picture), _| picture != &key);
-        s.picture_checks.decoding.borrow_mut().retain(|(_, picture, _)| picture != &key);
+        s.picture_checks.decoding.borrow_mut().retain(|(kind, picture, _)| matches!(kind, PictureKind::ViewerPdf(_)) || picture != &key);
         kept.remove(&key);
         changed = true;
     }
@@ -482,10 +509,9 @@ pub(super) fn thread_picture(s: &State, path: &str) -> Option<rune::Image> {
 /// FileViewer.tsx:350–352: each page PNG belongs to the opened PDF's folder.
 /// Keep the active thread's cache scope even when the viewer reads a different known root.
 pub(super) fn viewer_pdf_picture(s: &State, path: &str, folder: &Path) -> Option<rune::Image> {
-    let active = crate::activity_drawers::foot_workspace(s);
     let asked = path.to_owned();
     let root = folder.to_path_buf();
-    picture_from(s, PictureKind::Direct, path, folder, active.as_deref().map(Path::new).unwrap_or(folder), move || {
+    picture_from(s, PictureKind::ViewerPdf(s.file_view_generation), path, folder, folder, move || {
         crate::workspace_image::workspace_image(&asked, &root, std::slice::from_ref(&root))
     })
 }
@@ -502,10 +528,11 @@ fn picture_from(
     resolve: impl FnOnce() -> Result<PathBuf, &'static str> + Send + 'static,
 ) -> Option<rune::Image> {
     s.image_cache.as_ref()?;
-    scope(s, cache_folder);
+    if !matches!(kind, PictureKind::ViewerPdf(_)) { scope(s, cache_folder); }
     let key = (folder.to_path_buf(), path.to_owned());
     let known = match &kind {
         PictureKind::Column(column) => s.picture_checks.columns.borrow().get(&(column.clone(), key.clone())).cloned(),
+        PictureKind::ViewerPdf(_) => s.picture_checks.viewer.borrow().get(&key).cloned(),
         _ => s.thread_pictures.borrow().get(&key).cloned(),
     };
     let image = match known {

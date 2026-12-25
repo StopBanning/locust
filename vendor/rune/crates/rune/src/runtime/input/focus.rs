@@ -309,6 +309,7 @@ impl<S: 'static> Runtime<S> {
         if self.focused != path
             && let Some(p) = path.as_deref()
             && self.text_selection().is_some_and(|(held, _)| held != p)
+            && !self.node(p).is_some_and(|n| n.focus.selection_action)
             && (keyboard || self.node(p).is_some_and(|n| n.input.is_some()) || self.virtual_inputs.contains_key(p))
         {
             self.clear_text_selection();
@@ -486,6 +487,60 @@ impl<S: 'static> Runtime<S> {
         order.sort_by_key(|&i| { let n = self.nodes[i].focus.order; (if n > 0 { n } else { i32::MAX }, i) });
         order
     }
+    /// The exact current Tab ring and standard activation routes, joined to
+    /// the public AX tree. Explicit diagnostic; no view update, key dispatch,
+    /// activation, file access, or work in ordinary frames. Custom key
+    /// handlers are identified but never called by this inspection.
+    pub fn keyboard_audit(&self) -> Vec<serde_json::Value> {
+        use accesskit::Action;
+        use serde_json::json;
+        let ax = self.accessibility_tree();
+        let names = crate::a11y::dump::names(&ax);
+        let nodes: HashMap<_, _> = ax.nodes.iter().map(|(id, n)| (id.0, n)).collect();
+        let mut tab = self.tab_order();
+        if !self.full_keyboard_access && !self.tab_visits_controls {
+            tab.retain(|&i| self.nodes[i].input.is_some() || self.nodes[i].focus.key.is_some()
+                || self.group(i).is_some_and(|g| LIST_ROLES.contains(&self.nodes[g].role)));
+        }
+        let order: HashMap<_, _> = tab.iter().enumerate().map(|(at, &i)| (i, at)).collect();
+        let default = (0..self.nodes.len()).rev()
+            .find(|&i| self.nodes[i].focus.default && self.nodes[i].handlers.on_press.is_some() && self.reachable(i));
+        self.nodes.iter().enumerate().filter_map(|(i,n)| {
+            if self.subtree_exiting(i) || self.subtree_unmounted(i) { return None; }
+            let primary = n.handlers.on_press.is_some();
+            let double = n.handlers.on_double_press.is_some();
+            let candidate = n.focus.enabled || n.input.is_some() || primary || double || n.a11y.disabled;
+            if !candidate { return None; }
+            let id = super::a11y_tree::element_id(n.id).0;
+            let ax_node = nodes.get(&id).copied();
+            let focus = self.can_focus(i);
+            let group = self.group(i);
+            Some(json!({
+                "path": n.path,
+                "key": n.key,
+                "role": n.role,
+                "allowed": self.allowed(i),
+                "reachable": self.reachable(i),
+                "focusable": focus,
+                "tab": order.get(&i),
+                "group": group.map(|g| &self.nodes[g].path),
+                "focused": self.focused.as_deref()==Some(n.path.as_str()),
+                "ring_visible": self.focus_ring_visible(i),
+                "custom_key": n.focus.key.is_some(),
+                "input": n.input.is_some(),
+                "primary": primary,
+                "double": double,
+                "enter": focus && n.input.is_none() && primary && (self.takes_return(i) || default==Some(i)),
+                "space": focus && n.input.is_none() && primary,
+                "ax_role": ax_node.map(|a| crate::a11y::roles::name(a.role())),
+                "ax_name": names.get(&id),
+                "ax_click": ax_node.is_some_and(|a| a.supports_action(Action::Click)),
+                "ax_focus": ax_node.is_some_and(|a| a.supports_action(Action::Focus)),
+                "ax_disabled": ax_node.is_some_and(|a| a.is_disabled()),
+                "modal": self.active_modal().map(|m| &self.nodes[m].path),
+            }))
+        }).collect()
+    }
     /// Type-select: the typed prefix picks the first item whose label starts with it. A
     /// repeated letter cycles the items starting with it. The prefix resets after a pause.
     fn type_select(&mut self, items: &[usize], pos: usize, typed: &str) -> Option<usize> {
@@ -515,6 +570,18 @@ impl<S: 'static> Runtime<S> {
             return true;
         }
         if ev.key == Key::Tab {
+            // A button offered by the current selected words takes the next
+            // forward Tab. Ordinary focus, other text, and modal boundaries
+            // retain their own navigation.
+            if !ev.mods.shift
+                && self.text_selection().is_some()
+                && !self.focused_index().is_some_and(|i| self.nodes[i].focus.selection_action)
+                && let Some(i) = (0..self.nodes.len()).find(|&i| self.nodes[i].focus.selection_action && self.can_focus(i))
+            {
+                let path = self.nodes[i].path.clone();
+                self.set_focus(Some(path), true);
+                return true;
+            }
             if self.link_tab(ev.mods.shift) { return true; }
             let mut order = self.tab_order();
             if !self.full_keyboard_access && !self.tab_visits_controls {

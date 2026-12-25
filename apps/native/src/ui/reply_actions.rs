@@ -290,6 +290,7 @@ fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palett
     e.role("button")
         .label(copy_accessible_name(label, "this reply"))
         .help(help)
+        .focusable(true)
         .on_press_tx(move |_s: &mut State, tx| request_copy(tx, body.clone()))
 }
 
@@ -316,7 +317,8 @@ pub(super) fn open_file_in(s: &mut State, target: FileTarget, folder: Option<&Pa
     let folder = folder.unwrap().to_path_buf();
     let read_target = target.clone();
     let read_folder = folder.clone();
-    request_file(s, target, Some(folder), None, move || Some(read_at(read_target, read_folder)));
+    let images = s.image_cache.clone();
+    request_file(s, target, Some(folder), None, move || Some(read_at(read_target, read_folder, images.as_deref())));
 }
 
 /// The column's own worker checks the durable comparison and its file
@@ -326,11 +328,12 @@ pub(super) fn open_file_for_column(
     check: impl FnOnce() -> Option<(FileTarget, PathBuf, Option<String>)> + Send + 'static,
 ) {
     let folder = column.folder().map(Path::to_path_buf);
+    let images = s.image_cache.clone();
     request_file(s, target, folder, Some(column), move || {
         let (target, folder, refused) = check()?;
         Some(match refused {
             Some(why) => FileRead { target, folder, document: Err(why) },
-            None => read_at(target, folder),
+            None => read_at(target, folder, images.as_deref()),
         })
     });
 }
@@ -407,8 +410,7 @@ pub(super) fn poll_file_open(s: &mut State) -> bool {
     if pending.origin != OpenOrigin::current(s)
         || pending.column.as_ref().is_some_and(|column| !column.active(s)) { return false; }
     let FileRead { target, folder, document } = answer;
-    let body = document.map(|document| document.install(&folder, &target.path));
-    install_view(s, target, body, Some(&folder));
+    install_read_document(s, target, &folder, document);
     s.compare.file_column = pending.column;
     true
 }
@@ -426,7 +428,12 @@ pub(super) fn wait_for_file_open_test(s: &mut State) {
 pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
     cancel_file_open(s);
     s.compare.file_column = None;
+    release_document(s);
+    #[cfg(test)]
+    let fixture = folder.and_then(|folder| crate::pdf_pages_ui::fixture_view(folder, &target.path));
     s.file_view = Some((target, body));
+    #[cfg(test)]
+    if let Some(pdf) = fixture { s.file_document = Some(ViewerDocument::Pdf(pdf)); }
     s.file_view_folder = folder.map(Path::to_path_buf);
     s.file_view_draft = crate::composer_wiring::conversation_draft_key(s);
     s.viewer_image_view = None;
@@ -439,54 +446,60 @@ struct FileRead {
     folder: PathBuf,
     document: Result<ReadDocument, String>,
 }
-fn read_at(target: FileTarget, folder: PathBuf) -> FileRead {
+fn read_at(target: FileTarget, folder: PathBuf, images: Option<&rune::ImageCache>) -> FileRead {
     let document = if locust_core::image_files::is_image_path(&target.path) {
         Ok(ReadDocument::Words(String::new()))
-    } else { read_document(&folder, &target) };
+    } else { read_document(&folder, &target, images) };
     FileRead { target, folder, document }
 }
 
-// Return parsed objects together with the text. A superseded read must not
-// replace the live viewer's cache for a path that was opened again.
-enum ReadDocument {
+// A viewer owns its installed parsed object. Another window can read the same spelling (or
+// a changed copy of that file) without replacing the first viewer's reading or selected tab.
+pub(super) enum ViewerDocument {
+    Pdf(crate::pdf_pages_ui::PdfViewer),
+    Office(crate::office::OfficeDocument),
+    Sheet(crate::sheet_view::WorkbookViewer),
+}
+
+pub(super) fn release_document(s: &mut State) {
+    s.file_document = None;
+    s.file_view_generation = s.file_view_generation.wrapping_add(1);
+    crate::step_pictures::clear_viewer(s);
+}
+
+// A superseded worker response never installs a document. The same success road is used by the
+// fixtures, including the parsed PDF fixture on hosts without PDFKit.
+pub(super) enum ReadDocument {
     Words(String),
-    Pdf(String, crate::pdf_pages_ui::RememberedPdf),
+    Pdf(String, crate::pdf_pages_ui::PdfViewer),
     Office(String, crate::office::OfficeDocument),
     Sheet(String, crate::office::Workbook),
 }
 
-impl ReadDocument {
-    fn install(self, root: &Path, path: &str) -> String {
-        match self {
-            Self::Words(words) => words,
-            Self::Pdf(words, reading) => {
-                crate::pdf_pages_ui::keep_prepared(root, path, reading);
-                words
-            }
-            Self::Office(words, doc) => { keep_office_document(root, path, doc); words }
-            Self::Sheet(words, book) => { crate::sheet_view::keep(root, path, book); words }
+pub(super) fn install_read_document(s: &mut State, target: FileTarget, folder: &Path, document: Result<ReadDocument, String>) {
+    let (body, owned) = match document {
+        Ok(ReadDocument::Words(words)) => (Ok(words), None),
+        Ok(ReadDocument::Pdf(words, pdf)) => {
+            crate::pdf_pages_ui::keep_view_reading(folder, &target.path, &pdf);
+            (Ok(words), Some(ViewerDocument::Pdf(pdf)))
         }
-    }
+        Ok(ReadDocument::Office(words, doc)) => (Ok(words), Some(ViewerDocument::Office(doc))),
+        Ok(ReadDocument::Sheet(words, book)) => (Ok(words), Some(ViewerDocument::Sheet(crate::sheet_view::WorkbookViewer::new(book)))),
+        Err(why) => (Err(why), None),
+    };
+    install_view(s, target, body, Some(folder));
+    s.file_document = owned;
 }
 
 /// UTF-8 text, or extracted PDF/office/sheet words when the path is one of those.
-fn read_document(root: &Path, target: &FileTarget) -> Result<ReadDocument, String> {
+fn read_document(root: &Path, target: &FileTarget, images: Option<&rune::ImageCache>) -> Result<ReadDocument, String> {
     let ext = crate::file_menu::file_extension(&target.path);
     if ext == "pdf" || crate::pdf::is_pdf_path(&target.path) {
         let name = crate::file_menu::file_base_name(&target.path);
         // Write its text and page PNGs into .locust/attachments (Electron readablePdf, as pdf-pages.ts does), then show the text.
-        let abs = crate::pdf::decide_pdf_pages(&target.path, &root.to_string_lossy())
-            .map_err(str::to_owned)?;
-        let readable = crate::pdf::readable_pdf(
-            root,
-            &target.path,
-            &name,
-            crate::pdf::MAX_PICTURES,
-        )?;
-        let pages = crate::pdf_pages_ui::prepare_read(root, &target.path, readable);
-        let bytes = std::fs::read(&abs).map_err(|e| e.to_string())?;
-        let reading = crate::pdf::read_pdf_bytes(&bytes)?;
-        return Ok(ReadDocument::Pdf(crate::pdf::reading_text(&name, &reading), pages));
+        crate::pdf::decide_pdf_pages(&target.path, &root.to_string_lossy()).map_err(str::to_owned)?;
+        let (words, pages) = crate::pdf_pages_ui::read_pdf_viewer(root, &target.path, &name, images)?;
+        return Ok(ReadDocument::Pdf(words, pages));
     }
     if ext == "docx" || ext == "pptx" {
         let bytes = read_office_file(root, target)?;
@@ -535,32 +548,15 @@ fn read_office_file(root: &Path, target: &FileTarget) -> Result<Vec<u8>, String>
     Ok(bytes)
 }
 
-type OfficeRead = (std::path::PathBuf, String, std::sync::Arc<crate::office::OfficeDocument>);
-
-static OFFICE_READS: std::sync::Mutex<Vec<OfficeRead>> = std::sync::Mutex::new(Vec::new());
-
-fn keep_office_document(root: &Path, path: &str, document: crate::office::OfficeDocument) {
-    let mut reads = crate::invariants::lock(&OFFICE_READS);
-    reads.retain(|(folder, name, _)| folder != root || name != path);
-    if reads.len() >= 16 {
-        reads.remove(0);
-    }
-    reads.push((root.to_path_buf(), path.to_owned(), std::sync::Arc::new(document)));
-}
-
 fn office_document_view(s: &State, path: &str, p: &Palette) -> Option<El> {
     use crate::office::DocumentKind;
     if !matches!(crate::file_menu::file_extension(path).as_str(), "docx" | "pptx") {
         return None;
     }
-    let folder = viewer_folder(s)?;
-    let document = {
-        let reads = crate::invariants::lock(&OFFICE_READS);
-        reads.iter().find(|(root, name, _)| root == &folder && name == path)?.2.clone()
-    };
+    let ViewerDocument::Office(document) = s.file_document.as_ref()? else { return None };
     let slides = document.kind == DocumentKind::Slides;
     Some(col().grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false })
-        .child(document_reading_view(&document, slides, &s.settings_panel.settings.reply_size, p)))
+        .child(document_reading_view(document, slides, &s.settings_panel.settings.reply_size, p)))
 }
 
 /// DocumentView.tsx. Each block is literal text, never reparsed as Markdown.
@@ -1069,7 +1065,7 @@ pub(super) fn inline_markdown_spans(
     p: &Palette,
     font: rune::TextStyle,
 ) -> Vec<rune::Span> {
-    let style = reply_ink(p).emphasis_weight(REPLY_EMPHASIS_WEIGHT);
+    let style = reply_ink(p);
     let mut spans = Vec::new();
     for &(a, b, st) in &inl.spans {
         let mut sp = rune::Span::new(a, b);
@@ -1529,10 +1525,8 @@ fn without_bare_header(body: &str) -> &str {
     if (at > 0 && piped(above_line)) || in_fence { body } else { &body[..at] }
 }
 
-// The reply's p, li and blockquote emphasis is upright at weight 500, without
-// synthetic slant (Electron shell.css:1504–1518).
-const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
-
+// A reply's emphasis slants, in the reply face's own italic. Electron keeps it upright at 500 because its reply face,
+// Anthropic Sans, ships there without one (shell.css:1476-1509, tokens.css:84-89, 489). Ours is Figtree, which has one.
 /// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
 /// Nov look): the app's Markdown colours (`markdown_style`), with
 /// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;
@@ -1547,7 +1541,6 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     let t = crate::look::tokens(p.dark);
     reply_ink(p)
         .body_font(type_::prose(reply_size))
-        .emphasis_weight(REPLY_EMPHASIS_WEIGHT)
         // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).
         .table_unwrapped()
         .table_wraps(true)
@@ -1600,6 +1593,7 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         // What a drawing backs its edge labels with: the raised ground its frame stands on (`.lc-replypage`).
         .diagram_surface(t.color("bg-raised"), t.color("border-card"), p.text.alpha(if p.dark { 0.04 } else { 0.025 }))
         .block_flow(REPLY_FLOW)
+        .prose_family()
 }
 
 /// The same painted code chip in ordinary prose and prose laid out with inline maths.
@@ -1861,7 +1855,11 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                             feedback.as_ref(),
                             frame.source.to_owned(),
                             p,
-                        )))
+                        ).key(format!("reply-code-copy-{}",frame.index))
+                            .label(copy_accessible_name(
+                                copy_label(feedback.as_ref(), frame.source, Instant::now()),
+                                &format!("code block {}",frame.index+1),
+                            ))))
                         .child(card)
                 }
             })
@@ -1993,6 +1991,7 @@ fn close_view(s: &mut State, tx: &mut Tx) {
     cancel_file_open(s);
     crate::file_view_page::close(s);
     s.file_view = None;
+    release_document(s);
     s.compare.file_column = None;
     s.file_view_folder = None;
     s.file_view_draft = None;

@@ -799,6 +799,18 @@ fn label_wall_seconds(now: f64) -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+/// The startup owner is unresolved, or its selected kind has not yet
+/// landed in this window. Neither condition authorizes a local Send or a
+/// door fallback chosen by an uninitialised Kind.
+pub(crate) fn startup_engine_waiting(s: &State) -> bool {
+    locust_core::engine_api::awaiting_owner()
+        || (locust_core::engine_api::startup_join_expected() && s.engine.is_none())
+}
+
+pub(crate) fn startup_running_unknown(s: &State) -> bool {
+    locust_core::engine_api::startup_join_expected() && drawn_engine_presentation(s).is_none()
+}
+
 // Only these optional answers may be used to draw the engine's state.
 // A missing answer cannot drive an ending or authorize an action.
 fn read_engine_presentation(s: &mut State) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
@@ -838,6 +850,7 @@ fn drawn_engine_presentation(s: &State) -> Option<std::sync::Arc<locust_core::en
 
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let owner_waiting = startup_engine_waiting(s);
     let lost = engine_was_lost(s);
     let engine = read_engine_presentation(s);
     if lost && engine.is_some() && s.engine == Some(Kind::Native) {
@@ -858,7 +871,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 let held_live = engine.as_ref().map_or_else(
                     || was_live || s.engine_presentation.as_ref().is_some_and(|last| last.owns(worker.anchor()) || last.owns(&snapshot.tip)),
                     |known| known.owns(worker.anchor()) || known.owns(&snapshot.tip));
-                if s.engine == Some(Kind::Native) && held_live {
+                if (s.engine == Some(Kind::Native) || owner_waiting) && held_live {
                     snapshot.running = true;
                     if !snapshot.tip.is_empty() {
                         snapshot.turn_edits.insert(snapshot.tip.clone(), None);
@@ -890,7 +903,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     // Bound after_tip waiting to 30 s, then show "No new reply yet" and unlock Send.
                     let mut timed_out = false;
                     if pane.after_tip.is_some() && pane.after_tip_deadline.is_some_and(|d| now >= d)
-                        && (s.engine != Some(Kind::Native) || engine.is_some())
+                        && (!owner_waiting && (s.engine != Some(Kind::Native) || engine.is_some()))
                     {
                         pane.after_tip = None;
                         pane.after_tip_deadline = None;
@@ -1184,10 +1197,14 @@ fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, V
         Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
         None => native::choose(native::forced(), door_roster, read_native),
     }?;
-    if choose && kind == Kind::Native {
-        join_engine(true);
-        open_door();
-        open_phone();
+    if choose {
+        if kind == Kind::Native {
+            join_engine(true);
+            open_door();
+            open_phone();
+        } else {
+            locust_core::engine_api::choose_local_after_join();
+        }
     }
     if kind == Kind::Door {
         profile = store.as_ref().and_then(|store| people::team(store).ok());
@@ -1200,33 +1217,55 @@ fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, V
 /// A headless run (`--bench-headless` replays and snapshots) never joins or starts one: it runs no turns, and an engine
 /// it started outlived it (`--engine`, orphaned to launchd), one per capture, 29 Nov. With no engine it has nothing to
 /// end, however the run stops (`exit` skips drops, and rune's own errors exit inside the vendored crate).
+/// Resolve the sole owner's selection. The worker speaks to the real host;
+/// tests supply a held answer at this same selection boundary. A definite
+/// failure publishes Local before any fallback startup work is started.
+fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+    match answer {
+        Ok(engine) => {
+            if window { engine.watch_conversation_starts(); }
+            locust_core::engine_api::install(engine)
+        }
+        Err(why) => {
+            locust_core::engine_api::choose_local_after_join();
+            Err(why)
+        }
+    }
+}
+
+/// The selection gate is also used with a stand-in transport in mounted
+/// tests. A pending declaration must not skip the actual join.
+fn join_engine_with(window: bool, headless: bool,
+    answer: impl FnOnce() -> Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
+    use locust_core::engine_api as owner;
+    if headless || owner::joined_shared()
+        || (owner::startup_join_expected() && !owner::awaiting_owner())
+    {
+        return Ok(());
+    }
+    finish_engine_join(window, answer())
+}
+
 #[cfg(not(test))]
 /// `window`: the window alone joins the engine's feed of admitted starts; Quick Ask (`--quick`) joins for its turns only.
 pub(crate) fn join_engine(window: bool) {
-    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) || locust_core::engine_api::shared() {
-        return;
-    }
-    let (Some(store), Ok(exe)) = (native::store(), std::env::current_exe()) else { return };
-    match locust_core::engine_process::join_or_start(store.root(), &exe) {
-        Ok(engine) => {
-            if window {
-                engine.watch_conversation_starts();
-            }
-            let _ = locust_core::engine_api::install(engine);
-        }
-        Err(why) => {
-            eprintln!("{why} Turns run in this process instead.");
-            if window {
-                let _ = std::thread::Builder::new().name("chat-local-startup".into())
-                    .spawn(|| locust_core::engine_api::api().chat_startup());
-            }
+    let headless = HEADLESS.load(std::sync::atomic::Ordering::Relaxed);
+    let joined = join_engine_with(window, headless, || match (native::store(), std::env::current_exe()) {
+        (Some(store), Ok(exe)) => locust_core::engine_process::join_or_start(store.root(), &exe),
+        _ => Err("Locust's engine could not be reached.".into()),
+    });
+    if let Err(why) = joined {
+        eprintln!("{why} Turns run in this process instead.");
+        if window && !locust_core::engine_api::shared() {
+            let _ = std::thread::Builder::new().name("chat-local-startup".into())
+                .spawn(|| locust_core::engine_api::api().chat_startup());
         }
     }
 }
 
 /// Tests keep the engine in their own process, with its fakes.
 #[cfg(test)]
-pub(crate) fn join_engine(_window: bool) {}
+pub(crate) fn join_engine(_window: bool) { locust_core::engine_api::choose_local_after_join(); }
 
 fn load_team(s: &mut State) {
     load_team_for(s, None);
@@ -1301,6 +1340,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     remote_control_card::set_waker(s, waker.clone());
     remote_mcp_card::set_waker(s, waker.clone());
     backup_section::set_waker(s, waker.clone());
+    settings_panel::set_io_waker(s, waker.clone());
+    update_banner::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
     {
         crate::invariants::lock(&s.browser.host).wake_first_tab = Some(waker.clone());
@@ -1619,6 +1660,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
+    if startup_engine_waiting(s) { return false; }
     if recent_owner_waiting(s) || named_project_send::unknown_here(s).is_some() || named_project_send::switching(s) { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
@@ -1652,7 +1694,7 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    !recent_owner_waiting(s) && !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
+    !startup_engine_waiting(s) && !recent_owner_waiting(s) && !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
@@ -1701,6 +1743,15 @@ fn send(s: &mut State, tx: &mut Tx) {
 }
 
 fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraft>) {
+    if startup_engine_waiting(s) {
+        s.scout.pending_send_card_id = None;
+        if let Some(original) = original {
+            s.draft.replace_text(original.words);
+            s.attached = original.files;
+        }
+        s.composer_note = Some(locust_core::engine_api::OWNER_UNKNOWN.into());
+        return;
+    }
     // Every entry including starters and acknowledged queue sends must pass
     // the same dispatch boundary. No older/local engine receives a cloud send.
     let cloud = match cloud_window::admission(s) {
@@ -2089,6 +2140,7 @@ fn request_models(s: &mut State, id: String) {
 /// Native: the turn this window may stop, from the process's own registry. It survives leaving the view and
 /// reopening the turn from Recent, because ownership is the registry and not `own_turn` (cleared on every view change).
 fn native_stop_key(s: &State) -> Option<String> {
+    if startup_engine_waiting(s) { return None; }
     if s.engine != Some(Kind::Native) { return None; }
     let known = drawn_engine_presentation(s)?;
     match &s.ledger {
@@ -2142,6 +2194,12 @@ fn can_stop(s: &State) -> bool {
 const STOP_ELSEWHERE: &str = "This turn runs in another Locust process (Quick Ask or --ask), and only that one can stop it.";
 
 fn stop(s: &mut State) {
+    if startup_engine_waiting(s) {
+        s.status = locust_core::engine_api::OWNER_UNKNOWN.into();
+        s.status_tone = StatusTone::Amber;
+        s.composer_note = Some(s.status.clone());
+        return;
+    }
     if stop_press_ui::remembered(s) {
         return;
     }
@@ -2178,6 +2236,10 @@ fn carry(s: &mut State, id: String, runtime: String, model: String) {
 }
 
 fn carry_on_account(s: &mut State, id: String, runtime: String, model: String, account: Option<String>) {
+    if startup_engine_waiting(s) {
+        s.composer_note = Some(locust_core::engine_api::OWNER_UNKNOWN.into());
+        return;
+    }
     if s.flight.is_some() || s.sending.is_pending() {
         return;
     }
@@ -3285,7 +3347,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
         startup_mark!(startup_times::FIRST_POLL);
         match result {
             Ok(mut batch) => {
-                if s.engine == Some(Kind::Native) && !s.engine_presentation_known {
+                if (s.engine == Some(Kind::Native) || startup_engine_waiting(s)) && !s.engine_presentation_known {
                     for row in &mut batch.rows {
                         if s.recent.iter().any(|old| old.id == row.id && old.state == "running") {
                             row.state = "running".into();
@@ -3391,6 +3453,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= cloud_window::poll(s, cloud_window::FRAME_DRAWN.load(std::sync::atomic::Ordering::Acquire));
     changed |= s.handoff_glances.expire(now);
     changed |= teammate_faces::tick(s, now);
+    poll_visual_tail(s, now, stood, changed, tx)
+}
+
+// The production visual work after the non-demo data poll. The mounted
+// idle audit also exercises this exact road with synthetic fixture data,
+// without installing or calling account, cloud or ledger readers.
+fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: &mut Tx) -> bool {
     cover_watch::observe(s, now, rune::last_input());
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));
     changed |= s
@@ -4083,6 +4152,10 @@ fn flush_queue_before_exit(s: &mut State, tx: &mut Tx) {
 fn flush_local_receipts_before_exit(s: &mut State, tx: &mut Tx) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     flush_queue_before_exit(s, tx);
+    if let Err(why)=settings_panel::flush_for_quit(s,deadline){
+        eprintln!("{why}");
+        if !cfg!(test) {QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);}
+    }
     if let Err(why) = background_runs::flush_for_quit(s, deadline) {
         eprintln!("{why}");
         if !cfg!(test) {
@@ -4257,19 +4330,21 @@ fn page_shown(s: &State) -> pages::Page {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    look::configure_fonts(&s.settings_panel.settings, settings_panel::fonts_preview_mounted(s));
     phone_section::observe_system_theme(s,cx.system_dark());
     startup_mark!("first_view");
     // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
     let _memo = s.view_memo.open();
     // The sidebar says so as it draws a shimmering title (`ViewMemo::drew_shimmer`); none drawn, none shimmers.
     s.view_memo.set_shimmer(false);
-    s.scout.watch_drawn.set(false);
+    s.scout.watch_drawn.set(0);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
     #[cfg(test)]
     s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
     s.bot_stage.begin_frame();
+    let _pet_frame = s.pet_faces.begin_frame(s.data.as_ref().map(|store| store.root()));
     look::faces::set_plush(s.settings_panel.settings.plush);
     // The lights move for the glass whatever page is open, and move back once no view asks (mac-glass.ts `apply`).
     if let Some(titlebar) = window_glass::liquid_titlebar(s) {
@@ -4744,7 +4819,7 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
         AppSpec {
             setup: Some(setup),
             poll: Some(poll),
-            fonts: look::FONTS,
+            fonts: look::BASE_FONTS,
             families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
             ..AppSpec::new(
                 "Locust — benchmark",
@@ -5105,6 +5180,11 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-gemini-reply-light", thread_gemini_reply_light_scene),
     ("thread-gemini-inline-list", thread_gemini_inline_list_scene),
     ("thread-gemini-inline-list-light", thread_gemini_inline_list_light_scene),
+    scenes::READING_SCENES[0],
+    scenes::READING_SCENES[1],
+    scenes::READING_SCENES[2],
+    scenes::READING_SCENES[3],
+    scenes::READING_SCENES[4],
     ("thread-folder", thread_folder_scene),
     ("context-menu", context_menu_scene),
     ("context-menu-light", context_menu_light_scene),
@@ -5534,6 +5614,7 @@ fn main() {
     }
     HEADLESS.store(headless, std::sync::atomic::Ordering::Relaxed);
     SCENE_RUN.store(args.iter().any(|a| a == "--scene"), std::sync::atomic::Ordering::Relaxed);
+    prepare_window_engine(headless);
 
     if !headless && let Some(store) = locust_core::native::store() {
         // Only while no engine has the stores; an engine still exiting from the last Restore and restart gets a moment.
@@ -5622,12 +5703,18 @@ fn main() {
     }
 }
 
+/// Before setup can schedule anything that asks for the owner, a real
+/// window starts in the unknown state. Tooling/picture runs do not join.
+fn prepare_window_engine(headless: bool) {
+    if !headless { locust_core::engine_api::expect_join(); }
+}
+
 /// The production main-window builder, including the callback for an incoming deep link.
 fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, code_font: &str) -> App<State> {
     main_window_look(App::new(AppSpec {
         min_size: Some((placement.min_width as f32, placement.min_height as f32)),
         scenes: SCENES,
-        fonts: look::FONTS,
+        fonts: look::BASE_FONTS,
         families: look::families_for(code_font),
         ..window_fallback::main_window_spec((placement.width as f32, placement.height as f32))
     })
@@ -5659,7 +5746,7 @@ pub(crate) fn picture_render(scenes: &'static [(&'static str, fn(&mut State))], 
         poll: Some(poll),
         on_key: Some(on_key),
         scenes,
-        fonts: look::FONTS,
+        fonts: look::BASE_FONTS,
         families: look::families_for(&locust_core::workspace_settings::startup_code_font(None)),
         ..AppSpec::new("Locust", (1215.0, 800.0), State::default, view)
     }));
@@ -5667,6 +5754,18 @@ pub(crate) fn picture_render(scenes: &'static [(&'static str, fn(&mut State))], 
 }
 #[cfg(test)]
 mod picture_tests;
+#[cfg(test)]
+#[path = "ui/reading_font_tests.rs"]
+mod reading_font_tests;
+#[cfg(test)]
+#[path = "ui/layout_audit_tests.rs"]
+mod layout_audit_tests;
+#[cfg(test)]
+#[path = "ui/wake_audit_tests.rs"]
+mod wake_audit_tests;
+#[cfg(test)]
+#[path = "ui/keyboard_audit_tests.rs"]
+mod keyboard_audit_tests;
 
 #[cfg(test)]
 #[path = "ui/tests.rs"]

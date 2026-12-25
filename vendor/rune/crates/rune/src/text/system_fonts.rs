@@ -169,6 +169,26 @@ pub(super) fn installed_family_files(name: &str) -> Vec<std::path::PathBuf> {
 #[cfg(target_arch = "wasm32")]
 pub(super) fn installed_family_files(_: &str) -> Vec<std::path::PathBuf> { Vec::new() }
 
+/// The OS's actual system-ui family list, as the platform font collection
+/// names it, looked up only when the app asks to use/preview System.
+pub fn system_ui_family() -> &'static str {
+    static UI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UI.get_or_init(|| {
+        let mut system = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+        let ids: Vec<_> = system.generic_families(parley::GenericFamily::SystemUi).take(4).collect();
+        let names: Vec<String> = ids.into_iter().filter_map(|id| system.family_name(id).map(str::to_owned)).collect();
+        if !names.is_empty() {
+            names.join(", ")
+        } else if cfg!(target_vendor = "apple") {
+            "System Font, .SF NS".into()
+        } else if cfg!(windows) {
+            "Segoe UI".into()
+        } else {
+            "DejaVu Sans, Liberation Sans".into()
+        }
+    })
+}
+
 /// Loads the installed families the CSS family list `list` names that the collection lacks,
 /// each looked up once (`tried`).
 pub(super) fn load_installed(collection: &mut Collection, loaded: &mut LoadedFiles, tried: &mut std::collections::HashSet<String>, list: &str) -> bool {

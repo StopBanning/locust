@@ -12,14 +12,17 @@ struct Page {
     picked: Value,
     ran: Rc<RefCell<Vec<String>>>,
     pictured: Rc<RefCell<Vec<Rect>>>,
+    took_keyboard: Rc<std::cell::Cell<bool>>,
 }
 
 impl PointView for Page {
+    fn take_keyboard(&self) { self.took_keyboard.set(true); }
     fn address(&self) -> Option<String> {
         Some("http://127.0.0.1:9786/".into())
     }
 
     fn callAsyncJavaScript(&self, body: &str, _: MainThreadMarker, done: impl Fn(Result<Option<Value>, ()>) + 'static) {
+        assert!(self.took_keyboard.get(), "the view takes the keyboard before probing the picker");
         self.ran.borrow_mut().push(body.to_owned());
         done(if body.contains(BROWSER_PICKER_SCRIPT) {
             Ok(Some(self.picked.clone()))
@@ -37,7 +40,7 @@ impl PointView for Page {
 }
 
 fn pointed(probe: Value, picked: Value) -> (Page, PointAnswer) {
-    let page = Page { probe, picked, ran: Rc::default(), pictured: Rc::default() };
+    let page = Page { probe, picked, ran: Rc::default(), pictured: Rc::default(), took_keyboard: Rc::default() };
     let (reply, answer) = std::sync::mpsc::sync_channel(1);
     // SAFETY: the marker only says which thread this is, to the web view's calls; this page makes none of them.
     point(&page, reply, unsafe { MainThreadMarker::new_unchecked() });

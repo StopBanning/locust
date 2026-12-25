@@ -207,7 +207,7 @@ pub(crate) fn run(args: &[String]) {
     DRIVER.with(|driver| *driver.borrow_mut() = Some(Driver::new(move || clock.elapsed(), asked)));
     let app = main_window_look(App::new(AppSpec {
         poll: Some(driven_poll),
-        fonts: look::FONTS,
+        fonts: look::BASE_FONTS,
         families: look::families_for(
             &locust_core::workspace_settings::startup_code_font(locust_core::native::store().as_ref()),
         ),

@@ -56,7 +56,7 @@ impl ByHand {
 /// Keeps the window's copy of where the update stands in step with the app's update service (Electron's
 /// `onAppUpdateState`), so a version that finished downloading in the background shows here without opening Settings.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let changed = s.settings_panel.by_hand.poll(Instant::now(), tx);
+    let changed = poll_install(s,tx) | s.settings_panel.by_hand.poll(Instant::now(), tx);
     let Some(svc) = s.settings_panel.update_service.as_ref() else {
         return changed;
     };
@@ -68,19 +68,47 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-fn install(s: &mut State) {
-    s.settings_panel.update_refusal = None;
-    let Some(svc) = s.settings_panel.update_service.clone() else {
+pub(super) fn request_install(s:&mut State){
+    let p=&mut s.settings_panel;
+    if p.install_pending || p.update_installing {return;}
+    p.update_refusal=None;
+    let Some(service)=p.update_service.clone() else{
+        p.update_refusal=Some(locust_core::updates::NOT_READY_MESSAGE.into());
         return;
     };
-    match svc.install() {
-        AppUpdateResponse::Ok(next) => {
-            s.settings_panel.update = next;
-            s.settings_panel.update_installing = true;
+    p.install_pending=true; // the previous frame's button may still receive another press
+    p.install_job.request(service,|service|service.install());
+}
+
+pub(super) fn set_waker(s:&State,wake:rune::Waker){s.settings_panel.install_job.set_waker(wake);}
+
+fn poll_install(s:&mut State,tx:&mut Tx)->bool{
+    let p=&mut s.settings_panel;
+    if !p.install_pending || p.install_job.is_pending(){return false;}
+    p.install_pending=false;
+    match p.install_job.take(){
+        Some(AppUpdateResponse::Ok(next))=>{
+            p.update=next;
+            p.update_installing=true;
+            crate::quit_to_install::accepted(s,tx);
         }
-        AppUpdateResponse::Err(err) => s.settings_panel.update_refusal = Some(err.message),
+        Some(AppUpdateResponse::Err(err))=>p.update_refusal=Some(err.message),
+        None=>p.update_refusal=Some("The install request could not finish. Try again.".into()),
+    }
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn finish_install_test(s:&mut State,tx:&mut Tx){
+    let deadline=Instant::now()+Duration::from_secs(30);
+    while s.settings_panel.install_pending{
+        poll_install(s,tx);
+        assert!(Instant::now()<deadline,"the install worker did not answer");
+        if s.settings_panel.install_job.is_pending(){std::thread::yield_now();}
     }
 }
+
+fn install(s:&mut State){ request_install(s); }
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if turn_running(s) {
@@ -95,10 +123,10 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if let Some(refusal) = &s.settings_panel.update_refusal {
         words = words.child(text(refusal.clone()).key("update-banner-refusal").font(l.ty.body).color(l.c("amber-text")).wrap());
     }
-    let press = action(&l, RESTART_AND_INSTALL, installing)
+    let press = action(&l, RESTART_AND_INSTALL, installing || s.settings_panel.install_pending)
         .key("update-banner-install")
         .on_press_tx(|s: &mut State, tx| {
-            if !s.settings_panel.update_installing {
+            if !s.settings_panel.update_installing && !s.settings_panel.install_pending {
                 crate::quit_to_install::press(s, tx, install);
             }
         });

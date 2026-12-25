@@ -2703,6 +2703,12 @@ apps/desktop/src/main/popular-skill-packs-fit-and-agent-copies-are-chosen.test.t
 apps/desktop/src/main/popular-skill-packs-fit-and-agent-copies-are-chosen.test.ts	a popular pack is only previewed on the first click and all offered skills are ready for the second	yes
 apps/desktop/src/main/popular-skill-packs-fit-and-agent-copies-are-chosen.test.ts	the five popular packs have dated stars and licenses and Claude Mem names its separate install	yes
 apps/desktop/src/main/popular-skill-packs-fit-and-agent-copies-are-chosen.test.ts	the new-this-week packs are dated, licensed, younger than the snapshot and can be opened	yes
+apps/desktop/src/main/prose-face-is-bundled.test.ts	is named by the token, so the rest of this file knows what to check	yes
+apps/desktop/src/main/prose-face-is-bundled.test.ts	is a real woff2 on disk, not a name the stack falls through	yes
+apps/desktop/src/main/prose-face-is-bundled.test.ts	carries a licence beside it, which is the obligation bundling brings	yes
+apps/desktop/src/main/prose-face-is-bundled.test.ts	never uses `swap` on a local face, which can flash the wrong one	yes
+apps/desktop/src/main/prose-face-is-bundled.test.ts	never lets the browser invent a face the family does not ship	yes
+apps/desktop/src/main/prose-face-is-bundled.test.ts	is what the reply wears, and is not the app talking	yes
 apps/desktop/src/main/qa-0365-concurrency.test.ts	a relayed reply is not marked as sharing the folder with the sender whose run already ended	yes
 apps/desktop/src/main/qa-0365-concurrency.test.ts	a run started while a finished run is still reading the disk does not lose its attribution	yes
 apps/desktop/src/main/qa-0365-concurrency.test.ts	two runs that really do overlap are still marked	yes

@@ -90,6 +90,83 @@ pub fn checked_copy(store:&Store,cmp:&crate::compare::Compare,col:&crate::compar
     Ok(())
 }
 
+fn missing_copy_at(path:&Path)->Result<(),String>{
+    match std::fs::symlink_metadata(path){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),
+        _=>Err(crate::compare::UNKNOWN_COMPARISON.into()),
+    }
+}
+
+fn absent_git_worktrees(prefix:&str,list:&str)->Result<bool,String>{
+    let unknown=||crate::compare::UNKNOWN_COMPARISON.to_owned();
+    if list.len()>=64*1024*1024||list.contains('\u{fffd}')||!list.ends_with("\0\0"){return Err(unknown());}
+    let mut found=false;
+    for block in list.split_terminator("\0\0"){
+        let mut fields=block.split('\0');
+        let path=fields.next().and_then(|f|f.strip_prefix("worktree ")).map(Path::new).filter(|p|p.is_absolute()).ok_or_else(unknown)?;
+        if fields.any(|f|f.starts_with("worktree ")){return Err(unknown());}
+        found=true;
+        if path.file_name().is_some_and(|name|name.to_string_lossy().starts_with(prefix)){return Ok(false);}
+    }
+    if !found{return Err(unknown());}
+    Ok(true)
+}
+
+fn absent_git_branches(prefix:&str,branches:&str)->Result<bool,String>{
+    if branches.len()>=64*1024*1024||branches.contains('\u{fffd}')||(!branches.is_empty()&&!branches.ends_with('\n'))
+        ||branches.lines().any(|b|!b.starts_with("refs/heads/locust/")){
+        return Err(crate::compare::UNKNOWN_COMPARISON.into());
+    }
+    let branch_prefix=format!("refs/heads/locust/{prefix}");
+    Ok(!branches.lines().any(|branch|branch.starts_with(&branch_prefix)))
+}
+
+/// Only for linked-rerun recovery after terminal receipts and a fresh
+/// owner answer: the prior cleanup may have succeeded, but its settlement
+/// receipt could have failed. An absent tree is not authority to remove a
+/// different tree. This shortcut reads only; the caller must not tidy any
+/// path when it succeeds.
+pub fn checked_recovery_copies_absent(store:&Store,cmp:&crate::compare::Compare,project:Option<&Path>)->Result<bool,String>{
+    use std::time::Duration;
+    let unknown=||crate::compare::UNKNOWN_COMPARISON.to_owned();
+    if !cmp.changes||cmp.changes_in==Some(ChangesIn::Folder)||cmp.slots.iter().all(|c|c.mission_ids.is_empty()){
+        return Ok(false);
+    }
+    let root=compare_copies::compare_root(store);
+    let physical_root=root.canonicalize().map_err(|_|unknown())?;
+    let prefix=format!("{}-",cmp.compare_id);
+    // Do not grant partial cleanup or a replaced path the all-absent
+    // shortcut. In particular a dangling symlink or leftover manifest
+    // is an entry, not a missing copy.
+    for entry in std::fs::read_dir(&root).map_err(|_|unknown())?{
+        if entry.map_err(|_|unknown())?.file_name().to_string_lossy().starts_with(&prefix){return Ok(false);}
+    }
+    for col in &cmp.slots{
+        let path=root.join(crate::compare::compare_tree_id(&cmp.compare_id,col.slot));
+        missing_copy_at(&path)?;
+        let Some(mission)=col.mission_ids.last() else{continue};
+        let record=crate::desk_actions::recorded(store,mission).map_err(|_|unknown())?;
+        let actual=record["command"]["cwd"].as_str().map(Path::new).filter(|p|p.is_absolute()).ok_or_else(unknown)?;
+        // The leaf cannot canonicalize after cleanup. Its recorded exact
+        // name and the canonical parent must still match the copy root.
+        if actual.file_name()!=path.file_name()||actual.parent().and_then(|p|p.canonicalize().ok()).as_ref()!=Some(&physical_root){
+            return Err(unknown());
+        }
+    }
+    if cmp.changes_in.is_none(){
+        // A worktree can be missing from disk while git still has a record
+        // of it. Only a deliberate press has the checked original project;
+        // startup alone must leave that uncertain git receipt held.
+        let Some(project)=project else{return Ok(false)};
+        let project=checked_project(store,Some(project),cmp)?;
+        let list=crate::worktrees::run_git(&["worktree","list","--porcelain","-z"],&project,Duration::from_secs(10)).map_err(|_|unknown())?;
+        if !absent_git_worktrees(&prefix,&list)?{return Ok(false);}
+        let branches=crate::worktrees::run_git(&["for-each-ref","--format=%(refname)","refs/heads/locust/"],&project,Duration::from_secs(10)).map_err(|_|unknown())?;
+        if !absent_git_branches(&prefix,&branches)?{return Ok(false);}
+    }
+    Ok(true)
+}
+
 /// Check the project behind every nonempty column. Compare records predate
 /// a stored workspace field; the admitted missions' workspaceId is the
 /// existing authoritative receipt. Do not use the selected workspace as a

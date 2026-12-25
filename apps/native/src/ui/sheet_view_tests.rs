@@ -72,9 +72,8 @@ fn drawn(s: State) -> rune::Runtime<State> {
 
 /// The viewer on BUDGET, kept for `path` as `read_document` keeps a workbook it read.
 fn budget_in_viewer(dir: &Temp, path: &str) -> rune::Runtime<State> {
-    keep(&dir.0, path, budget());
     let mut s = conversation_in(&dir.0);
-    s.file_view = Some((crate::reply_actions::FileTarget { path: path.into(), start: 1, end: 1 }, Ok("words".into())));
+    install_sheet(&mut s, &dir.0, path, budget(), "words", 1);
     drawn(s)
 }
 
@@ -285,7 +284,8 @@ fn draws_cell_text_as_text_never_markup() {
     // SheetView.tsx:54–56 preserves the authored value for title; shell.css:21343 collapses
     // whitespace for display. Verify both paths, rather than requiring a drawn newline.
     let original = "she said \"hi\"\nthen left";
-    let raw = READ.lock().unwrap().get(&(dir.0.clone(), "q.csv".into())).unwrap().sheets[0].rows[2][1].text.clone();
+    let Some(crate::reply_actions::ViewerDocument::Sheet(viewer)) = rt.state.file_document.as_ref() else { panic!("the open CSV owns its reading") };
+    let raw = viewer.book.sheets[0].rows[2][1].text.clone();
     assert_eq!(raw, original);
     let item = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sheet/B3/text")).unwrap();
     assert_eq!(item.text.as_deref(), Some("she said \"hi\" then left"));
@@ -402,3 +402,40 @@ fn reopening_a_replaced_workbook_shows_its_new_first_sheet() {
 
 #[path = "sheet54_port_tests.rs"]
 mod sheet54_port_tests;
+
+#[test]
+fn job226_replacing_the_same_workbook_does_not_change_an_open_viewers_cells_or_tab() {
+    let dir = temp("same-workbook-owners");
+    let path = "shared.xlsx";
+    let write = |first: &str, second: &str| {
+        std::fs::write(dir.0.join(path), xlsx_of(&[
+            ("Forecast", &[&said("A1", first)]),
+            ("Notes", &[&said("A1", second)]),
+        ])).unwrap();
+    };
+    let select_notes = |rt: &mut rune::Runtime<State>| {
+        let (x,y) = rt.find("sheet/tab/1").unwrap();
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    };
+    write("First forecast", "First notes");
+    let mut a = Box::new(opened(&dir.0, path));
+    select_notes(&mut a);
+    assert_eq!(at(&a,"sheet/A1/text").as_deref(),Some("First notes"));
+    let old = (crate::reply_actions::viewer_folder(&a.state).unwrap(), path.to_owned(), a.state.file_view_generation);
+    write("New forecast", "New notes");
+    let b = Box::new(opened(&dir.0, path));
+    assert_eq!(at(&b,"sheet/A1/text").as_deref(),Some("New forecast"));
+    a.update(|_,_| {});
+    a.frame(0.016);
+    assert_eq!(at(&a,"sheet/A1/text").as_deref(),Some("First notes"));
+    a.update(|s,_| {
+        crate::reply_actions::open_file(s,crate::reply_actions::FileTarget { path: path.into(),start:1,end:1 });
+        crate::reply_actions::wait_for_file_open_test(s);
+        choose_sheet(s,&old,1); // a click retained from the replaced viewer
+    });
+    a.frame(0.016);
+    assert_eq!(at(&a,"sheet/A1/text").as_deref(),Some("New forecast"));
+    select_notes(&mut a);
+    assert_eq!(at(&a,"sheet/A1/text").as_deref(),Some("New notes"));
+    assert_eq!(at(&b,"sheet/A1/text").as_deref(),Some("New forecast"));
+}

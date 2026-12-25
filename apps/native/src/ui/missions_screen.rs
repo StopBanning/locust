@@ -70,10 +70,12 @@ pub(crate) fn phase(s: &State, mission_id: &str, running: &HashSet<String>) -> &
         Some(m) if m.cancelled => "cancelled",
         Some(m) if m.failed => "failed",
         // No end in its record and not running now: it stopped short.
+        Some(m) if m.running && crate::startup_running_unknown(s) => "unknown",
         Some(m) if m.running => "interrupted",
         Some(_) => "completed",
         None => match s.recent.iter().find(|r| r.id == mission_id).map(|r| r.state.as_str()) {
             Some("failed") => "failed",
+            Some("running") if crate::startup_running_unknown(s) => "unknown",
             Some("running") => "interrupted",
             _ => "completed",
         },
@@ -92,6 +94,7 @@ pub(crate) struct MissionPhaseView {
 pub(crate) fn mission_phase_view(phase: &str, has_integrity_issues: bool) -> MissionPhaseView {
     match phase {
         "running" => MissionPhaseView { label: "Running", tone: "live", tag: "RUNNING" },
+        "unknown" => MissionPhaseView { label: "Not known yet", tone: "amber", tag: "NOT KNOWN YET" },
         "interrupted" => MissionPhaseView { label: "Interrupted", tone: "red", tag: "INTERRUPTED" },
         "failed" => MissionPhaseView { label: "Failed", tone: "red", tag: "FAILED" },
         "cancelled" => MissionPhaseView { label: "Cancelled", tone: "muted", tag: "CANCELLED" },
@@ -171,7 +174,7 @@ pub(crate) fn deletable(shown: &[Entry], running: &HashSet<String>) -> Vec<Entry
 
 /// Whether the screen can delete at all (Electron's `onDeleteMissions`): with no data folder it offers no selection.
 fn can_delete(s: &State) -> bool {
-    s.data.is_some() || s.demo
+    !crate::startup_running_unknown(s) && (s.data.is_some() || s.demo)
 }
 
 pub(crate) fn refresh_running(s: &mut State) {
@@ -371,11 +374,13 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
     let caption = caption(&l);
     if let Some(owner) = &s.missions.owner {
         let name = s.teammates.iter().find(|t| &t.id == owner).map(|t| t.name.clone()).unwrap_or_else(|| owner.clone());
+        let show_everyone = |s: &mut State, _: &mut Tx| s.missions.owner = None;
         body = body.child(
             band().key("missions-owner-band").role("status").child(
                 filter_chip(&l, &format!("Only {name}’s · Show everyone’s"), true)
                     .key("missions-everyone")
-                    .on_press(|s: &mut State| s.missions.owner = None),
+                    .on_press_tx(show_everyone)
+                    .on_key(crate::sidebar::enter_on_conversation_button(show_everyone)),
             ),
         );
     }
@@ -383,10 +388,12 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
         let mut filters = band().key("missions-filters");
         for name in FILTERS {
             let on = s.missions.filter.as_str() == name || (name == "All" && s.missions.filter.is_empty());
+            let choose = move |s: &mut State, _: &mut Tx| s.missions.filter = name.to_owned();
             filters = filters.child(
                 filter_chip(&l, name, on)
                     .key(format!("missions-filter-{}", name.to_lowercase()))
-                    .on_press(move |s: &mut State| s.missions.filter = name.to_owned()),
+                    .on_press_tx(choose)
+                    .on_key(crate::sidebar::enter_on_conversation_button(choose)),
             );
         }
         body = body.child(filters);
@@ -401,15 +408,29 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
             .px(l.t.px("space-4")).py(4.0).radius(l.t.px("radius-control"))
             .border(1.0, l.c("red-border"))
             .fill(if armed { l.c("red-tint") } else { Color::TRANSPARENT })
-            .role("button").label(delete_words.clone())
+            .role("button").label(delete_words.clone()).focusable(!s.conversation_delete_waiting).focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(text(delete_words).font(caption).color(l.c("red-text")));
         let delete = if s.conversation_delete_waiting {
             delete.disabled(true).cursor(rune::Cursor::Default).hit()
         } else {
-            delete.hover(l.c("red-tint")).on_press(|s: &mut State| {
+            let press = |s: &mut State, _: &mut Tx| {
                 if s.conversation_delete_waiting { return; }
                 if s.missions.armed { delete_picked(s); } else { s.missions.armed = true; }
-            })
+            };
+            delete.hover(l.c("red-tint")).on_press_tx(press)
+                .on_key(crate::sidebar::enter_on_conversation_button(press))
+        };
+        let clear = |s: &mut State, _: &mut Tx| {
+            s.missions.picked.clear();
+            s.missions.armed = false;
+        };
+        let choose_all = move |s: &mut State, _: &mut Tx| {
+            s.missions.armed = false;
+            if all_picked {
+                s.missions.picked.clear();
+            } else {
+                s.missions.picked = every.iter().cloned().collect();
+            }
         };
         body = body.child(
             // shell.css:20333 `.lc-pickbar`.
@@ -428,33 +449,25 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
                 .child(text(format!("{count} selected")).key("missions-pickbar-count").font(l.ty.body).color(l.c("text-name")))
                 .child(
                     text("Clear".to_owned())
-                        .key("missions-clear")
+                        .key("missions-clear").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
                         .font(caption)
                         .color(l.c("text-muted"))
                         .hover_group()
                         .group_color(l.c("text-secondary"))
                         .role("button")
-                        .on_press(|s: &mut State| {
-                            s.missions.picked.clear();
-                            s.missions.armed = false;
-                        }),
+                        .on_press_tx(clear)
+                        .on_key(crate::sidebar::enter_on_conversation_button(clear)),
                 )
                 .child(
                     text(select_words)
-                        .key("missions-select-all")
+                        .key("missions-select-all").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
                         .font(caption)
                         .color(l.c("text-muted"))
                         .hover_group()
                         .group_color(l.c("text-secondary"))
                         .role("button")
-                        .on_press(move |s: &mut State| {
-                            s.missions.armed = false;
-                            if all_picked {
-                                s.missions.picked.clear();
-                            } else {
-                                s.missions.picked = every.iter().cloned().collect();
-                            }
-                        }),
+                        .on_press_tx(choose_all.clone())
+                        .on_key(crate::sidebar::enter_on_conversation_button(choose_all)),
                 )
                 // Pushed to the far end, away from Clear: not under the pointer that just did something harmless.
                 .child(row().grow(1.0))
@@ -462,7 +475,16 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
         );
     }
 
-    let list: El = if shown.is_empty() && s.recent.is_empty() {
+    let unknown = crate::startup_running_unknown(s);
+    if unknown {
+        body = body.child(band().key("missions-running-unanswered").role("status")
+            .child(text("Running conversations are not known yet.").font(type_::BODY).color(p.muted)));
+    }
+    let list: El = if shown.is_empty() && unknown {
+        // No answer cannot prove that there are no running conversations,
+        // even if the roster/history reader has not brought any rows yet.
+        col()
+    } else if shown.is_empty() && s.recent.is_empty() {
         crate::conversation_board::empty_state(
             &l,
             "missions-empty",
@@ -516,8 +538,8 @@ fn filter_chip(l: &crate::look::controls::Look, label: &str, on: bool) -> El {
         .fill(if on { l.c("bg-bubble-user") } else { Color::TRANSPARENT })
         .border(1.0, if on { l.c("border-card") } else { Color::TRANSPARENT })
         .border_layout()
-        .role("button")
-        .label(label.to_owned())
+        .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .label(label.to_owned()).checked(on) // Screens.tsx:397,414: aria-pressed.
         .child(text(label.to_owned()).font(type_::BODY).color(l.c(if on { "text-primary" } else { "text-muted" })));
     if on { chip } else { chip.hover(l.c("bg-raised-2")) }
 }
@@ -741,15 +763,17 @@ fn mission_row(
             .min_w(0.0)
             .shrink()
             .truncate());
+    let open = move |s: &mut State, tx: &mut Tx| open_row(s, &leaf, tx);
     let button = row()
         .key(format!("missions-open-{key}"))
         .grow(1.0)
         .min_w(0.0)
         .px(l.t.px("space-6"))
         .py(13.0)
-        .role("button")
+        .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
         .label(entry.title.clone())
-        .on_press_tx(move |s: &mut State, tx| open_row(s, &leaf, tx));
+        .on_press_tx(open.clone())
+        .on_key(crate::sidebar::enter_on_conversation_button(open));
     let button = if narrow {
         // Below `NARROW_BELOW` points of list (shell.css's container query): who and what on the first line, the route, the
         // counts and the cost under them, so the title is never the column squeezed to nothing.

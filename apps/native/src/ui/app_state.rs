@@ -699,6 +699,9 @@ pub(super) struct State {
     pub(super) folded_groups: std::collections::HashSet<String>,
     pub(super) group_settings: crate::group_settings_dialog::Panel,
     pub(super) file_view: Option<(reply_actions::FileTarget, Result<String, String>)>,
+    /// The exact installed PDF/workbook/office reading, not a path-keyed process-wide cache.
+    pub(super) file_document: Option<reply_actions::ViewerDocument>,
+    pub(super) file_view_generation: u64,
     pub(super) file_open: reply_actions::FileReads,
     #[cfg(test)]
     pub(super) file_open_hold: Option<Box<dyn FnOnce() + Send>>,
@@ -1170,6 +1173,8 @@ impl Default for State {
             folded_groups: std::collections::HashSet::new(),
             group_settings: crate::group_settings_dialog::Panel::default(),
             file_view: None,
+            file_document: None,
+            file_view_generation: 0,
             file_open: Default::default(),
             #[cfg(test)]
             file_open_hold: None,

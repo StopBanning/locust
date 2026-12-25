@@ -40,6 +40,34 @@ fn job221_c_appearance_set_uses_the_window_and_resolves_system_from_its_environm
     assert_eq!(job219_read_value(&relay,&browser,"invalid")["theme"],"system");
 }
 
+/// Settings are saved off the window's thread, so the browser's answer waits for the save: a theme that did not
+/// land is refused in words and taken back on screen, never answered as set.
+#[test]
+fn a_browser_hears_that_its_theme_was_not_saved(){
+    use serde_json::json;
+    let(_root,store)=temp_store("theme-refused");
+    let relay=FakeRelay::new();
+    let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+    rt.set_system_dark(false);
+    rt.frame(0.0);
+    click_key(&mut rt,"phone-switch");
+    pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
+    rt.update(|s,_|mirror_desk(s));
+    let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take-theme-refused"}]));
+    pump_until(&mut rt,"active",|s|s.elsewhere_cover.covered);
+    let action=|id:&str,mode:&str|job219_request(id,"appearance:set",json!(mode));
+    desk_frame(&relay,&browser,2,json!([action("light","light")]));
+    pump_until(&mut rt,"light answer",|_|job219_desk_answer(&relay,&browser,"light").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"light")["theme"],"light");
+    let file=store.root().join("appearance.json");
+    std::fs::remove_file(&file).unwrap();std::fs::create_dir(&file).unwrap();
+    desk_frame(&relay,&browser,3,json!([action("dark","dark")]));
+    pump_until(&mut rt,"dark answer",|_|job219_desk_answer(&relay,&browser,"dark").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"dark").unwrap()["ok"],false);
+    assert_eq!(rt.state.appearance,Some(false),"the theme that was not saved is taken back");
+}
+
 // index.ts:7601–7610 and conversationQueue.ts:43–63. The old row array
 // cannot identify a Send versus Edit/Delete. We only allow exact append,
 // through the existing QueueIo, held for the desktop, never a repeat.

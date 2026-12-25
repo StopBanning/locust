@@ -70,6 +70,8 @@ pub use case::TextCase;
 pub use hash::text_hash;
 pub(crate) use hash::{elide_key, shape_key};
 pub(crate) use families::choose_families;
+pub use families::{FontSource, set_font_palette};
+pub use system_fonts::system_ui_family;
 pub use measure::{FamiliesGuard, MeasuredTextRun, measured_text_runs, TextInk, advance, content_widths, font_epoch, ink, line_descent, measure, measure_with, with_families};
 pub use rich_layout::RichLayoutOptions;
 pub use run::{Run, RunLayout};
@@ -92,7 +94,9 @@ pub(crate) use cursor::{cursor_from_point, cursor_geometry, line_edge, letter_bo
 pub use decorations::Deco;
 pub(crate) use decorations::PaintedDeco;
 pub use span::{Ink, Link, LinkPaint, Span, TextHighlight};
-pub(crate) use span::{BareIcon, PillChip, PillMetrics, flatten_spans};
+#[doc(hidden)]
+pub use span::flatten_spans;
+pub(crate) use span::{BareIcon, PillChip, PillMetrics};
 
 /// Coverage exponents for black and for white text with font smoothing off: the curve Skia's
 /// text gamma (sRGB, contrast 1) draws grayscale text with, for outlines rasterised elsewhere.
@@ -152,6 +156,11 @@ pub struct TextSystem {
     generation: u32,
     /// The slots' families as named; `sans` and `mono` are the lists text asks for.
     families: (String, String),
+    base_fonts: Vec<&'static [u8]>,
+    extra_fonts: Vec<FontSource>,
+    embedded_faces: usize,
+    embedded_bytes: usize,
+    prose: Option<String>,
     /// The `choose_families` change these slots follow.
     chosen: u64,
     /// The language text shapes in, and the `set_language` change it follows.
@@ -262,10 +271,15 @@ impl TextSystem {
     /// bundled sans and mono fallbacks, since there are no system fonts to discover.
     /// `families` names the sans and mono slots; others are selectable with `Family::Named`.
     pub fn new(fonts: &[&'static [u8]], families: (&str, &str)) -> Self {
-        measure::note_fonts(fonts, families);
+        Self::new_with_palette(fonts, &[], families, None)
+    }
+
+    fn new_with_palette(fonts: &[&'static [u8]], extra: &[FontSource], families: (&str, &str), prose: Option<&str>) -> Self {
+        measure::note_palette(fonts, extra, families, prose);
         let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: false });
         let list: &[&'static [u8]] = if fonts.is_empty() { DEFAULT_FONTS } else { fonts };
         let mut registered = Vec::new();
+        let (mut embedded_faces, mut embedded_bytes) = (0, 0);
         #[cfg(all(target_arch = "wasm32", feature = "embedded-fonts"))]
         if !fonts.is_empty() {
             for data in DEFAULT_FONTS {
@@ -273,9 +287,20 @@ impl TextSystem {
             }
         }
         for data in list {
-            let mut added: Vec<FamilyId> = collection.register_fonts(Blob::new(Arc::new(*data)), None).into_iter().map(|(id, _)| id).collect();
+            let faces = collection.register_fonts(Blob::new(Arc::new(*data)), None);
+            let count: usize = faces.iter().map(|(_, faces)| faces.len()).sum();
+            embedded_faces += count;
+            if count != 0 { embedded_bytes += data.len(); }
+            let mut added: Vec<FamilyId> = faces.into_iter().map(|(id, _)| id).collect();
             added.sort_unstable();
             registered.extend(added);
+        }
+        for face in extra {
+            let over = face.alias.map(|name| parley::fontique::FontInfoOverride { family_name: Some(name), ..Default::default() });
+            let added = collection.register_fonts(Blob::new(Arc::new(face.bytes)), over);
+            let count: usize = added.iter().map(|(_, faces)| faces.len()).sum();
+            embedded_faces += count;
+            if count != 0 { embedded_bytes += face.bytes.len(); }
         }
         let mut font_files = LoadedFiles::new();
         register_cjk_fallbacks(&mut collection, &mut font_files, &registered, families);
@@ -295,6 +320,10 @@ impl TextSystem {
             runs: Default::default(),
             generation: 0,
             families: (families.0.to_owned(), families.1.to_owned()),
+            base_fonts: fonts.to_vec(),
+            extra_fonts: extra.to_vec(),
+            embedded_faces, embedded_bytes,
+            prose: prose.map(str::to_owned),
             chosen: 0,
             language: None,
             language_epoch: 0,
@@ -327,6 +356,7 @@ impl TextSystem {
         };
         text.load_installed(families.0);
         text.load_installed(families.1);
+        if let Some(prose) = prose { text.load_installed(prose); }
         text
     }
 
@@ -375,6 +405,7 @@ impl TextSystem {
         };
         let names = match family {
             Family::Sans => named(&self.sans),
+            Family::Prose => named(self.prose.as_deref().unwrap_or(&self.sans)),
             Family::Mono => named(&self.mono),
             Family::Named(list) => named_list(list).into_iter().filter_map(|f| match f { FontFamilyName::Named(name) => Some(name.into_owned()), _ => None }).chain(named(&self.sans)).collect(),
             Family::SystemMono => system.iter().cloned().chain(named(&self.mono)).collect(),
@@ -661,6 +692,7 @@ impl TextSystem {
         };
         let sans = match style.family {
             Family::Sans => with_symbols(self.sans.as_str()),
+            Family::Prose => with_symbols(self.prose.as_deref().unwrap_or(&self.sans)),
             Family::Mono => with_symbols(self.mono.as_str()),
             Family::Named(list) => {
                 let mut families = with_symbols(self.sans.as_str());

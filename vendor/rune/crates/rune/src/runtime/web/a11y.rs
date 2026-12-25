@@ -129,7 +129,7 @@ pub(crate) fn anchor_id(key: Option<&str>) -> Option<String> {
 
 pub(crate) fn family_name(family: crate::tok::Family) -> String {
     match family {
-        crate::tok::Family::Sans => "sans".into(),
+        crate::tok::Family::Sans | crate::tok::Family::Prose => "sans".into(),
         crate::tok::Family::Mono | crate::tok::Family::SystemMono => "mono".into(),
         crate::tok::Family::Named(name) => name.into(),
     }

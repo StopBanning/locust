@@ -9,15 +9,38 @@ use ratex_parser::parser::parse;
 use ratex_render::{render_to_png, RenderOptions};
 use ratex_types::color::Color;
 use ratex_types::math_style::MathStyle;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 /// Image source prefix used inside rewritten Markdown (`![…](locust-math:HEX)`).
 pub const MATH_SRC_PREFIX: &str = "locust-math:";
 
-static PNG_CACHE: Mutex<Option<HashMap<u64, (Arc<[u8]>, f32)>>> = Mutex::new(None);
+type PngEntry = (Arc<[u8]>, f32);
+const MAX_RETAINED_PNGS: usize = 256;
+const MAX_RETAINED_PNG_BYTES: usize = 32 * 1024 * 1024;
+#[derive(Default)]
+struct PngCache {
+    images: HashMap<u64, PngEntry>,
+    order: VecDeque<u64>,
+    bytes: usize,
+}
+impl PngCache {
+    // Each prepared reply already owns its Arc, so this is only a memo of reusable renderings.
+    // Never make a drawing disappear to stay within a cache budget.
+    fn keep(&mut self, key: u64, entry: PngEntry, count: usize, byte_limit: usize) {
+        if self.images.contains_key(&key) || entry.0.len() > byte_limit { return; }
+        while self.images.len() >= count || self.bytes.saturating_add(entry.0.len()) > byte_limit {
+            let Some(old) = self.order.pop_front() else { return };
+            if let Some(discarded) = self.images.remove(&old) { self.bytes -= discarded.0.len(); }
+        }
+        self.bytes += entry.0.len();
+        self.order.push_back(key);
+        self.images.insert(key, entry);
+    }
+}
+static PNG_CACHE: Mutex<Option<PngCache>> = Mutex::new(None);
 
-fn cache_map() -> std::sync::MutexGuard<'static, Option<HashMap<u64, (Arc<[u8]>, f32)>>> {
+fn cache_map() -> std::sync::MutexGuard<'static, Option<PngCache>> {
     PNG_CACHE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -67,7 +90,7 @@ fn render_in_ink(tex: &str, display: bool, ink: MathInk) -> Option<(Arc<[u8]>, f
     {
         let guard = cache_map();
         if let Some(map) = guard.as_ref()
-            && let Some(hit) = map.get(&key)
+            && let Some(hit) = map.images.get(&key)
         {
             return Some(hit.clone());
         }
@@ -105,8 +128,8 @@ fn render_in_ink(tex: &str, display: bool, ink: MathInk) -> Option<(Arc<[u8]>, f
     let arc: Arc<[u8]> = Arc::from(png.into_boxed_slice());
     let entry = (arc, baseline);
     let mut guard = cache_map();
-    let map = guard.get_or_insert_with(HashMap::new);
-    map.insert(key, entry.clone());
+    let map = guard.get_or_insert_with(PngCache::default);
+    map.keep(key, entry.clone(), MAX_RETAINED_PNGS, MAX_RETAINED_PNG_BYTES);
     Some(entry)
 }
 
@@ -608,3 +631,44 @@ mod math_in_a_reply_tests;
 #[cfg(test)]
 #[path = "math_ink_port_tests.rs"]
 mod math_ink_port_tests;
+
+#[cfg(test)]
+#[test]
+fn job225_math_memo_keeps_its_budget_without_dropping_a_prepared_reply() {
+    let prepared = render_png("x^2", false, true).expect("draw the equation");
+    let mut cache = PngCache::default();
+    let small = |n: u8| (Arc::<[u8]>::from(vec![n; 3]), 4.0);
+    let budget = prepared.len() + 5;
+    cache.keep(1, (prepared.clone(), 10.0), 2, budget);
+    cache.keep(2, small(2), 2, budget);
+    // The byte limit, not just the count, evicts the old reusable image.
+    cache.keep(3, small(3), 3, budget);
+    assert!(!cache.images.contains_key(&1));
+    assert_eq!(&prepared[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(cache.bytes, 6);
+    cache.keep(3, small(9), 3, budget);
+    assert_eq!(cache.images.get(&3).unwrap().0.as_ref(), &[3,3,3]);
+    assert_eq!(cache.bytes, 6);
+    // A new entry at the row cap removes the oldest remaining row, not the latest one.
+    cache.keep(4, small(4), 2, budget);
+    assert_eq!(cache.images.len(), 2);
+    assert!(!cache.images.contains_key(&2));
+    assert!(cache.images.contains_key(&3) && cache.images.contains_key(&4));
+    cache.keep(5, (Arc::<[u8]>::from(vec![0; budget + 1]), 0.0), 2, budget);
+    assert!(!cache.images.contains_key(&5));
+    assert_eq!(cache.bytes, 6);
+}
+
+#[cfg(test)]
+#[test]
+fn job225_math_renderer_records_the_actual_image_in_the_budget() {
+    let tex = "x_{225017}^2";
+    let key = tex_key(tex, false, true);
+    let drawn = render_png(tex, false, true).expect("draw");
+    let cache = cache_map();
+    let cache = cache.as_ref().expect("renderer memo");
+    assert!(cache.order.contains(&key));
+    assert!(cache.images.get(&key).is_some_and(|(bytes, _)| Arc::ptr_eq(bytes, &drawn)));
+    assert!(cache.bytes >= drawn.len());
+    assert!(cache.bytes <= MAX_RETAINED_PNG_BYTES);
+}

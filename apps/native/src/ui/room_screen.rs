@@ -1138,6 +1138,7 @@ fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
         let mut cards = row().key("rooms-list").w_full().gap(6.0).flex_wrap();
         for room in &s.rooms.rooms {
             let rid = room.room_id.clone();
+            let open = move |s: &mut State, _: &mut Tx| open_room(s, rid.clone());
             let meta = room_card_meta(room, &s.teammates, now_ms);
             cards = cards.child(
                 col()
@@ -1150,11 +1151,12 @@ fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
                     .fill(l.c("bg-raised"))
                     .border(1.0, l.c("border-card"))
                     .hover(l.c("hover-surface"))
-                    .role("button")
+                    .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
                     .label(room.name.clone())
                     .child(text(room.name.clone()).font(rune::TextStyle { weight: 500.0, ..l.ty.control }).color(l.c("text-name")))
                     .child(text(meta).font(l.ty.mono).color(l.c("text-muted")).truncate())
-                    .on_press(move |s: &mut State| open_room(s, rid.clone())),
+                    .on_press_tx(open.clone())
+                    .on_key(crate::sidebar::enter_on_conversation_button(open)),
             );
         }
         body = body.child(col().key("rooms-yours").w_full().gap(4.0).child(label(l, "Your rooms")).child(cards));
@@ -1865,7 +1867,10 @@ fn view_post(
     }
     meta_parts.push(post_headline(&statuses));
 
-    let mut face_strip = row().w_full().gap(6.0).center_y();
+    // `.lc-posthead__index` is flex:none (shell.css:4542–4548): reserve
+    // the faces' actual seats, not the whole row. Otherwise a truncating
+    // counts label receives zero width even on the ordinary two-face post.
+    let mut face_strip = row().shrink_weight(0.0).gap(6.0).center_y();
     for st in &statuses {
         let a11y = match st.state {
             MemberPostState::NotAsked => format!("{}, not asked", st.name),
@@ -1912,7 +1917,7 @@ fn view_post(
                 .key(format!("room-posthead-{}", post.post_id))
                 .w_full()
                 .gap(6.0)
-                .child(text(post.text.clone()).font(type_::BODY).color(p.text).wrap())
+                .child(text(post.text.clone()).font(type_::BODY.prose()).color(p.text).wrap())
                 .child(
                     row()
                         .w_full()
@@ -1923,7 +1928,7 @@ fn view_post(
                                 .key(format!("room-post-time-{}", post.post_id))
                                 .font(l.ty.label)
                                 .color(p.muted)
-                                .grow(1.0),
+                                .grow(1.0).min_w(0.0).truncate(),
                         )
                         .child(face_strip),
                 ),
@@ -2278,7 +2283,7 @@ fn view_exchange(
                 body = body.child(
                     Markdown::new(said_text)
                         .selectable(true)
-                        .render(&markdown_style(p))
+                        .render(&markdown_style(p).prose_family())
                         .w_full(),
                 );
                 list = list.child(
@@ -2485,14 +2490,17 @@ fn view_answer_card(
         ))
         .child(
             col()
-                .grow(1.0)
+                .grow(1.0).min_w(0.0)
                 .gap(1.0)
                 .child(
+                    // .lc-roomanswer__who (shell.css:4655–4660):
+                    // centre the line, wrap the route under the name when
+                    // its column is narrow, and let a phrase wrap normally.
                     row()
                         .gap(8.0)
-                        .center_y()
-                        .child(text(ans.name.clone()).font(type_::TITLE).color(p.text))
-                        .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted)),
+                        .center_y().flex_wrap()
+                        .child(text(ans.name.clone()).font(type_::TITLE).color(p.text).shrink().min_w(0.0).wrap())
+                        .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted).shrink().min_w(0.0).wrap()),
                 )
                 .child(text(phase_label)
                     .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
@@ -2519,7 +2527,7 @@ fn view_answer_card(
         card = card.child(
             Markdown::new(&ans.text)
                 .selectable(true)
-                .render(&markdown_style(p))
+                .render(&markdown_style(p).prose_family())
                 .w_full(),
         );
     } else if let Some(err) = &ans.note_error {

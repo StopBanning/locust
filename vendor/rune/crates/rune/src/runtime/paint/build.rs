@@ -534,7 +534,7 @@ impl<S: 'static> Runtime<S> {
             // A loop runs while someone can be watching it: shown, on screen, visible, motion wanted, and in the window
             // that has focus. A window behind another app's draws its loops where they stand and asks for no frames.
             if self.surface_visible && base_opacity >= 1.0 / 255.0 && !self.reduced_motion
-                && loop_vis
+                && loop_vis && (self.active_modal().is_none() || self.allowed(i))
                 && let Some(track) = track
                 && self.loop_active_here(track) && track.requests_own_frames()
             {

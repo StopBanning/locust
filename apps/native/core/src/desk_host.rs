@@ -1292,3 +1292,27 @@ impl crate::phone_anywhere::DeskCallbacks for DeskHost {
 #[cfg(test)]
 #[path = "desk_voice_tests.rs"]
 mod voice_tests;
+
+#[cfg(test)]
+mod compare_workers_tests {
+    use super::*;
+
+    /// Presses on one comparison wait in order behind the one that runs, and only so many of them.
+    #[test]
+    fn a_comparisons_waiting_presses_are_bounded_and_all_run_once_it_is_free() {
+        let workers = CompareWorkers::new();
+        let (done, finished) = mpsc::channel();
+        let (started, running) = mpsc::channel();
+        let (free, held) = mpsc::channel::<()>();
+        let first = Work { run: Box::new(move || { started.send(()).unwrap(); let _ = held.recv(); }), done: done.clone() };
+        assert!(workers.submit("cmp_one".into(), first));
+        running.recv_timeout(std::time::Duration::from_secs(10)).expect("the first press runs");
+        let waiting = |key: &str| workers.submit(key.into(), Work { run: Box::new(|| {}), done: done.clone() });
+        for at in 0..CALL_QUEUE { assert!(waiting("cmp_one"), "press {at} waits"); }
+        assert!(!waiting("cmp_one"), "one more is refused, not kept");
+        assert!(!waiting("cmp_two"), "the bound is for them all");
+        free.send(()).unwrap();
+        for _ in 0..=CALL_QUEUE { finished.recv_timeout(std::time::Duration::from_secs(10)).expect("every kept press ran"); }
+        assert!(waiting("cmp_one"), "and there is room again");
+    }
+}

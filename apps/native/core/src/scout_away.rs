@@ -1205,7 +1205,10 @@ impl ScoutAway {
         if !relay.connected() || relay.room().map(|(_, room)| room).as_deref() != Some(held.room.as_str()) {
             return;
         }
-        let mut letter = scout.away_receipt(&held.repo);
+        let Ok(mut letter)=scout.away_receipt_checked(&held.repo) else{
+            st.message=Some("Scout could not read the latest desktop receipt. It will not replace the away look.".into());
+            return;
+        };
         let mark = sha256_b64url(&letter.to_json().to_string());
         if held.told.as_deref() == Some(mark.as_str()) { return; }
         letter.at = (self.deps.now)().to_rfc3339();

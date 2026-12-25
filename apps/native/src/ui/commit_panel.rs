@@ -376,7 +376,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 // the outcome paragraph. The label omits the GitHub prefix.
                 let word = url.strip_prefix("https://github.com/").unwrap_or(url).to_owned();
                 let (folder, shown, url) = (s.commit.folder.clone(), result.clone(), url.clone());
-                card = card.child(row().w_full().wrap().items_baseline()
+                card = card.child(row().w_full().items_baseline()
                     .child(text("Pull request opened: ").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(tone))
                     .child(link(&l, word, false).font(type_::BODY.lh(type_::BODY.size * 1.5))
                         .min_w(0.0).shrink().wrap_anywhere().key("commit-pr-link").cursor(rune::Cursor::Pointer)
