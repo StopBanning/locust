@@ -269,10 +269,10 @@ fn job223_watch_landing_rechecks_the_window_project_and_profile_generation() {
     let desk=crate::desk_reads::Shared::default();
     crate::desk_reads::publish(&s,&desk);
     let generation=crate::desk_reads::scope_stamp(&desk,&store).unwrap();
-    let enqueue=|s:&State,gen| {
+    let enqueue=|s:&State,stamp| {
         let (answer,received)=channel();
         s.pr.browser_watch.lock().unwrap().push(BrowserWatchCall{
-            store:store.clone(),folder:original.clone(),chosen:original.clone(),generation:gen,desk:desk.clone(),url:URL.into(),on:true,
+            store:store.clone(),folder:original.clone(),chosen:original.clone(),generation:stamp,desk:desk.clone(),url:URL.into(),on:true,
             admitted:Arc::new(std::sync::atomic::AtomicU8::new(0)),answer});
         received
     };
