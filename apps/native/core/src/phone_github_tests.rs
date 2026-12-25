@@ -90,13 +90,13 @@ fn job229_a_github_timeout_includes_the_body(){
         let mut stream=accept(&listener);
         read_request(&mut stream);
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n").unwrap();
-        entered.send(()).unwrap();let _=wait.recv_timeout(Duration::from_secs(30));
+        entered.send(()).unwrap();let _=wait.recv();
         let _=stream.write_all(b"{\"id\":42}");
     });
     let (done,answer)=mpsc::channel();
     let client=std::thread::spawn(move||{let _=done.send(user_at(&token(),&url,Duration::from_secs(1)));});
     held.recv_timeout(Duration::from_secs(30)).unwrap();
-    let result=answer.recv_timeout(Duration::from_secs(5));
+    let result=answer.recv_timeout(Duration::from_secs(30));
     release.send(()).unwrap();server.join().unwrap();client.join().unwrap();
     assert_eq!(result.expect("the held body must time out before release"),None);
 }

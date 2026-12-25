@@ -2829,6 +2829,10 @@ enum ComeInResult {
 }
 
 fn come_in(relay: &MemoryRelay, room: &str, pc_key: &str, way: ComeInWay<'_>) -> ComeInResult {
+    come_in_until(relay,room,pc_key,way,Duration::from_secs(3))
+}
+
+fn come_in_until(relay: &MemoryRelay, room:&str,pc_key:&str,way:ComeInWay<'_>,within:Duration)->ComeInResult{
     let phone = new_pc_keys();
     let device = device_id_of(&phone.public_key);
     let keys = link_keys(&phone.private_key, pc_key, room, LinkSide::Device).unwrap();
@@ -2850,7 +2854,7 @@ fn come_in(relay: &MemoryRelay, room: &str, pc_key: &str, way: ComeInWay<'_>) ->
         ComeInWay::Ticket { ticket, .. } => ticket.to_owned(),
     };
     let _ = line.send(json!({ "t": "auth", "as": "pairing", "token": auth_token }).to_string());
-    let ok = rx.recv_timeout(Duration::from_secs(3)).expect("auth reply");
+    let ok = rx.recv_timeout(within).expect("auth reply");
     if ok.get("t").and_then(Value::as_str) != Some("ok") {
         line.close();
         return ComeInResult::Refused(
@@ -2891,7 +2895,7 @@ fn come_in(relay: &MemoryRelay, room: &str, pc_key: &str, way: ComeInWay<'_>) ->
         .to_string(),
     );
     let msg = loop {
-        let f = rx.recv_timeout(Duration::from_secs(3)).expect("pc reply");
+        let f = rx.recv_timeout(within).expect("pc reply");
         if f.get("t").and_then(Value::as_str) == Some("msg") {
             break f;
         }
@@ -2943,6 +2947,96 @@ fn github_pc(relay: &MemoryRelay) -> (TempDir, PhoneAnywhere, Arc<Mutex<Vec<Stri
     pc.set_enabled(true);
     until(3_000, || pc.connected());
     (dir, pc, asked)
+}
+
+
+#[test]
+fn job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait(){
+    use std::{io::{Read,Write},net::TcpListener};
+    if std::env::var_os("LOCUST_JOB229_CORE_HTTP_CHILD").is_none(){
+        let mut child=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","phone_anywhere_tests::job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait","--nocapture","--test-threads=1"])
+            .env("LOCUST_JOB229_CORE_HTTP_CHILD","1").spawn().unwrap();
+        let deadline=Instant::now()+Duration::from_secs(120);
+        loop{
+            if let Some(status)=child.try_wait().unwrap(){assert!(status.success(),"isolated maker link failed");return;}
+            if Instant::now()>=deadline{let _=child.kill();let _=child.wait();panic!("maker link child did not finish");}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let listener=TcpListener::bind("127.0.0.1:0").expect("local GitHub stand-in");
+    listener.set_nonblocking(true).unwrap();
+    // SAFETY: this isolated child has not started app workers.
+    unsafe{std::env::set_var("LOCUST_GITHUB_API",format!("http://{}",listener.local_addr().unwrap()));}
+    let oauth=format!("gho_{}","e".repeat(36)); // made-up token
+    let expected_token=oauth.clone();
+    let (asked,heard)=mpsc::channel();
+    let (answer,answers)=mpsc::channel::<()>();
+    let server=std::thread::spawn(move||{
+        for _ in 0..2{
+            let deadline=Instant::now()+Duration::from_secs(30);
+            let mut socket=loop{match listener.accept(){
+                Ok((socket,_))=>break socket,
+                Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{
+                    assert!(Instant::now()<deadline,"the maker did not reach the actual HTTP stand-in");
+                    std::thread::sleep(Duration::from_millis(5));
+                },
+                Err(e)=>panic!("local HTTP accept: {e}"),
+            }};
+            socket.set_nonblocking(false).unwrap();socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            let mut bytes=Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n"){
+                let mut byte=[0];assert_eq!(socket.read(&mut byte).unwrap(),1);bytes.push(byte[0]);assert!(bytes.len()<16384);
+            }
+            let request=String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /user http/1.1\r\n"));
+            assert!(request.contains(&format!("\r\nauthorization: bearer {expected_token}\r\n")),"missing bearer");
+            asked.send(()).unwrap();
+            answers.recv_timeout(Duration::from_secs(30)).unwrap();
+            let _=socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"id\":42}");
+        }
+    });
+    let dir=TempDir::new("locust-github-real-fixture");
+    let relay=MemoryRelay::with_github(Arc::new(|_,_|{}));
+    let pc=PhoneAnywhere::new(PhoneAnywhereOptions{
+        directory:dir.path().clone(),calls:FakeCalls::new(),relay:Arc::new(||"https://relay.test".into()),
+        refusal:None,changed:None,connect:relay.connector(),now:None,protect_file:Some(Arc::new(|_|Ok(()))),
+        retry_ms:Some(Arc::new(|_|20)),away:None,hooks:None,desk:None,notes:None,
+        github_user:Some(Arc::new(crate::phone_anywhere::github_user)),
+        computer_name:Some(Arc::new(||Some("DESKTOP-1<b>".into()))),mcp:None,
+    });
+    pc.set_enabled(true);
+    until(30_000,||pc.connected());
+    let (room,key)=tie_github(&relay,&pc);
+    for late in [false,true]{
+        let ticket=relay.github_ticket(42).1["ticket"].as_str().unwrap().to_owned();
+        let r=relay.clone();let room=room.clone();let key=key.clone();let token=oauth.clone();
+        let come=std::thread::spawn(move||come_in_until(&r,&room,&key,ComeInWay::Ticket{ticket:&ticket,github:&token},Duration::from_secs(30)));
+        heard.recv_timeout(Duration::from_secs(30)).unwrap();
+        if late{
+            // Real sign-out completes while the actual HTTP request is held.
+            // Re-link the exact same identity, so account comparison alone
+            // cannot accidentally revive this older proof.
+            let copy=pc.clone();
+            let (finished,done)=mpsc::channel();
+            let close=std::thread::spawn(move||{let _=finished.send(copy.github_sign_out());});
+            let out=done.recv_timeout(Duration::from_secs(30)).expect("sign-out must not wait for held HTTP");
+            assert!(pc.github_checks_for_test()>0,"sign-out completed before the GitHub question");
+            assert!(out.github_login.is_none());close.join().unwrap();
+            let _=tie_github(&relay,&pc);
+        }
+        answer.send(()).unwrap();
+        let ComeInResult::Answered{said,..}=come.join().unwrap() else{panic!("expected sealed answer")};
+        if late{
+            assert_eq!(said["kind"],"refused");
+            assert_eq!(said["message"],"Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
+        }else{assert_eq!(said["kind"],"paired");}
+        until(30_000,||pc.github_checks_for_test()==0);
+        assert_eq!(pc.settings().devices.len(),1);
+    }
+    server.join().unwrap();
+    assert!(!std::fs::read_to_string(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap().contains(&oauth),"the bearer token is not saved");
+    pc.dispose();
 }
 
 fn tie_github(relay: &MemoryRelay, pc: &PhoneAnywhere) -> (String, String) {
