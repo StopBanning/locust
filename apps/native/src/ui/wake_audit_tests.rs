@@ -303,3 +303,30 @@ fn job227_visible_scout_receipts_share_one_minute_wake_and_modal_stops_it(){
     let (_,covered)=frame(&mut rt,60.0);
     assert_eq!(source_count(&covered,"scout_cards.rs"),0,"a covered receipt does not keep reading time");
 }
+
+#[test]
+fn job227_home_cover_stops_its_cadence_when_a_real_scroll_clips_it(){
+    let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
+    let mut rt=cover_window(false);
+    rt.set_viewport((1120.0,720.0),1.0);
+    rt.update(|s,_|{
+        for n in 0..24 {
+            let mut mate=s.teammates[0].clone();
+            mate.id=format!("audit-teammate-{n}");mate.name=format!("Fixture {n}");mate.busy=false;
+            s.teammates.push(mate);
+        }
+    });rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let (_,before)=frame(&mut rt,0.1);
+    assert!(source_count(&before,"home_panel.rs")>0);
+    let pane=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("home-pane")).unwrap().rect;
+    rt.wheel(pane[0]+pane[2]/2.0,pane[1]+pane[3]/2.0,-10000.0);
+    rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let cover=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("home-cover")).expect("cover still mounted");
+    assert!(cover.visible[2]<=0.5||cover.visible[3]<=0.5,"actual scroll clips cover: {:?}",cover.visible);
+    let (_,after)=frame(&mut rt,0.1);
+    assert_eq!(source_count(&after,"home_panel.rs"),0,"offscreen cover asks no own frames");
+    rt.wheel(pane[0]+pane[2]/2.0,pane[1]+pane[3]/2.0,10000.0);
+    rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let (_,back)=frame(&mut rt,0.1);
+    assert!(source_count(&back,"home_panel.rs")>0,"same cover visible again resumes");
+}
