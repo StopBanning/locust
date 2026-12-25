@@ -143,15 +143,27 @@ pub(crate) fn ch_width(font: TextStyle,count: f32)->f32 {
 }
 
 /// `.lc-primarybutton`: the one filled control in a dialog, ivory on dark and ink on light, 32 high, semibold 14.
-pub fn primary_button(l: &Look, label: &str, disabled: bool) -> El {
-    let mut e = row()
-        .h(32.0)
+pub fn primary_button(l:&Look,label:&str,disabled:bool)->El{
+    primary_button_kind(l,label,disabled,false)
+}
+
+/// Board actions wrap rather than forcing a long label outside the card
+/// (shell.css:12103–12110).
+pub(crate) fn primary_button_wrapped(l:&Look,label:&str,disabled:bool)->El{
+    primary_button_kind(l,label,disabled,true)
+}
+
+fn primary_button_kind(l: &Look, label: &str, disabled: bool,wrap:bool) -> El {
+    let row=if wrap { row().min_h(32.0).max_w_frac(1.0).min_w(0.0).shrink() }else{row().h(32.0)};
+    let words=text(label.to_owned()).font(TextStyle{weight:600.0,..l.ty.control}).color(l.c("primary-fg"));
+    let words=if wrap{words.wrap_anywhere().shrink().min_w(0.0)}else{words};
+    let mut e = row
         .px(16.0)
         .center_y()
         .radius(l.t.px("radius-button"))
         .fill(l.c("primary-bg"))
         .border(1.0, Color::TRANSPARENT).border_layout()
-        .child(text(label.to_owned()).font(TextStyle { weight: 600.0, ..l.ty.control }).color(l.c("primary-fg")));
+        .child(words);
     if disabled {
         e = e.opacity(0.38);
     } else {
@@ -713,17 +725,25 @@ pub fn composer_box(l: &Look) -> El {
 }
 
 /// `.lc-ghostbutton`: an outlined choice beside the primary one, 32 high, the strong border, secondary words at 14.
-pub fn ghost_button(l: &Look, label: &str) -> El {
+pub fn ghost_button(l:&Look,label:&str)->El{
+    ghost_button_kind(l,label,false)
+}
+pub(crate) fn ghost_button_wrapped(l:&Look,label:&str)->El{
+    ghost_button_kind(l,label,true)
+}
+fn ghost_button_kind(l: &Look, label: &str,wrap:bool) -> El {
     let hover = super::press::ease(super::motion::CONTROL_HOVER_SECONDS);
-    let e = row()
-        .h(32.0)
+    let row=if wrap{row().min_h(32.0).max_w_frac(1.0).min_w(0.0).shrink()}else{row().h(32.0)};
+    let words=text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary"));
+    let words=if wrap{words.wrap_anywhere().min_w(0.0).shrink()}else{words};
+    let e = row
         .px(15.0)
         .center()
         .radius(l.t.px("radius-control"))
         .border(1.0, l.c("border-strong"))
         // The wash and the border both lift (shell.css:11285–11288).
         .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border")).hover_motion(hover, hover)
-        .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")));
+        .child(words);
     focusable(l, e, label, false)
 }
 
