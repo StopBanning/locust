@@ -24,18 +24,57 @@ pub(super) fn poll(s: &mut State) -> bool {
     true
 }
 
-pub(super) fn line(s: &State, l: &crate::look::controls::Look) -> Option<El> {
-    let summary: &UsageSummary = s.usage_line.as_ref().filter(|u| u.turns > 0)?;
+/// Same daily receipts as the full line. Preserve its existing drawing;
+/// the compact chip has the exact CSS spark (shell.css:23888–23915).
+fn spark(summary: &UsageSummary, l: &crate::look::controls::Look, compact: bool) -> El {
     let tall = 14.0_f32;
-    let facts = usage_line_facts(summary);
-    let mut spark = row().gap(1.5).h(tall).items_end().key("usage-line-spark").a11y_hidden();
+    let mut spark = row().gap(if compact { 1.0 } else { 1.5 }).h(tall).items_end().key("usage-line-spark").a11y_hidden();
     for bar in spark_bars(&summary.days, &summary.today) {
-        let h = if bar.turns == 0 { 1.5 } else { (bar.height as f32 * tall).max(2.0) };
-        let colour = if bar.today { l.c("text-primary") } else if bar.turns == 0 { l.c("border-hairline") } else { l.c("text-muted") };
+        let h = if bar.turns == 0 {
+            if compact { 2.0 } else { 1.5 }
+        } else if compact {
+            ((bar.height * 100.0).round() as f32 * 0.01 * tall).max(2.0)
+        } else {
+            (bar.height as f32 * tall).max(2.0)
+        };
+        let colour = if compact {
+            // The today selector follows the empty selector in the stylesheet.
+            if bar.today { l.c("text-secondary") } else if bar.turns == 0 { l.c("border-strong") } else { l.c("text-faint") }
+        } else {
+            if bar.today { l.c("text-primary") } else if bar.turns == 0 { l.c("border-hairline") } else { l.c("text-muted") }
+        };
         let title = format!("{}: {}", day_label(&bar.date), plural(bar.turns, "turn"));
         spark = spark.child(el().w(3.0).h(h).radius(crate::look::shape::USAGE_LINE_LINE_SPARK).fill(colour)
             .key(format!("usage-line-day-{}", bar.date)).label(title.clone()).help(title));
     }
+    spark
+}
+
+/// UsageChip is the same summary action, in the folded accounts header.
+/// FirstLaunch.tsx:690, UsageLine.tsx:82–89, shell.css:23928–23963.
+pub(super) fn chip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    if !s.home.usage_chip.get() { return None; }
+    let summary = s.usage_line.as_ref().filter(|u| u.turns > 0)?;
+    let title = format!("{} in the last 30 days. {OPEN_TITLE}", usage_line_facts(summary));
+    let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+    Some(row().key("usage-chip").role("button").label("Usage")
+        .help(title.clone()).description(title).focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .focus_ring(1.5, 0.0, l.c("focus-edge"))
+        .radius(l.t.px("radius-control")).shrink_weight(0.0)
+        .gap(8.0).px(6.0).py(1.0).center_y()
+        .hover(l.c("hover-surface")).hover_group_focus().hover_motion(hover, hover)
+        .child(spark(summary, l, true))
+        .child(text("Usage").key("usage-chip-word").font(type_::BODY)
+            .color(l.c("text-secondary")).group_color(l.c("text-primary")))
+        .on_press(crate::usage_panel::open))
+}
+
+pub(super) fn line(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    if s.home.usage_chip.get() { return None; }
+    let summary: &UsageSummary = s.usage_line.as_ref().filter(|u| u.turns > 0)?;
+    let facts = usage_line_facts(summary);
+    let spark = spark(summary, l, false);
     Some(
         row()
             .w_full()
@@ -135,4 +174,136 @@ mod tests {
             assert_eq!(rt.help_tooltip().map(|(title, _)| title), Some("Oct 9: 1 turn"));
         }
     }
+
+    // UsageLine.tsx:82–89, FirstLaunch.tsx:690, shell.css:23888–23963.
+    // One real Home, its measured window breakpoint, its drawn accounts
+    // row, and the actual mouse and keyboard roads into the same dialog.
+    #[inline(never)]
+    fn mounted_short_home(dark: bool) {
+        use locust_core::agents::{Auth, Found, Probe};
+        let now = Local.with_ymd_and_hms(2026, 10, 9, 18, 0, 0).single().unwrap();
+        let turn = UsageTurn {
+            conversation: "usage-fixture".into(), at: now.to_rfc3339(), runtime: "claude".into(),
+            model: "claude-opus-4-6".into(), input_tokens: Some(5_000), output_tokens: Some(500),
+            cache_read_tokens: None, cache_write_tokens: None, usd: None, premium_requests: None, plan: false,
+        };
+        let mut earlier = turn.clone();
+        earlier.at = (now - chrono::Duration::days(2)).to_rfc3339();
+        earlier.conversation = "usage-fixture-earlier".into();
+        earlier.input_tokens = None;
+        earlier.output_tokens = None;
+        let summary = usage_summary(&[earlier, turn.clone(), turn], UsageRange::Days30, now);
+        let mut s = State::default();
+        s.demo = true;
+        s.browser.initialized = true;
+        s.appearance = Some(dark);
+        s.settings_panel.agents = Some(vec![Found {
+            id: "opencode".into(), display_name: "OpenCode".into(), installed: true,
+            version: Some("2.1.0".into()), auth: Auth::NotApplicable, ready: true, status: Probe::Ready,
+            unsupported_note: None, through_cli: false, checking: false,
+        }]);
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let mut fonts = rune::text::TextSystem::new(crate::look::BASE_FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(type_::SMOOTHING);
+        let mut rt = Box::new(Runtime::with_text(s, crate::view, (1120.0, 720.0), Env::new(dark, 1.0), fonts));
+        rt.on_key = Some(crate::on_key);
+        rt.window_focus(true);
+        let land = |rt: &mut Runtime<State>| {
+            for _ in 0..6 { rt.settle_all(); rt.frame(0.016); }
+        };
+        let item = |rt: &Runtime<State>, key: &str| rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key));
+        let visible = |rt: &Runtime<State>, key: &str| item(rt, key)
+            .unwrap_or_else(|| panic!("Home has no drawn {key}"));
+        let close_to = |a: f32, b: f32| assert!((a - b).abs() < 0.21, "{a} != {b}");
+        let absent = |rt: &Runtime<State>| {
+            assert!(item(rt, "usage-chip").is_none());
+            assert!(item(rt, "usage-line").is_none());
+        };
+        let click = |rt: &mut Runtime<State>, key: &str| {
+            let (x,y)=rt.find(key).unwrap();
+            rt.pointer_down(x,y);rt.pointer_up(x,y);land(rt);
+        };
+        land(&mut rt);absent(&rt);
+        rt.update(|s,_|s.usage_line=Some(usage_summary(&[],UsageRange::Days30,now)));
+        land(&mut rt);absent(&rt);
+        rt.update(|s,_|s.usage_line=Some(summary));
+        land(&mut rt);
+        let l=crate::look::controls::Look::new(dark);
+        let chip=visible(&rt,"usage-chip");
+        let head=visible(&rt,"home-agents-folded");
+        let mark=visible(&rt,"home-agents-mark-opencode");
+        let show=visible(&rt,"home-agents-show-all");
+        let spark=visible(&rt,"usage-line-spark");
+        let word=visible(&rt,"usage-chip-word");
+        assert!(item(&rt,"usage-line").is_none(),"no full usage line below 741px");
+        assert!(chip.path.starts_with(&(head.path.clone()+"/")),"chip belongs to the real folded accounts row");
+        assert!(mark.rect[0]+mark.rect[2] <= chip.rect[0]+0.21 && chip.rect[0]+chip.rect[2]<=show.rect[0]+0.21,
+            "mark, chip, Show all are in Electron's order");
+        assert_eq!((chip.role, chip.label.as_deref()),("button",Some("Usage")));
+        assert!(chip.focusable && chip.visible[2]>0.0 && chip.visible[3]>0.0);
+        assert_eq!(chip.help.as_deref(),Some("3 turns · 11k tokens in the last 30 days. Every agent and model: limits, activity and what each used"));
+        assert_eq!(chip.fill.a,0.0);
+        close_to(chip.radius,l.t.px("radius-control"));
+        close_to(spark.rect[2],119.0);close_to(spark.rect[3],14.0);
+        close_to(spark.rect[0]-chip.rect[0],6.0);
+        close_to(word.rect[0]-(spark.rect[0]+spark.rect[2]),8.0);
+        close_to(chip.rect[0]+chip.rect[2]-word.rect[0]-word.rect[2],6.0);
+        close_to(chip.rect[3]-word.rect[3],2.0);
+        close_to(word.text_style.unwrap().size,13.0);
+        assert_eq!(word.text_color,Some(l.c("text-secondary")));
+        assert_eq!(word.text.as_deref(),Some("Usage"));
+        let days: Vec<_>=rt.elements().into_iter().filter(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|k.starts_with("usage-line-day-"))).collect();
+        assert_eq!(days.len(),30);
+        for day in &days { close_to(day.rect[2],3.0);close_to(day.radius,1.0); }
+        for pair in days.windows(2) { close_to(pair[1].rect[0]-pair[0].rect[0]-pair[0].rect[2],1.0); }
+        for (key,height,color) in [("usage-line-day-2026-10-07",7.0,"text-faint"),
+            ("usage-line-day-2026-10-08",2.0,"border-strong"),("usage-line-day-2026-10-09",14.0,"text-secondary")] {
+            let bar=visible(&rt,key);close_to(bar.rect[3],height);assert_eq!(bar.fill,l.c(color));
+        }
+        let tree=rt.accessibility_tree();
+        let button=tree.nodes.iter().find_map(|(_,n)|(n.author_id()==Some("usage-chip")).then_some(n)).unwrap();
+        assert_eq!(button.role(),Role::Button);
+        assert_eq!(button.label(),Some("Usage"));
+        assert_eq!(button.description(),chip.help.as_deref());
+        assert!(tree.nodes.iter().all(|(_,n)|!n.author_id().is_some_and(|k|k.starts_with("usage-line-day-"))));
+        let (x,y)=rt.find("usage-chip-word").unwrap();
+        rt.pointer_move(x,y);land(&mut rt);
+        assert_eq!(visible(&rt,"usage-chip").fill,l.c("hover-surface"));
+        assert_eq!(visible(&rt,"usage-chip-word").text_color,Some(l.c("text-primary")));
+        click(&mut rt,"usage-chip");
+        assert!(item(&rt,"usage-dialog").is_some(),"the real chip press opens Usage");
+        click(&mut rt,"usage-close-head");
+        rt.pointer_leave();land(&mut rt);
+        for _ in 0..80 {
+            if visible(&rt,"usage-chip").focused {break;}
+            rt.key(rune::Key::Tab.into());land(&mut rt);
+        }
+        assert!(visible(&rt,"usage-chip").focused,"Tab reaches Usage");
+        assert_eq!(visible(&rt,"usage-chip").fill,l.c("hover-surface"));
+        assert_eq!(visible(&rt,"usage-chip-word").text_color,Some(l.c("text-primary")));
+        rt.key(rune::Key::Enter.into());land(&mut rt);
+        assert!(item(&rt,"usage-dialog").is_some(),"the actual keyboard button opens Usage");
+        click(&mut rt,"usage-close-head");rt.pointer_leave();
+        rt.set_viewport((1120.0,740.0),1.0);land(&mut rt);
+        assert!(item(&rt,"usage-chip").is_some()&&item(&rt,"usage-line").is_none(),"740px is inclusive");
+        rt.set_viewport((1120.0,741.0),1.0);land(&mut rt);
+        assert!(item(&rt,"usage-chip").is_none()&&item(&rt,"usage-line").is_some(),"741px uses the full line");
+        assert!(item(&rt,"usage-line-open").is_some());
+        rt.set_viewport((1120.0,860.0),1.0);land(&mut rt);
+        assert!(item(&rt,"usage-chip").is_none()&&item(&rt,"usage-line").is_some(),"the 860px cover cutoff isn't the chip cutoff");
+        rt.set_viewport((1120.0,720.0),1.0);land(&mut rt);
+        assert!(item(&rt,"usage-chip").is_some());
+        click(&mut rt,"home-agents-show-all");absent(&rt);
+        rt.set_viewport((1120.0,900.0),1.0);land(&mut rt);
+        assert!(item(&rt,"usage-chip").is_none()&&item(&rt,"usage-line").is_some(),"the expanded list has the full line again when tall");
+    }
+
+    #[test]
+    fn job228_home_usage_chip_folds_at_740_and_opens_from_mouse_and_keys() {
+        mounted_short_home(true);
+        mounted_short_home(false);
+    }
+
 }
