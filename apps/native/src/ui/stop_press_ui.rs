@@ -72,7 +72,8 @@ pub(super) fn named(s: &mut State) -> bool {
     let Some(conversation) = s.flight.as_ref().and_then(|f| f.conversation_id.clone()) else {
         return true;
     };
-    s.stopped_by_you = Some(conversation.clone());
+    let marked = send_away::turn_on_screen(s, &conversation);
+    if let Some(turn) = &marked { s.stopped_by_you.insert(turn.clone()); }
     if s.engine != Some(Kind::Native) {
         // Through the door: the start set the window's own turn, so Stop takes its ordinary path.
         stop(s);
@@ -80,7 +81,8 @@ pub(super) fn named(s: &mut State) -> bool {
     }
     // Native: by the engine's registry, before the window's ledger has seen the turn running. By the turn's own id, as
     // an ordinary Stop is: `acknowledged_here` looks for it, and a reply's differs from its conversation's.
-    let turn = send_away::turn_on_screen(s, &conversation).unwrap_or(conversation);
+    let turn = marked.clone().unwrap_or(conversation);
+    s.stopping_person_turn = marked;
     s.stopping_turn = Some(turn.clone());
     s.stopping_receipt_pending = true;
     s.stopping.request(turn, |id| {

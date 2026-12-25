@@ -10,6 +10,14 @@ use std::sync::Mutex;
 /// The conversation of the notification pressed last, until the window opens it.
 static CLICKED: Mutex<Option<String>> = Mutex::new(None);
 
+#[cfg(target_os = "macos")]
+static CLICK_WAKE: Mutex<Option<rune::Waker>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+pub fn set_waker(wake: rune::Waker) {
+    *crate::invariants::lock(&CLICK_WAKE) = Some(wake);
+}
+
 /// Whether this copy can show a notification at all.
 pub fn supported() -> bool {
     #[cfg(target_os = "macos")]
@@ -37,6 +45,13 @@ pub fn show(title: &str, body: &str, conversation: Option<&str>) {
 /// A notification was pressed: the window opens this conversation next.
 pub fn clicked(conversation: &str) {
     *crate::invariants::lock(&CLICKED) = Some(conversation.to_owned());
+    // The window may be hidden and entirely asleep. No user input or timer
+    // is needed to dispatch the clicked notice.
+    #[cfg(target_os = "macos")]
+    {
+        let wake = crate::invariants::lock(&CLICK_WAKE).clone();
+        if let Some(wake) = wake { wake(); }
+    }
 }
 
 /// The conversation whose notification was pressed, once.
@@ -74,6 +89,9 @@ mod mac {
                 let key: &AnyObject = key.as_ref();
                 if let Some(id) = info.objectForKey(key).and_then(|v| v.downcast::<NSString>().ok()) {
                     super::clicked(&id.to_string());
+                } else {
+                    // Focus-only notice (PR news, routine, connection, etc.).
+                    super::clicked("");
                 }
                 done.call(());
             }

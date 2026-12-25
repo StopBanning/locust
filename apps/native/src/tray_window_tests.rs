@@ -360,3 +360,53 @@ fn dock_reopen_opens_the_first_waiting_conversation_from_a_visible_or_hidden_win
         assert_eq!(rig.rt.state.draft.text, "A reply in progress");
     }
 }
+
+#[test]
+fn job229_a_focus_only_notification_reopens_hidden_window_without_changing_conversation() {
+    let mut rig = Box::new(Rig::new(false,false,true));
+    let selected = rig.rt.state.selected;
+    assert!(!rig.seen.visible.get());
+    rig.rt.update(|s, tx| {
+        assert!(crate::open_pressed_notification(s, tx, Some(String::new())));
+    });
+    assert!(rig.seen.visible.get());
+    assert!(rig.seen.doors.borrow().ends_with(&["remove icon","show","focus"]));
+    assert_eq!(rig.rt.state.selected, selected);
+    assert!(rig.rt.state.open_when_listed.is_none());
+}
+
+#[test]
+fn job229_a_waiting_update_is_offered_and_a_tray_pick_uses_the_checked_install_worker() {
+    use locust_core::updates::{AppUpdatePhase, AppUpdateState, UpdateServiceOptions, UpdaterLike, NoFeedUpdater, create_update_service, NOT_READY_MESSAGE, RESTART_AND_INSTALL};
+    let mut rig = Box::new(Rig::new(true,false,true));
+    // No real updater is constructed: the fake unsupported service refuses
+    // a stale cached Ready display when the real request arrives on its worker.
+    let service = create_update_service(UpdateServiceOptions {
+        updater: Box::new(NoFeedUpdater::default()) as Box<dyn UpdaterLike>,
+        current_version: "0.1.0".into(), supported: false, held_back: None,
+        check_only: false, package_url: None, live_mission_count: std::sync::Arc::new(||0),
+        request_quit: std::sync::Arc::new(|_| panic!("a refused install cannot quit")),
+        on_state_change: None, every_build: false,
+    });
+    rig.rt.state.settings_panel.update_service = Some(service);
+    rig.rt.state.settings_panel.update = AppUpdateState {phase:AppUpdatePhase::Ready,..Default::default()};
+    // Only the tray poll: the subsequent app update receipt has not landed yet.
+    rig.rt.update(|s,tx| {poll(s,0.0,tx);});
+    assert!(rig.seen.menus.borrow().last().unwrap().iter().any(|i|i.id==INSTALL && i.label==RESTART_AND_INSTALL && i.enabled));
+    // A queued old menu callback cannot install while an existing request
+    // is pending, even if it bypassed the OS's disabled control.
+    rig.rt.state.settings_panel.install_pending = true;
+    (rig.seen.pick.borrow().as_ref().unwrap())(INSTALL);
+    rig.rt.update(|s,tx| {poll(s,0.0,tx);});
+    assert!(!rig.seen.visible.get());
+    assert!(rig.seen.menus.borrow().last().unwrap().iter().all(|i|i.id!=INSTALL));
+    rig.rt.state.settings_panel.install_pending = false;
+    rig.rt.update(|s,tx| {poll(s,0.0,tx);});
+    (rig.seen.pick.borrow().as_ref().unwrap())(INSTALL);
+    rig.rt.update(|s,tx| {poll(s,0.0,tx);});
+    assert!(rig.seen.visible.get());
+    assert!(rig.rt.state.settings_panel.install_pending);
+    rig.rt.update(crate::update_banner::finish_install_test);
+    assert!(!rig.rt.state.quit_guard.quit_requested);
+    assert_eq!(rig.rt.state.settings_panel.update_refusal.as_deref(), Some(NOT_READY_MESSAGE), "the existing update worker returns its refusal on General");
+}

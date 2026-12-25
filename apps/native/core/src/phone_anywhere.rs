@@ -24,6 +24,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[path="phone_github.rs"]
+mod github;
+pub use github::github_user;
+
 pub const PHONE_ANYWHERE_FILE: &str = "phone-relay.json";
 pub const DEFAULT_RELAY: &str = "https://app.locust.lol";
 pub const CODE_MS: i64 = 10 * 60_000;
@@ -321,6 +325,42 @@ struct InnerState {
     collecting_notes: bool,
     collect_notes_again: bool,
     device_locks: HashMap<String, Arc<Mutex<()>>>,
+    github_epoch:u64,
+    github_closing:bool,
+}
+
+const GITHUB_SIGNED_OUT:&str="Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.";
+const GITHUB_NOT_CHECKED:&str="Locust on your computer could not check your account with GitHub. Sign in again in a moment.";
+
+struct GithubCheck{active:Arc<Mutex<HashSet<String>>>,device:String}
+impl Drop for GithubCheck{
+    fn drop(&mut self){self.active.lock().unwrap_or_else(|e|e.into_inner()).remove(&self.device);}
+}
+
+#[derive(Clone)]
+struct GithubArrival{
+    connection:u64,room:String,from:String,device:String,key:String,link:LinkKeys,name:String,
+}
+impl GithubArrival{
+    fn same_line(&self,st:&InnerState)->bool{
+        st.connected&&st.socket.as_ref().is_some_and(|(id,_)|*id==self.connection)
+            &&st.saved.as_ref().is_some_and(|held|held.room==self.room)
+    }
+    fn current_state(&self,st:&InnerState,account:&(u64,String),epoch:u64)->bool{
+        self.same_line(st)&&!st.disposed&&!st.github_closing&&st.github_epoch==epoch
+            &&st.saved.as_ref().is_some_and(|held|!held.closing&&held.github.as_ref()==Some(account))
+    }
+    fn current(&self,inner:&PhoneAnywhereInner,account:&(u64,String),epoch:u64)->bool{
+        !inner.disposed_flag.load(Ordering::SeqCst)&&self.current_state(&inner.state.lock().unwrap(),account,epoch)
+    }
+    fn refuse(&self,inner:&PhoneAnywhereInner,words:&str){
+        // Only the original room/socket can carry this sealed refusal.
+        if !self.same_line(&inner.state.lock().unwrap()){return;}
+        if let Ok(reply)=seal_json(&self.link.seal,&json!({"v":1,"kind":"refused","message":words}),
+            &aad_of(&self.room,&self.device,Direction::PcToDevice)){
+            inner.send_frame_on(json!({"t":"send","to":self.from,"n":reply.n,"c":reply.c}),Some(self.connection));
+        }
+    }
 }
 
 struct PhoneAnywhereInner {
@@ -338,6 +378,7 @@ struct PhoneAnywhereInner {
     connect_in_flight: Mutex<Vec<std::thread::JoinHandle<()>>>,
     accepting_connects: AtomicBool,
     disposed_flag: AtomicBool,
+    github_checks:Arc<Mutex<HashSet<String>>>,
     wake: Condvar,
     #[cfg(test)]
     wait_wakes: AtomicU64,
@@ -816,6 +857,8 @@ impl PhoneAnywhere {
                     collecting_notes: false,
                     collect_notes_again: false,
                     device_locks: HashMap::new(),
+                    github_epoch:0,
+                    github_closing:false,
                 }),
                 pending: Mutex::new(PendingWaiters::new()),
                 write_lock: Mutex::new(()),
@@ -827,11 +870,17 @@ impl PhoneAnywhere {
                 connect_in_flight: Mutex::new(Vec::new()),
                 accepting_connects: AtomicBool::new(true),
                 disposed_flag: AtomicBool::new(false),
+                github_checks:Arc::new(Mutex::new(HashSet::new())),
                 wake: Condvar::new(),
                 #[cfg(test)]
                 wait_wakes: AtomicU64::new(0),
             }),
         }
+    }
+
+    #[cfg(any(test,feature="test-hooks"))]
+    pub fn github_checks_for_test(&self)->usize{
+        self.inner.github_checks.lock().unwrap().len()
     }
 
     pub fn settings(&self) -> PhoneAnywhereSettings {
@@ -1113,21 +1162,27 @@ impl PhoneAnywhere {
     pub fn github_sign_out(&self) -> PhoneAnywhereSettings {
         let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let has_github = {
-            let st = self.inner.state.lock().unwrap();
-            !st.disposed && st.saved.as_ref().is_some_and(|s| s.github.is_some())
+            let mut st = self.inner.state.lock().unwrap();
+            let had=!st.disposed && st.saved.as_ref().is_some_and(|s| s.github.is_some());
+            if had{st.github_epoch=st.github_epoch.wrapping_add(1);st.github_closing=true;}
+            had
         };
         if !has_github {
             return self.inner.settings_snapshot();
         }
         if !self.inner.command(json!({ "t": "github-close" })) {
-            self.inner.state.lock().unwrap().message = Some(
+            let mut st=self.inner.state.lock().unwrap();
+            st.github_closing=false;
+            st.message = Some(
                 "Locust\u{2019}s relay did not answer. Signing in with GitHub is still on; try again in a moment."
                     .into(),
             );
+            drop(st);
             return self.inner.settings_snapshot();
         }
         {
             let mut st = self.inner.state.lock().unwrap();
+            st.github_closing=false;
             if let Some(held) = st.saved.as_mut() {
                 held.github = None;
             }
@@ -2240,7 +2295,7 @@ impl PhoneAnywhereInner {
                         let n = n.to_owned();
                         let c = c.to_owned();
                         self.spawn_tracked(move |this| {
-                            this.pairing_hello(&from, &k, &n, &c);
+                            this.pairing_hello(conn_id, &from, &k, &n, &c);
                         });
                     }
                     return;
@@ -2256,9 +2311,10 @@ impl PhoneAnywhereInner {
         }
     }
 
-    fn pairing_hello(&self, from: &str, key: &str, n: &str, c: &str) {
+    fn pairing_hello(self:&Arc<Self>, connection:u64, from: &str, key: &str, n: &str, c: &str) {
         let (room, pk) = {
             let st = self.state.lock().unwrap();
+            if !st.socket.as_ref().is_some_and(|(id,_)|*id==connection){return;}
             let Some(held) = st.saved.as_ref() else {
                 return;
             };
@@ -2283,7 +2339,7 @@ impl PhoneAnywhereInner {
         }
         let kind = hello.get("kind").and_then(Value::as_str);
         if kind == Some("signin") {
-            self.signed_in(from, &device, key, link, hello);
+            self.signed_in(connection,room,from, &device, key, link, hello);
             return;
         }
         if kind != Some("pair") {
@@ -2365,107 +2421,81 @@ impl PhoneAnywhereInner {
         self.tell();
     }
 
-    fn signed_in(
-        &self,
-        from: &str,
-        device: &str,
-        key: &str,
-        link: LinkKeys,
-        hello: &Map<String, Value>,
-    ) {
-        let refuse = |words: &str| {
-            let room = {
-                let st = self.state.lock().unwrap();
-                st.saved.as_ref().map(|s| s.room.clone())
-            };
-            if let Some(room) = room
-                && let Ok(reply) = seal_json(
-                    &link.seal,
-                    &json!({ "v": 1, "kind": "refused", "message": words }),
-                    &aad_of(&room, device, Direction::PcToDevice),
-                )
-            {
-                self.send_frame(json!({ "t": "send", "to": from, "n": reply.n, "c": reply.c }));
+    fn signed_in(self:&Arc<Self>, connection:u64, room:String,
+        from:&str, device:&str, key:&str, link:LinkKeys, hello:&Map<String,Value>) {
+        let attempt=GithubArrival{connection,room,from:from.into(),device:device.into(),key:key.into(),
+            link,name:clean_name(hello.get("name"))};
+        let account={
+            let st=self.state.lock().unwrap();
+            if !attempt.same_line(&st){return;}
+            st.saved.as_ref().filter(|s|!s.closing&&!st.disposed&&!st.github_closing).and_then(|s|s.github.clone()).map(|a|(a,st.github_epoch))
+        };
+        let Some((account,epoch))=account else{attempt.refuse(self,GITHUB_SIGNED_OUT);return;};
+        let Some(token)=hello.get("github").and_then(Value::as_str).filter(|t|is_github_token(t)) else{return;};
+        let Some(check)=self.options.github_user.clone() else{attempt.refuse(self,GITHUB_NOT_CHECKED);return;};
+        // A slow HTTPS question never holds the phone's state, serial gate
+        // or tracked relay workers that dispose() joins. Limit outstanding
+        // questions per link and keep no owning link reference across HTTP.
+        let permit={
+            let mut active=self.github_checks.lock().unwrap();
+            if active.len()>=4||!active.insert(device.to_owned()){None}
+            else{Some(GithubCheck{active:self.github_checks.clone(),device:device.into()})}
+        };
+        let Some(permit)=permit else{attempt.refuse(self,GITHUB_NOT_CHECKED);return;};
+        let weak=Arc::downgrade(self);
+        let token=token.to_owned();
+        // The sealed hello is not a persisted request. The sole token copy
+        // here is consumed by the one question and dropped before admission.
+        let fallback=attempt.clone();
+        let run=move||{
+            let _permit=permit;
+            let user=check(&token);drop(token);
+            if let Some(this)=weak.upgrade(){this.finish_github_signin(attempt,account,epoch,user);}
+        };
+        if std::thread::Builder::new().name("locust-github-user".into()).spawn(run).is_err(){fallback.refuse(self,GITHUB_NOT_CHECKED);}
+    }
+
+    fn finish_github_signin(&self,attempt:GithubArrival,account:(u64,String),epoch:u64,user:Option<u64>){
+        // The saved identity may have changed (even out and back to the same
+        // account) while the question waited. Never carry that old proof.
+        if !attempt.current(self,&account,epoch){attempt.refuse(self,GITHUB_SIGNED_OUT);return;}
+        let Some(user)=user else{attempt.refuse(self,GITHUB_NOT_CHECKED);return;};
+        if user!=account.0{
+            attempt.refuse(self,&format!("Locust on your computer is signed in with a different GitHub account ({}). Sign in as that account.",account.1));
+            return;
+        }
+        let token=random_text(32);
+        if !matches!(self.answer_of_on(json!({"t":"allow","device":attempt.device,"hash":sha256_b64url(&token)}),Some(attempt.connection)),CommandAnswer::Ok){
+            attempt.refuse(self,"Locust’s relay did not take this browser. Sign in with GitHub again.");
+            return;
+        }
+        let Ok(reply)=seal_json(&attempt.link.seal,&json!({"v":1,"kind":"paired","device":attempt.device,"token":token}),
+            &aad_of(&attempt.room,&attempt.device,Direction::PcToDevice))else{return;};
+        let admitted={
+            let mut st=self.state.lock().unwrap();
+            if !attempt.current_state(&st,&account,epoch)||self.disposed_flag.load(Ordering::SeqCst){false}
+            else{
+                let now=self.now();
+                let held=st.saved.as_mut().expect("current room");
+                held.devices.retain(|d|d.id!=attempt.device);
+                held.devices.push(SavedDevice{id:attempt.device.clone(),name:attempt.name.clone(),key:attempt.key.clone(),
+                    added:now,seen:Some(now),seq:0,push:None,desk:true,desk_seen:HashMap::new(),via:Some("github".into())});
+                st.keys.insert(attempt.device.clone(),attempt.link.clone());
+                st.message=None;
+                true
             }
         };
-        let (room, account) = {
-            let st = self.state.lock().unwrap();
-            let Some(held) = st.saved.as_ref() else {
-                return;
-            };
-            if held.closing {
-                refuse("Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
-                return;
-            }
-            (held.room.clone(), held.github.clone())
-        };
-        let Some((account_user, account_login)) = account else {
-            refuse("Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
-            return;
-        };
-        let Some(gh_token) = hello.get("github").and_then(Value::as_str) else {
-            return;
-        };
-        if !is_github_token(gh_token) {
-            return;
+        if !admitted{
+            // The relay may have accepted a hash, but no browser ever gets
+            // its token or a key in this room. Do not delete a potentially
+            // newer pairing for the same device on ambiguous acknowledgement.
+            attempt.refuse(self,GITHUB_SIGNED_OUT);return;
         }
-        let github_user = self
-            .options
-            .github_user
-            .as_ref()
-            .and_then(|f| f(gh_token));
-        let Some(user) = github_user else {
-            refuse("Locust on your computer could not check your account with GitHub. Sign in again in a moment.");
-            return;
-        };
-        if user != account_user {
-            refuse(&format!(
-                "Locust on your computer is signed in with a different GitHub account ({account_login}). Sign in as that account."
-            ));
-            return;
+        // Install the key before replying: a browser can use it immediately.
+        if self.persist().is_err(){
+            self.state.lock().unwrap().message=Some("The new phone could not be saved. It works until Locust closes.".into());
         }
-        let name = clean_name(hello.get("name"));
-        let token = random_text(32);
-        let allowed = self.command(json!({
-            "t": "allow",
-            "device": device,
-            "hash": sha256_b64url(&token),
-        }));
-        if !allowed {
-            refuse("Locust\u{2019}s relay did not take this browser. Sign in with GitHub again.");
-            return;
-        }
-        let Ok(reply) = seal_json(
-            &link.seal,
-            &json!({ "v": 1, "kind": "paired", "device": device, "token": token }),
-            &aad_of(&room, device, Direction::PcToDevice),
-        ) else {
-            return;
-        };
-        self.send_frame(json!({ "t": "send", "to": from, "n": reply.n, "c": reply.c }));
-        {
-            let mut st = self.state.lock().unwrap();
-            let Some(held) = st.saved.as_mut() else {
-                return;
-            };
-            held.devices.retain(|d| d.id != device);
-            let now = self.now();
-            held.devices.push(SavedDevice {
-                id: device.to_owned(),
-                name,
-                key: key.to_owned(),
-                added: now,
-                seen: Some(now),
-                seq: 0,
-                push: None,
-                desk: true,
-                desk_seen: HashMap::new(),
-                via: Some("github".into()),
-            });
-            st.keys.insert(device.to_owned(), link);
-            st.message = None;
-        }
-        let _ = self.persist();
+        self.send_frame_on(json!({"t":"send","to":attempt.from,"n":reply.n,"c":reply.c}),Some(attempt.connection));
         self.tell();
     }
 
@@ -2487,6 +2517,7 @@ impl PhoneAnywhereInner {
                 false
             } else {
                 held.github = next;
+                st.github_epoch=st.github_epoch.wrapping_add(1);
                 true
             }
         };

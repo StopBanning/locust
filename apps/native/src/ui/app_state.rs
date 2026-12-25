@@ -340,7 +340,8 @@ pub(super) struct State {
     pub(super) chat_mode_chip_hover: bool,
     pub(super) hover: crate::hover::HoverState,
     /// The conversation whose run the person stopped from this window.
-    pub(super) stopped_by_you: Option<String>,
+    /// Person-pressed Stop, by admitted mission ID, for this window session.
+    pub(super) stopped_by_you: std::collections::HashSet<String>,
     /// The open conversation was opened from its record and has not run since (App.tsx `liveRun.restored`): only then
     /// does its newest turn close with the durable receipt. Any run seen while it is open clears it
     /// (`failed_turn_cards::note_live`), until the conversation is opened again (`begin_ledger`).
@@ -590,6 +591,8 @@ pub(super) struct State {
     pub(super) detached_sends: Vec<send_away::Detached>,
     /// The turn the Stop in `stopping` was pressed on, by its own id. Locust's door is asked by the conversation's.
     pub(super) stopping_turn: Option<String>,
+    // Unlike stopping_turn, this never contains a legacy conversation alias.
+    pub(super) stopping_person_turn: Option<String>,
     /// Stops sent for starts the person had left, and any other that failed, each until its turn is known to be over.
     pub(super) away_stops: Vec<send_away::AwayStop>,
     /// The send on screen as its own start, and how many this window has made (App.tsx:5771 `pendingKeyCounter`).
@@ -931,7 +934,7 @@ impl Default for State {
             folder_chip_hover: false,
             chat_mode_chip_hover: false,
             hover: Default::default(),
-            stopped_by_you: None,
+            stopped_by_you: Default::default(),
             ledger_restored: true,
             own_models: Default::default(),
             own_agents: Default::default(),
@@ -1090,6 +1093,7 @@ impl Default for State {
             send_admitted_rows: Vec::new(),
             detached_sends: Vec::new(),
             stopping_turn: None,
+            stopping_person_turn: None,
             away_stops: Vec::new(),
             send_start: send_away::Start::default(),
             send_starts: 0,

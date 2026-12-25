@@ -74,7 +74,7 @@ impl WindowTray {
             }))?;
             // A failed or slow routine read must not leave a hidden window with no way back.
             let items = tray_menu("", None).into_iter().filter(|item| item.id != DUE).collect::<Vec<_>>();
-            host.host.set_menu(&items);
+            host.set_base_menu(items);
             self.mounted = Some(Mounted {
                 host, picks, saw_hidden: !self.window.visible(), next_beat: f64::NEG_INFINITY,
             });
@@ -196,6 +196,16 @@ pub(crate) fn sync_badge(s: &mut State) {
     }
 }
 
+/// A notification without a mission still brings the window forward.
+pub(crate) fn bring_forward(s: &mut State) {
+    if let Some(tray) = &mut s.quit_guard.tray {
+        tray.leave();
+        tray.window.show();
+        tray.window.focus();
+        s.quit_guard.kept_in_background = false;
+    }
+}
+
 /// Electron main/index.ts:11240–11252,11508–11516 and App.tsx:8684–8687: a Dock activation
 /// opens the first conversation wait, even with the window already visible. Tray menu Open is separate.
 pub(crate) fn reopen(s: &mut State, _has_visible: bool, tx: &mut Tx) -> bool {
@@ -210,7 +220,7 @@ pub(crate) fn reopen(s: &mut State, _has_visible: bool, tx: &mut Tx) -> bool {
             && (s.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == id)
                 || crate::selected_conversation(s).is_some_and(|(_, conv)| conv.conversation_id.as_deref() == Some(id)));
         if !already_open {
-            crate::open_pressed_notification(s, tx, Some(id.to_owned()));
+            crate::open_notification_target(s, tx, Some(id.to_owned()));
         }
     }
     let Some(tray) = &mut s.quit_guard.tray else { return false };
@@ -253,12 +263,31 @@ fn read_words(
     Words { names, live_runs, next_due, away }
 }
 
+fn install_available(s: &State) -> bool {
+    s.settings_panel.update.phase == locust_core::updates::AppUpdatePhase::Ready
+        && !s.settings_panel.install_pending && !s.settings_panel.update_installing
+        && !crate::settings_panel::update_check_pending(s)
+}
+
 pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.quit_guard.tray.is_none() { return false; }
     let engine = crate::drawn_engine_presentation(s);
+    let offer = install_available(s);
     let Some(tray) = &mut s.quit_guard.tray else { return false };
     let Some(mounted) = &mut tray.mounted else { return false };
+    mounted.host.set_update_offer(offer);
     if let Ok(id) = mounted.picks.try_recv() {
+        if id == INSTALL {
+            // A shown menu can be stale. Recheck the held state and use the
+            // exact checked install path (its worker asks the current service).
+            if !offer { return false; }
+            bring_forward(s);
+            // Even if a turn is live (and the composer banner hidden), the
+            // ordinary Updates page shows the same install refusal.
+            crate::settings_panel::open(s);
+            crate::quit_to_install::press(s, tx, crate::update_banner::request_install);
+            return true;
+        }
         let leaves = matches!(id.as_str(), OPEN | AWAY | QUIT);
         act(&id, &RefCell::new(&mut *tray));
         if leaves {

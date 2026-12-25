@@ -1022,7 +1022,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     .or_else(|| teammate.and_then(|t| t.folder.as_deref()));
                 let summary = locust_core::cancellation::summary(&items[from..index], runtime, folder);
                 let last_stop = !items[index + 1..].iter().any(|i| matches!(i, ledger::Item::Note { text, .. } if text == "Stopped"));
-                let by_person = last_stop && s.stopped_by_you.as_deref().is_some_and(|c| Some(c) == s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.as_deref()));
+                let by_person = last_stop && snapshot.is_some_and(|snap| s.stopped_by_you.contains(&snap.tip));
                 // A continued route can hide the intervening User item. Use
                 // the record boundary too (Thread.tsx:1738–1771,1963).
                 let is_recorded_tip = timing.is_none_or(|(at, _)| snapshot.is_some_and(|snap| at + 1 == snap.timings.len()));

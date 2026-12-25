@@ -1243,6 +1243,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .child(
             text_input(&s.rooms.create_name, type_::BODY)
                 .key("room-create-name")
+                .label("Room name")
                 .single_line()
                 .w_full()
                 .px(6.0)
@@ -1320,6 +1321,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .child(
                 text_input(&s.rooms.rename_draft, type_::BODY)
                     .key("room-rename-input")
+                    .label("Room name")
                     .single_line()
                     .grow(1.0)
                     .padding(6.0)
@@ -1560,6 +1562,7 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .child(
                     text_input(&s.rooms.new_task_draft, type_::BODY)
                         .key("room-task-add-input")
+                        .label("Add a task")
                         .single_line()
                         .grow(1.0)
                         .padding(6.0)
