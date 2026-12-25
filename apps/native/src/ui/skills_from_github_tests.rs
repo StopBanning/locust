@@ -272,7 +272,7 @@ fn job227_skill_pack_repository_and_pick_all_are_keyboard_controls() {
     rt.key(rune::Key::Enter.into());rt.frame(0.016);
     assert_eq!(rt.state.skills_from_github.opened,["https://github.com/mattpocock/skills"]);
     tab_to(&mut rt,pack);
-    rt.key(rune::Key::Text(" ".into()).into());rt.frame(0.016);
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
     settle(&mut rt);
     assert_eq!(rt.state.skills_from_github.preview.as_ref().unwrap().source,"mattpocock/skills");
     // Add a second keepable skill to the fake returned preview; picking

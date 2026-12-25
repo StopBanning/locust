@@ -322,4 +322,11 @@ fn job227_sidebar_room_row_activates_by_tab_and_space() {
     let current=|key:&str|tree.nodes.iter().find(|(_,n)|n.author_id()==Some(key)).unwrap().1.aria_current();
     assert_eq!(current("sidebar-room-room_release"),Some(rune::accesskit::AriaCurrent::Page));
     assert_eq!(current("sidebar-room-room_fresh"),None);
+    for _ in 0..200{
+        if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some("sidebar-room-room_fresh")){break;}
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some("sidebar-room-room_fresh")));
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    assert!(matches!(&rt.state.rooms.active,crate::room_screen::RoomView::Room(id) if id=="room_fresh"));
 }

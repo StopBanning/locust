@@ -911,7 +911,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
 
 // HTML buttons take Enter as well as Space. A local key handler also keeps the
 // control reachable without enabling full keyboard access for the entire app.
-fn enter_on_conversation_button(
+pub(super) fn enter_on_conversation_button(
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> impl Fn(&mut State, &rune::KeyEvent, &mut Tx) -> bool {
     move |s, key, tx| {

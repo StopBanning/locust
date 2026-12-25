@@ -1138,6 +1138,7 @@ fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
         let mut cards = row().key("rooms-list").w_full().gap(6.0).flex_wrap();
         for room in &s.rooms.rooms {
             let rid = room.room_id.clone();
+            let open = move |s: &mut State, _: &mut Tx| open_room(s, rid.clone());
             let meta = room_card_meta(room, &s.teammates, now_ms);
             cards = cards.child(
                 col()
@@ -1154,7 +1155,8 @@ fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
                     .label(room.name.clone())
                     .child(text(room.name.clone()).font(rune::TextStyle { weight: 500.0, ..l.ty.control }).color(l.c("text-name")))
                     .child(text(meta).font(l.ty.mono).color(l.c("text-muted")).truncate())
-                    .on_press(move |s: &mut State| open_room(s, rid.clone())),
+                    .on_press_tx(open.clone())
+                    .on_key(crate::sidebar::enter_on_conversation_button(open)),
             );
         }
         body = body.child(col().key("rooms-yours").w_full().gap(4.0).child(label(l, "Your rooms")).child(cards));

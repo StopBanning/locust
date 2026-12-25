@@ -374,11 +374,13 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
     let caption = caption(&l);
     if let Some(owner) = &s.missions.owner {
         let name = s.teammates.iter().find(|t| &t.id == owner).map(|t| t.name.clone()).unwrap_or_else(|| owner.clone());
+        let show_everyone = |s: &mut State, _: &mut Tx| s.missions.owner = None;
         body = body.child(
             band().key("missions-owner-band").role("status").child(
                 filter_chip(&l, &format!("Only {name}’s · Show everyone’s"), true)
                     .key("missions-everyone")
-                    .on_press(|s: &mut State| s.missions.owner = None),
+                    .on_press_tx(show_everyone)
+                    .on_key(crate::sidebar::enter_on_conversation_button(show_everyone)),
             ),
         );
     }
@@ -386,10 +388,12 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
         let mut filters = band().key("missions-filters");
         for name in FILTERS {
             let on = s.missions.filter.as_str() == name || (name == "All" && s.missions.filter.is_empty());
+            let choose = move |s: &mut State, _: &mut Tx| s.missions.filter = name.to_owned();
             filters = filters.child(
                 filter_chip(&l, name, on)
                     .key(format!("missions-filter-{}", name.to_lowercase()))
-                    .on_press(move |s: &mut State| s.missions.filter = name.to_owned()),
+                    .on_press_tx(choose)
+                    .on_key(crate::sidebar::enter_on_conversation_button(choose)),
             );
         }
         body = body.child(filters);
@@ -409,10 +413,24 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
         let delete = if s.conversation_delete_waiting {
             delete.disabled(true).cursor(rune::Cursor::Default).hit()
         } else {
-            delete.hover(l.c("red-tint")).on_press(|s: &mut State| {
+            let press = |s: &mut State, _: &mut Tx| {
                 if s.conversation_delete_waiting { return; }
                 if s.missions.armed { delete_picked(s); } else { s.missions.armed = true; }
-            })
+            };
+            delete.hover(l.c("red-tint")).on_press_tx(press)
+                .on_key(crate::sidebar::enter_on_conversation_button(press))
+        };
+        let clear = |s: &mut State, _: &mut Tx| {
+            s.missions.picked.clear();
+            s.missions.armed = false;
+        };
+        let choose_all = move |s: &mut State, _: &mut Tx| {
+            s.missions.armed = false;
+            if all_picked {
+                s.missions.picked.clear();
+            } else {
+                s.missions.picked = every.iter().cloned().collect();
+            }
         };
         body = body.child(
             // shell.css:20333 `.lc-pickbar`.
@@ -437,10 +455,8 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
                         .hover_group()
                         .group_color(l.c("text-secondary"))
                         .role("button")
-                        .on_press(|s: &mut State| {
-                            s.missions.picked.clear();
-                            s.missions.armed = false;
-                        }),
+                        .on_press_tx(clear)
+                        .on_key(crate::sidebar::enter_on_conversation_button(clear)),
                 )
                 .child(
                     text(select_words)
@@ -450,14 +466,8 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
                         .hover_group()
                         .group_color(l.c("text-secondary"))
                         .role("button")
-                        .on_press(move |s: &mut State| {
-                            s.missions.armed = false;
-                            if all_picked {
-                                s.missions.picked.clear();
-                            } else {
-                                s.missions.picked = every.iter().cloned().collect();
-                            }
-                        }),
+                        .on_press_tx(choose_all.clone())
+                        .on_key(crate::sidebar::enter_on_conversation_button(choose_all)),
                 )
                 // Pushed to the far end, away from Clear: not under the pointer that just did something harmless.
                 .child(row().grow(1.0))
@@ -753,6 +763,7 @@ fn mission_row(
             .min_w(0.0)
             .shrink()
             .truncate());
+    let open = move |s: &mut State, tx: &mut Tx| open_row(s, &leaf, tx);
     let button = row()
         .key(format!("missions-open-{key}"))
         .grow(1.0)
@@ -761,7 +772,8 @@ fn mission_row(
         .py(13.0)
         .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
         .label(entry.title.clone())
-        .on_press_tx(move |s: &mut State, tx| open_row(s, &leaf, tx));
+        .on_press_tx(open.clone())
+        .on_key(crate::sidebar::enter_on_conversation_button(open));
     let button = if narrow {
         // Below `NARROW_BELOW` points of list (shell.css's container query): who and what on the first line, the route, the
         // counts and the cost under them, so the title is never the column squeezed to nothing.

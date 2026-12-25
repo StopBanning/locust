@@ -918,6 +918,10 @@ fn job227_missions_selection_and_filters_are_real_keyboard_controls() {
     };
     tab_to(&mut rt,"missions-everyone");
     assert_eq!(pressed(&rt,"missions-everyone"),Some(rune::accesskit::Toggled::True));
+    rt.repeat_key(KeyEvent { key:Key::Enter,mods:Default::default() });rt.frame(0.016);
+    assert_eq!(rt.state.missions.owner.as_deref(),Some("tm_wren"));
+    rt.key(KeyEvent { key:Key::Enter,mods:rune::Mods { shift:true,..Default::default() } });rt.frame(0.016);
+    assert_eq!(rt.state.missions.owner.as_deref(),Some("tm_wren"));
     activate(&mut rt,Key::Enter);
     assert!(rt.state.missions.owner.is_none()&&has(&rt,"missions-row-c6"));
     tab_to(&mut rt,"missions-filter-running");
@@ -935,14 +939,18 @@ fn job227_missions_selection_and_filters_are_real_keyboard_controls() {
     tab_to(&mut rt,"missions-select-all");
     activate(&mut rt,Key::Enter);
     assert_eq!(said(&rt,"missions-pickbar-count"),"6 selected");
-    tab_to(&mut rt,"missions-delete"); // no activation
+    tab_to(&mut rt,"missions-delete"); // no activation, even a first destructive-confirmation press
     assert!(!rt.state.missions.armed);
+    let delete_key_handler=|rt:&Runtime<State>|rt.keyboard_audit().iter()
+        .find(|row|row["key"]=="missions-delete").unwrap()["custom_key"].as_bool().unwrap();
+    assert!(delete_key_handler(&rt),"the focused control has the local HTML-button Return route");
     rt.update(|s,_|s.conversation_delete_waiting=true);rt.frame(0.016);
     assert!(!element(&rt,"missions-delete").focusable);
     assert!(rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some("missions-delete")).unwrap().1.is_disabled());
+    assert!(!delete_key_handler(&rt),"the disabled control has no Return route");
     rt.update(|s,_|s.conversation_delete_waiting=false);rt.frame(0.016);
     tab_to(&mut rt,"missions-clear");
-    activate(&mut rt,Key::Text(" ".into()));
+    activate(&mut rt,Key::Enter);
     assert!(rt.state.missions.picked.is_empty()&&!has(&rt,"missions-pickbar"));
     assert_eq!(rows(&rt).len(),6);
 }
