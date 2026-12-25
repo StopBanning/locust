@@ -124,7 +124,7 @@ fn lengthen(s:&mut State) {
     for (id,rows) in model_names{s.models.insert(id,rows);}
     for name in s.resolved_model_names.values_mut(){*name=LONG_MODEL.into();}
     for t in &mut s.teammates {
-        if let Some(model)=t.model.as_ref(){s.resolved_model_names.insert(model.clone(),LONG_MODEL.into());}
+        if let (Some(runtime),Some(model))=(&t.runtime,&t.model){s.resolved_model_names.insert(format!("{runtime}:{model}"),LONG_MODEL.into());}
     }
     if let Some((target,_))=s.file_view.as_mut(){target.path=format!("{LONG_PATH}/{}",target.path);}
     if let Some(b)=s.beside.as_mut(){b.title=LONG_TITLE.into();}
@@ -188,6 +188,9 @@ fn pressed(rt:&mut Runtime<State>,key:&str,name:&str)->bool{
 #[inline(never)]
 fn audit_one(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
     let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    // Catalogue spellings are thread-local (teammate_tooltip.rs); a previous
+    // fixture's intentionally long names must not reach the next ordinary one.
+    locust_core::teammate_tooltip::remember_own_models(std::iter::empty());
     let mut s=State::default();
     fixture(&mut s);
     s.demo=true;s.browser.initialized=true;s.reduced_motion.set(true);
