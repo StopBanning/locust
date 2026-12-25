@@ -410,6 +410,8 @@ mod trash_section;
 mod phone_section;
 #[path = "ui/desk_reads.rs"]
 mod desk_reads;
+#[path = "ui/desk_conversations.rs"]
+mod desk_conversations;
 #[path = "ui/your_account_section.rs"]
 mod your_account_section;
 #[path = "ui/side_chat.rs"]
