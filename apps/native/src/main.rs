@@ -5763,6 +5763,9 @@ mod layout_audit_tests;
 #[cfg(test)]
 #[path = "ui/wake_audit_tests.rs"]
 mod wake_audit_tests;
+#[cfg(test)]
+#[path = "ui/keyboard_audit_tests.rs"]
+mod keyboard_audit_tests;
 
 #[cfg(test)]
 #[path = "ui/tests.rs"]
