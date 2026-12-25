@@ -653,24 +653,29 @@ fn job225_rerun_recovers_a_lost_settlement_only_when_its_exact_cleanup_is_comple
     std::fs::write(&ledger,wrong.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
     refused(&mut rt,9);
     std::fs::write(&ledger,&correct).unwrap();
+    let mut wrong_project:Vec<serde_json::Value>=correct.lines().map(|l|serde_json::from_str(l).unwrap()).collect();
+    wrong_project[0]["metadata"]["workspaceId"]=json!(locust_core::people::workspace_id(&outside));
+    std::fs::write(&ledger,wrong_project.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
+    refused(&mut rt,10);
+    std::fs::write(&ledger,&correct).unwrap();
     let branch=format!("locust/{}",locust_core::compare::compare_tree_id(&child,CompareSlotId::A));
     git(&["branch",&branch]);
-    refused(&mut rt,10);
+    refused(&mut rt,11);
     git(&["branch","-D",&branch]);
     // A deleted directory alone is not proof that git removed the
     // worktree record. The shortcut must not run git's mutating actions.
     git(&["worktree","add","--detach",copy.to_str().unwrap()]);
     std::fs::remove_dir_all(&copy).unwrap();
-    refused(&mut rt,11);
+    refused(&mut rt,12);
     git(&["worktree","prune","--expire","now"]);
     assert!(!copy.exists()&&!other_copy.exists());
-    let next=compare_call(&mut rt,&relay,&browser,12,"compare:rerun",json!([origin,1,true]));
+    let next=compare_call(&mut rt,&relay,&browser,13,"compare:rerun",json!([origin,1,true]));
     assert_eq!(next["ok"],true,"a deliberate press may mark an already-cleaned exact child settled: {next}");
     assert!(comparisons.get(&child).unwrap().unwrap().settled);
     assert!(!copy.exists()&&!other_copy.exists()&&origin_copy.is_dir());
     pump_until(&mut rt,"new benchmark safely waits",|s|s.compare.rerun_progress.lock().unwrap().iter().any(|p|p.origin_id==origin&&p.step==RerunStep::Checking));
     assert_eq!(engine.sends.lock().unwrap().len(),count+2);
-    desk_frame(&relay,&browser,13,json!([{"kind":"call","id":"stop-new","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
+    desk_frame(&relay,&browser,14,json!([{"kind":"call","id":"stop-new","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
     pump_until(&mut rt,"new Stop answered",|_|job219_desk_answer(&relay,&browser,"stop-new").is_some());
     pump_until(&mut rt,"new benchmark settled",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
 }
