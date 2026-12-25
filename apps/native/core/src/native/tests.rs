@@ -4900,6 +4900,53 @@ fn turn_deadline_watcher_does_not_poll_and_wakes_immediately_on_finish() {
     assert!((1..=2).contains(&short_wakes), "expected 1..=2 wakes for deadline expiry, got {short_wakes}");
 }
 
+// Electron main/index.ts:3465–3505 uses ordinary admission and its
+// hidden receipt. These run the real fake runtime, not a substitute gate.
+#[test]
+fn job222_panel_run_is_hidden_but_counted_and_uses_the_ordinary_gates() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), fake("success"));
+    let denied = ManagedHere::with(json!({"allowedAgents":["claude"]}));
+    assert!(run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap_err().contains("allowed AI agent"));
+    assert_eq!(turns_recorded(&store),0);
+    drop(denied);
+    let managed = ManagedHere::with(json!({"monthlyLimitUsd":10}));
+    spend_receipt(&t,"fixture_panel_spend",10.0,&chrono::Local::now().to_rfc3339(),false);
+    assert!(run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap_err().contains("10.00 USD"));
+    assert_eq!(turns_recorded(&store),0);
+    drop(managed);
+    let keys=with_running(|m|{
+        let keys:Vec<_>=(0..MAX_LIVE_TURNS).map(|i|format!("fixture-panel-slot-{i}")).collect();
+        for id in &keys {m.insert(id.clone(),Arc::new(AtomicBool::new(false)));}
+        keys
+    });
+    let full=run_once(&codex(&t), &t.0, "Synthetic prompt");
+    with_running(|m|for id in &keys{m.remove(id);});
+    assert_eq!(full.unwrap_err(),too_many_live());
+    assert_eq!(turns_recorded(&store),0);
+    let answer=run_once(&codex(&t), &t.0, "Synthetic prompt").unwrap();
+    assert_eq!(answer,"Hello world");
+    let panel=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(panel.len(),1);
+    let path=store.write_path(&panel[0]).unwrap();
+    let rec=records(&path);
+    assert_eq!(rec[0]["metadata"]["mode"],"ask");
+    assert_eq!(rec[0]["metadata"]["startedBy"]["kind"],"panel-once");
+    assert!(crate::usage_ledger::usage_turns_readable(&store).unwrap().iter().any(|u|u.conversation==panel[0]));
+    assert!(!list_recent(100,true).unwrap().summaries.iter().any(|s|s.mission_id==panel[0]));
+}
+
+#[test]
+fn job222_panel_run_refuses_a_damaged_hidden_receipt_before_an_agent_runs(){
+    let t=Temp::new();let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    store.save_json("panel-runs.json",&json!({"missionIds":"damaged"})).unwrap();
+    let refusal=run_once(&codex(&t),&t.0,"Synthetic prompt").unwrap_err();
+    assert!(refusal.contains("panel run could not be recorded"),"{refusal}");
+    assert_eq!(turns_recorded(&store),0);
+}
+
 /// A panel's short run ("Write it from the changes") answers when it ends, not when its three minutes are up.
 #[test]
 fn a_panel_run_answers_as_soon_as_it_ends() {
