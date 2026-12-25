@@ -506,3 +506,48 @@ fn in_the_compact_layout_the_panel_floats_on_the_right_with_the_drawers_shadow()
     let shadows = look(true).t.shadows("shadow-drawer");
     assert_eq!((shadows[0].x, shadows[0].y, shadows[0].blur), (-18.0, 0.0, 40.0));
 }
+
+#[cfg(unix)]
+#[test]
+fn job228_a_program_asks_and_the_real_terminal_cell_sends_its_mouse_edges() {
+    // Complete status query, then enable SGR press/release and wait for a click
+    // at cell 3,4. No external program except the shell's own stty and dd.
+    let(t,dir)=shell("stty raw -echo; printf '\\033[5n'; r=$(dd bs=1 count=4 2>/dev/null); [ \"$r\" = \"$(printf '\\033[0n')\" ] || exit 4; printf '\\033[?1000;1006hREADY'; a=$(dd bs=1 count=9 2>/dev/null); b=$(dd bs=1 count=9 2>/dev/null); [ \"$a\" = \"$(printf '\\033[<0;3;4M')\" ] && [ \"$b\" = \"$(printf '\\033[<0;3;4m')\" ] && printf 'CLICK RECEIVED'");
+    let screen=t.screen.clone();
+    wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.0,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    let (cw,ch)=cell_size();
+    let [x,y]=rt.state.terminal.origin;
+    let point=(x+2.5*cw,y+3.5*ch);
+    rt.pointer_down(point.0,point.1);rt.frame(0.016);
+    rt.pointer_up(point.0,point.1);rt.frame(0.016);
+    wait_for(&screen,"CLICK RECEIVED");
+    assert!(rt.state.terminal.selection.is_none());
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn job228_reporting_off_or_platform_selection_modifier_does_not_send_mouse_input() {
+    for enabled in [false,true] {
+        let script=if enabled{"stty raw -echo; printf '\\033[?1002;1006hREADY'; r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] && printf 'ONLY KEY'"}else{"stty raw -echo; printf READY; r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] && printf 'ONLY KEY'"};
+        let(t,dir)=shell(script);
+        let screen=t.screen.clone();wait_for(&screen,"READY");
+        let mut rt=Box::new(panel(1219.0,true,|s|s.terminal.tabs.push(t.into())));
+        for _ in 0..4{rt.frame(0.016);}
+        let (cw,ch)=cell_size();let[x,y]=rt.state.terminal.origin;
+        if enabled{
+            // Native host uses the same modifier receipt as a pointer event.
+            rt.set_modifiers(rune::Mods{shift:!cfg!(target_os="macos"),alt:cfg!(target_os="macos"),..Default::default()});
+        }
+        rt.pointer_down(x+0.5*cw,y+0.5*ch);rt.frame(0.016);
+        rt.pointer_move(x+3.5*cw,y+0.5*ch);rt.frame(0.016);
+        rt.pointer_up(x+3.5*cw,y+0.5*ch);rt.frame(0.016);
+        assert!(rt.state.terminal.selection.is_some(),"drag selected words instead of reporting");
+        rt.set_modifiers(Default::default());
+        rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+        wait_for(&screen,"ONLY KEY");
+        drop(rt);let _=std::fs::remove_dir_all(dir);
+    }
+}
