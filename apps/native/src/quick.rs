@@ -1097,6 +1097,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(
             text_input(&s.draft, type_::BODY)
                 .key("quick-composer")
+                // The same spoken message seat as Composer.tsx:2239.
+                .label("Message")
                 .placeholder(format!("Ask {name}…"), p.muted)
                 .color(p.text)
                 .grow(1.0)
@@ -1398,6 +1400,17 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn job229_quick_composer_has_the_messages_spoken_name() {
+        let mut s=State::default();empty_scene(&mut s);
+        let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+        let mut rt=Box::new(rune::Runtime::with_text(s,view,(560.0,340.0),rune::Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::BASE_FONTS,crate::look::FAMILIES)));
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        assert!(rt.accessibility_tree().nodes.iter().any(|(_,n)|n.author_id()==Some("quick-composer")
+            &&n.label()==Some("Message")&&matches!(n.role(),rune::accesskit::Role::TextInput|rune::accesskit::Role::MultilineTextInput)));
+    }
 
     fn working(now: Instant) -> State {
         let mut s = State::default();
