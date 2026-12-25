@@ -941,9 +941,6 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         reply_box
                     };
                     msg = msg.child(reply_box);
-                    if let Some(chips) = pull_request_chip::link_chips_for_text(s, &shown, p) {
-                        msg = msg.child(chips);
-                    }
                 }
                 // Thread.tsx:436–467: the files it handed over and the tasks it suggests are each a row of their own under
                 // the reply, at its indent, the column's gap apart; a reply's own row is as tall as its face at least.

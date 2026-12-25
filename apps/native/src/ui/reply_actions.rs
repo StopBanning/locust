@@ -1104,6 +1104,7 @@ pub(super) fn inline_markdown_spans(
                 }
             }
             rune_kit::markdown::Style::LinkNote => sp = style.link_note_drawn(a, b, font.size),
+            rune_kit::markdown::Style::LinkStatus => sp = sp.size(font.size * 0.82).weight(500.0),
             rune_kit::markdown::Style::Strike => continue,
         }
         spans.push(sp);
@@ -1285,6 +1286,7 @@ fn prose_flex_items(
     can_draft: bool,
     chip_reply: u64,
     file_menu_owner: Option<&inline_file_menu::Owner>,
+    link_status: &rune_kit::markdown::LinkStatus,
 ) -> Vec<El> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1295,16 +1297,23 @@ fn prose_flex_items(
         rune_kit::markdown::Block::Para(i) => Some(i),
         _ => None,
     });
-    let (plain, spans, strikes, links, rings, file_spans) = match inl {
+    let (plain, spans, strikes, links, rings, file_spans, statuses) = match inl {
         Some(mut i) => {
             rune_kit::markdown::add_link_notes(&mut i, crate::markdown_prep::link_host_note);
+            rune_kit::markdown::add_link_statuses(&mut i,link_status);
+            let statuses:Vec<_>=i.spans.iter().filter_map(|(a,b,kind)| {
+                if !matches!(kind,rune_kit::markdown::Style::LinkStatus){return None}
+                let (_,_,url)=i.links.iter().find(|l|l.1==*a)?;
+                let (_,said,style)=link_status(url,font.size)?;
+                Some((*a,*b,said,style))
+            }).collect();
             let sp = inline_markdown_spans(&i, p, font);
             let st = inline_strike_ranges(&i);
             let rg = inline_code_rings(&i, p);
             let files = inline_file_menu::spans(&i);
-            (i.text, sp, st, i.links, rg, files)
+            (i.text, sp, st, i.links, rg, files, statuses)
         }
-        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
     if plain.is_empty() {
         return Vec::new();
@@ -1325,6 +1334,9 @@ fn prose_flex_items(
             item = wire_inline_links(item, &links, p, can_draft, chip_reply, file_menu_owner);
         }
         item = inline_file_menu::wire(item, &file_spans, 0..total, file_menu_owner);
+        for (i,(a,b,said,style)) in statuses.iter().enumerate(){
+            item=item.inline_status(*a..*b,format!("link-status-{i}"),said.clone(),*style);
+        }
         if trail_space {
             item = item.mr(space_w);
         }
@@ -1338,7 +1350,7 @@ fn prose_flex_items(
             idx += 1;
         }
         let start = idx;
-        while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+        while idx < bytes.len() && (!bytes[idx].is_ascii_whitespace() || statuses.iter().any(|(a,b,_,_)|*a<=idx&&idx<*b)) {
             idx += 1;
         }
         if start < idx {
@@ -1393,6 +1405,11 @@ fn prose_flex_items(
                 item = wire_inline_links(item, &word_links, p, can_draft, chip_reply, file_menu_owner);
             }
             item = inline_file_menu::wire(item, &file_spans, start..end, file_menu_owner);
+            for (i,(a,b,said,style)) in statuses.iter().enumerate(){
+                if start<=*a && *b<=end {
+                    item=item.inline_status(a-start..b-start,format!("link-status-{i}"),said.clone(),*style);
+                }
+            }
             if k + 1 < count || trail_space {
                 item = item.mr(space_w);
             }
@@ -1412,6 +1429,7 @@ fn render_inline_math_para(
     can_draft: bool,
     chip_reply: u64,
     file_menu_owner: Option<&inline_file_menu::Owner>,
+    link_status: &rune_kit::markdown::LinkStatus,
 ) -> El {
     let space_w = (rune::text::measure("x x", &[], font, None).0
         - rune::text::measure("xx", &[], font, None).0)
@@ -1432,14 +1450,14 @@ fn render_inline_math_para(
                     if let Some(ws) = slice.rfind(char::is_whitespace) {
                         let body = &slice[..ws];
                         let attach = &slice[ws..].trim_start();
-                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply, file_menu_owner));
+                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply, file_menu_owner, link_status));
                         pending_prefix = Some((*attach).to_owned());
                     } else {
                         pending_prefix = Some(slice.to_owned());
                     }
                 } else {
                     let trail = slice.ends_with(char::is_whitespace) || next_is_math;
-                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply, file_menu_owner));
+                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply, file_menu_owner, link_status));
                 }
             }
             InlinePiece::Math { alt, src, baseline } => {
@@ -1490,11 +1508,11 @@ fn render_inline_math_para(
                     });
                 let mut unit = row().items_center();
                 if let Some(pre) = pending_prefix.take() {
-                    unit = unit.children(prose_flex_items(&pre, p, font, space_w, false, can_draft, chip_reply, file_menu_owner));
+                    unit = unit.children(prose_flex_items(&pre, p, font, space_w, false, can_draft, chip_reply, file_menu_owner, link_status));
                 }
                 unit = unit.child(img_el);
                 if let Some(suf) = suffix {
-                    unit = unit.children(prose_flex_items(&suf, p, font, space_w, false, can_draft, chip_reply, file_menu_owner));
+                    unit = unit.children(prose_flex_items(&suf, p, font, space_w, false, can_draft, chip_reply, file_menu_owner, link_status));
                 }
                 if after_space {
                     unit = unit.mr(space_w);
@@ -1656,6 +1674,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let secondary = p.secondary;
 
     let file_menu_owner = inline_file_menu::owner(s);
+    let link_status=crate::pull_request_chip::reply_statuses(s,body,p);
     let render_md_chunk = |chunk: String, chunk_base: usize| -> El {
         let frame_palette = page;
         let picture_palette = page;
@@ -1688,6 +1707,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             })
             // The same host in the line, muted, when the link's own words do not name it (ThreadItems.tsx:85-94).
             .link_note(crate::markdown_prep::link_host_note)
+            .link_status(link_status.clone())
             // A table's status as a chip, a colour code's swatch (statusChips.ts, hexColourOf).
             .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
             .image_frame(move |shown, frame| {
@@ -1931,6 +1951,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                         can_draft,
                         chip_reply,
                         file_menu_owner.as_ref(),
+                        &link_status,
                     )
                 ),
             };

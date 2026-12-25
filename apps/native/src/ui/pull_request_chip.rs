@@ -1032,6 +1032,49 @@ fn linked_words_in(s:Option<&State>,body:&str,style:rune::TextStyle,p:&Palette)-
     links.into_iter().fold(drawn, El::link)
 }
 
+/// The Markdown reply consumes the same held link-watch receipts as the
+/// person's message. Capture this reply's finite address set; the renderer
+/// must not ask for another read or retain all window state.
+pub(super) fn reply_statuses(s:&State,body:&str,p:&Palette)->rune_kit::markdown::LinkStatus {
+    let mut states=std::collections::HashMap::new();
+    for piece in pull_requests::conversation_pieces(body) {
+        if let ConversationPiece::Link {href,pull,issue,..}=piece {
+            let l=crate::look::controls::Look::of(p);
+            let read=if let Some(link)=pull.as_ref().and_then(|addr|s.pr.link_watch.current(addr)) {
+                let (ink,bg)=match link.state {
+                    PullRequestState::Open=>("green-text","green-tint"),
+                    PullRequestState::Draft=>("text-muted","chip-bg"),
+                    PullRequestState::Merged=>("violet-text","violet-tint"),
+                    PullRequestState::Closed=>("red-text","red-tint"),
+                };
+                let dot=match link.checks {
+                    PullLinkChecks::Passing=>Some(l.c("green")),
+                    PullLinkChecks::Failing=>Some(l.c("red")),
+                    PullLinkChecks::Running=>Some(l.c("amber")),
+                    PullLinkChecks::None=>None,
+                };
+                Some((pull_link_word(link.state),pull_link_hover(link),l.c(ink),l.c(bg),dot))
+            }else if let Some(link)=issue.as_ref().and_then(|addr|s.pr.issue_watch.current(addr)){
+                let (ink,bg)=match link.state {
+                    IssueLinkState::Open=>("green-text","green-tint"),
+                    IssueLinkState::ClosedCompleted=>("violet-text","violet-tint"),
+                    IssueLinkState::ClosedNotPlanned=>("text-muted","chip-bg"),
+                };
+                Some((issue_link_word(link.state),issue_link_hover(link),l.c(ink),l.c(bg),None))
+            }else{None};
+            if let Some(read)=read { states.insert(href,read); }
+        }
+    }
+    std::rc::Rc::new(move |url,base| {
+        let (word,said,fg,bg,dot)=states.get(url)?;
+        let size=base*0.82;
+        Some(((*word).to_owned(),said.clone(),rune::InlineStatusStyle{
+            margin_before:size*0.4,padding:size*0.5,height:size*1.6,rise:size*0.06,
+            fg:*fg,bg:*bg,dot:dot.map(|c|(size*0.45,size*0.35,c)),
+        }))
+    })
+}
+
 /// `.lc-link__host`'s `font-size: 0.86em` (shell.css:16395).
 const LINK_HOST_EM: f32 = 0.86;
 
