@@ -566,3 +566,40 @@ fn job228_routine_step_mode_copy_and_goal_choices_have_real_keyboard_seats() {
     assert!(rt.state.routines.entry["untilCheck"].is_null());
     assert!(rt.find("routine-editor-name").is_some());
 }
+
+// Composer.tsx:2040–2076: ordinary option buttons in the completion list.
+// Choose a fixture file, only attaching its path to the draft.
+#[test]
+fn job228_completion_file_option_can_be_attached_by_keyboard() {
+    let mut rt = window(crate::scenes::composer_mention_scene);
+    let choice = tab_to(&mut rt,"file-completion-0");
+    assert_eq!(choice.role,"option");
+    let path=choice.help.expect("the path of the drawn completion");
+    assert!(choice.label.as_deref().unwrap().contains(&path));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert!(rt.state.attached.contains(&path));
+    assert_eq!(rt.state.draft.text.trim_end(),"Please read");
+    assert!(rt.find("at-menu").is_none());
+    assert_eq!(focused(&rt).and_then(|e|e.key).as_deref(),Some("composer"));
+}
+
+// Composer.tsx:1870–1874. Both choices are keyboard seats, but only the
+// choose-folder button is pressed, with the headless picker left unanswered.
+#[test]
+fn job228_folder_refusal_choices_have_keyboard_seats_and_choose_opens_picker() {
+    let mut rt = window(|s| {
+        team_scene(s);
+        s.home.folder_path=Some("/".into());
+        folder_confirmation::hold_send(s);
+    });
+    let start = tab_to(&mut rt,"folder-question-start");
+    assert_eq!(start.label.as_deref(),Some("Start here"));
+    let choose=tab_to(&mut rt,"folder-question-choose");
+    assert_eq!(choose.label.as_deref(),Some("Choose another folder"));
+    press_key(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.file_dialog().expect("the actual host picker").0,rune::FileDialogKind::Folder);
+    assert!(rt.find("folder-question").is_some());
+    rt.resolve_file_dialog(None).unwrap();
+    settle(&mut rt);
+    assert!(rt.find("folder-question").is_some());
+}
