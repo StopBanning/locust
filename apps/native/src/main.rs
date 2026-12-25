@@ -5753,6 +5753,9 @@ mod reading_font_tests;
 #[cfg(test)]
 #[path = "ui/layout_audit_tests.rs"]
 mod layout_audit_tests;
+#[cfg(test)]
+#[path = "ui/wake_audit_tests.rs"]
+mod wake_audit_tests;
 
 #[cfg(test)]
 #[path = "ui/tests.rs"]

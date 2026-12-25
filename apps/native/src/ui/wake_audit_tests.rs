@@ -1,0 +1,196 @@
+//! Mounted idle audit: follow only requests the real Runtime makes for the next
+//! frame, never advance an idle scene with a synthetic display-link pulse.
+use super::*;
+use rune::{Runtime,Tx};
+use std::collections::BTreeMap;
+use std::hash::{Hash,Hasher};
+
+const MINUTE:f64=60.0;
+const FRAME:f64=1.0/60.0;
+// This is a dense-wake witness, not a fictional count over 60 seconds. A
+// spinner asking for every frame is fully identified in a short sample. Only
+// quiet/sparse scenes follow their exact deadlines for a whole minute.
+const DENSE_LIMIT:usize=12;
+const MAX_EVENTS:usize=64;
+
+fn paint_signature(rt:&Runtime<State>)->u64 {
+    let mut hash=std::collections::hash_map::DefaultHasher::new();
+    rt.instances.len().hash(&mut hash);
+    for i in &rt.instances {
+        for v in [i.rect,i.radii,i.fill,i.border,i.params,i.uv,i.clip] {
+            for n in v {n.to_bits().hash(&mut hash);}
+        }
+        i.fade.hash(&mut hash);
+    }
+    hash.finish()
+}
+
+// The actual cover's existing test clock must follow the same simulated
+// time as main::poll (instead of relying on wall seconds during compilation).
+fn frame(rt:&mut Runtime<State>,dt:f64)->(bool,Vec<(&'static str,u32,bool,std::time::Duration)>) {
+    home_panel::COVER_CLOCK.with(|v|v.set(Some(1000.0+rt.clock+dt)));
+    Tx::audit_wakes(||rt.frame(dt))
+}
+struct CoverClock(Option<f64>);
+impl Drop for CoverClock {
+    fn drop(&mut self){home_panel::COVER_CLOCK.with(|v|v.set(self.0));}
+}
+
+#[derive(Default)]
+struct Walk {
+    frames:usize, draws:usize, commits:u64, dense:bool,
+    asks:BTreeMap<(&'static str,u32,bool),(usize,f64,f64)>,
+    timers:[usize;3],
+    loops:BTreeMap<String,(bool,bool)>,
+}
+impl Walk {
+    fn ask(&mut self,reqs:Vec<(&'static str,u32,bool,std::time::Duration)>) {
+        for (file,line,paint,duration) in reqs {
+            let delay=duration.as_secs_f64();
+            let at=self.asks.entry((file,line,paint)).or_insert((0,delay,delay));
+            at.0+=1;at.1=at.1.min(delay);at.2=at.2.max(delay);
+        }
+    }
+    fn loops(&mut self,rt:&Runtime<State>) {
+        for e in rt.elements().into_iter().filter(|e|e.loop_phase.is_some()) {
+            let drawn=e.opacity>1.0/255.0&&e.visible[2]>0.5&&e.visible[3]>0.5&&!e.inert&&!e.exiting;
+            let old=self.loops.entry(e.path).or_insert((false,false));
+            old.0|=drawn;old.1|=e.moving;
+        }
+    }
+}
+
+#[inline(never)]
+fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
+    let start=rt.clock;let end=start+MINUTE;
+    let mut out=Walk::default();let mut consecutive=0usize;
+    let mut paint=paint_signature(rt);let commits=rt.stats.commits;
+    out.loops(rt);
+    while out.frames<MAX_EVENTS {
+        let wake=rt.wake_deadline();
+        let moving=rt.animating||rt.live_pending();
+        let Some(target)=wake.into_iter().chain(moving.then_some(rt.clock+FRAME)).min_by(f64::total_cmp) else {break;};
+        if target>end{break;}
+        let delays=rt.wake_audit_deadlines();
+        let next=target.max(rt.clock+FRAME);
+        if next>end {break;}
+        for (i,due) in delays.into_iter().enumerate(){if due.is_some_and(|d|d<=next+1e-8){out.timers[i]+=1;}}
+        consecutive=if next-rt.clock<0.20{consecutive+1}else{0};
+        let (_,requests)=frame(rt,next-rt.clock);
+        out.ask(requests);out.frames+=1;
+        let new_paint=paint_signature(rt);
+        out.draws+=usize::from(new_paint!=paint);paint=new_paint;
+        if consecutive>=DENSE_LIMIT {out.dense=true;break;}
+    }
+    out.loops(rt);
+    out.commits=rt.stats.commits-commits;
+    let complete=!out.dense&&out.frames<MAX_EVENTS;
+    eprintln!("WAKE_CASE\t{name}\t{mode}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{:?}",out.frames,out.draws,out.commits,if complete{MINUTE}else{rt.clock-start},if complete{"complete"}else{"dense-or-capped"},out.timers,rt.wake_audit_deadlines().map(|d|d.map(|v|v-rt.clock)));
+    for ((file,line,paint),(count,least,most)) in &out.asks {
+        // Rust dependency paths may contain a local prefix. Print only the source-relative suffix.
+        let file=file.split_once("apps/native/").map_or_else(||file.split_once("vendor/rune/").map_or(*file,|(_,p)|p),|(_,p)|p);
+        eprintln!("WAKE_SOURCE\t{name}\t{mode}\t{file}:{line}\t{}\t{count}\t{least:.6}\t{most:.6}",if *paint{"paint"}else{"data"});
+    }
+    if out.frames>0 {
+        for (path,(drawn,moving)) in &out.loops {
+            if *moving {eprintln!("WAKE_LOOP\t{name}\t{mode}\t{drawn}\t{path}");}
+        }
+    }
+    out
+}
+
+#[inline(never)]
+pub(super) fn audit_mounted(name:&str,rt:&mut Runtime<State>) {
+    let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
+    // Demo mode guards the entry to real storage/transport/setup. Use the
+    // application's production callback, not a hand-written mock poll.
+    assert!(rt.state.demo&&rt.state.browser.initialized);
+    rt.poll=Some(crate::poll);
+    rt.set_system_reduced_motion(false);rt.settle_all();
+    frame(rt,FRAME);frame(rt,FRAME);
+    let normal=walk_minute(rt,name,"normal");
+    rt.set_system_reduced_motion(true);rt.settle_all();
+    frame(rt,FRAME);frame(rt,FRAME);
+    let reduced=walk_minute(rt,name,"reduced");
+    // Both diagnostic and regression modes share the genuine wake ledger.
+    // The narrowly reviewed normal causes will be named against the first
+    // census; no positive wake allowance by scene count.
+    let _=(normal,reduced);
+}
+
+use super::layout_audit_tests::{routine_fixture,compared_fixture,room_fixture,scout_fixture};
+
+#[inline(never)]
+fn mount(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    locust_core::teammate_tooltip::remember_own_models(std::iter::empty());
+    let mut s=State::default();fixture(&mut s);
+    s.demo=true;s.browser.initialized=true;
+    let dark=s.appearance.unwrap_or(true);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1120.0,720.0),rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.settle_all();rt.frame(FRAME);
+    if let Some(key)=open {
+        let Some((x,y))=rt.find(key) else {eprintln!("WAKE_INACCESSIBLE\t{name}\t{key}");return;};
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();rt.frame(FRAME);
+    }
+    rt.pointer_leave();rt.settle_all();rt.frame(FRAME);
+    audit_mounted(name,&mut rt);
+}
+
+fn named(shard:usize){
+    for (i,(name,scene)) in SCENES.iter().enumerate(){
+        if i%12!=shard {continue;}
+        if name.starts_with("replay"){eprintln!("WAKE_INACCESSIBLE\t{name}\tsaved exchange not a fixture");continue;}
+        mount(name,*scene,None);
+    }
+}
+macro_rules! shards {($($name:ident=$n:expr),*)=>{$(#[test]fn $name(){named($n);})*}}
+shards!(job227_wake_sweep_00=0,job227_wake_sweep_01=1,job227_wake_sweep_02=2,
+    job227_wake_sweep_03=3,job227_wake_sweep_04=4,job227_wake_sweep_05=5,
+    job227_wake_sweep_06=6,job227_wake_sweep_07=7,job227_wake_sweep_08=8,
+    job227_wake_sweep_09=9,job227_wake_sweep_10=10,job227_wake_sweep_11=11);
+
+#[test]
+fn job227_wake_sweep_settings(){
+    for page in settings_pages::SETTINGS_PAGES {
+        let name=format!("settings:{}",page.id.as_str());
+        mount(&name,|s|{
+            team_scene(s);pages::show(s,pages::Page::Settings);
+            s.settings_panel.page=Some(page.id);
+        },None);
+    }
+}
+
+#[test]
+fn job227_wake_sweep_dialogs(){
+    for (name,key) in [("routine-new","routine-new"),("routine-edit","routine-edit-rt_review"),
+        ("routine-run","routine-run-rt_review"),("routine-templates","routine-templates-open"),("routine-export","routine-export-rt_review")]{
+        mount(name,routine_fixture,Some(key));
+    }
+    mount("feedback",|s|{team_scene(s);s.feedback_dialog.suppress_os_open=true;feedback_dialog::open(s,None);},None);
+    mount("quit-guard",|s|{team_scene(s);s.quit_guard.open=true;s.quit_guard.message="A teammate is still working.".into();s.quit_guard.detail="Synthetic detail".into();},None);
+    mount("new-teammate",|s|{people_scene(s);people_panel::edit(s,None);},None);
+    mount("tune",|s|{team_scene(s);s.tune_card=Some(tune_teammate::sample_card("codex"));},None);
+    mount("import",|s|{
+        use locust_core::session_import::{ImportRuntime,ImportableSession};
+        team_scene(s);s.import_dialog.open=true;
+        s.import_dialog.sessions=Some(vec![ImportableSession{runtime:ImportRuntime::Claude,session_id:"synthetic".into(),title:"A sample session".into(),cwd:"/sample/workspace".into(),folder_name:"workspace".into(),updated_at:"2026-11-29T14:00:00Z".into(),bytes:10,open_now:false,folder_missing:false}]);
+    },None);
+}
+#[test]
+fn job227_wake_sweep_panels(){
+    mount("compare-list",|s|{compared_fixture(s,false);s.compare.active_id=None;},None);
+    mount("compare-three-columns",|s|compared_fixture(s,false),None);
+    mount("compare-blind-three-columns",|s|compared_fixture(s,true),None);
+    mount("room-list",|s|room_fixture(s,true),None);
+    mount("room-conversation",|s|room_fixture(s,false),None);
+    mount("room-side-by-side",|s|{room_fixture(s,false);s.rooms.side_by_side=true;},None);
+    mount("new-room",|s|{team_scene(s);room_screen::open_new(s);},None);
+    mount("side-chat",|s|{ledger_transcript_scene(s);s.side_chat=Some(side_chat::presentation_side_fixture("audit-side"));},None);
+    mount("terminal-command",terminal_panel::seed_command_scene,None);
+    mount("scout-ready-card",scout_fixture,None);
+    mount("scout-invite",|s|{scout_fixture(s);s.scout.invite_open=true;},None);
+    mount("scout-settings",|s|{scout_fixture(s);pages::show(s,pages::Page::Settings);s.settings_panel.page=Some(settings_pages::SettingsPageId::App);},None);
+    mount("group-settings",|s|{org_sidebar_scene(s);if let Some(group)=s.org.groups.first(){let id=group.group_id.clone();group_settings_dialog::open(s,&id);}},None);
+    mount("folder-confirmation",|s|{team_scene(s);s.home.folder_path=Some("/".into());folder_confirmation::hold_send(s);},None);
+}

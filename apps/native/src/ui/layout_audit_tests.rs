@@ -288,7 +288,7 @@ fn job226_layout_sweep_settings_pages(){
     }
 }
 
-fn routine_fixture(s:&mut State){
+pub(super) fn routine_fixture(s:&mut State){
     routines_panel::scene(s);
     s.routines.file["routines"][0]["steps"]=serde_json::json!(["Read C:/work/notes.txt and report."]);
     s.routines.file["routines"][0]["inputs"]=serde_json::json!([{"key":"topic","label":"Topic","kind":"text","required":true}]);
@@ -310,7 +310,7 @@ fn job226_layout_sweep_dialogs(){
     },None);
 }
 
-fn compared_fixture(s:&mut State,blind:bool){
+pub(super) fn compared_fixture(s:&mut State,blind:bool){
     use locust_core::compare::{Compare,CompareRoute,CompareSlot,CompareSlotId};
     team_scene(s);pages::show(s,pages::Page::Compare);
     let slot=|slot:CompareSlotId,id:&str|CompareSlot{slot,route:CompareRoute::new("codex","model"),mission_ids:vec![id.into()],refused:None,retried:vec![],folder:None};
@@ -323,7 +323,7 @@ fn compared_fixture(s:&mut State,blind:bool){
     s.compare.active_id=Some("audit-compare".into());s.compare.loaded=true;
 }
 
-fn room_fixture(s:&mut State,list:bool){
+pub(super) fn room_fixture(s:&mut State,list:bool){
     use locust_core::room_store::{PublicRoom,RoomPost};
     team_scene(s);pages::show(s,pages::Page::Rooms);
     let ids=[s.teammates[0].id.clone(),s.teammates[1].id.clone()];
@@ -351,7 +351,7 @@ fn job226_layout_sweep_other_panels(){
     audit_one("terminal-command",terminal_panel::seed_command_scene,None);
 }
 
-fn scout_fixture(s:&mut State){
+pub(super) fn scout_fixture(s:&mut State){
     use locust_core::scout::types::{ScoutCard,ScoutDraft,ScoutFact,ScoutFix,ScoutSettings,ScoutState,ScoutUrgency,card_of};
     home_panel::home_scene(s);
     let at=chrono::DateTime::parse_from_rfc3339("2026-10-23T11:00:00Z").unwrap();
