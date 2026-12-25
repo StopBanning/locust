@@ -554,3 +554,34 @@ fn job228_reporting_off_or_platform_selection_modifier_does_not_send_mouse_input
         drop(rt);let _=std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn job228_osc_reports_the_actual_drawn_theme_after_a_theme_change() {
+    fn report(dark:bool,n:u8)->String{
+        let l=look(dark);
+        let named=if n==11{"bg-chrome"}else{"text-primary"};
+        let hex=l.c(named).hex();
+        let[r,g,b]=[&hex[1..3],&hex[3..5],&hex[5..7]];
+        format!("\\033]{n};rgb:{r}{r}/{g}{g}/{b}{b}\\033\\\\")
+    }
+    let mut script="stty raw -echo; printf READY; ".to_owned();
+    for dark in [true,false]{
+        script.push_str("r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] || exit 4; printf '\\033]10;?;?;?\\007'; ");
+        for n in [10,11,12]{
+            script.push_str(&format!("r=$(dd bs=1 count=25 2>/dev/null); [ \"$r\" = \"$(printf '{}')\" ] || exit 5; ",report(dark,n)));
+        }
+        script.push_str(if dark{"printf DARK; "}else{"printf LIGHT; "});
+    }
+    let(t,dir)=shell(&script);
+    let screen=t.screen.clone();wait_for(&screen,"READY");
+    let mut rt=Box::new(panel(1219.,true,|s|s.terminal.tabs.push(t.into())));
+    for _ in 0..4{rt.frame(0.016);}
+    rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+    wait_for(&screen,"DARK");
+    WINDOW.with(|c|c.set((1219.,false)));
+    rt.update(|_,_|{});rt.frame(0.016);
+    rt.key(Key::Text("x".into()).into());rt.frame(0.016);
+    wait_for(&screen,"LIGHT");
+    drop(rt);let _=std::fs::remove_dir_all(dir);
+}
