@@ -1628,6 +1628,8 @@ mod tests {
         let (x,y)=(issue.rect[0]+1.0,issue.rect[1]+issue.rect[3]/2.0);
         rt.pointer_move(x,y);rt.frame(0.0);rt.frame(1.0);
         assert_eq!(rt.help_tooltip().map(|(words,_)|words),issue.help.as_deref());
+        assert!(!rt.accessibility_action("issue-link-chip",rune::accesskit::Action::Click,None));
+        assert!(!rt.accessibility_action("issue-link-chip",rune::accesskit::Action::Focus,None));
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
         assert!(rt.state.0.opened_links.is_empty(),"a status never opens anything");
         rt.pointer_leave();
@@ -1652,6 +1654,32 @@ mod tests {
         rt.update(|(s,_,_),_|s.pr.issue_watch=LinkWatch::default());
         rt.settle_all();rt.frame(0.016);
         assert!(rt.elements().iter().all(|e|!e.key.as_deref().is_some_and(|k|k.starts_with("issue-link-chip"))),"unknown is not a made-up state");
+    }
+
+
+    // Same actual Rune primitive in the native test binary, which can
+    // exercise the library even when its standalone optional Cargo graph
+    // is unavailable. No app-specific source-copy handler is installed.
+    #[test]
+    fn job230_inline_status_primitive_excludes_derived_words_and_rebreaks_its_geometry(){
+        let mut rt=Runtime::new(4.0f32,|margin,_|text("leftOpen right")
+            .key("sentence").w_full().wrap_anywhere().selectable(true)
+            .link(rune::Link::new(9..14,"after"))
+            .inline_status(4..8,"standing","Open · a title",rune::InlineStatusStyle{
+                margin_before:*margin,padding:5.0,height:16.0,rise:0.0,bg:Color::BLACK,fg:Color::WHITE,dot:None,
+            }),(250.0,90.0),Env::new(true,1.0));
+        rt.set_tab_visits_controls(true);rt.window_focus(true);
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        let x=|rt:&Runtime<f32>|rt.elements().into_iter().find(|e|e.key.as_deref()==Some("after")).unwrap().rect[0];
+        let before=x(&rt);
+        rt.update(|margin,_|*margin=20.0);rt.settle_all();rt.frame(0.016);
+        assert!((x(&rt)-before-16.0).abs()<0.6,"following text moves with changed inline reservation");
+        assert!(!rt.accessibility_action("standing",rune::accesskit::Action::Focus,None));
+        assert!(!rt.accessibility_action("standing",rune::accesskit::Action::Click,None));
+        let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
+        rt.update(|_,tx|tx.select_all_text("sentence"));
+        rt.key(rune::KeyEvent{key:rune::Key::Command('c'),mods:rune::Mods{cmd:true,..Default::default()}});rt.frame(0.016);
+        assert_eq!(clipboard.text().as_deref().map(String::as_str),Some("left right"));
     }
 
 }
