@@ -316,7 +316,13 @@ fn job223_browser_rerun_checks_only_its_recorded_child_and_shares_the_operation(
     let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
     let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
     let origin=job223_scored_origin(&mut rt,&relay,&browser);
-    let start=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,1,true]));
+    let other=root.0.join("other");std::fs::create_dir(&other).unwrap();
+    rt.update(|s,_|{s.home.folder_path=Some(other.to_string_lossy().into_owned());mirror_desk(s);});
+    let wrong=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,1,true]));
+    assert_eq!(wrong["ok"],false,"{wrong}");
+    assert_eq!(engine.sends.lock().unwrap().len(),3);
+    rt.update(|s,_|{s.home.folder_path=Some(folder.to_string_lossy().into_owned());mirror_desk(s);});
+    let start=compare_call(&mut rt,&relay,&browser,5,"compare:rerun",json!([origin,1,true]));
     assert_eq!(start["ok"],true,"{start}");
     assert_eq!(start["compare"]["compareId"],origin);
     let mut child=None;
@@ -331,12 +337,22 @@ fn job223_browser_rerun_checks_only_its_recorded_child_and_shares_the_operation(
     assert_eq!(row.slots.iter().map(|c|c.mission_ids.len()).collect::<Vec<_>>(),vec![1,1]);
     assert_eq!(engine.sends.lock().unwrap().len(),5);
     assert!(locust_core::compare::begin_operation(&store,&origin).is_err(),"the desktop shares the active origin operation");
-    let duplicate=compare_call(&mut rt,&relay,&browser,5,"compare:rerun",json!([origin,1,true]));
+    let duplicate=compare_call(&mut rt,&relay,&browser,6,"compare:rerun",json!([origin,1,true]));
     assert_eq!(duplicate["ok"],false,"{duplicate}");
-    assert_eq!(compare_call(&mut rt,&relay,&browser,6,"compare:rerun-checked",json!([origin,origin])),false);
+    assert_eq!(compare_call(&mut rt,&relay,&browser,7,"compare:rerun-checked",json!([origin,origin])),false);
     assert_eq!(engine.sends.lock().unwrap().len(),5);
-    assert_eq!(compare_call(&mut rt,&relay,&browser,7,"compare:rerun-checked",json!([origin,child])),true);
-    assert_eq!(compare_call(&mut rt,&relay,&browser,8,"compare:rerun-checked",json!([origin,child])),false);
+    // A stale progress address is not sufficient if the saved row no
+    // longer belongs to this origin. No other batch may be checked.
+    let path=store.root().join("compares.json");
+    let before=std::fs::read(&path).unwrap();
+    let mut altered:serde_json::Value=serde_json::from_slice(&before).unwrap();
+    altered["compares"].as_array_mut().unwrap().iter_mut().find(|r|r["compareId"]==child).unwrap()["rerunOf"]=json!("cmp_wrong");
+    std::fs::write(&path,altered.to_string()).unwrap();
+    let refused=compare_call(&mut rt,&relay,&browser,8,"compare:rerun-checked",json!([origin,child]));
+    std::fs::write(&path,&before).unwrap();
+    assert_eq!(refused,false);
+    assert_eq!(compare_call(&mut rt,&relay,&browser,9,"compare:rerun-checked",json!([origin,child])),true);
+    assert_eq!(compare_call(&mut rt,&relay,&browser,10,"compare:rerun-checked",json!([origin,child])),false);
     pump_until(&mut rt,"benchmark settled",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
     let row=comparisons.get(&child).unwrap().unwrap();
     assert!(row.settled);
@@ -386,12 +402,16 @@ fn job223_browser_rerun_unknown_live_or_admission_never_becomes_finished_or_retr
         let origin=job223_scored_origin(&mut rt,&relay,&browser);
         let (seen,heard)=std::sync::mpsc::channel();let (release,wait)=std::sync::mpsc::channel();
         *engine.hold.lock().unwrap()=Some((seen,wait));
-        let answer=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,3,false]));
+        let answer=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,3,!unknown_send]));
         assert_eq!(answer["ok"],true,"{answer}");
         let mut held=false;pump_until(&mut rt,"held column admission",|_|{held|=heard.try_recv().is_ok();held});
         if unknown_send{engine.lose_next.store(true,Ordering::Release);}else{*engine.live.lock().unwrap()=Err("fixture engine reply lost".into());}
         release.send(()).unwrap();
-        pump_until(&mut rt,"unknown benchmark releases its worker",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+        pump_until(&mut rt,"unknown benchmark releases its worker",|s|{
+            let rows=s.compare.rerun_progress.lock().unwrap();
+            rows.is_empty()||rows.iter().any(|r|r.step==locust_core::compare::RerunStep::Checking)
+        });
+        assert!(rt.state.compare.rerun_progress.lock().unwrap().is_empty(),"unknown live reply must never reach Checking");
         let comparisons=CompareStore::from_store(&store).unwrap();
         let row=comparisons.get(&origin).unwrap().unwrap();
         assert_eq!(row.reruns.len(),1);
