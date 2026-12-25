@@ -932,7 +932,8 @@ fn job227_missions_selection_and_filters_are_real_keyboard_controls() {
     tab_to(&mut rt,"missions-delete"); // no activation
     assert!(!rt.state.missions.armed);
     rt.update(|s,_|s.conversation_delete_waiting=true);rt.frame(0.016);
-    assert!(element(&rt,"missions-delete").disabled&&!element(&rt,"missions-delete").focusable);
+    assert!(!element(&rt,"missions-delete").focusable);
+    assert!(rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some("missions-delete")).unwrap().1.is_disabled());
     rt.update(|s,_|s.conversation_delete_waiting=false);rt.frame(0.016);
     tab_to(&mut rt,"missions-clear");
     activate(&mut rt,Key::Text(" ".into()));

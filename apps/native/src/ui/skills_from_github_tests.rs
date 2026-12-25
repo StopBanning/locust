@@ -290,7 +290,8 @@ fn job227_skill_pack_repository_and_pick_all_are_keyboard_controls() {
     assert!(rt.state.skills_from_github.picked.is_empty());
     rt.update(|s,_|s.skills_from_github.busy=Some(LOOKING));rt.frame(0.016);
     let button=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(pack)).unwrap();
-    assert!(button.disabled&&!button.focusable);
+    assert!(!button.focusable);
+    assert!(rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some(pack)).unwrap().1.is_disabled());
     let store=rt.state.data.as_ref().unwrap();
     assert!(SkillLibrary::for_store(store,Box::new(Offline)).list().is_empty());
 }
