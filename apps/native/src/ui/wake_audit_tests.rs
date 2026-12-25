@@ -99,7 +99,8 @@ fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
         if mode!="normal"&&lanes.contains(&"tracks") {
             // This is the store's actual sampled tracks, not an inference
             // from a moving element's descendants or a painted shape.
-            for (_,node,prop) in rt.scene.store().touched_tracks() {
+            for (track,node,prop) in rt.scene.store().touched_tracks() {
+                if !rt.scene.store().is_active(track){continue;}
                 if let Some((path,_))=rt.element_path(node) {*out.tracks.entry((path.to_owned(),prop.0)).or_default()+=1;}
             }
         }
