@@ -409,6 +409,44 @@ sys.stdin.read()
         assert!(rt.find("resume-from-checkpoint").is_none());
     }
 
+    // The same selected-route road with a stand-in that needs no Unix
+    // permission socket. The Claude witness remains unchanged for Mac.
+    #[test]
+    fn job229_resume_press_on_muse_uses_its_real_driver_and_records_the_switch() {
+        let (_dirs, store, mut rt, cut_short, hook) = interrupted();
+        drop(hook);
+        let _hook=native::hooks::install(store.clone(),Some((PathBuf::from("python3"),vec![
+            format!("{}/scripts/fixtures/m4-muse.py",env!("CARGO_MANIFEST_DIR")),
+            "echo-provider-run".into(),
+        ])));
+        let id=rt.state.ledger.as_ref().unwrap().header.id.clone();
+        rt.update(move |s,_| {
+            pick_composer_model(s,&id,TurnPick{runtime:Some("muse".into()),model:"fixture-muse".into(),effort:Some("high".into()),account:Some(None)});
+            pick_composer_mode(s,"ask".into());
+        });
+        settle(&mut rt);
+        click(&mut rt,"resume-from-checkpoint");
+        pump(&mut rt,"the chosen Muse turn",|s| {
+            if let Some(reason)=s.turn_undo.resume_attempt.as_ref().and_then(|a|a.refusal.get()) {
+                panic!("the chosen route was refused: {reason}");
+            }
+            s.flight.is_none() && s.ledger.as_ref().is_some_and(|p|!p.snapshot.running && !p.snapshot.tip.is_empty() && p.snapshot.tip!=cut_short)
+        });
+        let next=rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+        let metadata=first_record(&store,&next)["metadata"].clone();
+        assert_eq!(metadata["runtime"],"muse");
+        assert_eq!(metadata["model"],"fixture-muse");
+        assert_eq!(metadata["effort"],"high");
+        assert_eq!(metadata["mode"],"ask");
+        assert_eq!(metadata["continuesFrom"]["missionId"],cut_short);
+        assert_eq!(metadata["continuesFrom"]["reason"],"route-switch");
+        assert_eq!(metadata["startedBy"]["kind"],"resume");
+        assert!(metadata["prompt"].as_str().is_some_and(|p|p.contains("Synthetic prompt")));
+        settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t|t.contains("echo: Reply with exactly PING")),"chosen driver's answer is drawn");
+        assert!(rt.find("resume-from-checkpoint").is_none());
+    }
+
     #[test]
     fn job229_resume_unknown_receipt_stays_on_its_card_and_second_press_starts_nothing() {
         let (_dirs, store, mut rt, cut_short, _hook) = interrupted();
