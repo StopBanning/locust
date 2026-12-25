@@ -764,6 +764,15 @@ pub fn validate_metadata_fields(m: &Value) -> Result<(), &'static str> {
                     && sb.get("postId").and_then(Value::as_str).is_some_and(safe_id)
             }
             Some("tag") => true,
+            // Electron main/index.ts:3493–3494,3543–3544 names these
+            // hidden panel starts on its notification and keeps their ids
+            // separately. Native also keeps that identity in the first
+            // record, so a lost index cannot expose the internal prompt.
+            Some("commit-draft" | "walkthrough" | "panel-once") => {
+                sb.as_object().is_some_and(|fields| fields.len() == 1)
+                    && m["panelSlot"] == true && m["mode"] == "ask" && m["sandbox"] == "read-only"
+                    && m["continuesFrom"].is_null()
+            }
             _ => false,
         };
         if !ok {
@@ -803,6 +812,7 @@ fn written_by_its_version(version: u64, m: &Value) -> bool {
         || (version < 23 && kind == Some("mcp"))
         || (version < 24 && kind == Some("carry-on"))
         || (version < 26 && kind == Some("check-fix"))
+        || (version < 27 && crate::panel_runs::is_hidden(kind))
         || (version < 25 && runtime == Some("acp"))
         || (version < 7 && runtime.is_some_and(|r| r != "codex" && r != "claude"))
         || (version < 16 && runtime == Some("muse"))
@@ -5061,6 +5071,23 @@ mod carry_tests {
                 .any(|i| matches!(i, Item::Note { text, .. } if text == "Stopped"))
         );
     }
+    #[test]
+    fn job222_panel_starter_is_valid_only_for_its_own_read_only_slot() {
+        for kind in ["commit-draft", "walkthrough", "panel-once"] {
+            let metadata = json!({"startedBy":{"kind":kind},"panelSlot":true,"mode":"ask","sandbox":"read-only"});
+            assert!(validate_metadata_fields(&metadata).is_ok());
+            assert!(!written_by_its_version(26,&metadata));
+            assert!(written_by_its_version(27,&metadata));
+            for (key,value) in [("panelSlot",json!(false)),("mode",json!("accept-edits")),
+                ("sandbox",json!("workspace-write")),("continuesFrom",json!({"missionId":"m_prior"})),
+                ("startedBy",json!({"kind":kind,"unrelated":"not a panel field"}))] {
+                let mut invalid=metadata.clone();
+                invalid[key]=value;
+                assert_eq!(validate_metadata_fields(&invalid),Err("Mission starter is invalid"),"{invalid}");
+            }
+        }
+    }
+
     #[test]
     fn decode_and_recover_enforce_metadata_and_peer_version_gates() {
         let bad_meta = json!({"schemaVersion":10,"recordType":"mission.created","ledgerSequence":1,"occurredAt":"2026-08-31T16:00:00.000Z","metadata":{"missionId":"m1","prompt":"p","runtime":"codex","model":"account-default","createdAt":"2026-08-31T16:00:00.000Z","startedBy":{"kind":"relay","hop":0}}});
