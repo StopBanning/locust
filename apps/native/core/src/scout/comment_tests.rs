@@ -1104,6 +1104,10 @@ fn scout_post_writes_attempted_before_gh_and_saves_posted_url() {
     let after = scout.post(&post_id).unwrap();
     let during = file_during_gh.lock().unwrap().clone().unwrap();
     assert_eq!(during["cards"][0]["post"]["attempted"], true);
+    // Electron scout.ts:991: the exact provisional reason is durable
+    // before gh sees the message; success removes it from the card.
+    assert_eq!(during["cards"][0]["post"]["failed"],"Posting has not been confirmed. Check GitHub before posting again.");
+    assert!(after.cards[0].fact.post.as_ref().unwrap().failed.is_none());
     assert_eq!(
         after.cards[0].fact.post.as_ref().unwrap().posted_url.as_deref(),
         Some("https://github.com/acme/app/issues/212#issuecomment-777")
@@ -1881,15 +1885,20 @@ fn job224_a_a_panicked_scout_post_keeps_its_attempt_and_explains_the_unknown_out
     assert_eq!(post.attempted,Some(true));
     assert!(post.posted_url.is_none());
     let reason=post.failed.as_deref().expect("not an unexplained attempted card");
-    assert!(reason.contains("could not be confirmed")&&reason.contains("Check GitHub"),"{reason}");
+    assert_eq!(reason,"Posting has not been confirmed. Check GitHub before posting again.");
     assert!(scout.post_checked(&id).is_err());
     assert_eq!(deps.gh_post_calls.lock().unwrap().len(),1);
     let saved:Value=serde_json::from_str(&fs::read_to_string(&deps.file).unwrap()).unwrap();
     assert_eq!(saved["cards"][0]["post"]["failed"],reason);
 
     // This exact disk image was taken inside the transport before its
-    // response. Restarting from it is the crash-before-receipt case.
-    fs::write(&deps.file,captured.lock().unwrap().take().unwrap().to_string()).unwrap();
+    // response. The new reservation already has the durable wording.
+    let mut interrupted=captured.lock().unwrap().take().unwrap();
+    assert_eq!(interrupted["cards"][0]["post"]["failed"],reason);
+    // Older versions could have written attempted without the note.
+    // Exercise both cold readers against that real receipt shape too.
+    interrupted["cards"][0]["post"].as_object_mut().unwrap().remove("failed");
+    fs::write(&deps.file,interrupted.to_string()).unwrap();
     let reopened=Scout::with_scheduler(deps.clone(),sched.clone());
     let checked=reopened.state_checked().unwrap();
     let post=checked.cards[0].fact.post.as_ref().unwrap();

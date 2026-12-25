@@ -464,7 +464,8 @@ impl Drop for LookingGuard<'_> {
     }
 }
 
-const POST_UNCONFIRMED: &str = "The comment's outcome could not be confirmed. Check GitHub before posting again.";
+// scout.ts:986–998: say this in the durable reservation before the child.
+const POST_UNCONFIRMED: &str = "Posting has not been confirmed. Check GitHub before posting again.";
 
 fn recover_unanswered_posts(kept:&mut Kept) {
     // This receipt is read from disk on a new owner, not the live card
@@ -2915,7 +2916,7 @@ impl Scout {
                 }
                 target = Some((post.repository.clone(), post.number, post.message.clone()));
                 post.attempted = Some(true);
-                post.failed = None;
+                post.failed = Some(POST_UNCONFIRMED.into());
                 Ok(next)
             },
             true,
