@@ -4566,7 +4566,6 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let named_project_note = (!cloud && job.conversation.is_none() && origin.rewind.is_none()
         && origin.slot.is_none() && origin.started_by.is_none() && origin.as_runtime_command)
         .then(|| origin.named_project_from.as_ref().zip(origin.folder.as_ref())).flatten()
-        .filter(|(from,to)|from!=to)
         .map(|(from,to)|format!("Working in {}, the project your message names, instead of {}.",
             crate::folders::folder_name(&to.to_string_lossy()), crate::folders::folder_name(&from.to_string_lossy())));
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
