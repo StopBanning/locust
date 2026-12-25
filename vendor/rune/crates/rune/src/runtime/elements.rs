@@ -1,6 +1,7 @@
 //! Element inspection (`Runtime::elements`, `presented`, `presented_pose`) and point picking
 //! (`Runtime::element_at`, `contains`, `find`).
 use super::*;
+use crate::TextStyle;
 
 /// What tools see of one element.
 #[derive(Clone, Debug)]
