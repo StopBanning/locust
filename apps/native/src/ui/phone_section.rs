@@ -926,6 +926,11 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     let view = link.desk_view.clone();
     let mut handlers: std::collections::HashMap<String, DeskHandler> =
         DESK_DRAWN.iter().map(|&channel| (channel.to_owned(), drawn_read(view.clone(), channel))).collect();
+    let appearance=drawn_read(view.clone(),APPEARANCE_GET);
+    handlers.insert("reply:diagram".into(),Arc::new(move|event,args|{
+        let dark=appearance(event,&[]).ok().and_then(|v|match v.to_json_lossy()["resolved"].as_str(){Some("dark")=>Some(true),Some("light")=>Some(false),_=>None});
+        Ok(crate::diagram::browser_picture(args,dark))
+    }));
     if let Some(store) = s.data.clone() {
         crate::desk_reads::register(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::issue_list::register_desk_reads(s,&mut handlers,store.clone(),link.desk_reads.clone());
@@ -4028,6 +4033,7 @@ mod tests {
     include!("desk_compare_mount_tests.rs");
     include!("desk_panel_mount_tests.rs");
     include!("desk_project_mount_tests.rs");
+    include!("desk_diagram_mount_tests.rs");
     include!("desk_cloud_mount_tests.rs");
     include!("desk_maker_cloud_mount_tests.rs");
     include!("desk_pr_watch_mount_tests.rs");

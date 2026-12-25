@@ -294,3 +294,82 @@ mod tests {
         assert_eq!(measure(link, &[], style, Some(120.0)), measure_with(link, &[], style, Some(120.0), RichLayoutOptions::new()));
     }
 }
+
+/// One visual run from the same line breaker and measured text box a view
+/// draws. The receiving SVG renderer may choose a local font fallback, while
+/// these positions, baseline and advances remain those of Rune's layout.
+#[derive(Clone,Debug)]
+pub struct MeasuredTextRun {
+    pub text:String,
+    pub x:f32,pub baseline:f32,pub advance:f32,
+    pub font_size:f32,pub weight:f32,pub italic:bool,pub family:String,
+    pub color:Option<crate::Color>,pub rtl:bool,pub mono:bool,
+}
+
+/// Return real text runs (not glyph paths), preserving authored text and
+/// style. Use the same non-wrapped block alignment and wrapped per-line
+/// alignment as runtime/commit/text_layout.rs:49–79.
+pub fn measured_text_runs(text:&str,spans:&[Span],style:TextStyle,width:f32,wrap:bool,align:crate::Align)->Option<Vec<MeasuredTextRun>>{
+    use super::{Family,Alignment};
+    if !width.is_finite()||width<0.0{return None;}
+    with_text(|t|{
+        let alignment=match (wrap,align){
+            (true,crate::Align::Center)=>Alignment::Center,
+            (true,crate::Align::End)=>Alignment::End,
+            _=>Alignment::Start,
+        };
+        let layout=t.layout_aligned(text,spans,style,1.0,wrap.then_some(width),alignment);
+        let dx=if alignment==Alignment::Start{
+            match align{
+                crate::Align::Start=>0.0,
+                crate::Align::Center=>(width-layout.full_width())*0.5,
+                crate::Align::End=>width-layout.full_width(),
+            }
+        }else{0.0};
+        let mut result=Vec::new();
+        for line in layout.lines(){
+            let mut x=dx+line.metrics().offset;
+            let baseline=line.metrics().baseline;
+            for run in line.runs(){
+                let rtl=run.is_rtl();
+                // Keep contiguous, equally styled logical clusters together:
+                // real text retains ligatures and RTL direction on the receiver.
+                let mut group:Option<(std::ops::Range<usize>,f32,f32,TextStyle,Option<crate::Color>)>=None;
+                let push=|group: (std::ops::Range<usize>,f32,f32,TextStyle,Option<crate::Color>),result:&mut Vec<MeasuredTextRun>|->Option<()>{
+                    let (range,x,advance,font,color)=group;
+                    let words=text.get(range)?.replace(['\n','\r'],"").replace('\t'," ");
+                    if words.is_empty(){return Some(());}
+                    let family=match font.family{
+                        Family::Sans=>t.sans.clone(),
+                        Family::Mono|Family::SystemMono=>t.mono.clone(),
+                        Family::Named(name)=>name.to_owned(),
+                    };
+                    result.push(MeasuredTextRun{text:words,x,baseline,advance,font_size:run.font_size(),weight:font.weight,italic:font.italic,family,color,rtl,mono:matches!(font.family,Family::Mono|Family::SystemMono)});
+                    Some(())
+                };
+                for cluster in run.visual_clusters(){
+                    let range=cluster.text_range();
+                    let advance=cluster.advance();
+                    let mut font=style;let mut color=None;
+                    for span in spans.iter().filter(|s|s.start as usize<=range.start && range.start<(s.end as usize)){
+                        if span.mono{font.family=Family::Mono;}
+                        if let Some(weight)=span.weight{font.weight=weight;}
+                        if span.italic{font.italic=true;}
+                        if let Some(c)=span.color{color=Some(c);}
+                    }
+                    let joins=group.as_ref().is_some_and(|(earlier,_,_,f,c)|*f==font&&*c==color
+                        && if rtl{range.end==earlier.start}else{earlier.end==range.start});
+                    if joins {
+                        if let Some((earlier,_,total,_,_))=group.as_mut(){earlier.start=earlier.start.min(range.start);earlier.end=earlier.end.max(range.end);*total+=advance;}
+                    }else{
+                        if let Some(old)=group.take(){push(old,&mut result)?;}
+                        group=Some((range,x,advance,font,color));
+                    }
+                    x+=advance;
+                }
+                if let Some(old)=group.take(){push(old,&mut result)?;}
+            }
+        }
+        Some(result)
+    })
+}

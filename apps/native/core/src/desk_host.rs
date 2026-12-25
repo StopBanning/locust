@@ -301,7 +301,7 @@ const IO_READ: &[&str] = &[
     "worktrees:review", "worktrees:turn-diff", "worktrees:land-preview",
     "compare:changes", "compare:in-place",
     "skill-library:preview", "session-import:list", "pets:thumbnail",
-    "workspace:files", "workspace:text", "workspace:image", "pdf:pages",
+    "workspace:files", "workspace:text", "workspace:image", "pdf:pages", "reply:diagram",
     "teammate:setup", "teammates:spend", "usage:read", "connectors:list",
     "locust-mcp:get", "locust-mcp:claude-app", "agent-accounts:call", "turn-undo:state",
     "scout:log", "scout:away-status",

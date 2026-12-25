@@ -405,3 +405,71 @@ mod diagram_shown_tests;
 #[cfg(test)]
 #[path = "diagram_fallback_window_tests.rs"]
 mod diagram_fallback_window_tests;
+
+/// The same DiagramPaint that MarkdownStyle::neutral builds
+/// (rune-kit markdown/style.rs:308–323), with reply_style's sole diagram
+/// override (reply_actions.rs:1601). Kept here because Rune Kit's private
+/// DiagramPaint cannot be accessed by the app. A painted comparison test
+/// checks the two roads in both themes.
+fn browser_diagram_paint(dark:bool)->rune_mermaid::DiagramStyle{
+    let k=rune_kit::Kit::neutral(dark);
+    let c=&k.c;
+    let p=crate::Palette::new(dark);
+    let t=crate::look::tokens(dark);
+    let mut s=rune_mermaid::DiagramStyle::neutral(dark).min_scale(0.6);
+    s.text=c.text_base;
+    s.muted=c.text_muted;
+    s.node_fill=c.layer_01;
+    s.node_border=k.alpha(c.text_base,0.2);
+    s.line=k.alpha(c.text_base,0.42);
+    s.surface=t.color("bg-raised");
+    s.surface_border=t.color("border-card");
+    s.cluster_fill=p.text.alpha(if dark{0.04}else{0.025});
+    s.note_fill=c.warning.bg;
+    s.note_border=c.warning.border;
+    s.font=rune::TextStyle{size:13.0,line_height:18.0,..k.ty.body};
+    s.max_width=680.0;
+    s
+}
+
+/// Electron main/index.ts:6973–6976, main/diagrams.ts:15–34,
+/// shared/diagram.ts:23–71. The browser supplies source only; the real
+/// settled reply scene and the window's last actual theme supply the rest.
+pub(super) fn browser_picture(args:&[locust_core::desk_host::DeskValue],dark:Option<bool>)->locust_core::desk_host::DeskValue{
+    use locust_core::desk_host::DeskValue;
+    use serde_json::json;
+    let fail=|message:&str|DeskValue::Json(json!({"ok":false,"message":message}));
+    let [DeskValue::Json(serde_json::Value::String(source))]=args else{return fail("there was no diagram to draw");};
+    if source.trim().is_empty()||source.len()>MAX_DIAGRAM_CHARS{
+        return fail("it is not a diagram Locust draws");
+    }
+    let Some(dark)=dark else{return DeskValue::Json(json!({"ok":false,"message":DIAGRAM_UNDRAWN,"again":true}));};
+    let paint=browser_diagram_paint(dark);
+    let Some(picture)=rune_mermaid::picture(source,&paint) else {
+        return fail(&reason_of(rune_kit::mermaid::unreadable_reason(source).as_deref().unwrap_or(DIAGRAM_UNDRAWN)));
+    };
+    let mut response=json!({"ok":true,"svg":picture.svg,"width":picture.width,"height":picture.height,"kind":picture.kind});
+    if let Some(title)=picture.title.filter(|s|!s.is_empty()){response["title"]=json!(title);}
+    DeskValue::Json(response)
+}
+
+
+#[cfg(test)]
+#[test]
+fn job224_c_export_and_card_use_the_same_mounted_theme() {
+    for dark in [false,true] {
+        let scene = "flowchart TD\n subgraph Group\n A[Begin] -->|Pass| B[Finish]\n end";
+        let mut native=rune::Runtime::new((scene,dark), |(scene,dark),_| {
+            rune_kit::mermaid::render(scene,&crate::reply_actions::reply_style(&crate::Palette::new(*dark),"normal")).unwrap()
+        },(800.0,600.0),rune::Env::new(dark,1.0));
+        let mut export=rune::Runtime::new((scene,dark), |(scene,dark),_| {
+            rune_mermaid::render(scene,&browser_diagram_paint(*dark)).unwrap()
+        },(800.0,600.0),rune::Env::new(dark,1.0));
+        native.frame(0.0);export.frame(0.0);
+        let paint=|e:rune::ElementInfo|(e.key,e.rect,e.text,e.fill,e.border,e.border_width,e.text_color);
+        let native=native.elements().into_iter().map(paint).collect::<Vec<_>>();
+        let export=export.elements().into_iter().map(paint).collect::<Vec<_>>();
+        assert!(native.iter().any(|e|e.2.as_deref()==Some("Begin")));
+        assert_eq!(export,native);
+    }
+}

@@ -133,6 +133,8 @@ mod sequence_draw;
 mod shape;
 mod state;
 mod steady;
+mod svg;
+pub use svg::{Picture,picture,MAX_SVG_CHARS};
 mod timeline;
 mod xychart;
 
