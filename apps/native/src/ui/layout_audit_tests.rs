@@ -127,6 +127,24 @@ fn lengthen(s:&mut State) {
     }
     if let Some((target,_))=s.file_view.as_mut(){target.path=format!("{LONG_PATH}/{}",target.path);}
     if let Some(b)=s.beside.as_mut(){b.title=LONG_TITLE.into();}
+    if let Some(side)=s.side_chat.as_mut() {
+        side.model=LONG_MODEL.into();
+        for turn in &mut side.turns {turn.prompt=format!("{}\n\n{LONG_WORD}",turn.prompt);}
+    }
+    for cmp in &mut s.compare.compares {cmp.prompt=LONG_TITLE.into();}
+    for sn in s.compare.snapshots.values_mut() {
+        for item in &mut sn.items {
+            if let ledger::Item::Assistant{text,..}=item{*text=format!("{text}\n\n{LONG_WORD}");}
+        }
+    }
+    for room in &mut s.rooms.rooms {
+        room.name=LONG_TITLE.into();
+        for post in &mut room.posts{post.text=format!("{}\n\n{LONG_WORD}",post.text);}
+    }
+    for trans in s.rooms.transcripts.values_mut(){trans.answer_text=format!("{}\n\n{LONG_WORD}",trans.answer_text);}
+    if let Some(routines)=s.routines.file["routines"].as_array_mut(){
+        for routine in routines{routine["name"]=serde_json::json!(LONG_TITLE);}
+    }
     if let Some(pane)=s.ledger.as_mut() {
         // Preserve all item kinds, IDs and card ownership. Change only the
         // human's synthetic prose and the first assistant paragraph.
@@ -135,6 +153,11 @@ fn lengthen(s:&mut State) {
         }
         if let Some(ledger::Item::Assistant{text,..})=pane.items.iter_mut().find(|v|matches!(v,ledger::Item::Assistant{..})){
             *text=format!("{text}\n\n{LONG_WORD}");
+        }
+        for item in &mut pane.items {
+            if let ledger::Item::Tool{detail,..}=item && !detail.display_target.is_empty(){
+                detail.display_target=format!("{LONG_PATH}/{}",detail.display_target);
+            }
         }
         pane.snapshot.items=pane.items.clone();
     }
@@ -212,4 +235,44 @@ fn job226_layout_sweep_dialogs(){
         team_scene(s);s.import_dialog.open=true;
         s.import_dialog.sessions=Some(vec![ImportableSession{runtime:ImportRuntime::Claude,session_id:"synthetic".into(),title:LONG_TITLE.into(),cwd:format!("/{LONG_PATH}"),folder_name:"workspace".into(),updated_at:"2026-11-29T14:00:00Z".into(),bytes:10,open_now:false,folder_missing:false}]);
     },None);
+}
+
+fn compared_fixture(s:&mut State,blind:bool){
+    use locust_core::compare::{Compare,CompareRoute,CompareSlot,CompareSlotId};
+    team_scene(s);pages::show(s,pages::Page::Compare);
+    let slot=|slot:CompareSlotId,id:&str|CompareSlot{slot,route:CompareRoute::new("codex","model"),mission_ids:vec![id.into()],refused:None,retried:vec![],folder:None};
+    for id in ["audit-one","audit-two","audit-three"]{
+        s.compare.snapshots.insert(id.into(),ledger::Snapshot{tip:id.into(),
+            items:vec![ledger::Item::Assistant{item_id:id.into(),text:"A short answer.\n\n## A heading\n\nA longer response with **bold** words, `inline code` and a list:\n\n- First thing\n- Second thing".into(),r#final:true}],..Default::default()});
+    }
+    s.compare.compares=vec![Compare{compare_id:"audit-compare".into(),teammate_id:None,prompt:"What does the next release need?".into(),created_at:"2026-12-01T10:00:00Z".into(),
+        slots:vec![slot(CompareSlotId::A,"audit-one"),slot(CompareSlotId::B,"audit-two"),slot(CompareSlotId::C,"audit-three")],changes:false,changes_in:None,blind,kept:None,judge:None,base:None,rerun_of:None,reruns:vec![],settled:false,point_drafts:vec![]}];
+    s.compare.active_id=Some("audit-compare".into());s.compare.loaded=true;
+}
+
+fn room_fixture(s:&mut State,list:bool){
+    use locust_core::room_store::{PublicRoom,RoomPost};
+    team_scene(s);pages::show(s,pages::Page::Rooms);
+    let ids=[s.teammates[0].id.clone(),s.teammates[1].id.clone()];
+    let post=RoomPost{post_id:"audit-room-post".into(),text:"Can the two of you review the design?".into(),at:"2026-12-01T10:00:00Z".into(),
+        missions:std::collections::BTreeMap::from([(ids[0].clone(),"audit-room-one".into()),(ids[1].clone(),"audit-room-two".into())]),queued:vec![],starting:vec![],refused:Default::default(),to:vec![]};
+    s.rooms.active=if list{room_screen::RoomView::List}else{room_screen::RoomView::Room("audit-room".into())};
+    s.rooms.rooms=vec![PublicRoom{room_id:"audit-room".into(),name:"The release".into(),teammate_ids:ids.to_vec(),created_at:String::new(),posts:vec![post],tasks:vec![]}];
+    s.rooms.readable=true;
+    for (id,mission) in ids.iter().zip(["audit-room-one","audit-room-two"]){
+        s.mission_owners.insert(mission.into(),id.clone());
+        s.ledger_summaries.insert(mission.into(),ledger::Summary{mission_id:mission.into(),runtime:"codex".into(),model:"model".into(),created_at:"2026-12-01T10:00:01Z".into(),..Default::default()});
+        s.rooms.transcripts.insert(mission.into(),room_screen::RoomTranscriptView{phase:"completed".into(),answer_text:"## The answer\n\nThe design is ready to review.".into(),started_at:"2026-12-01T10:00:01Z".into(),runtime:"codex".into(),model:"model".into(),..Default::default()});
+    }
+}
+#[test]
+fn job226_layout_sweep_other_panels(){
+    audit_one("compare-list",|s|{compared_fixture(s,false);s.compare.active_id=None;},None);
+    audit_one("compare-three-columns",|s|compared_fixture(s,false),None);
+    audit_one("compare-blind-three-columns",|s|compared_fixture(s,true),None);
+    audit_one("room-list",|s|room_fixture(s,true),None);
+    audit_one("room-conversation",|s|room_fixture(s,false),None);
+    audit_one("new-room",|s|{team_scene(s);room_screen::open_new(s);},None);
+    audit_one("side-chat",|s|{ledger_transcript_scene(s);s.side_chat=Some(side_chat::presentation_side_fixture("audit-side"));},None);
+    audit_one("terminal-command",terminal_panel::seed_command_scene,None);
 }
