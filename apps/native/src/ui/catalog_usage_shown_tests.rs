@@ -69,7 +69,7 @@ fn job231_a_late_antigravity_answer_wakes_the_open_usage_dialog_without_a_press(
     s.data = Some(store);
     super::usage_panel::open(&mut s);
     let mut rt = Box::new(Runtime::new(s, |s, _| super::usage_panel::view(s, &Palette::new(true)), (900.0, 3000.0), Env::new(true, 1.0)));
-    rt.poll = Some(|s, _| super::usage_panel::poll(s) | super::agent_card_ui::poll(s));
+    rt.poll = Some(|s, _, _| super::usage_panel::poll(s) | super::agent_card_ui::poll(s));
     rt.frame(0.0);
     let until = Instant::now() + Duration::from_secs(30);
     while rt.state.usage_panel.loading {
