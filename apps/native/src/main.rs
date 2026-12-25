@@ -1336,6 +1336,8 @@ fn setup(s: &mut State, waker: Waker) {
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
     attention_watch::set_waker(s, waker.clone());
+    #[cfg(target_os = "macos")]
+    notify::set_waker(waker.clone());
     home_panel::set_away_waker(s, waker.clone());
     remote_control_card::set_waker(s, waker.clone());
     remote_mcp_card::set_waker(s, waker.clone());

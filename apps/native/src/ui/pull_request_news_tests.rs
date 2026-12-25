@@ -277,3 +277,16 @@ fn job229_pr_news_uses_the_real_watch_poll_and_the_finish_burst_only_once() {
     crate::attention_watch::poll(&mut s);
     assert_eq!(shown.lock().unwrap().len(), 1, "focused window does not receive desktop PR news");
 }
+
+#[test]
+fn job229_pr_news_asks_for_a_wake_on_the_existing_attention_deadline() {
+    let mut rt = Box::new(Runtime::new(State::default(), |_, _| col(), (80.0,80.0), Env::new(true,1.0)));
+    rt.frame(0.0);
+    assert_eq!(rt.wake_deadline(), None);
+    rt.update(|s, tx| {
+        crate::attention_watch::pull_request_news(s, &news());
+        crate::attention_watch::wake_finish(s, tx);
+    });
+    let next = rt.wake_deadline().expect("resting window must wake to say PR news");
+    assert!(next > 3.0 && next <= 4.1, "four second finish burst, got {next}");
+}
