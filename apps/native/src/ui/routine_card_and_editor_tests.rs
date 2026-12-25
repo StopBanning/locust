@@ -685,3 +685,39 @@ fn job231_pending_review_draws_its_amber_box_and_typed_actions() {
     assert_eq!(action.rect[3], 32.0);
     assert_eq!(action.border, l.c("border-strong"));
 }
+
+#[test]
+fn job231_hook_url_has_the_readonly_input_and_separate_ghost_buttons() {
+    let mut s = file_routine("ask");
+    s.routines.schedule = json!({"kind":"hook"});
+    s.routines.hook_state = Some(("rt_1".into(),
+        locust_core::routine_hooks::RoutineHookState::url("https://example.test/fixture")));
+    let all = draw(s);
+    let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+    let l = crate::look::controls::Look::new(true);
+    let link = get("routine-hook-url");
+    let copy = get("routine-hook-copy");
+    let new = get("routine-hook-new");
+    assert_eq!(link.role, "textbox");
+    assert_eq!(link.label.as_deref(), Some("Routine link"));
+    assert_eq!(link.text.as_deref(), Some("https://example.test/fixture"));
+    assert_eq!((link.rect[3], link.radius, link.border_width), (34.0, 8.0, 1.0));
+    assert_eq!((copy.rect[3], new.rect[3]), (32.0, 32.0));
+    assert_eq!(copy.border, l.c("border-strong"));
+    assert!(link.rect[0] < copy.rect[0] && copy.rect[0] < new.rect[0]);
+    assert_eq!(get("routine-hook-section").fill, Color::TRANSPARENT);
+}
+
+#[test]
+fn job231_template_picker_uses_mono_caption_and_description_leading() {
+    let mut s = screen(vec![], None);
+    s.routines.templates_open = true;
+    let all = draw(s);
+    let meta = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("routine-template-meta-"))).unwrap();
+    let summary = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("routine-template-what-"))).unwrap();
+    assert_eq!(meta.text_style.unwrap().size, crate::look::type_::SIDEBAR_MONO_CAPTION.size);
+    assert_eq!(meta.text_style.unwrap().family, crate::look::type_::SIDEBAR_MONO_CAPTION.family);
+    assert_eq!(summary.text_style.unwrap().size, 13.0);
+    assert!((summary.text_style.unwrap().line_height - 18.85).abs() < 0.01);
+    assert!(summary.rect[1] >= meta.rect[1]);
+}

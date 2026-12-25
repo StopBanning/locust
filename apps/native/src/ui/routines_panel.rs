@@ -1208,7 +1208,7 @@ fn editor_view(s: &State, p: &Palette) -> El {
     ] {
         let selected =
             panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
-        kinds.push(segment(&l, &format!("routine-schedule-kind-{kind}"), label, selected)
+        kinds.push(segment(&l, &format!("routine-schedule-kind-{kind}"), label, selected).label(label)
             .on_press(move|s:&mut State|{
             if s.routines.schedule["kind"]==kind {return;}
             s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":(chrono::Local::now()+chrono::Duration::days(1)).format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
