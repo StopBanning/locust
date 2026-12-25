@@ -1744,6 +1744,33 @@ mod tests {
         assert!(!copied.contains("Open")&&!copied.contains("Not planned"));
     }
 
+    #[test]
+    fn job230_reply_status_cells_measure_their_plates_and_find_marks_the_authored_tail(){
+        let fixture: &'static str="| Standing | Other |\n| --- | --- |\n| [PR](https://github.com/acme/app/pull/42) [tail](https://example.test/) | next |";
+        let tail=fixture.find("tail").unwrap();
+        let mut rt=Runtime::new((),move |_,_| {
+            let state:rune_kit::markdown::LinkStatus=std::rc::Rc::new(|url,_|{
+                (url==PR_URL).then(||("Open".into(),"Open · a title".into(),rune::InlineStatusStyle{
+                    margin_before:20.0,padding:20.0,height:16.0,rise:0.0,
+                    bg:Color::BLACK,fg:Color::WHITE,dot:Some((6.0,5.0,Color::WHITE))
+                }))
+            });
+            rune_kit::Markdown::new(fixture)
+                .on_link(|_: &mut (),_|{}).link_status(state)
+                .highlights([tail..tail+4]).render(&rune_kit::MarkdownStyle::neutral(true).table_unwrapped())
+        },(800.0,340.0),Env::new(true,1.0));
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        let nodes=rt.elements();
+        let standing=nodes.iter().find(|e|e.key.as_deref()==Some("link-status-0")).expect("table standing");
+        let link=nodes.iter().find(|e|e.key.as_deref()==Some("https://example.test/")).expect("the authored tail");
+        let mark=nodes.iter().find(|e|e.role=="mark").expect("the Find mark");
+        let cell=nodes.iter().find(|e|e.role=="cell"&&standing.path.starts_with(&e.path)).expect("the standing's cell");
+        assert!(standing.rect[0]+standing.rect[2]<=cell.rect[0]+cell.rect[2]+0.5);
+        assert!(link.rect[0]+link.rect[2]<=cell.rect[0]+cell.rect[2]+0.5);
+        assert!(standing.visible[2]>=standing.rect[2]-0.5&&link.visible[2]>=link.rect[2]-0.5,"the real measured cell cannot clip its standing or tail");
+        assert!((mark.rect[0]-link.rect[0]).abs()<1.5&&(mark.rect[2]-link.rect[2]).abs()<2.0,"Find marks the original tail, not its standing or earlier words");
+    }
+
     // Same actual Rune primitive in the native test binary, which can
     // exercise the library even when its standalone optional Cargo graph
     // is unavailable. No app-specific source-copy handler is installed.

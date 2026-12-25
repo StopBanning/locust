@@ -306,7 +306,12 @@ impl Renderer {
                 }
             }
         }
-        e = e.text_highlights(self.text_highlights_for(&inl.text, map));
+        let highlights = if let Some(map)=map.filter(|_| !self.highlights.is_empty() && inl.spans.iter().any(|s|matches!(s.2,Style::LinkStatus))) {
+            self.highlights.iter().enumerate().flat_map(|(idx,(src,hl))| {
+                link_notes::mapped_without_derived(inl,map,src).into_iter().map(move|r| self.make_text_highlight(idx,r,hl))
+            }).collect()
+        }else{self.text_highlights_for(&inl.text, map)};
+        e = e.text_highlights(highlights);
         let mut e = self.select(self.wire_link(self.link_icons(e, inl), inl));
         if let Some(status) = &self.link_status {
             e = link_notes::wire_statuses(e, inl, base, status);

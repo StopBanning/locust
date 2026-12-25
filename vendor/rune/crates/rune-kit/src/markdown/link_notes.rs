@@ -141,3 +141,32 @@ pub(super) fn statused(blocks: Rc<Vec<Block>>, status: Option<&LinkStatus>) -> R
     annotate(&mut own,status);
     Rc::new(own)
 }
+
+/// Source maps were made before the host inserted notes and standings.
+/// Keep their original bytes, then project each highlighted piece onto
+/// the decorated paragraph without including either derived range.
+pub(super) fn mapped_without_derived(inl:&Inline,map:&SpanMap,queries:&[Range<usize>])->Vec<Range<usize>> {
+    let mut derived:Vec<_>=inl.spans.iter().filter_map(|(a,b,kind)|
+        matches!(kind,Style::LinkNote|Style::LinkStatus).then_some(*a..*b)).collect();
+    derived.sort_by_key(|r|r.start);
+    let mut original=String::with_capacity(inl.text.len());
+    let mut projection=Vec::new();
+    let mut at=0;
+    for r in derived.into_iter().chain(std::iter::once(inl.text.len()..inl.text.len())) {
+        if at<r.start {
+            let start=original.len();
+            original.push_str(&inl.text[at..r.start]);
+            projection.push((start..original.len(),at));
+        }
+        at=at.max(r.end);
+    }
+    let mut drawn=Vec::new();
+    for matched in map.map_ranges(queries,&original) {
+        for (source,at) in &projection {
+            let a=matched.start.max(source.start);
+            let b=matched.end.min(source.end);
+            if a<b {drawn.push(at+a-source.start..at+b-source.start);}
+        }
+    }
+    drawn
+}
