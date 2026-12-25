@@ -3561,6 +3561,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= compare_view::poll_kept_opening(s, tx);
     changed |= compare_view::poll_in_place(s);
     changed |= compare_view::poll(s);
+    compare_view::wake_draft_deadline(s,tx);
     changed |= compare_view::poll_kept_sources(s);
     changed |= tune_teammate::poll(s);
     changed |= setup_card::poll(s);
