@@ -513,3 +513,31 @@ fn job220_desk_route_switch_and_issue_are_the_engine_requests_and_receipt() {
         if c=="m_first"&&left_out==&["summary"]&&i.to_json()==issue));
     assert!(matches!(&port.got()[1],Asked::Send{runtime:Some(r),model:Some(m),..} if r=="claude"&&m=="picked"));
 }
+
+#[test]
+fn job220_desk_followup_unknown_ledger_is_not_an_empty_or_imported_conversation() {
+    let t=Temp::make();t.team();let folder=t.work();
+    previous(&t,"m_saved",None,&folder,json!({}));
+    let store=t.store();
+    let native=store.ledger_dir().unwrap().join("m_saved.jsonl");
+    let electron=store.electron().join("mission-ledger");std::fs::create_dir_all(&electron).unwrap();
+    std::fs::copy(&native,electron.join("m_saved.jsonl")).unwrap();
+    std::fs::write(&native,"damage").unwrap();
+    let engine=Fake::new(store.clone());let h=Harness::new(store,Some(folder),engine.clone());h.take("browser");
+    assert_eq!(h.result("broken",START,json!({"prompt":"Reply","followUpOf":"m_saved"}))["ok"],false);
+    assert!(engine.got().is_empty());
+}
+
+#[test]
+fn job220_desk_first_edit_does_not_retire_the_earlier_conversation_and_route_without_saved_is_refused() {
+    let t=Temp::make();t.team();let folder=t.work();previous(&t,"m_first",None,&folder,json!({}));
+    let port=Fake::new(t.store());let h=Harness::new(t.store(),Some(folder),port.clone());h.take("browser");
+    let mut team=crate::people::team_read_only(&t.store()).unwrap().as_ref().clone();
+    team["teammates"][0].as_object_mut().unwrap().remove("route");t.store().save_json("teammates.json",&team).unwrap();
+    assert_eq!(h.result("one-off",START,json!({"prompt":"Edit","rewind":{"tip":"m_first"},"keepSavedRoute":true}))["ok"],false);
+    assert!(port.got().is_empty());
+    let response=h.result("edit-first",START,json!({"prompt":"Edit","rewind":{"tip":"m_first","setAside":["m_first"]}}));
+    assert_eq!(response["ok"],true,"{response}");
+    assert!(response["data"].get("followsUp").is_none());
+    assert!(matches!(&port.got()[0],Asked::Continue{conversation:None,rewind:Some(r),..} if r.before.is_none()&&r.set_aside.is_empty()));
+}
