@@ -18,6 +18,7 @@ struct Deps{
     applies:AtomicUsize,
     discards:AtomicUsize,
     looks:AtomicUsize,
+    check:Mutex<Option<FolderCheckResult>>,
     stops:AtomicUsize,
     comment_answer:Mutex<Option<CommentAnswer>>,
     stop_hook:Mutex<Option<Hook>>,
@@ -27,7 +28,7 @@ struct Deps{
     prepare_hook:Mutex<Option<Hook>>,
 }
 impl Deps{
-    fn new(store:Store)->Arc<Self>{Arc::new(Self{store,posts:AtomicUsize::new(0),applies:AtomicUsize::new(0),discards:AtomicUsize::new(0),looks:AtomicUsize::new(0),stops:AtomicUsize::new(0),comment_answer:Mutex::new(None),stop_hook:Mutex::new(None),post_hook:Mutex::new(None),apply_hook:Mutex::new(None),look_hook:Mutex::new(None),prepare_hook:Mutex::new(None)})}
+    fn new(store:Store)->Arc<Self>{Arc::new(Self{store,posts:AtomicUsize::new(0),applies:AtomicUsize::new(0),discards:AtomicUsize::new(0),looks:AtomicUsize::new(0),check:Mutex::new(None),stops:AtomicUsize::new(0),comment_answer:Mutex::new(None),stop_hook:Mutex::new(None),post_hook:Mutex::new(None),apply_hook:Mutex::new(None),look_hook:Mutex::new(None),prepare_hook:Mutex::new(None)})}
     fn call(hook:&Mutex<Option<Hook>>){let held=hook.lock().unwrap().take();if let Some(h)=held{h();}}
 }
 impl ScoutDeps for Deps{
@@ -37,6 +38,9 @@ impl ScoutDeps for Deps{
         self.looks.fetch_add(1,Ordering::SeqCst);Self::call(&self.look_hook);Ok(Some(ScoutGithub::default()))
     }
     fn waiting(&self)->Result<Vec<WaitingCard>,String>{Ok(Vec::new())}
+    fn has_check_support(&self)->bool{self.check.lock().unwrap().is_some()}
+    fn folder_mark(&self)->Option<String>{self.has_check_support().then(||"fixture-mark".into())}
+    fn run_check(&self)->Option<FolderCheckResult>{self.check.lock().unwrap().clone()}
     fn failed_turn(&self,_:&str)->Result<Option<FailedTurn>,String>{Ok(None)}
     fn team(&self)->Result<Vec<ScoutTeammate>,String>{Ok(vec![ScoutTeammate{teammate_id:"tm_fix".into(),name:"Fixture".into(),role:"Fixes".into()}])}
     fn ask(&self,_:&str,_:&str,_:Option<&str>)->AskResult{AskResult::Refused("No provider in fixture.".into())}
@@ -133,6 +137,7 @@ fn job225_two_warm_scout_owners_post_once_and_keep_the_other_owners_card(){
     *da.post_hook.lock().unwrap()=Some(Box::new(move||{
         assert!(other.post_checked("post-fixture").is_err(),"the second owner must see the durable attempt");
         assert!(other.edit_post_checked("post-fixture","Different words.").is_err());
+        assert!(other.dismiss_checked("post-fixture",None).is_err(),"the in-flight post receipt stays on its exact card");
         other.absorb_saved(&[letter("fixture-b")]).unwrap();
     }));
     let state=a.post_checked("post-fixture").unwrap();
@@ -398,4 +403,35 @@ fn job225_scout_scheduled_look_does_not_call_a_provider_from_unknown_state(){
     fs::write(store.root().join(SCOUT_FILE),b"unknown current state").unwrap();
     a.look_scheduled();
     assert_eq!(da.looks.load(Ordering::SeqCst),0);
+}
+
+fn seed_checks(store:&Store,claim:bool){
+    let path=store.root().join(SCOUT_FILE);
+    let mut value:Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    value["settings"]=json!({"on":true,"teammateId":"tm_scout","watches":{"github":true,"teammates":false,"check":true,"comments":false}});
+    value["lastCheck"]=json!({"passed":false,"command":"fixture-check"});
+    if claim{value["applyAttempts"]=json!([value["cards"][1]["fix"]["fixId"].clone()]);}
+    store.save_json(SCOUT_FILE,&value).unwrap();
+}
+#[test]
+fn job225_scout_a_passing_check_preserves_an_unknown_apply_receipt(){
+    let(_tmp,store,da,a,_db,_b)=fixture();
+    seed_checks(&store,true);
+    *da.check.lock().unwrap()=Some(FolderCheckResult{command:"fixture-check".into(),passed:true,lines:vec![]});
+    let state=a.look_checked().unwrap();
+    assert!(state.cards.iter().any(|c|c.fact.key=="check:fixture-mark:passes"));
+    assert!(matches!(known_fix(&state),ScoutFix::Ready{..}));
+    assert_eq!(da.discards.load(Ordering::SeqCst),0,"the unconfirmed copy is not automatically discarded");
+}
+#[test]
+fn job225_scout_a_held_look_does_not_remove_or_repeat_the_other_owners_new_check(){
+    let(_tmp,store,da,a,_db,b)=fixture();
+    seed_checks(&store,false);
+    *da.check.lock().unwrap()=Some(FolderCheckResult{command:"fixture-check".into(),passed:true,lines:vec![]});
+    *da.look_hook.lock().unwrap()=Some(Box::new(move||{
+        b.absorb_saved(&[letter("check:future:fails"),letter("check:fixture-mark:passes")]).unwrap();
+    }));
+    let state=a.look_checked().unwrap();
+    assert!(state.cards.iter().any(|c|c.fact.key=="check:future:fails"),"not an old card the held look saw");
+    assert_eq!(state.cards.iter().filter(|c|c.fact.key=="check:fixture-mark:passes").count(),1);
 }
