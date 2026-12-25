@@ -50,6 +50,15 @@ fn job220_d1_browser_conversation_writes_and_trash_use_the_saved_profile() {
     pump_until(&mut rt,"damaged store refused",|_|job219_desk_answer(&relay,&browser,"damaged").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"damaged")["ok"],false);
     assert_eq!(std::fs::read(&path).unwrap(),b"not json");
+    // The legacy organization reader accepts a wrong-shaped optional
+    // field as empty; this checked writer must not overwrite it.
+    let mut malformed=saved.clone();
+    malformed["missionPins"]=json!({"wrong-shape":"keep me"});
+    store.save_json("teammates.json",&malformed).unwrap();
+    desk_frame(&relay,&browser,q,json!([request("bad-field","teammates:renameMission",json!({"missionId":"m_d1","title":"cannot replace"}))]));q+=1;
+    pump_until(&mut rt,"malformed organization field refused",|_|job219_desk_answer(&relay,&browser,"bad-field").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"bad-field")["ok"],false);
+    assert_eq!(locust_core::desk_reads::profile_json(&store,"teammates.json").unwrap().unwrap(),malformed);
     store.save_json("teammates.json",&saved).unwrap();
 
     for (rid,channel,body) in [
@@ -71,6 +80,13 @@ fn job220_d1_browser_conversation_writes_and_trash_use_the_saved_profile() {
         }
     }
     assert!(store.ledger_dir().unwrap().join("m_d1.jsonl").is_file());
+    let trash=store.ledger_dir().unwrap().join(locust_core::trash::TRASH_DIR);
+    std::fs::remove_dir(&trash).unwrap();
+    std::fs::write(&trash,b"damaged trash").unwrap();
+    desk_frame(&relay,&browser,q,json!([request("bad-trash","mission:trash:list",json!(null))]));
+    pump_until(&mut rt,"bad trash read refused",|_|job219_desk_answer(&relay,&browser,"bad-trash").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"bad-trash")["error"]["code"],"STORAGE_UNAVAILABLE");
+    assert_eq!(std::fs::read(&trash).unwrap(),b"damaged trash");
 }
 
 struct D1CarryEngine {
