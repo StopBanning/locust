@@ -296,7 +296,7 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.removing = None;
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_rule_removals(s) | poll_share_card(s) | poll_remove(s);
+    let mut changed = poll_rule_removals(s) | poll_rule_read(s) | poll_share_card(s) | poll_remove(s);
     changed |= refresh_edit_lessons(s);
     changed |= refresh_edit_skills(s);
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
@@ -1091,6 +1091,9 @@ type FakeRuleRemove = std::sync::Arc<dyn Fn(&RuleStore, &str) -> RuleMutation + 
 struct RuleRemovals {
     queue: std::collections::VecDeque<RuleRemoval>,
     running: Option<(RuleRemoval, Latest<RuleMutation>)>,
+    reading: Option<(RuleScope, u64, Latest<RuleMutation>)>,
+    #[cfg(test)]
+    read_gate: Option<std::sync::Arc<dyn Fn()+Send+Sync>>,
     // Reloading (including Remove all) invalidates a previously read snapshot.
     revision: u64,
     #[cfg(test)]
@@ -1177,19 +1180,49 @@ fn poll_rule_removals(s: &mut State) -> bool {
 
 // SavedApprovalRules.tsx mounts in Settings > Teammates, not behind a second Open button.
 pub(super) fn reload_rules(s: &mut State) {
-    s.people_panel.rule_removals.revision = s.people_panel.rule_removals.revision.wrapping_add(1);
-    let result = s.data.as_ref().ok_or(()).and_then(|store| {
-        crate::approval_rule_store::list(store).map_err(|_| ())
+    let panel=&mut s.people_panel;
+    panel.rule_removals.revision=panel.rule_removals.revision.wrapping_add(1);
+    let Some(store)=s.data.clone() else{
+        panel.rule_removals.reading=None;
+        panel.rules.clear();
+        panel.rules_problem=Some("The saved rules could not be read. Every card asks until they can.".into());
+        return;
+    };
+    let (root,profile)=rule_scope(&store);
+    let scope=(root.to_path_buf(),profile.to_path_buf());
+    // Reuse the same presentation-worker pool as the Team receipt and
+    // single-rule removals. The revision fences older reads and writes.
+    let work=panel.rule_removals.reading.take().map(|(_,_,work)|work).unwrap_or_else(||panel.month_job.sibling());
+    #[cfg(test)]
+    let gate=panel.rule_removals.read_gate.clone();
+    work.request(store,move|store|{
+        let answer=crate::approval_rule_store::list(&store);
+        #[cfg(test)]
+        if let Some(gate)=gate{gate();}
+        answer
     });
-    match result {
-        Ok(rules) => {
-            s.people_panel.rules = rules;
-            s.people_panel.rules_problem = None;
-        }
-        Err(()) => {
-            s.people_panel.rules.clear();
-            s.people_panel.rules_problem = Some("The saved rules could not be read. Every card asks until they can.".into());
-        }
+    panel.rule_removals.reading=Some((scope,panel.rule_removals.revision,work));
+}
+
+fn poll_rule_read(s:&mut State)->bool{
+    let panel=&mut s.people_panel;
+    if !panel.rule_removals.reading.as_ref().is_some_and(|(_,_,work)|!work.is_pending()){return false;}
+    let (scope,revision,work)=panel.rule_removals.reading.take().unwrap();
+    if s.data.as_ref().map(rule_scope)!=Some((scope.0.as_path(),scope.1.as_path())) || panel.rule_removals.revision!=revision{return false;}
+    match work.take(){
+        Some(Ok(rules))=>{panel.rules=rules;panel.rules_problem=None;}
+        _=>{panel.rules_problem=Some("The saved rules could not be read. Every card asks until they can.".into());}
+    }
+    true
+}
+
+#[cfg(test)]
+fn finish_rule_read_test(s:&mut State){
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while s.people_panel.rule_removals.reading.is_some(){
+        poll_rule_read(s);
+        assert!(std::time::Instant::now()<until,"saved rules read did not answer");
+        std::thread::yield_now();
     }
 }
 
@@ -1197,7 +1230,7 @@ fn remove_all_rules(s: &mut State) {
     let result = s.data.as_ref().ok_or(()).and_then(|store| crate::approval_rule_store::remove_all(store).map_err(|_| ()));
     s.people_panel.confirming_remove_all = false;
     match result {
-        Ok(_) => reload_rules(s),
+        Ok(_) => {s.people_panel.rules.clear();reload_rules(s);},
         Err(()) => s.people_panel.rules_problem = Some("The rules could not be removed. They still answer cards; try again.".into()),
     }
 }

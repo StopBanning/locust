@@ -263,8 +263,12 @@ pub(crate) fn finish_privacy_test_work(s: &mut State) {
 fn preview_retention(s: &mut State) {
     let days = s.settings_panel.privacy.retention_days;
     let store = s.data.clone();
+    #[cfg(test)]
+    let live=crate::own_copies::running_now(s);
     start(s, PrivacyWork::Retention, move || {
-        let result = engine_api::api().quit_running_now()
+        #[cfg(not(test))]
+        let live=engine_api::api().quit_running_now();
+        let result = live
             .map_err(|_| "The local mission history could not be measured.".to_owned())
             .and_then(|runs| request_retention(store.as_ref(), Some(days as f64), None, None, Utc::now(), || runs));
         PrivacyAnswer::Retention(match result {
@@ -283,7 +287,7 @@ fn confirm_retention(s: &mut State) {
     let live = crate::own_copies::running_now(s);
     start(s, PrivacyWork::Retention, move || {
         #[cfg(not(test))]
-        let live = engine_api::api().running_now();
+        let live = engine_api::api().quit_running_now();
         let result = live.map_err(|_| "The missions could not be pruned.".to_owned())
             .and_then(|live| request_retention(store.as_ref(), Some(days as f64), Some(false), Some(&ids), Utc::now(), || live));
         PrivacyAnswer::Retention(match result {
@@ -396,7 +400,7 @@ pub(crate) fn confirm_restore(s: &mut State) {
     let live = crate::own_copies::running_now(s);
     start(s, PrivacyWork::Restore, move || {
         #[cfg(not(test))]
-        let live = engine_api::api().running_now();
+        let live = engine_api::api().quit_running_now();
         let result = request_restore_for_relaunch(&folder, store.root(), live, Utc::now());
         PrivacyAnswer::Backup(match result {
             Ok(_) => BackupUiState::Restarting,
@@ -518,6 +522,11 @@ fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
     network
 }
 
+fn storage_here(s:&State)->Option<&Result<StorageReport,String>>{
+    (s.settings_panel.privacy.storage_root.as_deref()==s.data.as_ref().map(|store|store.root()))
+        .then_some(s.settings_panel.privacy.storage.as_ref()).flatten()
+}
+
 fn privacy_receipt(s: &State, l: &crate::look::controls::Look) -> El {
     // shell.css:2826–2850,9514–9516,13160–13167: a flush two-column facts grid.
     // The shared label width is measured from the widest label, just like max-content;
@@ -530,13 +539,13 @@ fn privacy_receipt(s: &State, l: &crate::look::controls::Look) -> El {
             .child(text(label).font(type_::BODY).color(l.c("text-secondary")).w(label_w))
             .child(col().min_w(0.0).grow(1.0).shrink().max_w(max).child(value))
     };
-    let record = s.settings_panel.privacy.record_path.clone().unwrap_or_else(|| "in this profile".into());
+    let record = if s.settings_panel.privacy.storage_root.as_deref()==s.data.as_ref().map(|store|store.root()){s.settings_panel.privacy.record_path.clone()}else{None}.unwrap_or_else(|| "in this profile".into());
     let mono = |key: &'static str, value: String| {
         text(value).key(key).font(type_::BODY.mono()).color(l.c("text-secondary")).wrap_anywhere()
     };
     col().key("privacy-receipt").w_full().gap(6.0)
         .child(fact(labels[0], mono("privacy-record-value", record)))
-        .child(fact(labels[1], mono("privacy-disk-value", on_disk(s.settings_panel.privacy.storage.as_ref()))))
+        .child(fact(labels[1], mono("privacy-disk-value", on_disk(storage_here(s)))))
         .child(fact(labels[2], network_receipt(s, l)))
 }
 
@@ -598,7 +607,7 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
         );
     }
     let working = priv_state.pending == Some(PrivacyWork::Retention);
-    let review_disabled = priv_state.pending.is_some() || priv_state.storage.as_ref()
+    let review_disabled = priv_state.pending.is_some() || storage_here(s)
         .is_some_and(|report| report.as_ref().is_ok_and(|report| report.mission_count == 0));
     let mut review = crate::look::controls::button(&l, if working { "Working…" } else { "Review" }, crate::look::controls::Tone::Neutral, review_disabled)
         .key("retention-review");

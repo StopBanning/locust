@@ -47,6 +47,9 @@ pub(super) struct ChatAppsState {
     press_generation: u64,
     /// The chat host's change count this section last read at.
     seen_changes: u64,
+    read_revision: u64,
+    read_again: bool,
+    reading: Option<ChatReading>,
     /// Apps this mount already asked a first pairing link for (ChatAppRow.tsx:33-37 `asked`).
     asked_link: std::collections::HashSet<ChatAppId>,
     #[cfg(test)]
@@ -59,7 +62,7 @@ pub(super) struct ChatAppsState {
     pub managed: bool,
     failures: HashMap<ChatAppId, &'static str>,
     #[cfg(test)]
-    read_for_test: Option<fn(ChatAppId) -> Option<ChatAppSettings>>,
+    read_for_test: Option<std::sync::Arc<dyn Fn(ChatAppId) -> Option<ChatAppSettings> + Send + Sync>>,
     #[cfg(test)]
     change_for_test: Option<FakeChange>,
     // Tests can exercise dispatch without creating, reading or printing any credential.
@@ -79,6 +82,7 @@ impl ChatAppsState {
     }
 
     pub fn set_settings(&mut self, app: ChatAppId, next: ChatAppSettings) {
+        self.read_revision=self.read_revision.wrapping_add(1);
         let old = self.settings_for(app);
         if target_of(old) != target_of(&next) || old.link != next.link || old.code != next.code {
             self.copied.remove(&app);
@@ -114,33 +118,64 @@ impl ChatAppsState {
     }
 }
 
-pub(super) fn reload(s: &mut State) {
-    s.chat_apps.managed = chat_host::managed_refusal().is_some();
-    for app in APPS {
+type ChatReadAnswer=Vec<(ChatAppId,Result<ChatAppSettings,&'static str>)>;
+struct ChatReading {
+    generation:u64,
+    revision:u64,
+    profile:Option<std::path::PathBuf>,
+    job:Latest<ChatReadAnswer>,
+}
+
+/// ChatAppRow.tsx:11–29 requests the host without making the UI wait.
+/// This is one read owner for all three apps; an additional refresh is
+/// coalesced until it finishes. The old row remains drawn meanwhile.
+pub(super) fn reload(s:&mut State){
+    s.chat_apps.managed=chat_host::managed_refusal().is_some();
+    if s.chat_apps.reading.is_some(){s.chat_apps.read_again=true;return;}
+    let job=s.settings_panel.agents_job.sibling();
+    #[cfg(test)]
+    let fake=s.chat_apps.read_for_test.clone();
+    job.request((),move|()|APPS.into_iter().map(|app|{
         #[cfg(test)]
-        let answer = if let Some(read) = s.chat_apps.read_for_test {
-            read(app)
-        } else {
-            // The host is disabled for the ordinary test binary; that is not a UI failure fixture.
-            Some(chat_host::settings(app))
-        };
+        let answer=fake.as_ref().map_or_else(||Some(chat_host::settings(app)),|read|read(app)).ok_or(READ_FAILED);
         #[cfg(not(test))]
-        let answer = match chat_host::request(app, ChatChange::Read) {
-            Ok(settings) => Some(settings),
-            Err(refusal) if refusal == chat_host::UNSUPPORTED => {
-                s.chat_apps.failures.insert(app, chat_host::UNSUPPORTED);
-                continue;
+        let answer=chat_host::request(app,ChatChange::Read).map_err(|why|if why==chat_host::UNSUPPORTED{chat_host::UNSUPPORTED}else{READ_FAILED});
+        (app,answer)
+    }).collect());
+    s.chat_apps.reading=Some(ChatReading{generation:s.chat_apps.press_generation,revision:s.chat_apps.read_revision,
+        profile:s.data.as_ref().map(|store|store.root().to_path_buf()),job});
+}
+
+fn finish_read(s:&mut State)->bool{
+    let Some(reading)=s.chat_apps.reading.as_ref() else{return false};
+    if reading.job.is_pending(){return false;}
+    let reading=s.chat_apps.reading.take().unwrap();
+    let again=std::mem::take(&mut s.chat_apps.read_again);
+    let same=reading.generation==s.chat_apps.press_generation && reading.profile.as_deref()==s.data.as_ref().map(|store|store.root());
+    let current=same && reading.revision==s.chat_apps.read_revision && !again;
+    if current{
+        let answers=reading.job.take().unwrap_or_else(||APPS.into_iter().map(|app|(app,Err(READ_FAILED))).collect());
+        for (app,answer) in answers{
+            match answer{
+                Ok(settings)=>{
+                    if s.chat_apps.failures.get(&app)==Some(&READ_FAILED)||s.chat_apps.failures.get(&app)==Some(&chat_host::UNSUPPORTED){s.chat_apps.failures.remove(&app);}
+                    s.chat_apps.set_settings(app,settings);
+                }
+                Err(why)=>{s.chat_apps.failures.insert(app,why);}
             }
-            Err(_) => None,
-        };
-        if let Some(settings) = answer {
-            if s.chat_apps.failures.get(&app) == Some(&READ_FAILED) || s.chat_apps.failures.get(&app) == Some(&chat_host::UNSUPPORTED) {
-                s.chat_apps.failures.remove(&app);
-            }
-            s.chat_apps.set_settings(app, settings);
-        } else {
-            s.chat_apps.failures.insert(app, READ_FAILED);
         }
+    }
+    if !current && crate::settings_panel::app_section_mounted(s){reload(s);}
+    true
+}
+
+#[cfg(test)]
+fn finish_read_test(s:&mut State){
+    let end=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while s.chat_apps.reading.is_some(){
+        finish_read(s);
+        assert!(std::time::Instant::now()<end,"chat read did not finish");
+        std::thread::yield_now();
     }
 }
 
@@ -171,6 +206,7 @@ fn change_settings(s: &mut State, app: ChatAppId, change: Change) {
     if !editable(s, app) {
         return;
     }
+    s.chat_apps.read_revision=s.chat_apps.read_revision.wrapping_add(1);
     s.chat_apps.failures.remove(&app);
     if app == ChatAppId::Telegram {
         #[cfg(test)]
@@ -454,7 +490,7 @@ const COPIED_FOR: std::time::Duration = crate::look::motion::CHAT_PAIR_COPY_RECE
 /// reports a change, asks once per mount for a pairing link when a bot with no chat has none, and asks for a fresh
 /// one when it runs out, no sooner than a second from now.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let completed = finish_telegram_change(s);
+    let completed = finish_telegram_change(s) | finish_read(s);
     if !crate::settings_panel::app_section_mounted(s) {
         return completed;
     }
@@ -475,6 +511,9 @@ fn follow(s: &mut State, changes: u64, now_ms: i64) -> (bool, Option<std::time::
         reload(s);
         changed = true;
     }
+    // An automatic re-pair is a mutation; do not ask it from a stale row
+    // while the current host reading is still under way.
+    if s.chat_apps.reading.is_some(){return (changed,None);}
     let mut next: Option<std::time::Duration> = None;
     for app in APPS {
         let state = s.chat_apps.settings_for(app);

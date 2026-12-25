@@ -20,6 +20,11 @@ type Probe = Latest<Result<Tested, String>>;
 
 pub(super) struct Card {
     pub models: Vec<PublicOwnModel>,
+    list: Latest<ModelList>,
+    list_root: Option<std::path::PathBuf>,
+    list_asked: bool,
+    #[cfg(test)]
+    list_gate: Option<Arc<dyn Fn()+Send+Sync>>,
     pub name: TextEdit,
     pub model: TextEdit,
     pub address: TextEdit,
@@ -46,6 +51,11 @@ impl Default for Card {
     fn default() -> Self {
         Self {
             models: Vec::new(),
+            list: Default::default(),
+            list_root: None,
+            list_asked: false,
+            #[cfg(test)]
+            list_gate:None,
             name: model_edit(60),
             model: model_edit(200),
             address: model_edit(500),
@@ -74,6 +84,7 @@ fn model_edit(max: usize) -> TextEdit {
 
 impl Card {
     pub(super) fn set_waker(&mut self, waker: Waker) {
+        self.list.set_waker(waker.clone());
         self.waker = Some(waker);
     }
 
@@ -165,7 +176,7 @@ fn words(answer: Result<Tested, String>) -> (String, bool) {
 
 /// Take read-only Test replies. No typed model is added by Test.
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_add(s);
+    let mut changed = poll_add(s) | poll_list(s);
     let card = &mut s.own_models;
     if let Some(answer) = card.pending_draft.as_ref().and_then(Probe::take) {
         card.pending_draft = None;
@@ -180,7 +191,11 @@ pub(super) fn poll(s: &mut State) -> bool {
     let mut reload_kept = false;
     card.pending_kept.retain(|id, job| {
         let Some(answer) = job.take() else { return true };
-        reload_kept |= answer.as_ref().is_ok_and(|result| result.tools.is_some());
+        if let Ok(result)=&answer && let Some(tools)=result.tools{
+            // The endpoint worker already performed this checked write.
+            if let Some(model)=card.models.iter_mut().find(|model|&model.own_id==id){model.chat_only=!tools;}
+            reload_kept=true;
+        }
         card.tested.insert(id.clone(), words(answer));
         changed = true;
         false
@@ -198,14 +213,52 @@ fn store(s: &State) -> Option<locust_core::own_models::OwnModels> {
     Some(locust_core::own_models::for_store(data))
 }
 
-pub(super) fn reload(s: &mut State) {
-    let Some(models) = store(s) else { return };
-    match models.list() {
-        Ok(list) => {
-            s.own_models.armed.retain(|id, (name, _)| list.iter().any(|model| &model.own_id == id && &model.name == name));
-            s.own_models.models = list;
-        }
-        Err(why) => s.own_models.said = Some((why, false)),
+struct ModelList {root:std::path::PathBuf, result:Result<Vec<PublicOwnModel>,String>}
+
+pub(super) fn reload(s:&mut State){
+    let Some(models)=store(s) else{return};
+    let Some(root)=s.data.as_ref().map(|store|store.root().to_path_buf()) else{return};
+    let card=&mut s.own_models;
+    if card.list_root.as_ref().is_some_and(|old|old!=&root){
+        card.models.clear();card.armed.clear();
+    }
+    card.list_root=Some(root.clone());
+    card.list_asked=true;
+    #[cfg(test)]
+    let gate=card.list_gate.clone();
+    card.list.request((root,models),move|(root,models)|{
+        let result=models.list();
+        #[cfg(test)]
+        if let Some(gate)=gate{gate();}
+        ModelList{root,result}
+    });
+}
+
+fn poll_list(s:&mut State)->bool{
+    let card=&mut s.own_models;
+    if !card.list_asked || card.list.is_pending(){return false;}
+    card.list_asked=false;
+    let answer=card.list.take();
+    if card.list_root.as_deref()!=s.data.as_ref().map(|store|store.root()){return false;}
+    match answer {
+        Some(ModelList{root,result}) if Some(root.as_path())==card.list_root.as_deref()=>match result{
+            Ok(list)=>{
+                card.armed.retain(|id,(name,_)|list.iter().any(|model|&model.own_id==id && &model.name==name));
+                card.models=list;
+            }
+            Err(why)=>card.said=Some((why,false)),
+        },
+        Some(_)=>return false,
+        None=>card.said=Some(("The saved models could not be read.".into(),false)),
+    }
+    true
+}
+
+#[cfg(test)]
+fn finish_list_test(s:&mut State){
+    let end=std::time::Instant::now()+Duration::from_secs(30);
+    while s.own_models.list_asked{
+        poll_list(s);assert!(std::time::Instant::now()<end,"saved models read did not answer");std::thread::yield_now();
     }
 }
 
@@ -252,6 +305,8 @@ fn poll_add(s: &mut State) -> bool {
     match receipt.answer {
         Ok(added) => {
             s.own_models.said = Some((format!("{} is in every teammate's model list, under Your models.", added.name), true));
+            s.own_models.models.retain(|model|model.own_id!=added.own_id);
+            s.own_models.models.push(added);
             s.own_models.name = model_edit(60);
             s.own_models.model = model_edit(200);
             s.own_models.address = model_edit(500);
@@ -300,10 +355,11 @@ fn press_remove(s: &mut State, id: &str, name: &str, now: PressTime) {
             return;
         }
         s.own_models.armed.remove(id);
-        if let Some(models) = store(s)
-            && let Err(why) = models.remove(id)
-        {
-            s.own_models.said = Some((why, false));
+        if let Some(models)=store(s){
+            match models.remove(id){
+                Ok(())=>s.own_models.models.retain(|model|model.own_id!=id),
+                Err(why)=>s.own_models.said=Some((why,false)),
+            }
         }
         reload(s);
     } else {
@@ -350,6 +406,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let card = &s.own_models;
     let mut out = col().w_full().gap(l.t.px("space-4")).key("own-models");
     let mut kept_rows = col().w_full().mt(4.0);
+    if card.list_asked && card.models.is_empty(){kept_rows=kept_rows.child(crate::settings_panel::components::note(&l,"Reading your models…"));}
     let name_style = rune::TextStyle { weight: 600.0, ..l.ty.control };
     for (index, kept) in card.models.iter().enumerate() {
         if index > 0 {
@@ -379,10 +436,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .child(crate::look::controls::switch(&l, !kept.chat_only, &format!("{name} uses tools"), false)
                     .help(if kept.chat_only { "Chat only: its runs get no tools" } else { "Uses tools: it may read and change files" })
                     .key(format!("own-model-tools-{}", kept.own_id)).on_press(move |s: &mut State| {
-                    if let Some(models) = store(s)
-                        && let Err(why) = models.set_chat_only(&id, !chat_only)
-                    {
-                        s.own_models.said = Some((why, false));
+                    if let Some(models)=store(s){
+                        match models.set_chat_only(&id,!chat_only){
+                            Ok(saved)=>{if let Some(model)=s.own_models.models.iter_mut().find(|model|model.own_id==id){*model=saved;}},
+                            Err(why)=>s.own_models.said=Some((why,false)),
+                        }
                     }
                     reload(s);
                 }))
@@ -421,7 +479,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 }),
         );
     }
-    if !card.models.is_empty() {
+    if !card.models.is_empty() || card.list_asked {
         out = out.child(kept_rows);
     }
     let filled = filled(card);

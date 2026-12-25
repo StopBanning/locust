@@ -58,6 +58,9 @@ impl UpdaterLike for Feed {
 
 /// The app's update service on 0.405.0, which has found 0.406.0 and downloaded it in the background.
 fn ready_service(live: Arc<AtomicUsize>, quits: Arc<AtomicUsize>) -> UpdateService<Box<dyn UpdaterLike>> {
+    ready_service_with_count(Arc::new(move || live.load(Ordering::SeqCst)),quits)
+}
+fn ready_service_with_count(count:Arc<dyn Fn()->usize+Send+Sync>,quits:Arc<AtomicUsize>)->UpdateService<Box<dyn UpdaterLike>>{
     let feed = Feed::default();
     let svc = create_update_service(UpdateServiceOptions {
         updater: Box::new(feed.clone()) as Box<dyn UpdaterLike>,
@@ -66,7 +69,7 @@ fn ready_service(live: Arc<AtomicUsize>, quits: Arc<AtomicUsize>) -> UpdateServi
         held_back: None,
         check_only: false,
         package_url: None,
-        live_mission_count: Arc::new(move || live.load(Ordering::SeqCst)),
+        live_mission_count: count,
         request_quit: Arc::new(move |_| {
             quits.fetch_add(1, Ordering::SeqCst);
         }),
@@ -261,4 +264,42 @@ fn says_nothing_until_the_version_is_downloaded_and_ready() {
         text_of(&rt, "update-banner-line").as_deref(),
         Some("Locust 0.406.0 is downloaded and ready. Locust closes while it installs and opens again by itself in a minute or two.")
     );
+}
+
+/// The click's actual engine count is allowed to wait, but the window must
+/// never wait with it or treat a lost owner as zero.
+#[test]
+fn job225_update_banner_holds_one_install_request_while_the_engine_is_unknown(){
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let held=Mutex::new(Some(held));
+    let calls=Arc::new(AtomicUsize::new(0));
+    let count=calls.clone();
+    let read=Arc::new(move||{
+        count.fetch_add(1,Ordering::SeqCst);
+        if let Some(held)=held.lock().unwrap().take(){
+            entered.send(()).unwrap();
+            held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        }
+        locust_core::updates::UNKNOWN_MISSION_COUNT
+    });
+    let quits=Arc::new(AtomicUsize::new(0));
+    let mut rt=window(ready_service_with_count(read,quits.clone()));
+    tick(&mut rt);
+    let point=rt.find("update-banner-install").unwrap();
+    // Both callbacks are pressed against the same enabled frame.
+    for _ in 0..2{rt.pointer_down(point.0,point.1);rt.pointer_up(point.0,point.1);}
+    rt.frame(0.016);
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    let button=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("update-banner-install")).unwrap();
+    assert!(!button.focusable,"the actual held install disables the button");
+    assert_eq!(calls.load(Ordering::SeqCst),1);
+    assert_eq!(quits.load(Ordering::SeqCst),0);
+    assert!(rt.find("composer").is_some(),"the same window still draws");
+    assert_eq!(rt.shell_request,None);
+    release.send(()).unwrap();
+    rt.update(crate::update_banner::finish_install_test);rt.frame(0.0);
+    assert_eq!(quits.load(Ordering::SeqCst),0,"an unknown owner must not install");
+    assert_eq!(text_of(&rt,"update-banner-refusal").as_deref(),Some(locust_core::updates::UNKNOWN_MISSIONS_MESSAGE));
+    assert!(rt.elements().into_iter().any(|e|!e.exiting && e.key.as_deref()==Some("update-banner-install") && e.focusable));
 }

@@ -26,6 +26,8 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.2);
+    finish_rule_read_test(&mut rt.state);
+    rt.invalidate();rt.frame(0.0);
 }
 
 fn words(rt: &rune::Runtime<State>) -> String {
@@ -96,6 +98,7 @@ fn saved_approvals_draws_sentence_case_dots_and_ghost_actions() {
 fn saved_approvals_reports_read_and_remove_failures_without_lying_about_rules() {
     let mut read = State::default();
     reload_rules(&mut read);
+    finish_rule_read_test(&mut read);
     let rt = settings(read);
     assert!(words(&rt).contains("The saved rules could not be read. Every card asks until they can."));
     assert!(!words(&rt).contains("None yet."));
@@ -153,13 +156,18 @@ fn with_store() -> (RuleStoreDir, RuleStore, State, std::sync::mpsc::Receiver<()
     s.people_panel.month_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     s.data = Some(store.clone());
     reload_rules(&mut s);
+    finish_rule_read_test(&mut s);
+    while receive.try_recv().is_ok(){}
     assert_eq!(s.people_panel.rules.len(), 2);
     (dir, store, s, receive)
 }
 
 fn complete(rt: &mut rune::Runtime<State>, wakes: &std::sync::mpsc::Receiver<()>) {
-    wakes.recv().unwrap();
-    assert!(poll_rule_removals(&mut rt.state));
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        if poll_rule_removals(&mut rt.state){break;}
+        wakes.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("saved rule removal answer");
+    }
     rt.invalidate();
     rt.frame(0.0);
 }
@@ -317,4 +325,32 @@ fn a_remove_press_with_the_team_rules_tab_left_behind_off_the_team_page_removes_
     assert!(rt.state.people_panel.rule_removals.running.is_none(), "the Team page is not shown: nothing removes");
     assert!(rt.state.people_panel.rule_removals.queue.is_empty());
     assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(), 2);
+}
+
+#[test]
+fn job225_saved_rule_read_keeps_the_rows_and_never_returns_a_removed_rule(){
+    let (_dir,store,mut s,wake)=with_store();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let held=std::sync::Mutex::new(Some(held));
+    s.people_panel.rule_removals.read_gate=Some(std::sync::Arc::new(move||{
+        if let Some(held)=held.lock().unwrap().take(){
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+    }));
+    let mut rt=settings(s);
+    rt.update(|s,_|reload_rules(s));
+    seen.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(rt.find("rule-remove-a").is_some() && rt.find("rule-remove-b").is_some());
+    // Do not use the usual press helper's read wait: this read is held.
+    let (x,y)=rt.find("rule-remove-a").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.2);
+    complete(&mut rt,&wake);
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(),1);
+    assert!(rt.find("rule-remove-a").is_none());
+    release.send(()).unwrap();
+    finish_rule_read_test(&mut rt.state);rt.invalidate();rt.frame(0.0);
+    assert!(rt.find("rule-remove-a").is_none(),"old read must not recreate the removed rule");
+    assert!(rt.find("rule-remove-b").is_some());
 }

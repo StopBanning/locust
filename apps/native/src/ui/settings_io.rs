@@ -79,6 +79,9 @@ fn checked_flag(path: PathBuf, key: &str) -> Result<bool, String> {
         Err(e)=>return Err(e.to_string()),
     };
     let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if !value.is_object() || value.get(key).is_some_and(|v|!v.is_boolean()){
+        return Err("The saved Startup preference could not be read.".into());
+    }
     Ok(value[key].as_bool()==Some(true))
 }
 
@@ -375,5 +378,178 @@ pub(crate) fn finish_test(s:&mut State){
         poll(s);
         assert!(Instant::now()<deadline,"Settings worker did not finish");
         if s.settings_panel.io.answer.is_pending(){std::thread::yield_now();}
+    }
+}
+
+#[cfg(test)]
+mod job225_tests {
+    use super::*;
+    use std::sync::{Arc,Mutex,mpsc};
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new()->Self{Self(std::env::temp_dir().join(format!("locust-settings-{}",locust_core::invariants::unique_nanos())))}
+        fn store(&self,name:&str)->Store{Store::new(self.0.join(name),self.0.join("electron")).unwrap()}
+    }
+    impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+
+    fn window(store:Store,page:SettingsPageId)->rune::Runtime<State>{
+        let mut s=State{data:Some(store),..Default::default()};
+        crate::pages::show(&mut s,crate::pages::Page::Settings);
+        s.settings_panel.page=Some(page);
+        let mut rt=rune::Runtime::new(s,|s,_|super::super::view(s,&Palette::new(true)),(1200.0,4000.0),rune::Env::new(true,1.0));
+        rt.frame(0.0);rt
+    }
+    fn press(rt:&mut rune::Runtime<State>,key:&str){
+        let (x,y)=rt.find(key).expect(key);rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    }
+    fn text(rt:&rune::Runtime<State>,words:&str)->bool{
+        rt.elements().iter().any(|el|!el.exiting && el.text.as_deref()==Some(words))
+    }
+    fn redraw(rt:&mut rune::Runtime<State>){rt.invalidate();rt.frame(0.0);}
+    fn poll_until(rt:&mut rune::Runtime<State>,mut ready:impl FnMut()->bool){
+        let limit=Instant::now()+Duration::from_secs(30);
+        while !ready(){rt.update(|s,_|{poll(s);});rt.frame(0.0);assert!(Instant::now()<limit);std::thread::yield_now();}
+    }
+
+    /// Gate each actual Settings request before the shared store call. A
+    /// closed or refused request never needs a particular sleep/frame count.
+    fn gate(s:&mut State)->(mpsc::Receiver<bool>,mpsc::Sender<()>){
+        let (entered,seen)=mpsc::channel();let (release,held)=mpsc::channel();
+        let held=Mutex::new(held);
+        s.settings_panel.io.before_io=Some(Arc::new(move|write|{
+            entered.send(write).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        (seen,release)
+    }
+
+    #[test]
+    fn job225_settings_writes_are_ordered_and_refusals_rebase_the_next_optimistic_press(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        workspace_settings::write_settings(&store,&json!({"keepATodoList":true})).unwrap();
+        let mut rt=window(store.clone(),SettingsPageId::Teammates);
+        let (seen,release)=gate(&mut rt.state);
+        // Two real presses while the first disk write is held. The window
+        // still takes the second click and shows its new choice immediately.
+        press(&mut rt,"settings-plans");
+        assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
+        assert!(text(&rt,PLANS_OFF));
+        press(&mut rt,"settings-plans");
+        assert!(text(&rt,PLANS_ON));
+        assert!(seen.try_recv().is_err(),"only one write can enter at a time");
+        assert!(workspace_settings::load(&store).unwrap().keep_a_todo_list);
+        // Both writes are now refused by the real store. The second
+        // press's rollback is the last confirmed value, not the first
+        // press's unsaved optimistic value.
+        let file=store.root().join("teammates.json");
+        std::fs::remove_file(&file).unwrap();std::fs::create_dir(&file).unwrap();
+        release.send(()).unwrap();
+        poll_until(&mut rt,||seen.try_recv()==Ok(true));
+        assert!(text(&rt,PLANS_ON),"the first refusal does not erase the second press");
+        release.send(()).unwrap();finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(text(&rt,PLANS_ON),"the last actual choice survives both refusals");
+        assert!(!rt.state.settings_panel.error.is_empty());
+        assert!(text(&rt,&rt.state.settings_panel.error),"the refusal is drawn, not silently discarded");
+    }
+
+    #[test]
+    fn job225_settings_a_failed_read_never_replaces_the_held_choice_with_defaults(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        workspace_settings::write_settings(&store,&json!({"keepATodoList":false})).unwrap();
+        let mut rt=window(store.clone(),SettingsPageId::Teammates);
+        rt.state.settings_panel.settings=workspace_settings::load(&store).unwrap();redraw(&mut rt);
+        assert!(text(&rt,PLANS_OFF));
+        let file=store.root().join("teammates.json");
+        std::fs::remove_file(&file).unwrap();std::fs::create_dir(&file).unwrap();
+        let (seen,release)=gate(&mut rt.state);
+        // The same reload road that Settings uses; frame and real buttons
+        // operate on the last receipt while the read is held.
+        rt.update(|s,_|reload(s));
+        assert!(!seen.recv_timeout(Duration::from_secs(30)).unwrap());
+        redraw(&mut rt);assert!(text(&rt,PLANS_OFF));
+        press(&mut rt,"how-it-works-plans");
+        assert!(rt.find("how-it-works-plans-text").is_some(),"the real fold opens while the disk is held");
+        release.send(()).unwrap();finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(text(&rt,PLANS_OFF),"unreadable is not the default On");
+        assert!(!rt.state.settings_panel.error.is_empty());
+    }
+
+    #[test]
+    fn job225_settings_a_late_read_and_write_cannot_land_on_a_replacement_profile(){
+        let tmp=Temp::new();let one=tmp.store("one");let two=tmp.store("two");
+        workspace_settings::write_settings(&one,&json!({"keepATodoList":false})).unwrap();
+        workspace_settings::write_settings(&two,&json!({"keepATodoList":true})).unwrap();
+        let mut rt=window(one.clone(),SettingsPageId::Teammates);
+        let (seen,release)=gate(&mut rt.state);
+        rt.update(|s,_|reload(s));assert!(!seen.recv_timeout(Duration::from_secs(30)).unwrap());
+        rt.state.data=Some(two.clone());release.send(()).unwrap();
+        finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(text(&rt,PLANS_ON),"the old profile's Off never lands here");
+        // The accepted press writes to its original profile, even if it
+        // answers after the profile was replaced. It cannot land there.
+        rt.state.data=Some(one.clone());
+        rt.state.settings_panel.settings=workspace_settings::load(&one).unwrap();redraw(&mut rt);
+        press(&mut rt,"settings-plans");assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
+        rt.state.data=Some(two.clone());
+        rt.state.settings_panel.settings.keep_a_todo_list=false;redraw(&mut rt);
+        release.send(()).unwrap();finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(text(&rt,PLANS_OFF),"the accepted On receipt belongs to the first profile only");
+        assert!(workspace_settings::load(&one).unwrap().keep_a_todo_list);
+    }
+
+    #[test]
+    fn job225_settings_flush_has_one_deadline_and_keeps_the_accepted_write(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        workspace_settings::write_settings(&store,&json!({"keepATodoList":true})).unwrap();
+        let mut rt=window(store.clone(),SettingsPageId::Teammates);
+        let (seen,release)=gate(&mut rt.state);
+        press(&mut rt,"settings-plans");assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
+        assert_eq!(flush(&mut rt.state,Instant::now()),Err("Shutdown did not finish saving Settings.".into()));
+        assert!(workspace_settings::load(&store).unwrap().keep_a_todo_list);
+        release.send(()).unwrap();
+        assert_eq!(flush(&mut rt.state,Instant::now()+Duration::from_secs(30)),Ok(()));
+        assert!(!workspace_settings::load(&store).unwrap().keep_a_todo_list);
+        assert!(seen.try_recv().is_err(),"the accepted request was not repeated on quit");
+    }
+
+    #[test]
+    fn job225_settings_a_panicking_worker_retracts_the_press_and_allows_the_next(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        workspace_settings::write_settings(&store,&json!({"keepATodoList":true})).unwrap();
+        let mut rt=window(store.clone(),SettingsPageId::Teammates);
+        rt.state.settings_panel.io.before_io=Some(Arc::new(|_|panic!("fixture settings worker panicked")));
+        press(&mut rt,"settings-plans");assert!(text(&rt,PLANS_OFF));
+        finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(text(&rt,PLANS_ON));
+        assert!(text(&rt,LOST));
+        rt.state.settings_panel.io.before_io=None;
+        press(&mut rt,"settings-plans");finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(text(&rt,PLANS_OFF));
+        assert!(!workspace_settings::load(&store).unwrap().keep_a_todo_list);
+    }
+
+    #[test]
+    fn job225_settings_appearance_refuses_the_theme_without_repeating_it_in_a_later_look(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        workspace_settings::save_appearance(&store,AppearancePrefs::default()).unwrap();
+        let mut rt=window(store.clone(),SettingsPageId::Appearance);
+        rt.state.appearance=Some(true);rt.state.settings_panel.liquid_offered=true;redraw(&mut rt);
+        let (seen,release)=gate(&mut rt.state);
+        press(&mut rt,"settings-theme-light");assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
+        assert_eq!(rt.state.appearance,Some(false),"the pressed theme is immediate");
+        // A first write refuses; later Look is a separate field. It may
+        // not persist the first unconfirmed Theme.
+        press(&mut rt,"settings-look-liquid");
+        let file=store.root().join("appearance.json");
+        std::fs::remove_file(&file).unwrap();std::fs::create_dir(&file).unwrap();
+        release.send(()).unwrap();
+        poll_until(&mut rt,||seen.try_recv()==Ok(true));
+        assert_eq!(rt.state.appearance,Some(true));
+        std::fs::remove_dir(&file).unwrap();
+        workspace_settings::save_appearance(&store,AppearancePrefs::default()).unwrap();
+        release.send(()).unwrap();finish_test(&mut rt.state);redraw(&mut rt);
+        let saved=workspace_settings::load_appearance(&store);
+        assert_eq!(saved.theme,ThemeChoice::Dark);assert_eq!(saved.look,LookChoice::Liquid);
     }
 }

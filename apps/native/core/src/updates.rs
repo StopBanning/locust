@@ -1863,6 +1863,19 @@ mod tests {
         assert!(updater.quits().is_empty());
     }
 
+    #[test]
+    fn job225_unknown_running_receipt_does_not_install_or_read_as_idle(){
+        let updater=FakeUpdater::new();
+        let mut opts=default_options(updater.clone(),"0.5.0",true);
+        opts.live_mission_count=Arc::new(||UNKNOWN_MISSION_COUNT);
+        let service=create_update_service(opts);
+        updater.emit("update-downloaded",None);
+        let response=service.install();
+        assert_eq!(response.error().map(|e|e.message.as_str()),Some(UNKNOWN_MISSIONS_MESSAGE));
+        assert!(updater.installs().is_empty());
+        assert!(updater.quits().is_empty());
+    }
+
     // case: installs by asking the app to quit, so the shutdown flush runs first and the updater installs on the real quit
     #[test]
     fn installs_by_asking_the_app_to_quit_so_the_shutdown_flush_runs_first_and_the_updater_installs_on_the_real_quit() {
