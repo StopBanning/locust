@@ -1023,13 +1023,20 @@ impl PullLinkReader {
 /// one is no longer watched once that has been said.
 pub struct PullRequestWatch {
     read: Box<dyn Fn() -> Vec<FolderPullRequest> + Send + Sync>,
-    on_news: Box<dyn Fn(PullRequestNews) + Send + Sync>,
+    on_news: Box<dyn Fn(u64,PullRequestNews) + Send + Sync>,
+    on_read: Box<dyn Fn(u64,FolderPullRequest) + Send + Sync>,
     every_ms: u64,
-    watched: Mutex<HashSet<String>>,
-    last: Mutex<HashMap<String, FolderPullRequest>>,
-    looking: Mutex<bool>,
+    membership: Mutex<WatchMembership>,
+    looking: Mutex<(bool,bool)>,
     timer_armed: Mutex<bool>,
     on_timer_change: Option<Box<dyn Fn(bool, u64) + Send + Sync>>,
+}
+
+#[derive(Default)]
+struct WatchMembership {
+    watched: HashMap<String,u64>,
+    last: HashMap<String,FolderPullRequest>,
+    next: u64,
 }
 
 impl PullRequestWatch {
@@ -1046,7 +1053,7 @@ impl PullRequestWatch {
         every_ms: u64,
         on_timer_change: Option<Box<dyn Fn(bool, u64) + Send + Sync>>,
     ) -> Self {
-        Self::with_many(move || read().into_iter().collect(), on_news, every_ms, on_timer_change)
+        Self::with_many(move || read().into_iter().collect(), move|_,news|on_news(news), |_,_|{}, every_ms, on_timer_change)
     }
 
     /// One watch owner, one timer, even when watched URLs belong to several
@@ -1055,60 +1062,81 @@ impl PullRequestWatch {
         read: impl Fn() -> Vec<FolderPullRequest> + Send + Sync + 'static,
         on_news: impl Fn(PullRequestNews) + Send + Sync + 'static,
     ) -> Self {
-        Self::with_many(read,on_news,PULL_REQUEST_WATCH_MS,None)
+        Self::with_many(read,move|_,news|on_news(news),|_,_|{},PULL_REQUEST_WATCH_MS,None)
+    }
+
+    /// Observation receipts include their exact subscription generation.
+    /// A UI receipt delivered after Unwatch/Rewatch must not be applied.
+    pub fn new_observed_many(
+        read: impl Fn() -> Vec<FolderPullRequest> + Send + Sync + 'static,
+        on_news: impl Fn(u64,PullRequestNews) + Send + Sync + 'static,
+        on_read: impl Fn(u64,FolderPullRequest) + Send + Sync + 'static,
+    )->Self {
+        Self::with_many(read,on_news,on_read,PULL_REQUEST_WATCH_MS,None)
     }
 
     fn with_many(
         read: impl Fn() -> Vec<FolderPullRequest> + Send + Sync + 'static,
-        on_news: impl Fn(PullRequestNews) + Send + Sync + 'static,
+        on_news: impl Fn(u64,PullRequestNews) + Send + Sync + 'static,
+        on_read: impl Fn(u64,FolderPullRequest) + Send + Sync + 'static,
         every_ms: u64,
         on_timer_change: Option<Box<dyn Fn(bool, u64) + Send + Sync>>,
     ) -> Self {
         Self {
             read: Box::new(read),
             on_news: Box::new(on_news),
+            on_read: Box::new(on_read),
             every_ms,
-            watched: Mutex::new(HashSet::new()),
-            last: Mutex::new(HashMap::new()),
-            looking: Mutex::new(false),
+            membership:Mutex::new(WatchMembership::default()),
+            looking: Mutex::new((false,false)),
             timer_armed: Mutex::new(false),
             on_timer_change,
         }
     }
 
     fn sync_timer(&self) {
-        let should_arm = !lock(&self.watched).is_empty();
-        let mut armed = lock(&self.timer_armed);
-        if *armed != should_arm {
-            *armed = should_arm;
-            if let Some(cb) = &self.on_timer_change {
-                cb(should_arm, self.every_ms);
-            }
-        }
+        let changed={
+            let state=lock(&self.membership);
+            let should_arm=!state.watched.is_empty();
+            let mut armed=lock(&self.timer_armed);
+            let old=std::mem::replace(&mut *armed,should_arm);
+            (old!=should_arm).then_some(should_arm)
+        };
+        if let Some(armed)=changed
+            && let Some(cb)=&self.on_timer_change
+        { cb(armed,self.every_ms); }
     }
 
     pub fn watch(&self, url: &str, on: bool) {
-        self.set_watching(url,on);
+        let _=self.set_watching(url,on);
         if on { self.look(); }
     }
 
     /// Register immediately without waiting on the network. The window
     /// launches the first look on its existing worker afterwards.
-    pub fn set_watching(&self, url:&str, on:bool) {
-        {
-            let mut watched = lock(&self.watched);
+    pub fn set_watching(&self, url:&str, on:bool) -> Option<u64> {
+        let generation={
+            let mut state=lock(&self.membership);
             if on {
-                watched.insert(url.to_owned());
-            } else {
-                watched.remove(url);
-                lock(&self.last).remove(url);
+                if let Some(epoch)=state.watched.get(url){Some(*epoch)}
+                else{
+                    state.next=state.next.wrapping_add(1);
+                    let epoch=state.next;
+                    state.watched.insert(url.to_owned(),epoch);
+                    Some(epoch)
+                }
+            }else{
+                state.watched.remove(url);
+                state.last.remove(url);
+                None
             }
-        }
+        };
         self.sync_timer();
+        generation
     }
 
     pub fn watching(&self, url: &str) -> bool {
-        lock(&self.watched).contains(url)
+        lock(&self.membership).watched.contains_key(url)
     }
 
     pub fn timer_armed(&self) -> bool {
@@ -1120,40 +1148,46 @@ impl PullRequestWatch {
     }
 
     pub fn stop(&self) {
-        lock(&self.watched).clear();
-        lock(&self.last).clear();
+        {
+            let mut state=lock(&self.membership);
+            state.watched.clear();
+            state.last.clear();
+        }
         self.sync_timer();
     }
 
     pub fn look(&self) {
         {
-            let mut looking = lock(&self.looking);
-            if *looking || lock(&self.watched).is_empty() {
-                return;
-            }
-            *looking = true;
+            let mut looking=lock(&self.looking);
+            if looking.0 {looking.1=true;return;}
+            looking.0=true;
         }
+        loop {
+        let generations=lock(&self.membership).watched.clone();
+        if !generations.is_empty(){
         for now in (self.read)() {
-            let is_watched = lock(&self.watched).contains(&now.url);
-            if is_watched {
-                let before = {
-                    let mut last = lock(&self.last);
-                    let prev = last.get(&now.url).cloned();
-                    last.insert(now.url.clone(), now.clone());
-                    prev
-                };
-                if let Some(before) = before
-                    && let Some(news) = pull_request_news(&before, &now)
-                {
-                    (self.on_news)(news);
+            let Some(epoch)=generations.get(&now.url).copied() else{continue;};
+            let news={
+                let mut state=lock(&self.membership);
+                if state.watched.get(&now.url)!=Some(&epoch){continue;}
+                let previous=state.last.insert(now.url.clone(),now.clone());
+                let news=previous.and_then(|before|pull_request_news(&before,&now));
+                if matches!(now.state,PullRequestState::Merged|PullRequestState::Closed) {
+                    state.watched.remove(&now.url);
+                    state.last.remove(&now.url);
                 }
-                if matches!(now.state, PullRequestState::Merged | PullRequestState::Closed) {
-                    self.watch(&now.url, false);
-                }
-            }
+                news
+            };
+            self.sync_timer();
+            if let Some(news)=news{(self.on_news)(epoch,news);}
+            (self.on_read)(epoch,now);
         }
-        *lock(&self.looking) = false;
+        }
+        let mut looking=lock(&self.looking);
+        if !std::mem::take(&mut looking.1){looking.0=false;break;}
+        }
     }
+
 }
 
 /// Pure state machine for link watching on screen (`renderer/src/pullLinkWatch.ts`):

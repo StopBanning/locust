@@ -55,6 +55,21 @@ fn job223_browser_watch_uses_its_project_and_persists_the_exact_url() {
     let saved=std::fs::read_to_string(store.root().join("watched_pull_requests.json")).unwrap(); // profile-classified existing file
     assert_eq!(serde_json::from_str::<serde_json::Value>(&saved).unwrap(),json!([{"url":URL,"folder":project}]));
     assert!(asked.lock().unwrap().iter().all(|folder|folder==&project));
+    #[cfg(unix)]{
+        // A stored canonical folder is a location, not a reusable alias.
+        // The replacement still has the same branch/PR, so checking only
+        // the URL would otherwise send gh into it.
+        pump_until(&mut rt,"first watch look ended",|s|s.pr.watch_out.load(Ordering::SeqCst)==0);
+        let before=asked.lock().unwrap().len();
+        let moved=root.0.join("moved");
+        std::fs::rename(&project,&moved).unwrap();
+        std::os::unix::fs::symlink(&moved,&project).unwrap();
+        rt.update(|s,_|crate::pull_request_chip::watch_look_now(s));
+        pump_until(&mut rt,"replaced watch look ended",|s|s.pr.watch_out.load(Ordering::SeqCst)==0);
+        assert_eq!(asked.lock().unwrap().len(),before,"an alias substituted after proof is never followed");
+        std::fs::remove_file(&project).unwrap();
+        std::fs::rename(&moved,&project).unwrap();
+    }
     rt.update(|s,_|{s.home.folder_path=Some(other.to_string_lossy().into_owned());mirror_desk(s);});
     desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"wrong-unwatch","channel":"folder:pull-request-watch","args":json!([URL,false]).to_string()}]));
     pump_until(&mut rt,"wrong unwatch refused",|_|job219_desk_answer(&relay,&browser,"wrong-unwatch").is_some());

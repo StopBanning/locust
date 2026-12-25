@@ -502,8 +502,8 @@ fn job223_two_watched_folders_share_one_look_and_end_only_their_own_watch() {
     },{
         let saw=saw.clone();move |news| lock(&saw).push(news)
     });
-    watch.set_watching(&a.url,true);
-    watch.set_watching(&b.url,true);
+    let _=watch.set_watching(&a.url,true);
+    let _=watch.set_watching(&b.url,true);
     assert!(watch.timer_armed());
     watch.look();
     a.state=PullRequestState::Merged;
@@ -514,6 +514,46 @@ fn job223_two_watched_folders_share_one_look_and_end_only_their_own_watch() {
     assert!(!watch.watching(&a.url));
     assert!(watch.watching(&b.url));
     assert!(watch.timer_armed());
-    watch.set_watching(&b.url,false);
+    let _=watch.set_watching(&b.url,false);
     assert!(!watch.timer_armed());
+}
+
+#[test]
+fn job223_held_watch_read_cannot_end_a_rewatched_url_and_the_new_look_answers(){
+    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicUsize,Ordering};
+    let url=sample_pr().url;
+    let (entered,waiting)=mpsc::sync_channel(1);
+    let (release,held)=mpsc::sync_channel(1);
+    let held=Mutex::new(held);
+    let calls=Arc::new(AtomicUsize::new(0));
+    let saw=Arc::new(Mutex::new(Vec::new()));
+    let watch=Arc::new(PullRequestWatch::new_observed_many({
+        let calls=calls.clone();
+        move||{
+            let mut pr=sample_pr();
+            if calls.fetch_add(1,Ordering::SeqCst)==0{
+                entered.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+                pr.state=PullRequestState::Merged;
+            }
+            vec![pr]
+        }
+    },|_,_|{},{
+        let saw=saw.clone();
+        move|epoch,pr|lock(&saw).push((epoch,pr.state))
+    }));
+    let first=watch.set_watching(&url,true).unwrap();
+    let worker={let watch=watch.clone();std::thread::spawn(move||watch.look())};
+    waiting.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    let _=watch.set_watching(&url,false);
+    let next=watch.set_watching(&url,true).unwrap();
+    assert_ne!(first,next);
+    watch.look(); // requests the new first look while the old one is held
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    assert!(watch.watching(&url));
+    assert!(watch.timer_armed());
+    assert_eq!(calls.load(Ordering::SeqCst),2);
+    assert_eq!(*lock(&saw),vec![(next,PullRequestState::Open)]);
 }

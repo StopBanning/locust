@@ -46,6 +46,7 @@ pub(super) struct PrState {
     pub watch_target: Arc<Mutex<WatchTarget>>,
     watch_profile: Option<(PathBuf,PathBuf)>,
     watch_store_known: bool,
+    watch_epochs:HashMap<String,u64>,
     browser_watch: Arc<Mutex<Vec<BrowserWatchCall>>>,
     pub watch_said: Receiver<WatchSaid>,
     /// Watch calls still running off the UI thread, so `poll` keeps coming back for what they say.
@@ -75,8 +76,8 @@ pub(super) struct PrState {
 
 /// What core's watch tells the window: a look's pull request (for the chip), or news (Electron's `onNews`).
 pub(super) enum WatchSaid {
-    Read(PathBuf, Option<FolderPullRequest>),
-    News(PullRequestNews),
+    Read(u64,FolderPullRequest),
+    News(u64,PullRequestNews),
 }
 
 /// The URL's folder is an admitted address, not whichever folder the
@@ -88,20 +89,21 @@ pub(super) struct WatchTarget {
 fn core_watch(target: &Arc<Mutex<WatchTarget>>) -> (Arc<PullRequestWatch>, Receiver<WatchSaid>) {
     let (said_tx, said_rx) = channel();
     let (read_tx, target) = (said_tx.clone(), target.clone());
-    let watch = PullRequestWatch::new_many(
+    let watch = PullRequestWatch::new_observed_many(
         move || {
             let Ok(target) = target.lock() else {return vec![];};
             let (folders,commits)=(target.folders.clone(),target.commits.clone());
             drop(target);
             folders.into_iter().filter_map(|(url,folder)|{
+                if canonical_watch_folder(&folder).as_ref()!=Some(&folder){return None;}
                 let pr=commits.pull_request(&folder).filter(|pr| pr.url==url)?;
-                let _=read_tx.send(WatchSaid::Read(folder,Some(pr.clone())));
-                Some(pr)
+                (canonical_watch_folder(&folder).as_ref()==Some(&folder)).then_some(pr)
             }).collect()
         },
-        move |news| {
-            let _ = said_tx.send(WatchSaid::News(news));
+        move |epoch,news| {
+            let _ = said_tx.send(WatchSaid::News(epoch,news));
         },
+        move |epoch,pr| {let _=read_tx.send(WatchSaid::Read(epoch,pr));},
     );
     (Arc::new(watch), said_rx)
 }
@@ -119,7 +121,7 @@ impl Default for PrState {
             read_job: Latest::default(),
             watch,
             watch_target,
-            watch_profile:None, watch_store_known:false, browser_watch:Arc::default(),
+            watch_profile:None, watch_store_known:false, watch_epochs:HashMap::new(),browser_watch:Arc::default(),
             watch_said,
             watch_out: Arc::new(AtomicUsize::new(0)),
             watch_wake: None,
@@ -159,7 +161,7 @@ fn load_watched_if_needed(s: &mut State) {
         let target=Arc::new(Mutex::new(WatchTarget{folders:HashMap::new(),commits:s.pr.commits.clone()}));
         let (watch,said)=core_watch(&target);
         s.pr.watch=watch;s.pr.watch_target=target;s.pr.watch_said=said;
-        s.pr.watched_urls.clear();s.pr.watched_loaded=false;s.pr.watch_store_known=false;
+        s.pr.watched_urls.clear();s.pr.watch_epochs.clear();s.pr.watched_loaded=false;s.pr.watch_store_known=false;
         s.pr.next_watch_at=None;s.pr.news=None;
     }
     s.pr.watch_profile=profile;
@@ -186,7 +188,12 @@ fn load_watched_if_needed(s: &mut State) {
     let urls:Vec<_>=bound.keys().cloned().collect();
     s.pr.watch_target.lock().unwrap_or_else(|e|e.into_inner()).folders=bound;
     // All restored targets enter the same owner, with its one scheduled look.
-    if !urls.is_empty(){for url in urls{s.pr.watch.set_watching(&url,true);}watch_off_thread(s,PullRequestWatch::look);}
+    if !urls.is_empty(){for url in urls{if let Some(epoch)=s.pr.watch.set_watching(&url,true){s.pr.watch_epochs.insert(url,epoch);}}watch_off_thread(s,PullRequestWatch::look);}
+}
+
+fn canonical_watch_folder(folder:&std::path::Path)->Option<PathBuf>{
+    let real=folder.canonicalize().ok()?;
+    real.is_dir().then_some(real)
 }
 
 fn is_pull_url(url:&str)->bool{
@@ -206,6 +213,7 @@ fn save_watched(store:Option<&locust_core::store::Store>,urls:&[String],folders:
 struct BrowserWatchCall {
     store:locust_core::store::Store,
     folder:PathBuf,
+    chosen:PathBuf,
     generation:u64,
     desk:crate::desk_reads::Shared,
     url:String,
@@ -233,19 +241,21 @@ pub(super) fn register_desk_watch(s:&State,handlers:&mut HashMap<String,locust_c
             if made {return Err("The project folder could not be read.".into());}
             let folder=folder.ok_or("The project folder could not be read.")?;
             // A cache from before a branch switch is not a receipt.
+            let real=canonical_watch_folder(folder).ok_or("The project folder could not be read.")?;
             commits.forget_sign_in();
-            let found=commits.pull_request(folder);
+            let found=commits.pull_request(&real);
+            if canonical_watch_folder(folder).as_ref()!=Some(&real){return Err("The open folder changed. Choose it again.".into());}
             Ok(found.filter(|pr|pr.url==*url&&matches!(pr.state,PullRequestState::Open|PullRequestState::Draft))
-                .map(|_|folder.to_path_buf()))
+                .map(|_|(folder.to_path_buf(),real)))
         },WATCH_CHANNEL)?;
-        let Some(folder)=folder else{return Ok(DeskValue::Json(serde_json::json!(false)));};
+        let Some((chosen,folder))=folder else{return Ok(DeskValue::Json(serde_json::json!(false)));};
         if crate::desk_reads::scope_stamp(&desk,&store)?!=generation{return Err("The open folder changed. Choose it again.".into());}
         let (answer,received)=channel();
         let admitted=Arc::new(std::sync::atomic::AtomicU8::new(0));
         {
             let mut pending=lane.lock().unwrap_or_else(|e|e.into_inner());
             if pending.len()>=16{return Err("The watch could not be confirmed.".into());}
-            pending.push(BrowserWatchCall{store:store.clone(),folder,generation,desk:desk.clone(),url:url.clone(),on:on==&serde_json::Value::Bool(true),admitted:admitted.clone(),answer});
+            pending.push(BrowserWatchCall{store:store.clone(),folder,chosen,generation,desk:desk.clone(),url:url.clone(),on:on==&serde_json::Value::Bool(true),admitted:admitted.clone(),answer});
         }
         if let Some(wake)=&wake{wake();}
         let answer=received.recv_timeout(Duration::from_secs(30)).map_err(|_|{
@@ -262,7 +272,8 @@ fn poll_browser_watch(s:&mut State)->bool {
     for call in pending{
         if call.admitted.compare_exchange(0,1,Ordering::AcqRel,Ordering::Acquire).is_err(){continue;}
         let current=s.data.as_ref().is_some_and(|store|store.root()==call.store.root()&&store.electron()==call.store.electron())
-            && s.home.folder_path.as_deref().map(std::path::Path::new)==Some(call.folder.as_path())
+            && s.home.folder_path.as_deref().map(std::path::Path::new)==Some(call.chosen.as_path())
+            && canonical_watch_folder(&call.chosen).as_ref()==Some(&call.folder)
             && crate::desk_reads::scope_stamp(&call.desk,&call.store)==Ok(call.generation);
         let result=if !current{Err("The open folder changed. Choose it again.".into())}
             else{set_watched(s,&call.folder,&call.url,call.on).map(|_|{changed=true;is_watched(s,&call.url)})};
@@ -349,6 +360,9 @@ fn is_watched(s: &State, url: &str) -> bool {
 
 /// The window's own list (PullRequestChip.tsx `keepWatched`), and core's watch told the same.
 fn set_watched(s: &mut State, folder:&PathBuf,url: &str, on: bool) -> Result<(),String> {
+    let canonical=canonical_watch_folder(folder);
+    let folder=if on&&s.data.is_some(){canonical.as_ref().ok_or("The project folder could not be read.")?}
+        else{canonical.as_ref().unwrap_or(folder)};
     let mut urls=s.pr.watched_urls.clone();
     let mut bound=s.pr.watch_target.lock().unwrap_or_else(|e|e.into_inner()).folders.clone();
     if on {
@@ -367,11 +381,11 @@ fn set_watched(s: &mut State, folder:&PathBuf,url: &str, on: bool) -> Result<(),
     save_watched(s.data.as_ref(),&urls,&bound)?;
     s.pr.watched_urls=urls;
     s.pr.watch_target.lock().unwrap_or_else(|e|e.into_inner()).folders=bound;
-    for url in evicted {s.pr.watch.watch(&url,false);}
+    for url in evicted {s.pr.watch_epochs.remove(&url);s.pr.watch.watch(&url,false);}
     if on {
-        s.pr.watch.set_watching(url,true);
+        if let Some(epoch)=s.pr.watch.set_watching(url,true){s.pr.watch_epochs.insert(url.to_owned(),epoch);}
         watch_off_thread(s,PullRequestWatch::look);
-    }else{s.pr.watch.watch(url,false);}
+    }else{s.pr.watch_epochs.remove(url);s.pr.watch.watch(url,false);}
     Ok(())
 }
 
@@ -543,16 +557,22 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     // watch has let go is no longer on the window's list either.
     while let Ok(said) = s.pr.watch_said.try_recv() {
         match said {
-            WatchSaid::News(news) => s.pr.news = Some(news),
-            WatchSaid::Read(read_folder, found) => {
-                if let Some(pr) = &found
-                    && matches!(pr.state, PullRequestState::Merged | PullRequestState::Closed)
-                    && is_watched(s, &pr.url)
-                {
+            WatchSaid::News(epoch,news) => {
+                if s.pr.watch_epochs.get(&news.url)!=Some(&epoch){continue;}
+                let bound=s.pr.watch_target.lock().unwrap_or_else(|e|e.into_inner()).folders.get(&news.url).cloned();
+                if !bound.is_some_and(|folder|canonical_watch_folder(&folder).as_ref()==Some(&folder)){continue;}
+                s.pr.news=Some(news);
+            }
+            WatchSaid::Read(epoch,pr) => {
+                if s.pr.watch_epochs.get(&pr.url)!=Some(&epoch){continue;}
+                let bound=s.pr.watch_target.lock().unwrap_or_else(|e|e.into_inner()).folders.get(&pr.url).cloned();
+                let Some(read_folder)=bound else{continue;};
+                if canonical_watch_folder(&read_folder).as_ref()!=Some(&read_folder){continue;}
+                if matches!(pr.state,PullRequestState::Merged|PullRequestState::Closed)&&is_watched(s,&pr.url) {
                     let _=set_watched(s,&read_folder,&pr.url,false);
                 }
-                if folder.as_ref()==Some(&read_folder) && found.is_some() {
-                    s.pr.current = Some((read_folder, found));
+                if folder.as_ref().and_then(|p|canonical_watch_folder(p)).as_ref()==Some(&read_folder) {
+                    if let Some(chosen)=folder.clone(){s.pr.current=Some((chosen,Some(pr)));}
                 }
             }
         }
