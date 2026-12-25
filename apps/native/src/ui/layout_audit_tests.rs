@@ -48,7 +48,8 @@ fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32)) {
         // A child's own clipping can be intentional (ellipse/fade) but a
         // vertical scroll never excuses a horizontally overflowing label.
         let mut parent=p.parent.as_deref();
-        let mut may_x=p.scroll_x||p.clip;let mut may_y=p.scroll_y||p.clip;
+        let mut may_x=p.scroll_x;let mut may_y=p.scroll_y;
+        let mut clips=p.clip;
         let mut absolute=p.absolute;
         let mut outside=[false;2];let mut saw=[false;2];
         while let Some(path)=parent {
@@ -57,11 +58,11 @@ fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32)) {
             // An absolute popup is judged in its own box. Its parent may be
             // the icon that anchors it, not the surface that owns its words.
             if absolute{break;}
-            may_x|=q.scroll_x||q.clip;may_y|=q.scroll_y||q.clip;
+            may_x|=q.scroll_x;may_y|=q.scroll_y;clips|=q.clip;
             for (axis,allow) in [(0,may_x),(1,may_y)] {
                 if !saw[axis]&&!allow&&!inside(e.rect,a.rect,axis==0)&&area(a.rect) {
                     saw[axis]=true;
-                    report(if axis==0{"COLUMN_X"}else{"COLUMN_Y"},e,&a.path,format!("{} {:?}",id(a),a.rect));
+                    report(match (axis,clips){(0,false)=>"COLUMN_X",(1,false)=>"COLUMN_Y",(0,true)=>"CLIPPED_COLUMN_X",_=>"CLIPPED_COLUMN_Y"},e,&a.path,format!("{} {:?}",id(a),a.rect));
                 }
                 outside[axis]|=allow;
             }
@@ -194,6 +195,23 @@ fn audit_one(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
     let mut rt=Box::new(Runtime::with_text(s,crate::view,SMALL,rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     settle(&mut rt);
     if open.is_some_and(|key|!pressed(&mut rt,key,name)){return;}
+    let expected=match name {
+        "routine-new"|"routine-edit"=>Some("routine-editor-name"),
+        "routine-run"=>Some("routine-run-cancel"),
+        "routine-templates"=>Some("routine-templates"),
+        "routine-export"=>Some("routine-export-cancel"),
+        "feedback"=>Some("feedback-sheet"),"quit-guard"=>Some("quit-guard-quit"),
+        "new-teammate"=>Some("team-form"),"tune"=>Some("tune-modal"),"import"=>Some("import-dialog"),
+        "compare-three-columns"|"compare-blind-three-columns"=>Some("compare-columns"),
+        "room-list"=>Some("rooms-screen"),"room-conversation"=>Some("room-thread-scroll"),
+        "new-room"=>Some("room-create-card"),"side-chat"=>Some("side-chat-panel"),
+        "scout-ready-card"=>Some("scout-cards"),"scout-invite"=>Some("scout-invite-dialog"),
+        "group-settings"=>Some("group-settings-dialog"),"folder-confirmation"=>Some("folder-question-choose"),
+        _=>None,
+    };
+    if expected.is_some_and(|key|rt.find(key).is_none()){
+        eprintln!("LAYOUT_INACCESSIBLE\t{name}\tfixture did not mount {}",expected.unwrap());return;
+    }
     inspect(&rt,name,"1120-standard",SMALL);
     rt.set_viewport(WIDE,1.0);settle(&mut rt);inspect(&rt,name,"1240-standard",WIDE);
     rt.update(|s,_|lengthen(s));settle(&mut rt);inspect(&rt,name,"1240-largest-long",WIDE);
