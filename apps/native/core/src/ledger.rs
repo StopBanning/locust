@@ -2863,7 +2863,7 @@ pub struct Session {
 /// own, so opening a conversation the window had not read yet opened every ledger in both folders to find its chain.
 mod read_headers {
     use super::{FileStamp, Metadata};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};
     /// A header as read: the identity, length and write time of its file.
@@ -2872,19 +2872,60 @@ mod read_headers {
         metadata: Metadata,
     }
 
-    static KEPT: LazyLock<Mutex<HashMap<PathBuf, Kept>>> = LazyLock::new(Default::default);
+    // More than a busy week of turns, but never a cache of all deleted profiles and history forever.
+    const MAX_HEADERS: usize = 16_384;
+    #[derive(Default)]
+    struct Cache {
+        entries: HashMap<PathBuf, Kept>,
+        order: VecDeque<PathBuf>,
+    }
+    impl Cache {
+        fn keep(&mut self, path: &Path, header: Kept, limit: usize) {
+            if self.entries.contains_key(path) {
+                self.entries.insert(path.to_owned(), header);
+                return;
+            }
+            if self.entries.len() >= limit {
+                if let Some(old) = self.order.pop_front() {
+                    self.entries.remove(&old);
+                }
+            }
+            self.order.push_back(path.to_owned());
+            self.entries.insert(path.to_owned(), header);
+        }
+    }
+    static KEPT: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 
     /// The header read from `path` before, while it is the same file grown or as it was.
     pub(super) fn kept(path: &Path, now: &std::fs::Metadata) -> Option<Metadata> {
         let kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        kept.get(path)
+        kept.entries.get(path)
             .filter(|kept| kept.stamp.preserves_prefix(&FileStamp::of(now)))
             .map(|kept| kept.metadata.clone())
     }
 
     pub(super) fn keep(path: &Path, now: &std::fs::Metadata, metadata: &Metadata) {
         let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        kept.insert(path.to_owned(), Kept { stamp: FileStamp::of(now), metadata: metadata.clone() });
+        kept.keep(path, Kept { stamp: FileStamp::of(now), metadata: metadata.clone() }, MAX_HEADERS);
+    }
+
+    #[cfg(test)]
+    pub(super) fn bounded_headers_for_test(path: &Path, now: &std::fs::Metadata, metadata: Metadata) {
+        let mut cache = Cache::default();
+        let make = || Kept { stamp: FileStamp::of(now), metadata: metadata.clone() };
+        let a = path.join("a");
+        let b = path.join("b");
+        let c = path.join("c");
+        cache.keep(&a, make(), 2);
+        cache.keep(&b, make(), 2);
+        // Re-reading a rewritten header replaces it, rather than creating a duplicate eviction receipt.
+        cache.keep(&a, make(), 2);
+        assert_eq!(cache.order.len(), 2);
+        cache.keep(&c, make(), 2);
+        assert_eq!(cache.entries.len(), 2);
+        assert!(!cache.entries.contains_key(&a));
+        assert_eq!(cache.entries.get(&b).unwrap().metadata.mission_id, metadata.mission_id);
+        assert!(cache.entries.contains_key(&c));
     }
 }
 
@@ -3565,6 +3606,9 @@ impl Session {
                 found.push((path, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
             }
         }
+        // A retired file is not an active history item. The next scan can read its header again if restored.
+        let present: HashSet<_> = found.iter().map(|(path, _)| path).collect();
+        self.headers.retain(|path, _| present.contains(path));
         // Read from the cached headers in place: cloning each file's header, and looking for a turn's follow-ups among
         // every file, made a scan cost the files times the turns (SOAK-NOTES row 5). A later file with the same
         // mission id replaces an earlier one, as before.
