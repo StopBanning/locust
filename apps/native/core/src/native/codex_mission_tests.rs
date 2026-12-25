@@ -766,10 +766,12 @@ fn a_run_goes_on_without_the_workroom_when_it_cannot_be_read_and_can_still_share
     // Electron's receipt says `peerDeliveryFailed` and its window says so beside the turn; native says it there.
     let said: Vec<(String, String)> = relay_live_state(std::slice::from_ref(&id)).notices.into_iter().map(|n| (n.message, n.level)).collect();
     assert_eq!(said, [(WORKROOM_UNREADABLE.to_owned(), "warning".to_owned())]);
+    assert_eq!(header(&path_of(&t, &id))["peerDeliveryFailed"], true, "the browser's receipt records the actual failed preparation");
     assert_eq!(WORKROOM_UNREADABLE, "Messages from teammates could not be read for this mission. Whatever was waiting is still waiting.");
     // A workroom that reads says nothing of the kind.
     fs::remove_file(room.join(crate::workroom::FILE_NAME)).unwrap();
     let fine = wren_ran(&t, "ask", "Task.");
+    assert_eq!(header(&path_of(&t, &fine))["peerDeliveryFailed"], false);
     assert!(relay_live_state(&[fine]).notices.is_empty());
 }
 

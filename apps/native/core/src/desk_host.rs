@@ -13,7 +13,7 @@ use crate::desk_snapshot::{
 };
 use crate::voice_desk::{self, DeskVoice};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -232,8 +232,13 @@ pub struct DeskHostDeps {
     pub changed: Option<Arc<dyn Fn(Option<&str>) + Send + Sync>>,
 }
 
+// The three non-idempotent actions retain admitted request IDs for the
+// lifetime of a pairing. Never evict the oldest then allow it to be replayed
+// in a new, otherwise-valid sealed frame after the first reply was lost.
+const MOST_ADMITTED_ACTIONS: usize = 16_384;
 struct DeskHostState {
     active: Option<String>,
+    admitted_actions: HashSet<(String, String)>,
     queues: HashMap<String, Vec<QueuedTell>>,
     queue_order: Vec<String>,
     snapshot: Option<DeskSnapshot>,
@@ -277,6 +282,7 @@ impl DeskHost {
             deps,
             state: Arc::new(Mutex::new(DeskHostState {
                 active: None,
+                admitted_actions: HashSet::new(),
                 queues: HashMap::new(),
                 queue_order: Vec::new(),
                 snapshot: None,
@@ -485,6 +491,23 @@ impl DeskHost {
             return;
         }
         let Some(handler) = handler else { return };
+        if crate::desk_actions::CHANNELS.contains(&channel) {
+            let mut st = self.state.lock().unwrap();
+            // One acceptance edge after the handler/window exist. No lock
+            // held while the engine runs, or when a reply is queued.
+            let why = if st.active.as_deref() != Some(device) {
+                Some("Locust is open somewhere else now. Open it here again to do that.")
+            } else if st.admitted_actions.contains(&(device.to_owned(), id.to_owned())) {
+                Some("That request was already received. Check what happened before asking again.")
+            } else if st.admitted_actions.len() >= MOST_ADMITTED_ACTIONS {
+                Some("Locust cannot safely take another action from this browser. Use Locust on your computer.")
+            } else {
+                st.admitted_actions.insert((device.to_owned(), id.to_owned()));
+                None
+            };
+            drop(st);
+            if let Some(why) = why { self.refuse(device, id, why, true); return; }
+        }
         match handler(&event, &decoded_args) {
             Ok(val) => {
                 if access == DeskAccess::Read {
@@ -742,6 +765,7 @@ impl DeskHost {
             }
             st.queues.remove(device);
             st.queue_order.retain(|d| d != device);
+            st.admitted_actions.retain(|(owner, _)| owner != device);
         }
         if self.active().as_deref() == Some(device) {
             self.take_back();

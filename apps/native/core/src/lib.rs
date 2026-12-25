@@ -147,6 +147,7 @@ mod free_start_tests;
 pub mod context_usage;
 pub mod claude_context;
 pub mod desk;
+pub mod desk_actions;
 #[cfg(test)]
 mod desk_access_tests;
 #[cfg(test)]

@@ -121,6 +121,11 @@ pub trait EngineApi: std::marker::Send + Sync {
     }
     /// Ask a running turn to stop. Errs when this engine does not own it.
     fn stop(&self, conversation: &str) -> Result<String, String>;
+    /// Exact mission cancel (browser runId), never a conversation alias. An
+    /// older engine must refuse rather than stop a newer turn for this anchor.
+    fn stop_mission(&self, _mission: &str) -> Result<String, String> {
+        Err("This engine does not know the exact mission stop operation.".into())
+    }
     /// Does this engine run a turn in this conversation (or tip)?
     fn owns(&self, conversation: &str) -> bool;
     /// Give a running turn a person's or an app's message at its next step (mid_turn.rs); `from` is "person" or "app".
@@ -316,6 +321,9 @@ impl EngineApi for InProcess {
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         native::stop(conversation)
+    }
+    fn stop_mission(&self, mission: &str) -> Result<String, String> {
+        native::stop_mission(mission)
     }
     fn owns(&self, conversation: &str) -> bool {
         native::owns(conversation)

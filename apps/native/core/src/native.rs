@@ -1921,13 +1921,24 @@ pub fn owns(conversation: &str) -> bool {
 /// What a press of Stop means for a run that may not have a name yet (Electron's `stopPress`).
 pub use crate::stop_press::{StopPress, StoppableRun, is_stoppable, stop_press};
 
+fn request_stop(flag: Arc<AtomicBool>) -> String {
+    flag.store(true, Ordering::Relaxed);
+    "Stop requested".to_string()
+}
 pub fn stop(conversation: &str) -> Result<String, String> {
-    with_running(|m| m.get(conversation).cloned())
-        .map(|flag| {
-            flag.store(true, Ordering::Relaxed);
-            "Stop requested".to_string()
-        })
+    with_running(|m| m.get(conversation).cloned()).map(request_stop)
         .ok_or_else(|| "This window did not start that turn, so it will not stop it.".to_string())
+}
+
+pub const STOP_MISSION_NOT_ACTIVE: &str = "That mission is no longer active.";
+
+/// Browser cancel names an exact run, not an anchor. Check and take its flag
+/// together: an older run's mission id may be a NEW run's conversation key.
+pub fn stop_mission(mission: &str) -> Result<String, String> {
+    with_running(|m| {
+        running_turn_ids(m).iter().any(|id| id == mission)
+            .then(|| m.get(mission).cloned()).flatten()
+    }).map(request_stop).ok_or_else(|| STOP_MISSION_NOT_ACTIVE.into())
 }
 
 static SHUTDOWN: std::sync::LazyLock<Mutex<Arc<crate::quit_receipt::QuitReceipt>>> =
@@ -4377,6 +4388,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         "sandbox": mode.sandbox(),
         "workspaceId": turn_workspace_id,
         "resolvedRouteId": resolved_route_id,
+        // The browser's start response must distinguish an empty workroom
+        // from its unreadable one (codex-mission.ts:3521–3522). The actual
+        // preparation knows; a later read cannot reconstruct the answer.
+        "peerDeliveryFailed": workroom_unreadable,
     });
     if !sealed && !is_side && !is_slot {
         extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
@@ -6207,3 +6222,7 @@ mod auto_compact_launch_tests;
 #[cfg(test)]
 #[path = "carry_reply_129_core_tests.rs"]
 mod carry_reply_129_core_tests;
+
+#[cfg(test)]
+#[path = "native/desk_stop_tests.rs"]
+mod desk_stop_tests;

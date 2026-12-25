@@ -517,6 +517,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             Ok(json!({"conversationId": answer.started.conversation_id, "missionId": answer.mission, "mode": answer.started.mode}))
         }
         "stop" => engine.stop(&needed(request, "conversation")?).map(Value::from),
+        "stop-mission" => engine.stop_mission(&needed(request, "mission")?).map(Value::from),
         "owns" => Ok(Value::from(engine.owns(&needed(request, "conversation")?))),
         "steer" => Ok(Value::from(
             engine
@@ -1600,6 +1601,10 @@ impl EngineApi for Client {
     }
     fn stop(&self, conversation: &str) -> Result<String, String> {
         Ok(self.changing(self.call(json!({"op": "stop", "conversation": conversation})))?.as_str().unwrap_or_default().to_owned())
+    }
+    fn stop_mission(&self, mission: &str) -> Result<String, String> {
+        self.changing(self.call(json!({"op": "stop-mission", "mission": mission})))?
+            .as_str().map(str::to_owned).ok_or_else(|| "Locust's engine gave an answer that could not be read.".into())
     }
     fn owns(&self, conversation: &str) -> bool {
         self.reads().is_some_and(|r| r.running.iter().any(|id| id == conversation))
