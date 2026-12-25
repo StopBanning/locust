@@ -49,3 +49,26 @@ fn job221_compare_operation_releases_after_panic_and_never_holds_other_compariso
     assert!(begin_operation(&f.store,"cmp_second").is_ok());
     assert!(begin_operation(&f.store,"../not-a-comparison").is_err());
 }
+
+#[test]
+fn job221_unknown_send_marker_survives_lost_worker_and_never_grants_an_empty_receipt(){
+    let f=Fixture::new();
+    {
+        let mut op=begin_operation(&f.store,"cmp_unknown").unwrap();
+        op.begin_send("start-a").unwrap();
+        op.begin_send("start-b").unwrap();
+        op.finish_send("start-b").unwrap();
+        assert!(op.has_uncertain());
+        // a lost response leaves start-a pending even after a known reply
+        // for another column, and the worker/process releases its lock.
+    }
+    assert!(matches!(begin_operation(&f.store,"cmp_unknown"),Err(e) if e==UNKNOWN_COMPARISON));
+    let marker=f.store.root().join("compare-operations").join("cmp_unknown.lock");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(),"begin start-a\nbegin start-b\ndone start-b\n");
+    std::fs::write(&marker,"not a complete marker").unwrap();
+    assert!(matches!(begin_operation(&f.store,"cmp_unknown"),Err(e) if e==UNKNOWN_COMPARISON));
+    let mut known=begin_operation(&f.store,"cmp_known").unwrap();
+    known.begin_send("retry-a").unwrap();known.finish_send("retry-a").unwrap();
+    assert!(!known.has_uncertain());drop(known);
+    assert!(begin_operation(&f.store,"cmp_known").is_ok());
+}

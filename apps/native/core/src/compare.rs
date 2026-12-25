@@ -7,7 +7,7 @@ use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read,Seek,SeekFrom,Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -833,7 +833,64 @@ pub struct CompareStore {
 /// The worker's operation gate is distinct from the brief index write
 /// gate below. It includes Stop, all copy/engine work and its receipt,
 /// and is shared across browser and desktop windows in this profile.
-pub struct CompareOperation { _gate:crate::shared_write::Locked }
+pub struct CompareOperation {
+    gate:crate::shared_write::Locked,
+    pending:HashSet<String>,
+}
+pub const UNKNOWN_COMPARISON: &str = "Send not confirmed. Check the comparison's conversations before sending again.";
+
+/// A pending send marker lives in its own stable operation-lock inode.
+/// Append and fsync before the non-idempotent call. An unknown result,
+/// missing receipt or killed worker leaves the marker. Truncation is
+/// permitted only once every recorded operation has a definite result.
+impl CompareOperation {
+    fn opened(mut gate:crate::shared_write::Locked)->Result<Self,String>{
+        let mut text=String::new();
+        gate.seek(SeekFrom::Start(0)).map_err(|_|UNKNOWN_COMPARISON)?;
+        (&mut *gate).take(16_385).read_to_string(&mut text).map_err(|_|UNKNOWN_COMPARISON)?;
+        let mut pending=HashSet::new();
+        if text.len()>16_384||(!text.is_empty()&&!text.ends_with('\n')){return Err(UNKNOWN_COMPARISON.into());}
+        for line in text.lines(){
+            let (kind,key)=line.split_once(' ').ok_or(UNKNOWN_COMPARISON)?;
+            if !Self::key_ok(key){return Err(UNKNOWN_COMPARISON.into());}
+            match kind {
+                "begin" if pending.insert(key.to_owned())=>{},
+                "done" if pending.remove(key)=>{},
+                _=>return Err(UNKNOWN_COMPARISON.into()),
+            }
+        }
+        if !pending.is_empty(){return Err(UNKNOWN_COMPARISON.into());}
+        Ok(Self{gate,pending})
+    }
+    fn key_ok(key:&str)->bool{
+        !key.is_empty()&&key.len()<=80&&key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')
+    }
+    fn mark(&mut self,event:&str,key:&str)->Result<(),String>{
+        self.gate.seek(SeekFrom::End(0)).map_err(|_|UNKNOWN_COMPARISON)?;
+        writeln!(self.gate,"{event} {key}").map_err(|_|UNKNOWN_COMPARISON)?;
+        self.gate.sync_all().map_err(|_|UNKNOWN_COMPARISON.into())
+    }
+    /// Never start a command until its marker is on disk.
+    pub fn begin_send(&mut self,key:&str)->Result<(),String>{
+        if !Self::key_ok(key)||self.pending.contains(key){return Err(UNKNOWN_COMPARISON.into());}
+        self.mark("begin",key)?;
+        self.pending.insert(key.to_owned());
+        Ok(())
+    }
+    /// Only after a known reply and its compare receipt have been written.
+    pub fn finish_send(&mut self,key:&str)->Result<(),String>{
+        if !self.pending.contains(key){return Err(UNKNOWN_COMPARISON.into());}
+        self.mark("done",key)?;
+        self.pending.remove(key);
+        if self.pending.is_empty(){
+            self.gate.set_len(0).map_err(|_|UNKNOWN_COMPARISON)?;
+            self.gate.sync_all().map_err(|_|UNKNOWN_COMPARISON)?;
+        }
+        Ok(())
+    }
+    pub fn has_uncertain(&self)->bool{!self.pending.is_empty()}
+}
+
 const OPERATIONS: &str = "compare-operations";
 pub const OPERATION_BUSY: &str = "This comparison is busy with another request. Try again when it has finished.";
 
@@ -842,7 +899,8 @@ pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
         return Err("That comparison is no longer here.".into());
     }
     let dir=store.root().join(OPERATIONS);
-    crate::shared_write::try_lock_at(store,&dir,id).map(|gate|CompareOperation{_gate:gate}).map_err(|_|OPERATION_BUSY.into())
+    let gate=crate::shared_write::try_lock_at(store,&dir,id).map_err(|_|OPERATION_BUSY.to_owned())?;
+    CompareOperation::opened(gate)
 }
 
 
