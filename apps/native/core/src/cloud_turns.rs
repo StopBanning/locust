@@ -750,7 +750,7 @@ fn read_for_view(file:&Path)->Result<CloudStore,String>{
     let parsed=parse_admission(&text).map_err(|_|VIEW_RECEIPT_FAILED)?;
     // Forgiving parser defaults are not affirmative display evidence.
     if parsed.tasks.iter().any(|(id,task)|id!=&task.task_id||!task_id_re().is_match(id)
-        ||!safe_computer_identity(&task.codespace)||task.repo.is_empty()||!Path::new(&task.folder).is_absolute())
+        ||!safe_computer_identity(&task.codespace)||crate::cloud_tasks::github_repo_of(&format!("https://github.com/{}",task.repo)).as_ref()!=Some(&task.repo)||!Path::new(&task.folder).is_absolute())
         ||parsed.turns.iter().any(|(id,turn)|!crate::ledger::safe_id(id)
             ||value["turns"][id]["state"].as_str()!=Some(turn.state.as_str())
             ||value["turns"][id].get("files").is_some_and(|files|files.as_array().map(Vec::len)!=turn.files.as_ref().map(Vec::len)))

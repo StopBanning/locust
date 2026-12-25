@@ -17,7 +17,7 @@ const OUTSIDE:&str="That cloud turn is not in this folder.";
 
 fn value(v:Value)->DeskValue{DeskValue::Json(v)}
 fn refusal(message:&str,permission:bool,not_on_github:bool)->DeskValue{
-    let mut answer=json!({"ok":false,"message":crate::secrets::redact_secrets(message)});
+    let mut answer=json!({"ok":false,"message":scrub(message)});
     if permission{answer["permission"]=json!(true);}
     if not_on_github{answer["notOnGitHub"]=json!(true);}
     value(answer)
@@ -46,10 +46,13 @@ fn listing(l:CloudComputerListing)->Value{
     }
     v
 }
-fn pr(p:CloudPullRequest)->Value{
+fn pr(p:CloudPullRequest)->Result<Value,String>{
+    let parsed=crate::pull_requests::github_link_of(&p.url).ok_or(UNKNOWN)?;
+    if parsed.kind!=crate::pull_requests::GitHubLinkKind::Pull||parsed.address.number!=p.number
+        ||p.url!=format!("https://github.com/{}/{}/pull/{}",parsed.address.owner,parsed.address.repo,p.number){return Err(UNKNOWN.into());}
     let mut out=json!({"number":p.number,"url":p.url});
     if let Some(into)=p.into{out["into"]=json!(into);}
-    out
+    Ok(out)
 }
 fn turn(t:PublicCloudTurn)->Result<Value,String>{
     let mut out=json!({"missionId":t.mission_id,"codespace":t.codespace,"repo":t.repo,"taskId":t.task_id,"state":t.state.as_str()});
@@ -67,18 +70,19 @@ fn turn(t:PublicCloudTurn)->Result<Value,String>{
         out["files"]=json!(projected);
     }
     if let Some(at)=t.applied_at{out["appliedAt"]=json!(at);}
-    if let Some(problem)=t.problem{out["problem"]=json!(crate::secrets::redact_secrets(&problem));}
-    if let Some(p)=t.pull_request{out["pullRequest"]=pr(p);}
-    if let Some(p)=t.open_pull_request{out["openPullRequest"]=pr(p);}
+    if let Some(problem)=t.problem{out["problem"]=json!(scrub(&problem));}
+    if let Some(p)=t.pull_request{out["pullRequest"]=pr(p)?;}
+    if let Some(p)=t.open_pull_request{out["openPullRequest"]=pr(p)?;}
     if let Some(o)=t.outcome{out["outcome"]=json!(o.as_str());}
     Ok(out)
 }
 
 /// Explicit fields only, not a serialized native engine object. An identity
 /// or note containing a recognized secret is never passed to the browser.
+fn scrub(text:&str)->String{crate::secrets::scrub_secrets(&crate::secrets::redact_secrets(text)).0}
 fn scrubbed(v:Value)->Value{
     match v{
-        Value::String(s)=>json!(crate::secrets::redact_secrets(&s)),
+        Value::String(s)=>json!(scrub(&s)),
         Value::Array(rows)=>Value::Array(rows.into_iter().map(scrubbed).collect()),
         Value::Object(rows)=>Value::Object(rows.into_iter().map(|(k,v)|(k,scrubbed(v))).collect()),
         v=>v,
@@ -91,6 +95,10 @@ fn checked_folder(workspace:Option<&Path>,made:bool)->Result<PathBuf,String>{
     Ok(real)
 }
 
+fn mission_id(id:&str)->bool{
+    id.strip_prefix("mission_").is_some_and(|tail|(1..=80).contains(&tail.len())
+        &&tail.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'))
+}
 fn authorize_missions(store:&Store,folder:&Path,ids:&[String])->Result<(),String>{
     if ids.is_empty(){return Ok(());}
     let (paths,_)=crate::desk_history::paths(store).map_err(|_| OUTSIDE)?;
@@ -100,8 +108,10 @@ fn authorize_missions(store:&Store,folder:&Path,ids:&[String])->Result<(),String
         // This is the same plain-ledger authority as desk history, without
         // permitting a raw file argument or a hidden panel record.
         if !std::fs::symlink_metadata(path).is_ok_and(|m|m.is_file()){return Err(OUTSIDE.into());}
-        let meta=crate::desk_actions::recorded(store,id).map_err(|_|OUTSIDE)?;
-        if meta["workspaceId"]!=expected||crate::panel_runs::is_hidden(meta["startedBy"]["kind"].as_str()){
+        let recorded=crate::ledger::read_ledger(path).map_err(|_|OUTSIDE)?;
+        if recorded.unreadable||!recorded.issues.is_empty(){return Err(OUTSIDE.into());}
+        let meta=&recorded.records.first().ok_or(OUTSIDE)?["metadata"];
+        if meta["missionId"]!=id.as_str()||meta["workspaceId"]!=expected||crate::panel_runs::is_hidden(meta["startedBy"]["kind"].as_str()){
             return Err(OUTSIDE.into());
         }
     }
@@ -126,7 +136,7 @@ fn projected(channel:&str,reply:Result<Reply,CloudComputerError>,ids:&[String])-
             let not_on_github=matches!(error,CloudComputerError::NotOnGitHub(_))&&channel=="cloud-computer:folder";
             let words=error.words();
             if channel.starts_with("cloud-computer:"){return Ok(refusal(&words,permission,not_on_github));}
-            return Err(crate::secrets::redact_secrets(&words));
+            return Err(scrub(&words));
         }
     };
     match (channel,reply){
@@ -136,7 +146,7 @@ fn projected(channel:&str,reply:Result<Reply,CloudComputerError>,ids:&[String])-
             if rows.iter().any(|r|!ids.contains(&r.mission_id)){return Err(UNKNOWN.into());}
             Ok(value(scrubbed(json!(rows.into_iter().map(turn).collect::<Result<Vec<_>,_>>()?))))
         }
-        ("cloud-turn:patch",Reply::Patch(Some(patch)))=>Ok(value(json!(crate::secrets::redact_secrets(&patch)))),
+        ("cloud-turn:patch",Reply::Patch(Some(patch)))=>Ok(value(json!(scrub(&patch)))),
         ("cloud-turn:patch",Reply::Patch(None))=>Ok(DeskValue::Undefined),
         _=>Err(UNKNOWN.into())
     }
@@ -156,14 +166,14 @@ pub fn answer(on:bool,store:&Store,workspace:Option<&Path>,made:bool,engine:&dyn
         }
         "cloud-turn:list"=>{
             let [DeskValue::Json(Value::Array(rows))]=args else{return Err(UNKNOWN.into());};
-            ids=rows.iter().filter_map(Value::as_str).filter(|id|crate::ledger::safe_id(id)).take(200).map(str::to_owned).collect();
+            ids=rows.iter().filter_map(Value::as_str).filter(|id|mission_id(id)).take(200).map(str::to_owned).collect();
             let real=checked_folder(workspace,made)?;
             authorize_missions(store,&real,&ids)?;checked=Some(real.clone());
             DeskRead::Turns{folder:real,ids:ids.clone()}
         }
         "cloud-turn:patch"=>{
             let [DeskValue::Json(Value::String(id))]=args else{return Ok(DeskValue::Undefined);};
-            if !crate::ledger::safe_id(id){return Ok(DeskValue::Undefined);}
+            if !mission_id(id){return Ok(DeskValue::Undefined);}
             let real=checked_folder(workspace,made)?;
             ids.push(id.clone());authorize_missions(store,&real,&ids)?;checked=Some(real.clone());
             DeskRead::Patch{folder:real,id:id.clone()}
