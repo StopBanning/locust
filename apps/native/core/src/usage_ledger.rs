@@ -292,8 +292,10 @@ pub(crate) fn usage_turns_by_mission_readable(store: &Store) -> Result<Vec<Usage
 }
 
 fn dir_reads_whole(dir: &Path) -> bool {
-    if !dir.exists() {
-        return true;
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        _ => return false,
     }
     let Ok(entries) = fs::read_dir(dir) else { return false };
     for entry in entries {
@@ -302,6 +304,9 @@ fn dir_reads_whole(dir: &Path) -> bool {
         let counted = path.extension().and_then(|e| e.to_str()) == Some("jsonl") && path.file_stem().and_then(|s| s.to_str()).is_some_and(safe_id);
         if !counted {
             continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            return false;
         }
         let mut buf = String::new();
         let read = fs::File::open(&path).and_then(|f| f.take(MAX_FILE + 1).read_to_string(&mut buf));
@@ -373,6 +378,10 @@ pub fn carried_turn(value: &Value) -> Option<UsageTurn> {
 /// is left out.
 pub fn carried_usage(path: &Path) -> Vec<UsageTurn> {
     let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
+    carried_usage_from_text(&text)
+}
+
+fn carried_usage_from_text(text: &str) -> Vec<UsageTurn> {
     text.split('\n')
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -390,6 +399,28 @@ pub fn usage_turns_with_carried(store: &Store) -> Result<Vec<UsageTurn>, String>
     }
     for folder in folders {
         turns.extend(carried_usage(&folder.join(USAGE_CARRIED_FILE)));
+    }
+    Ok(turns)
+}
+
+/// A desk read must distinguish an unreadable record from a genuinely
+/// empty one. Use the same strict ledger read as policy spending, and the
+/// ordinary carried-turn parser (malformed *rows* are ignored by Electron).
+pub fn usage_turns_with_carried_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
+    let mut turns = usage_turns_readable(store)?;
+    let mut folders = vec![store.electron().to_path_buf()];
+    if store.root() != store.electron() {
+        folders.push(store.root().to_path_buf());
+    }
+    for folder in folders {
+        let path = folder.join(USAGE_CARRIED_FILE);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err(USAGE_READ_FAIL.into()),
+        }
+        let text = fs::read_to_string(&path).map_err(|_| USAGE_READ_FAIL.to_owned())?;
+        turns.extend(carried_usage_from_text(&text));
     }
     Ok(turns)
 }
