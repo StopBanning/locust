@@ -48,47 +48,6 @@
  * time: this app's whole claim is that nothing leaves the machine, and a font
  * request would be the one network call on a screen that promises none.
  */
-/*
- * The Anthropic type family: the teammate's voice, and Anthropic's own rule
- * about how to use it.
- *
- * Colin, 2026-09-13: "the actual base text should be whatever claude code
- * font youre using", then the family's own guidelines, which are explicit --
- * "Use Anthropic Serif at 20px for all body copy and Anthropic Sans at
- * 12-16px for UI chrome", and under DON'T, "body must be serif at 20px; sans
- * is UI chrome only". So the SERIF carries a reply and the sans does not.
- *
- * Both are single variable files covering 300-800; every weight in the
- * package is the same bytes, which is why one file replaces six. There is no
- * italic in it, so `<em>` synthesises -- the one thing this gives up against
- * Plex, and `<em>` is rare in a reply where `<strong>` is not.
- *
- * MIT, vendored from the `anthropic-fonts` npm package (1.1.0) rather than
- * lifted out of an installed app, with its LICENSE beside the files. Worth
- * knowing: that package is published by a third party (`devchauhann/fonts`),
- * not by Anthropic, so the MIT grant is the repackager's. Colin's call, made
- * knowingly, on a project that is his own and not yet released.
- *
- * Bundled, never fetched: the same rule as Geist and Plex. This app's claim
- * is that nothing leaves the machine, and a font request would be the one
- * network call on a screen that promises none.
- */
-@font-face {
-  font-family: 'Anthropic Serif';
-  src: url('./assets/fonts/AnthropicSerif-Variable.woff2') format('woff2');
-  font-weight: 300 800;
-  font-style: normal;
-  font-display: fallback;
-}
-
-@font-face {
-  font-family: 'Anthropic Sans';
-  src: url('./assets/fonts/AnthropicSans-Variable.woff2') format('woff2');
-  font-weight: 300 800;
-  font-style: normal;
-  font-display: fallback;
-}
-
 @font-face {
   font-family: 'IBM Plex Sans';
   src: url('./assets/fonts/IBMPlexSans-Regular.woff2') format('woff2');
@@ -121,8 +80,8 @@
  * no relationship to the mono beside it or the wordmark above it, so the app
  * read as three voices. He picked direction B: Figtree for everything the app
  * says, and screen and section titles set the way the wordmark is set, bold
- * capitals spaced wide (`--lc-title-*` below). Geist Mono and the reply serif
- * are unchanged.
+ * capitals spaced wide (`--lc-title-*` below). Geist Mono is unchanged, and
+ * since 2026-12-25 a reply is set in Figtree too (`--lc-font-prose`).
  *
  * Figtree is a geometric sans that stays crisp at 12-13px, where this app
  * spends most of its time. One variable file per style covers every weight
@@ -470,23 +429,12 @@
    * colour emoji face. Nothing bundled: every desktop ships one of these.
    */
   --lc-font-symbol: 'Segoe UI Symbol', 'Apple Symbols', 'Noto Sans Symbols 2', 'DejaVu Sans', sans-serif;
-  /* The teammate's voice. Only the reply prose wears it; everything the app says stays in Geist. */
   /*
-   * THE REPLY'S FACE, and the swap is one token wide.
-   *
-   * Colin, 2026-09-13: "whatever font claude code uses... lets just switch to
-   * that for the main chat text", then "we can keep all the geist mono and
-   * weird sidebar text, but the actual base text should be whatever claude
-   * code font youre using".
-   *
-   * That face is Anthropic Sans. It ships here now, beside Anthropic Serif,
-   * under the MIT licence in assets/fonts/ANTHROPIC-FONTS-LICENSE.txt; the
-   * serif was the reply's face from 3c3f2e2f until Colin, 2026-09-30, with
-   * the Claude app beside him: "can we switch to anthropic sans". Plex stays
-   * the fallback the design agent chose for the teammate's voice (2026-09-10),
-   * so a missing file still reads as a humanist sans, not as Georgia.
+   * The teammate's voice: what a reply, and any teammate's quoted words, are
+   * set in. Figtree, the app's own face, since 2026-12-25. It keeps a token of
+   * its own so the reply's face can change without touching the chrome.
    */
-  --lc-font-prose: 'Anthropic Sans', 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
+  --lc-font-prose: 'Figtree', 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
 
   /*
    * Two display moments only. Everything was <= 15px before, which read as

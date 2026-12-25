@@ -1473,39 +1473,22 @@ textarea {
 }
 
 /*
- * EMPHASIS IN A REPLY, AND WHY NOTHING HERE SLANTS.
+ * EMPHASIS IN A REPLY IS THE REAL ITALIC.
  *
- * This comment used to say "italics are the real italic, not a sheared
- * upright. Both are bundled." That was true of IBM Plex, which ships
- * `IBMPlexSans-Italic.woff2` and was the prose face when it was written. It
- * stopped being true the day the serif replaced Plex and nobody noticed:
- * **only `AnthropicSerif-Variable.woff2` ships, declared `font-style:
- * normal`, and there is no italic file beside it** (confirmed against the
- * repo 2026-09-19, and raised by the design agent's release check).
- *
- * `agentText.ts` turns `*text*` into `<em>`, and models emphasise constantly,
- * so every one of those was a browser-synthesised slant of the upright --
- * exactly the thing the old comment claimed the app did not do. The cost
- * scales with how often a teammate emphasises something, which is often.
- *
- * `font-synthesis: none` is the rule, and it is the honest one: the browser
- * may not invent a face this family does not have. But it cannot stand alone
- * -- with no other rule, `<em>` would render identically to body text and the
- * emphasis would silently vanish, which is a worse lie than a slant.
- *
- * So both marks are real points on the serif's own weight axis, which runs
- * 300-800: `<em>` at 500 and `<strong>` at 650. Two distinct weights rather
- * than a weight and a slant. That is a genuine compromise -- a reader's
- * convention is that italic is not bold -- and it is the compromise available
- * without an italic file. **If an italic face is ever licensed and bundled,
- * this is the block to revert**: declare it in `tokens.css`, drop
- * `font-synthesis`, and give `<em>` `font-style: italic` back.
+ * The reply's face ships an italic file (Figtree-Italic-Variable.woff2), so
+ * `<em>` slants, as a reader expects, and `<strong>` is a weight.
+ * `font-synthesis: none` below stays: the browser may not invent a slant or a
+ * weight a face does not have. Code inside slanted words stays upright,
+ * whichever mono face is on.
  */
 .lc-agentline p em,
 .lc-agentline li em,
 .lc-agentline blockquote em {
+  font-style: italic;
+}
+
+.lc-agentline em code {
   font-style: normal;
-  font-weight: 500;
 }
 
 .lc-agentline p strong,
@@ -15604,12 +15587,12 @@ textarea.lc-compare__judgecriteria {
  *
  * Colin, 2026-09-14, on a thread with both on screen: the fonts "look a bit
  * out of place". They did, and it was one teammate in two voices -- Wembley's
- * reply in Anthropic Serif and Jimothy's message, inches above it, in the UI
- * sans, because this rule set no family and inherited the chrome's.
+ * reply in the reply's face and Jimothy's message, inches above it, in the
+ * chrome's, because this rule set no family and inherited the chrome's.
  *
  * The rule was already settled on 2026-09-13 and this card was simply
- * outside it: the serif carries what a teammate says, and the sans is UI
- * chrome only. A message from a teammate is the first thing, not the second.
+ * outside it: `--lc-font-prose` carries what a teammate says, whichever face
+ * it names. A message from a teammate is the first thing, not the second.
  *
  * The SIZE stays the card's own. A peer exchange is deliberately an aside --
  * it must not read as the mission's own answer -- and serif at the reply's
