@@ -245,6 +245,8 @@ fn job219_browser_approval_uses_own_card_answer_and_never_grants_always() {
     assert!(matches!(h.send("browser","always",DECIDE,json!({"approvalId":"ap1","decision":"approve-always"})),Some(DeskTell::ResErr{refused:true,message,..}) if message == crate::desk::WINDOW_ONLY_SAYS));
     assert!(matches!(h.send("browser","window-only","workspace:confirm",json!({})),Some(DeskTell::ResErr{refused:true,..})));
     assert_eq!(h.result("bad",DECIDE,json!({"approvalId":"ap_q","answers":{"q":[3]}})),json!({"ok":false}));
+    assert_eq!(h.result("missing-id",DECIDE,json!({"decision":"deny"})),json!({"ok":false}));
+    assert_eq!(h.result("bad-map",DECIDE,json!({"approvalId":"ap_q","answers":[]})),json!({"ok":false}));
     assert!(port.got().is_empty());
     assert_eq!(h.result("yes",DECIDE,json!({"approvalId":"ap1","decision":"approve-once","reason":"ignored"})),json!({"ok":true}));
     assert_eq!(h.result("no",DECIDE,json!({"approvalId":"ap2","decision":"unexpected","reason":" Not    now\nplease "})),json!({"ok":true}));
@@ -252,8 +254,9 @@ fn job219_browser_approval_uses_own_card_answer_and_never_grants_always() {
     let values=vec![words;65];
     assert_eq!(h.result("answers",DECIDE,json!({"approvalId":"ap_q","answers":{"q":values}})),json!({"ok":true}));
     assert_eq!(h.result("gone",DECIDE,json!({"approvalId":"ap_gone","decision":"deny"})),json!({"ok":false}));
+    assert_eq!(h.result("reason-bound",DECIDE,json!({"approvalId":"ap3","decision":"deny","reason":"a".repeat(501)})),json!({"ok":true}));
     assert_eq!(*port.got(),vec![Asked::Decide("ap1".into(),Decision::ApproveOnce,None),Asked::Decide("ap2".into(),Decision::Deny,Some("Not now please".into())),
-        Asked::Answer("ap_q".into(),vec![("q".into(),vec!["a".repeat(4000);64])]),Asked::Decide("ap_gone".into(),Decision::Deny,None)]);
+        Asked::Answer("ap_q".into(),vec![("q".into(),vec!["a".repeat(4000);64])]),Asked::Decide("ap_gone".into(),Decision::Deny,None),Asked::Decide("ap3".into(),Decision::Deny,Some("a".repeat(500)))]);
 }
 
 #[test]
@@ -269,8 +272,16 @@ fn job219_browser_named_project_or_install_folder_never_starts_here_in_its_place
     assert!(port.got().is_empty());
     let install=t.0.join("installation");std::fs::create_dir_all(install.join("resources")).unwrap();
     std::fs::write(install.join("resources/app.asar"),"fake app").unwrap();
-    let h=Harness::new(t.store(),Some(install),port.clone());h.take("browser");
-    assert_eq!(h.result("install",START,json!({"prompt":"Task"}))["error"]["code"],"NO_WORKSPACE");
+    // The chosen install folder is not a project even when the teammate
+    // has another folder; conversely a valid current project does not
+    // authorize starting a teammate in the install folder.
+    let store=t.store();let mut team=crate::people::team(&store).unwrap();team["teammates"][0]["folder"]=json!(t.work());
+    store.save_json("teammates.json",&team).unwrap();
+    let h=Harness::new(store.clone(),Some(install.clone()),port.clone());h.take("browser");
+    assert_eq!(h.result("install",START,json!({"prompt":"Task","teammateId":"tm_codec"}))["error"]["code"],"NO_WORKSPACE");
+    team["teammates"][0]["folder"]=json!(install);store.save_json("teammates.json",&team).unwrap();
+    let h=Harness::new(store,Some(t.work()),port.clone());h.take("browser");
+    assert_eq!(h.result("teammate-install",START,json!({"prompt":"Task","teammateId":"tm_codec"}))["error"]["code"],"NO_WORKSPACE");
     assert!(port.got().is_empty());
 }
 
@@ -380,4 +391,15 @@ fn job219_browser_stop_and_answer_unknown_results_are_not_false_receipts_or_retr
     assert!(matches!(h.send("browser","stop",STOP,stop),Some(DeskTell::ResErr{refused:true,..})));
     assert!(matches!(h.send("browser","decide",DECIDE,decision),Some(DeskTell::ResErr{refused:true,..})));
     assert_eq!(port.got().len(),2);
+}
+
+#[test]
+fn job219_browser_current_project_does_not_answer_a_teammates_different_folder_caution() {
+    let t=Temp::make();t.team();let store=t.store();let port=Fake::new(store.clone());
+    let home=PathBuf::from(std::env::var_os("HOME").expect("isolated HOME")).canonicalize().unwrap();
+    let mut team=crate::people::team(&store).unwrap();team["teammates"][0]["folder"]=json!(home);
+    store.save_json("teammates.json",&team).unwrap();
+    let h=Harness::new(store,Some(t.work()),port.clone());h.take("browser");
+    assert_eq!(h.result("different",START,json!({"prompt":"Task","teammateId":"tm_codec"}))["error"]["code"],"FOLDER_NOT_CONFIRMED");
+    assert!(port.got().is_empty());
 }
