@@ -271,10 +271,29 @@ mod tests {
         assert_eq!(button.label(),Some("Usage"));
         assert_eq!(button.description(),chip.help.as_deref());
         assert!(tree.nodes.iter().all(|(_,n)|!n.author_id().is_some_and(|k|k.starts_with("usage-line-day-"))));
+        // Rune's ElementInfo.fill/text_color are the underlying colours,
+        // not its separate hover overlay or inherited group ink. Measure
+        // the actual painted fill and the actual glyph instances instead.
+        let painted_chip = |rt: &Runtime<State>, expected_fill: Color, expected_ink: Color| {
+            let wanted = expected_fill.premul(1.0);
+            let painted = rt.painted_fill("usage-chip").expect("chip's drawn fill").premul(1.0);
+            assert!(painted.iter().zip(wanted).all(|(a,b)|(a-b).abs()<0.002),
+                "chip's painted wash: {painted:?} != {wanted:?}");
+            let r = visible(rt,"usage-chip-word").rect;
+            let glyphs = rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH
+                && i.rect[0]>=r[0]-0.5 && i.rect[0]<r[0]+r[2]
+                && i.rect[1]>=r[1]-1.0 && i.rect[1]<r[1]+r[3]).collect::<Vec<_>>();
+            assert_eq!(glyphs.len(),"Usage".len(),"all five real letters are drawn");
+            assert!(glyphs.iter().all(|g| [expected_ink.premul(1.0),expected_ink.premul_srgb(1.0)].iter()
+                .any(|c|c.iter().zip(g.fill).all(|(a,b)|(a-b).abs()<0.002))),
+                "chip's actual glyph ink is not {expected_ink:?}");
+        };
+        painted_chip(&rt,Color::TRANSPARENT,l.c("text-secondary"));
         let (x,y)=rt.find("usage-chip-word").unwrap();
-        rt.pointer_move(x,y);land(&mut rt);
-        assert_eq!(visible(&rt,"usage-chip").fill,l.c("hover-surface"));
-        assert_eq!(visible(&rt,"usage-chip-word").text_color,Some(l.c("text-primary")));
+        rt.pointer_move(x,y);
+        for _ in 0..16 { rt.frame(0.02); }
+        assert!(visible(&rt,"usage-chip").hover>0.999,"the real chip is hovered");
+        painted_chip(&rt,l.c("hover-surface"),l.c("text-primary"));
         click(&mut rt,"usage-chip");
         assert!(item(&rt,"usage-dialog").is_some(),"the real chip press opens Usage");
         click(&mut rt,"usage-close-head");
@@ -287,8 +306,8 @@ mod tests {
             rt.key(rune::Key::Tab.into());land(&mut rt);
         }
         assert!(visible(&rt,"usage-chip").focused,"Tab reaches Usage");
-        assert_eq!(visible(&rt,"usage-chip").fill,l.c("hover-surface"));
-        assert_eq!(visible(&rt,"usage-chip-word").text_color,Some(l.c("text-primary")));
+        for _ in 0..16 { rt.frame(0.02); }
+        painted_chip(&rt,l.c("hover-surface"),l.c("text-primary"));
         rt.key(rune::Key::Enter.into());land(&mut rt);
         assert!(item(&rt,"usage-dialog").is_some(),"the actual keyboard button opens Usage");
         click(&mut rt,"usage-close-head");rt.pointer_leave();
