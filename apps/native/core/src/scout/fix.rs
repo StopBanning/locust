@@ -585,6 +585,11 @@ impl ScoutFixes {
         }
     }
 
+    pub(super) fn check_folder(&self,fix_id:&str,folder:&Path)->Result<(),String>{
+        if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
+        self.deps.copies().checked_source(fix_id,folder).map(drop)
+    }
+
     pub fn apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
         let _copy=match self.copy_actions.try_lock() {
             Ok(guard)=>guard,

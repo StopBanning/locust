@@ -69,6 +69,13 @@ thread_local!{
 
 pub const SCOUT_FILE: &str = "scout.json";
 pub const SCOUT_LOG_FILE: &str = "scout-looks.json";
+
+/// OS-held gates, not backed-up receipts. Keep their names beside the real
+/// profile files; closing or killing either desktop releases its descriptor.
+pub(super) const ACTION_GATE: &str = "scout-actions";
+pub(super) const LOOK_GATE: &str = "scout-look";
+pub(super) const PREPARE_GATE: &str = "scout-preparing";
+
 pub const MAX_LOOK_IDS: usize = 200;
 pub const MAX_REPEATED: usize = 500;
 
@@ -146,6 +153,9 @@ impl SinceBrief {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub comments: Option<CommentWatch>,
+    // A copy whose Apply was admitted but not yet confirmed. Do not retry
+    // it merely because its owner died. Keyed by exact copy identity.
+    pub apply_attempts: std::collections::BTreeSet<String>,
     pub comment_turns: HashMap<String, CommentTurn>,
     pub(super) pending_looks: HashMap<String, super::PendingLook>,
     pub settings: ScoutSettings,
@@ -251,6 +261,9 @@ impl Kept {
         if let Some(comments) = &self.comments {
             obj.insert("comments".into(), comments.to_json());
         }
+        if !self.apply_attempts.is_empty() {
+            obj.insert("applyAttempts".into(), json!(self.apply_attempts));
+        }
         if !self.comment_turns.is_empty() {
             let mut turns = serde_json::Map::new();
             for (k, v) in &self.comment_turns {
@@ -311,6 +324,9 @@ impl Kept {
             .map(|s| scout_settings_from(s, &ScoutSettings::default()))
             .unwrap_or_default();
         let comments = parsed.get("comments").and_then(CommentWatch::from_json);
+        let apply_attempts = parsed.get("applyAttempts").and_then(Value::as_array)
+            .map(|rows| rows.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
         let comment_turns = parsed
             .get("commentTurns")
             .and_then(Value::as_object)
@@ -400,6 +416,7 @@ impl Kept {
         let since_brief = parsed.get("sinceBrief").and_then(SinceBrief::from_json);
         Self {
             comments,
+            apply_attempts,
             comment_turns,
             pending_looks,
             settings,
@@ -464,6 +481,42 @@ impl ScoutFiles {
         match self {
             Self::Store(store) => Some(store.electron().join(SCOUT_FILE)),
             Self::Paths { .. } => None,
+        }
+    }
+
+    pub(super) fn gate(&self, name: &str, immediate: bool) -> Result<crate::shared_write::Locked, String> {
+        if let Self::Store(store) = self {
+            return if immediate {
+                crate::shared_write::try_lock(store, name)
+            } else {
+                crate::shared_write::lock(store, name)
+            };
+        }
+        // Standalone Scout fixtures use the same kernel lock without a
+        // profile Store (no second path for production writes).
+        let Self::Paths { file, .. } = self else { unreachable!() };
+        let parent = file.parent().ok_or("Scout has no record folder.")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(parent.join(format!("{name}.lock"))).map_err(|e| e.to_string())?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("Scout's data lock could not be opened.".into());
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(crate::shared_write::Locked::new(file)),
+                Err(std::fs::TryLockError::WouldBlock) if !immediate && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return Err("Another Locust is saving Scout. Please try again.".into()),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
+            }
         }
     }
 

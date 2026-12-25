@@ -1,0 +1,218 @@
+//! Two independent Scout owners of the same real Store. All transport
+//! boundaries are local stand-ins. Admission and publication use the same
+//! checked entry points as the desktop and paired browser.
+use super::*;
+use crate::scout_away::{AwayFinding,AwayLetter,AwayLetterKind,AWAY_LETTER_VERSION};
+use crate::store::Store;
+use serde_json::json;
+use std::path::{Path,PathBuf};
+use std::sync::atomic::{AtomicUsize,Ordering};
+use std::sync::mpsc;
+
+type Hook=Box<dyn FnOnce()+Send>;
+struct Temp(PathBuf);
+impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+struct Deps{
+    store:Store,
+    posts:AtomicUsize,
+    applies:AtomicUsize,
+    discards:AtomicUsize,
+    looks:AtomicUsize,
+    post_hook:Mutex<Option<Hook>>,
+    apply_hook:Mutex<Option<Hook>>,
+    look_hook:Mutex<Option<Hook>>,
+    prepare_hook:Mutex<Option<Hook>>,
+}
+impl Deps{
+    fn new(store:Store)->Arc<Self>{Arc::new(Self{store,posts:AtomicUsize::new(0),applies:AtomicUsize::new(0),discards:AtomicUsize::new(0),looks:AtomicUsize::new(0),post_hook:Mutex::new(None),apply_hook:Mutex::new(None),look_hook:Mutex::new(None),prepare_hook:Mutex::new(None)})}
+    fn call(hook:&Mutex<Option<Hook>>){let held=hook.lock().unwrap().take();if let Some(h)=held{h();}}
+}
+impl ScoutDeps for Deps{
+    fn files(&self)->ScoutFiles{ScoutFiles::Store(self.store.clone())}
+    fn now(&self)->DateTime<FixedOffset>{DateTime::parse_from_rfc3339("2026-12-20T12:00:00Z").unwrap()}
+    fn github(&self)->Result<Option<ScoutGithub>,ScoutGithubUnread>{
+        self.looks.fetch_add(1,Ordering::SeqCst);Self::call(&self.look_hook);Ok(Some(ScoutGithub::default()))
+    }
+    fn waiting(&self)->Result<Vec<WaitingCard>,String>{Ok(Vec::new())}
+    fn failed_turn(&self,_:&str)->Result<Option<FailedTurn>,String>{Ok(None)}
+    fn team(&self)->Result<Vec<ScoutTeammate>,String>{Ok(vec![ScoutTeammate{teammate_id:"tm_fix".into(),name:"Fixture".into(),role:"Fixes".into()}])}
+    fn ask(&self,_:&str,_:&str,_:Option<&str>)->AskResult{AskResult::Refused("No provider in fixture.".into())}
+    fn stop(&self,_:&str){}
+    fn next_free_model(&self,_:&str,_:&[String])->Option<String>{None}
+    fn answer_of(&self,_:&str)->AnswerResult{AnswerResult::Failed("Fixture.".into())}
+    fn make_teammate(&self,_:&ScoutRoute)->Result<String,String>{Err("No provider in fixture.".into())}
+    fn teammate_exists(&self,_:&str)->Result<bool,String>{Ok(true)}
+    fn has_fixes(&self)->bool{true}
+    fn fix_check_folder(&self,_:&str,folder:&Path)->Result<(),String>{
+        if folder==self.store.root(){Ok(())}else{Err("That fix was prepared for another folder. Nothing was changed.".into())}
+    }
+    fn fix_apply_in(&self,_:&str,_:&Path)->Result<FixApplyResult,String>{
+        self.applies.fetch_add(1,Ordering::SeqCst);Self::call(&self.apply_hook);Ok(FixApplyResult::Brought(vec!["fixture.txt".into()]))
+    }
+    fn fix_discard(&self,_:&str){self.discards.fetch_add(1,Ordering::SeqCst);}
+    fn fix_prepare(&self,_:&FixPrepareReq)->ScoutFixOutcome{
+        Self::call(&self.prepare_hook);
+        ScoutFixOutcome::Ready{files:vec!["fixture.txt".into()],added:None,removed:None,mission_id:"m_fixture_fix".into()}
+    }
+    fn post_comment(&self,_:&str,_:u64,_:&str)->Result<String,String>{
+        self.posts.fetch_add(1,Ordering::SeqCst);Self::call(&self.post_hook);
+        Ok("https://github.com/example/fixture/issues/1#issuecomment-1".into())
+    }
+}
+fn owner(deps:Arc<Deps>)->Arc<Scout>{Scout::with_scheduler(deps,scheduler::FakeScheduler::new(0))}
+fn fixture()->(Temp,Store,Arc<Deps>,Arc<Scout>,Arc<Deps>,Arc<Scout>){
+    let root=std::env::temp_dir().join(format!("scout-shared-owner-{}",crate::invariants::unique_nanos()));
+    fs::create_dir_all(root.join("native")).unwrap();fs::create_dir_all(root.join("electron")).unwrap();
+    let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+    store.save_json(SCOUT_FILE,&json!({"settings":{"on":false},"cards":[
+        {"cardId":"post-fixture","at":"2026-12-20T12:00:00Z","key":"comment-answer:fixture","urgency":"now","said":"Fixture",
+         "post":{"repository":"example/fixture","number":1,"message":"A made-up comment."}},
+        {"cardId":"fix-fixture","at":"2026-12-20T12:00:00Z","key":"check:fixture:fails","urgency":"now","said":"Fixture",
+         "fix":{"state":"ready","fixId":new_fix_id(),"name":"Fixture","files":["fixture.txt"],"missionId":"m_fixture_fix"}}
+    ]})).unwrap();
+    let da=Deps::new(store.clone());let db=Deps::new(store.clone());
+    let a=owner(da.clone());let b=owner(db.clone());
+    assert_eq!(a.state_checked().unwrap().cards.len(),2);
+    assert_eq!(b.state_checked().unwrap().cards.len(),2);
+    (Temp(root),store,da,a,db,b)
+}
+fn letter(key:&str)->AwayLetter{
+    AwayLetter{v:AWAY_LETTER_VERSION,kind:AwayLetterKind::Look,at:"2026-12-20T11:00:00Z".into(),
+        repo:"example/fixture".into(),read:true,found:vec![AwayFinding{key:key.into(),urgency:ScoutUrgency::Later,said:format!("Made-up finding {key}"),detail:None,lines:None,chips:None,url:None}],prs:vec![],told:vec![],brief_day:None}
+}
+fn known_fix(s:&ScoutState)->&ScoutFix{s.cards.iter().find(|c|c.card_id=="fix-fixture").unwrap().fix.as_ref().unwrap()}
+
+#[test]
+fn job225_two_warm_scout_owners_keep_both_away_cards_and_look_logs(){
+    let(_tmp,_store,_da,a,_db,b)=fixture();
+    assert!(a.log_checked().unwrap().entries.is_empty());
+    assert!(b.log_checked().unwrap().entries.is_empty());
+    a.absorb_saved(&[letter("fixture-a")]).unwrap();
+    b.absorb_saved(&[letter("fixture-b")]).unwrap();
+    for s in [&a,&b]{
+        let state=s.state_checked().unwrap();
+        assert_eq!(state.cards.len(),4);
+        for key in ["fixture-a","fixture-b"]{assert!(state.cards.iter().any(|c|c.fact.key==key),"{key} lost");}
+        let log=s.log_checked().unwrap();
+        for key in ["fixture-a","fixture-b"]{assert!(log.entries.iter().any(|e|e.raised.iter().any(|f|f.key==key)),"{key} missing from log");}
+    }
+}
+
+#[test]
+fn job225_scout_write_is_held_on_the_real_shared_lock_until_the_replacement(){
+    let(_tmp,store,_da,a,_db,b)=fixture();
+    let probe=store.clone();
+    BEFORE_SHARED_SCOUT_SAVE.with(|h|*h.borrow_mut()=Some(Box::new(move||{
+        assert!(crate::shared_write::try_lock(&probe,SCOUT_FILE).is_err(),"the first real writer must still own its shared file");
+    })));
+    a.save_notes_checked("First fixture note").unwrap();
+    b.absorb_saved(&[letter("fixture-b")]).unwrap();
+    assert_eq!(b.state_checked().unwrap().notes,["First fixture note"]);
+}
+
+#[test]
+fn job225_scout_unknown_between_two_writers_is_not_an_empty_receipt(){
+    let(_tmp,store,_da,a,_db,b)=fixture();
+    let path=store.root().join(SCOUT_FILE);
+    fs::write(&path,b"damaged receipt").unwrap();
+    assert!(b.absorb_saved(&[letter("fixture-b")]).is_err());
+    assert!(a.state_checked().is_err());
+    assert_eq!(a.state().cards.len(),2,"the held presentation is still known");
+    assert_eq!(fs::read(&path).unwrap(),b"damaged receipt");
+}
+
+#[test]
+fn job225_two_warm_scout_owners_post_once_and_keep_the_other_owners_card(){
+    let(_tmp,_store,da,a,db,b)=fixture();
+    let other=b.clone();
+    *da.post_hook.lock().unwrap()=Some(Box::new(move||{
+        assert!(other.post_checked("post-fixture").is_err(),"the second owner must see the durable attempt");
+        assert!(other.edit_post_checked("post-fixture","Different words.").is_err());
+        other.absorb_saved(&[letter("fixture-b")]).unwrap();
+    }));
+    let state=a.post_checked("post-fixture").unwrap();
+    assert_eq!(da.posts.load(Ordering::SeqCst),1);
+    assert_eq!(db.posts.load(Ordering::SeqCst),0);
+    assert!(state.cards.iter().any(|c|c.fact.key=="fixture-b"));
+    assert!(state.cards.iter().find(|c|c.card_id=="post-fixture").unwrap().fact.post.as_ref().unwrap().posted_url.is_some());
+    assert!(b.post_checked("post-fixture").is_err());
+}
+
+#[test]
+fn job225_shared_apply_keeps_the_copy_and_the_other_owners_card(){
+    let(_tmp,store,da,a,db,b)=fixture();
+    let other=b.clone();let folder=store.root().to_owned();
+    *da.apply_hook.lock().unwrap()=Some(Box::new(move||{
+        assert!(other.apply_fix_checked("fix-fixture",&folder).is_err());
+        assert!(other.skip_fix_checked("fix-fixture").is_err(),"a second desktop cannot discard an admitted Apply");
+        other.absorb_saved(&[letter("fixture-b")]).unwrap();
+    }));
+    let state=a.apply_fix_checked("fix-fixture",store.root()).unwrap();
+    assert!(matches!(known_fix(&state),ScoutFix::Applied{..}));
+    assert!(state.cards.iter().any(|c|c.fact.key=="fixture-b"));
+    assert_eq!(da.applies.load(Ordering::SeqCst),1);
+    assert_eq!(db.applies.load(Ordering::SeqCst),0);
+    assert_eq!(db.discards.load(Ordering::SeqCst),0);
+    assert!(matches!(known_fix(&b.apply_fix_checked("fix-fixture",store.root()).unwrap()),ScoutFix::Applied{..}));
+    assert_eq!(db.applies.load(Ordering::SeqCst),0);
+}
+
+#[test]
+fn job225_scout_apply_unknown_survives_the_worker_and_new_owner_without_replay(){
+    let(_tmp,store,da,a,db,_b)=fixture();
+    *da.apply_hook.lock().unwrap()=Some(Box::new(||panic!("fixture apply outcome lost")));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||a.apply_fix_checked("fix-fixture",store.root()))).is_err());
+    drop(a);
+    let b=owner(db.clone());
+    assert!(matches!(known_fix(&b.state_checked().unwrap()),ScoutFix::Ready{..}));
+    assert!(b.apply_fix_checked("fix-fixture",store.root()).unwrap_err().contains("not been confirmed"));
+    assert_eq!(da.applies.load(Ordering::SeqCst),1);
+    assert_eq!(db.applies.load(Ordering::SeqCst),0);
+}
+
+#[test]
+fn job225_scout_apply_wrong_folder_does_not_leash_a_later_correct_press(){
+    let(tmp,store,da,a,_db,b)=fixture();
+    assert!(a.apply_fix_checked("fix-fixture",&tmp.0).is_err());
+    assert_eq!(da.applies.load(Ordering::SeqCst),0);
+    assert!(matches!(known_fix(&b.apply_fix_checked("fix-fixture",store.root()).unwrap()),ScoutFix::Applied{..}));
+}
+
+#[test]
+fn job225_scout_two_desktops_do_not_gather_the_same_held_look(){
+    let(_tmp,_store,da,a,db,b)=fixture();
+    // The chosen teammate is part of the saved owner state, as on a real
+    // profile. Both desktops then have that same loaded setting.
+    let seed=json!({"settings":{"on":true,"teammateId":"tm_scout","watches":{"github":true,"teammates":false,"check":false,"comments":false}}});
+    da.store.save_json(SCOUT_FILE,&seed).unwrap();
+    a.state_checked().unwrap();b.state_checked().unwrap();
+    *da.look_hook.lock().unwrap()=Some(Box::new(move||{b.look_checked().unwrap();}));
+    a.look_checked().unwrap();
+    assert_eq!(da.looks.load(Ordering::SeqCst),1);
+    assert_eq!(db.looks.load(Ordering::SeqCst),0,"only the current Scout look owner may gather");
+}
+
+#[test]
+fn job225_a_new_scout_owner_never_discards_the_other_owners_live_preparation(){
+    let(_tmp,store,da,a,db,b)=fixture();
+    let seed=json!({"settings":{"on":true,"teammateId":"tm_scout","fixes":{"on":true,"teammateId":"tm_fix","perDay":2}},
+        "lastCheck":{"passed":false,"command":"fixture-check"},
+        "cards":[{"cardId":"fix-fixture","at":"2026-12-20T12:00:00Z","key":"check:fixture:fails","urgency":"now","said":"Fixture"}]});
+    store.save_json(SCOUT_FILE,&seed).unwrap();
+    a.state_checked().unwrap();
+    let (entered,seen)=mpsc::channel();let (release,hold)=mpsc::channel();
+    *da.prepare_hook.lock().unwrap()=Some(Box::new(move||{entered.send(()).unwrap();let _=hold.recv_timeout(std::time::Duration::from_secs(30));}));
+    a.prepare_fix("fix-fixture");
+    seen.recv_timeout(std::time::Duration::from_secs(30)).expect("the live preparation reached its fake provider");
+    let started=b.start_checked(15_000);
+    let during=b.state_checked().unwrap();
+    release.send(()).unwrap();
+    started.unwrap();
+    assert!(matches!(known_fix(&during),ScoutFix::Preparing{..}));
+    assert_eq!(db.discards.load(Ordering::SeqCst),0);
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !matches!(known_fix(&a.state_checked().unwrap()),ScoutFix::Ready{..}){
+        assert!(std::time::Instant::now()<until,"the same held preparation must become ready");
+        std::thread::yield_now();
+    }
+}
