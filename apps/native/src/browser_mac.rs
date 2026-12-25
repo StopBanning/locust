@@ -172,7 +172,12 @@ define_class!(
             response: &WKNavigationResponse,
             decision: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
         ) {
-            if !crate::invariants::lock(&self.ivars().host).mount_matches(self.ivars().id, self.ivars().mount.as_deref()) {
+            let url = unsafe { response.response() }
+                .URL()
+                .and_then(|u| u.absoluteString())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            if !crate::invariants::lock(&self.ivars().host).preview_response_allowed(self.ivars().id, self.ivars().mount.as_deref(), &url) {
                 decision.call((WKNavigationResponsePolicy::Cancel,));
                 return;
             }
@@ -184,11 +189,6 @@ define_class!(
             if !self.ivars().preview {
                 return;
             }
-            let url = unsafe { response.response() }
-                .URL()
-                .and_then(|u| u.absoluteString())
-                .map(|s| s.to_string())
-                .unwrap_or_default();
             let page = self.ivars().mount.as_deref().unwrap_or("");
             if rules::navigation(page, &url, false, true) == rules::Go::Save {
                 dialogs::save_own(view, &self.ivars().host, self.ivars().id, self.ivars().mount.as_deref().unwrap_or(""), &url);
@@ -891,7 +891,7 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                 if visible && hint.is_some() { overlay_page = Some((*id, p.view.clone())); }
                 let url=p.view.URL().and_then(|u|u.absoluteString()).map(|s|s.to_string()).unwrap_or_default();
                 let loading=p.view.isLoading();
-                if !loading && !url.is_empty() && !h.observed_page_url(*id, p.mount.as_deref(), &url) {
+                if !url.is_empty() && (!loading || url != "about:blank") && !h.observed_page_url(*id, p.mount.as_deref(), &url) {
                     if let Some(frame) = &p.frame { frame.setHidden(true); }
                     p.view.setHidden(true);
                     changed = true;

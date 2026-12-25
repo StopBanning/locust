@@ -883,6 +883,9 @@ fn webview_late_load_and_history_cannot_use_a_replacement_mount_or_revoke_it() {
     assert!(!h.load_matches(tab, "https://example.test/"), "a stale nonlocal command is not a local grant");
     assert!(h.load_matches(tab, &second));
     assert!(!h.mount_matches(tab, Some(&first)));
+    assert!(!h.preview_response_allowed(tab, Some(&first), &second), "the delayed response must use the old delegate");
+    assert!(!h.preview_response_allowed(tab, Some(&second), "https://example.test/"), "a redirect cannot replace a preview with web content");
+    assert!(h.preview_response_allowed(tab, Some(&second), &second));
     h.page_reads(tab, &first, &second.replace("other.html", "style.css"));
     fs::write(t.0.join("style.css"), "new style").unwrap();
     assert!(!h.page_changed(tab), "an old delegate's stamp cannot attach to the new view");
@@ -893,5 +896,6 @@ fn webview_late_load_and_history_cannot_use_a_replacement_mount_or_revoke_it() {
     assert!(!h.observed_page_url(tab, Some(&second), "https://example.test/"), "unexpected external commit revokes even if navigation policy was bypassed");
     assert_eq!(h.read_preview(tab, &second, &second).status, 404);
     assert!(!h.load_matches(tab, &second), "an expired history entry cannot be loaded again");
+    assert!(!h.preview_response_allowed(tab, None, &second), "an ordinary view has no local grant");
     assert!(!h.observed_page_url(tab, None, &second), "an ordinary view cannot show an expired local history entry");
 }

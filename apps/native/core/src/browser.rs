@@ -344,14 +344,19 @@ impl Host {
     pub fn load_matches(&self, id: u64, address: &str) -> bool {
         self.tabs.iter().find(|t| t.id == id).is_some_and(|t| {
             if let Some(page) = &t.page { page.owns(address) }
-            else { !address.starts_with("locust-page:") }
+            else { !is_preview_address(address) }
         })
+    }
+    /// A redirect/response is checked too, not only the action that began
+    /// navigation. It must not show a different origin in a preview view.
+    pub fn preview_response_allowed(&self, id: u64, mount: Option<&str>, address: &str) -> bool {
+        self.mount_matches(id, mount) && self.load_matches(id, address)
     }
     /// Unexpected committed location in a preview: revoke that mount, never a
     /// replacement mount. Native immediately hides the now unauthorized view.
     pub fn observed_page_url(&mut self, id: u64, mount: Option<&str>, address: &str) -> bool {
         if !self.mount_matches(id, mount) { return false; }
-        if mount.is_none() && address.starts_with("locust-page:") {
+        if mount.is_none() && is_preview_address(address) {
             self.cannot_show(id, crate::page_preview::rules::STAYED);
             return false;
         }
@@ -461,6 +466,10 @@ fn real_with_suffix(path: &Path) -> Result<PathBuf, String> {
     }
     Ok(out)
 }
+fn is_preview_address(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|u| u.scheme() == crate::page_preview::PAGE_SCHEME)
+}
+
 /// Whether a page's own navigation goes through the address rules (Electron: will-navigate / will-redirect, main
 /// frame only, about:blank let through). A preview tab checks every navigation: it may only show its own pages.
 pub fn navigation_is_checked(main_frame: bool, url: &str, preview: bool) -> bool {
