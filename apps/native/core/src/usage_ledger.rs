@@ -277,6 +277,11 @@ pub fn usage_turns_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
 /// first mission of a conversation which may have since been reassigned.
 pub(crate) fn usage_turns_by_mission_readable(store: &Store) -> Result<Vec<UsageTurn>, String> {
     for dir in [store.root().join("mission-ledger"), electron_ledger(store)] {
+        match fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(info) if info.is_dir() => {},
+            _ => return Err(USAGE_READ_FAIL.to_owned()),
+        }
         if !dir_reads_whole(&dir) { return Err(USAGE_READ_FAIL.to_owned()); }
     }
     Ok(collect_usage_missions(store)?.into_iter().filter_map(|(id, records)| {

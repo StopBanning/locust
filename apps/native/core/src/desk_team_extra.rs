@@ -228,7 +228,12 @@ fn edit(store:&Store,create:bool,args:&[DeskValue])->Result<Value,String>{
 }
 
 fn spend(store:&Store)->Result<Value,String>{
-    let (owners,_)=crate::people::presentation_owners(store)?;
+    let (mut owners,_)=crate::people::presentation_owners(store)?;
+    let team=crate::people::team_read_only(store)?;
+    let known:std::collections::HashSet<String>=team["teammates"].as_array().into_iter().flatten()
+        .filter_map(crate::people::parsed_teammate)
+        .filter_map(|row|row["teammateId"].as_str().map(str::to_owned)).collect();
+    owners.retain(|_,owner|known.contains(owner));
     let turns=crate::usage_ledger::usage_turns_by_mission_readable(store)?;
     let now=chrono::Local::now().to_rfc3339();
     let month=crate::spend::month_of(&now).ok_or("The month could not be read.")?;
@@ -369,9 +374,10 @@ mod tests{
     #[test]
     fn job220_d3_spend_uses_each_missions_owner_not_its_conversation_anchor(){
         let(_t,store,work,home)=fixture();let(s,_,_)=handlers(&store,&home);
-        store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[],"missionOwners":{"m_first":"tm_first","m_second":"tm_second"}})).unwrap();
+        let team:Vec<_>=["tm_first","tm_second"].iter().map(|id|json!({"teammateId":id,"name":id,"hue":crate::native::HUES[0],"role":crate::native::ROLES[0],"createdAt":"2026-01-01T00:00:00Z"})).collect();
+        store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":team,"missionOwners":{"m_first":"tm_first","m_second":"tm_second","m_removed":"tm_removed"}})).unwrap();
         let dir=store.ledger_dir().unwrap();std::fs::create_dir_all(&dir).unwrap();let at=chrono::Utc::now().to_rfc3339();
-        for (id,usd) in [("m_first",2),("m_second",3)]{
+        for (id,usd) in [("m_first",2),("m_second",3),("m_removed",9)]{
             let mut metadata=json!({"missionId":id,"prompt":"Fixture","runtime":"opencode","model":"fixture","createdAt":at});
             if id=="m_second"{metadata["continuesFrom"]=json!({"missionId":"m_first"});}
             let created=json!({"schemaVersion":27,"recordType":"mission.created","ledgerSequence":1,"metadata":metadata});
