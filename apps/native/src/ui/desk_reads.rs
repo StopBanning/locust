@@ -31,7 +31,7 @@ const LOCAL: &[&str] = &[
     "app:info", "keychain:asking", "login-item:get", "keep-running:get", "stay-awake:get", "scout:state",
     "runtime-discovery:get", "models:list", "queued-messages:read", "agent-accounts:call",
     "app:changelog", "runtime:setup", "worktrees:list", "compare:reruns", "runtime-artifacts:list",
-    "github-issues:ready", "github-issues:remembered", "runtime-updates:read", "away:since",
+    "github-issues:ready", "github-issues:remembered", "runtime-updates:read", "away:since", "background:list",
 ];
 const HISTORY: &[&str] = &["mission-history:list", "mission-history:read"];
 const CHANGED: &str = "The folder or profile changed. Open Locust there again.";
@@ -98,6 +98,13 @@ pub(super) fn publish(s: &State, shared: &Shared) {
 
     let mut view = shared.lock().unwrap_or_else(|e|e.into_inner());
     if view.scope != scope { view.generation=view.generation.wrapping_add(1); }
+    // There is one manager. When it is handed to its existing worker the
+    // last rendered list remains the answer, not a durable-file-only list.
+    if s.background_runs.watcher.is_some(){
+        let rows:Vec<_>=s.background_runs.runs.iter().map(locust_core::claude_background::BackgroundRun::public_json).collect();
+        held.insert("background:list",value(json!(rows)));
+    }else if view.scope==scope&&let Some(was)=view.held.get("background:list"){held.insert("background:list",was.clone());}
+
     // A shipped changelog is immutable. Reuse its actual launch receipt,
     // rather than rebuilding all its Markdown on every window poll.
     if s.home.changelog_read&&!s.home.current_version.is_empty(){
@@ -257,6 +264,7 @@ fn read_local(store:&Store,workspace:Option<&Path>,made:bool,held:Option<DeskVal
         "queued-messages:read"=>queue(store),
         "agent-accounts:call"=>accounts(args),
         "runtime:setup"=>runtime_setup(workspace),
+        "background:list"=>{locust_core::claude_background::check_desk_receipt(store)?;held.ok_or_else(||NOT_KNOWN.into())},
         "github-issues:remembered"=>remembered(store,args),
         _=>held.ok_or_else(||NOT_KNOWN.into()),
     }

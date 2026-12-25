@@ -390,6 +390,17 @@ pub struct BackgroundRun {
 }
 
 impl BackgroundRun {
+    /// shared/background.ts PublicBackgroundRun: the recorded folder and
+    /// session identifier belong to the host; neither leaves for the window.
+    pub fn public_json(&self) -> Value {
+        let mut row=json!({"id":self.id,"prompt":self.prompt,"startedAt":self.started_at,"state":self.state.as_str()});
+        for (key,field) in [("account",&self.account),("waitingFor",&self.waiting_for),("name",&self.name),
+            ("teammateId",&self.teammate_id),("model",&self.model),("conversation",&self.conversation),
+            ("broughtIn",&self.brought_in),("notBroughtIn",&self.not_brought_in)] {
+            if let Some(v)=field{row[key]=json!(v);}
+        }
+        row
+    }
     fn to_json(&self) -> Value {
         let mut obj = serde_json::Map::new();
         if let Some(ref v) = self.account {
@@ -469,6 +480,14 @@ impl BackgroundRun {
                 .map(str::to_string),
         })
     }
+}
+
+/// The browser reads the window manager's held list. A bad receipt must
+/// not appear to be an empty manager; validate the durable evidence on the
+/// request worker without making a new manager or calling Claude.
+pub fn check_desk_receipt(store:&crate::store::Store)->Result<(),String>{
+    let file=store.check(&crate::native::background_runs_path(store)).map_err(|_|"The background runs could not be read.")?;
+    journal::strict_list(&file).map(|_|()).map_err(|_|"The background runs could not be read.".into())
 }
 
 const FOLDER_GONE: &str = "The run's folder is no longer available.";

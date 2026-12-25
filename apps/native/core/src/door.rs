@@ -782,21 +782,7 @@ pub(crate) fn list_models_for_picker<L: crate::door_tools::Locust>(locust: L, te
 
 /// Read the same saved runs as the window. Project only Electron's PublicBackgroundRun fields.
 fn listed_background(store: &Store) -> ToolResult {
-    let rows: Vec<_> = crate::native::background_runs_for(store).list().into_iter().map(|run| {
-        let mut row = json!({
-            "id": run.id, "prompt": run.prompt, "startedAt": run.started_at, "state": run.state.as_str()
-        });
-        for (name, value) in [
-            ("account", run.account), ("conversation", run.conversation), ("teammateId", run.teammate_id),
-            ("model", run.model), ("waitingFor", run.waiting_for), ("name", run.name),
-            ("broughtIn", run.brought_in), ("notBroughtIn", run.not_brought_in),
-        ] {
-            if let Some(value) = value {
-                row[name] = json!(value);
-            }
-        }
-        row
-    }).collect();
+    let rows: Vec<_> = crate::native::background_runs_for(store).list().iter().map(crate::claude_background::BackgroundRun::public_json).collect();
     ToolResult::ok(Value::Array(rows).to_string())
 }
 

@@ -4019,6 +4019,35 @@ mod tests {
         assert_eq!(answer["ok"],false,"{answer}");assert!(answer["message"].as_str().unwrap().contains("profile changed"));
     }
 
+    // index.ts:6085–6089: the current manager's answer, never a second CLI
+    // reader and never its private folder or session identifier.
+    #[test]
+    fn job219_desk_background_list_keeps_the_manager_receipt_and_refuses_bad_disk() {
+        use serde_json::json;
+        let (root,store)=temp_store("desk-background");let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();
+        let file=locust_core::native::background_runs_path(&store);
+        std::fs::write(&file,json!([{"id":"fixture-run","folder":folder,"sessionId":"private-session","prompt":"A background ask","startedAt":"2026-01-01T00:00:00Z","state":"running"}]).to_string()).unwrap();
+        let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+        click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+        let browser=pair_desk_browser(&mut rt,&relay);
+        rt.update(|s,_|{let mut manager=locust_core::native::background_runs_for(&store);s.background_runs.runs=manager.list();s.background_runs.watcher=Some(manager);poll_desk(s);});
+        desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"bg","channel":"background:list","args":"[]"}]));
+        pump_until(&mut rt,"background reply",|_|job219_desk_answer(&relay,&browser,"bg").is_some());
+        let read=job219_read_value(&relay,&browser,"bg");assert_eq!(read[0]["id"],"fixture-run");assert_eq!(read[0]["prompt"],"A background ask");
+        assert!(read[0].get("folder").is_none()&&read[0].get("sessionId").is_none());
+        // The only manager leaves the window for the next operation. A
+        // durable list shrinking meanwhile cannot replace its last receipt.
+        let mut manager=None;rt.update(|s,_|{manager=s.background_runs.watcher.take();poll_desk(s);});
+        std::fs::write(&file,"[]").unwrap();
+        desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"heldbg","channel":"background:list","args":"[]"}]));
+        pump_until(&mut rt,"held background reply",|_|job219_desk_answer(&relay,&browser,"heldbg").is_some());
+        assert_eq!(job219_read_value(&relay,&browser,"heldbg"),read);
+        std::fs::write(&file,"{damaged").unwrap();desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"badbg","channel":"background:list","args":"[]"}]));
+        pump_until(&mut rt,"background refusal",|_|job219_desk_answer(&relay,&browser,"badbg").is_some());
+        assert_eq!(job219_desk_answer(&relay,&browser,"badbg").unwrap()["ok"],false);
+        drop(manager);
+    }
+
     #[test]
     fn the_night_approvals_switch_turns_them_on_and_off_again_through_the_live_link() {
         let (_root, store) = temp_store("night");
