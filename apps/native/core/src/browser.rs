@@ -174,7 +174,7 @@ impl Host {
 
     /// The page in tab `id` is about to read `address`. Asked before the file is, so that no change slips in between.
     pub fn page_reads(&mut self, id: u64, mount: &str, address: &str) {
-        if self.places.is_none() || !self.mount_matches(id, Some(mount)) { return; }
+        if self.places.is_none() || self.refusal.is_some() || !self.mount_matches(id, Some(mount)) { return; }
         let file = address.split(['?', '#']).next().unwrap_or(address);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) && tab.read.len() <= MOST_READ
             && let Some(page) = &tab.page && page.owns(file)
@@ -351,6 +351,10 @@ impl Host {
     /// replacement mount. Native immediately hides the now unauthorized view.
     pub fn observed_page_url(&mut self, id: u64, mount: Option<&str>, address: &str) -> bool {
         if !self.mount_matches(id, mount) { return false; }
+        if mount.is_none() && address.starts_with("locust-page:") {
+            self.cannot_show(id, crate::page_preview::rules::STAYED);
+            return false;
+        }
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return false; };
         if let Some(page) = &tab.page && !page.owns(address) {
             tab.page = None;
