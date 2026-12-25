@@ -261,3 +261,15 @@ fn the_check_passed_cell_is_green_when_every_run_passed_and_amber_otherwise() {
     assert_eq!(check_passed_cell(&row(2, 1), &p), ("1 of 2".to_owned(), p.amber));
     assert_eq!(check_passed_cell(&row(0, 0), &p), ("\u{2014}".to_owned(), p.text));
 }
+
+#[test]
+fn job231_d_compare_body_and_check_note_keep_their_css_measure() {
+    let mut rt=Runtime::new(state([PASSED,FAILED],Some("npm test")),compare_window,(1400.0,2400.0),Env::new(true,1.0));
+    rt.frame(0.0);rt.settle_all();rt.frame(1.0);
+    let all=rt.elements();
+    let get=|key:&str|all.iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    let answer=get("compare-said-a");
+    let card=get("compare-check-a");
+    assert!((card.target[1]-answer.target[1]-answer.target[3]-8.0).abs()<0.5);
+    assert_eq!(get("compare-check-note").text_style,Some(type_::LABEL));
+}

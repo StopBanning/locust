@@ -64,3 +64,20 @@ fn job231_d_agent_update_receipts_keep_the_flat_setting_row() {
         }
     }
 }
+
+#[test]
+fn job231_d_agent_install_refusal_is_a_settings_row() {
+    let mut s=State::default();
+    s.settings_panel.agents=Some(vec![]);
+    s.agents_install.outcome=Some(("codex".into(),Err(locust_core::agent_install::Failure {
+        what:"Not installed.".into(),next:"Try again.".into(),restart:false,command:None
+    })));
+    let mut rt=Runtime::new(s,|s,_|section(s,&Palette::new(true)),(720.0,1200.0),Env::new(true,1.0));
+    rt.frame(0.0);
+    let all=rt.elements();
+    let row=all.iter().find(|e|e.key.as_deref()==Some("agents-refusal-row")).unwrap();
+    let words=all.iter().find(|e|e.key.as_deref()==Some("agents-install-refusal")).unwrap();
+    assert!(row.target[3]>=44.0);
+    assert!(words.target[1]-row.target[1]>=10.9);
+    assert_eq!(words.text_color,Some(crate::look::controls::Look::new(true).c("text-primary")));
+}
