@@ -416,6 +416,8 @@ mod desk_folder_switch;
 mod desk_conversations;
 #[path = "ui/desk_team_ui.rs"]
 mod desk_team_ui;
+#[path = "ui/desk_team_actions.rs"]
+mod desk_team_actions;
 #[path = "ui/desk_local_extras.rs"]
 mod desk_local_extras;
 #[path = "ui/desk_routines.rs"]

@@ -138,6 +138,7 @@ pub(crate) struct PhoneAnywhereLink {
     desk_folder_switch: crate::desk_folder_switch::Shared,
     desk_conversations: crate::desk_conversations::Shared,
     desk_team: crate::desk_team_ui::Shared,
+    desk_team_actions: crate::desk_team_actions::Shared,
     desk_local_extras: crate::desk_local_extras::Shared,
     desk_routines: crate::desk_routines::Shared,
     /// The settings as a paired browser's last change left them, for the window to show.
@@ -786,6 +787,7 @@ pub(crate) fn mirror_desk(s: &mut State) {
     };
     publish_desk_view(s);
     crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    crate::desk_team_actions::publish(s,&s.phone_anywhere_link.desk_team_actions);
     crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
     crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     let Some(device) = host.active() else {
@@ -902,6 +904,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     if !s.engine_presentation_poll {
         publish_desk_view(s);
         crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    crate::desk_team_actions::publish(s,&s.phone_anywhere_link.desk_team_actions);
     crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
     crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     }
@@ -916,6 +919,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         crate::desk_folder_switch::register(&mut handlers,store.clone(),link.desk_folder_switch.clone(),link.waker.clone());
         crate::desk_conversations::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_conversations.clone(),link.waker.clone());
         crate::desk_team_ui::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
+        crate::desk_team_actions::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team_actions.clone(),link.waker.clone());
         crate::desk_team_ui::register_extras(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
         crate::desk_local_extras::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_local_extras.clone(),link.waker.clone());
         crate::desk_routines::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_routines.clone());
@@ -980,6 +984,8 @@ fn poll_desk(s: &mut State) -> bool {
     let changed=changed|crate::desk_conversations::poll(s,&notices);
     let team=s.phone_anywhere_link.desk_team.clone();
     let changed=changed|crate::desk_team_ui::poll(s,&team);
+    let actions=s.phone_anywhere_link.desk_team_actions.clone();
+    let changed=changed|crate::desk_team_actions::poll(s,&actions);
     let local=s.phone_anywhere_link.desk_local_extras.clone();
     let changed=changed|crate::desk_local_extras::poll(s,&local);
     let turns: Vec<bool> = std::mem::take(&mut *s.phone_anywhere_link.desk_cover.lock().unwrap_or_else(|e| e.into_inner()));
@@ -3980,6 +3986,7 @@ mod tests {
     }
 
     include!("desk_action_mount_tests.rs");
+    include!("desk_team_removal_mount_tests.rs");
     include!("desk_conversation_more_mount_tests.rs");
     include!("desk_window_calls_mount_tests.rs");
     include!("desk_compare_mount_tests.rs");
