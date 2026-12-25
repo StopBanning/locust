@@ -228,3 +228,110 @@ fn job219_desk_history_native_copy_wins_and_a_mismatched_filename_never_names_an
     assert_eq!(page["data"]["missions"][0]["events"][0]["payload"]["text"], "Later in Native");
     assert_eq!(f.one("wrong_id"), unavailable(false).to_json_lossy());
 }
+
+// Renderer missionView.ts:5112–5117 and 5144–5146 uses the single
+// model named in a start. The rest of provider evidence is not its input.
+#[test]
+fn job219_desk_history_keeps_the_normalized_plan_steps_tool_receipt_and_model_without_raw_provider_data() {
+    let f = Fixture::new();
+    let mut writer = f.writer("m_kinds", &Value::Null, None);
+    writer.append("run.started", json!({"runtimeThreadId":"thread_one",
+        "evidence":{"redacted":true,"runtimeEventType":"system","raw":{"model":"fixture-model","private":"DO NOT SEND"}}}), None).unwrap();
+    writer.append("plan.updated", json!({"itemId":"plan","plan":[{"step":"Inspect","status":"completed"},{"step":"Write","status":"pending"}],"final":false}), None).unwrap();
+    writer.append("step.completed", json!({"stepKind":"reasoning","itemId":"thought","message":"A summary","durationMs":1234,
+        "reasoning_content":"DO NOT SEND"}), None).unwrap();
+    writer.append("tool.completed", json!({"itemId":"file","toolKind":"file_change","name":"write","command":"fixture.txt",
+        "title":"Write file","phase":"completed","parentItemId":"helper","durationMs":80,
+        "output":{"summary":"Wrote it","password":"DO NOT SEND"},
+        "patch":{"text":"+one","added":1,"removed":0,"truncated":false,"privateInput":"DO NOT SEND"}}), None).unwrap();
+    writer.append("tool.started", json!({"itemId":"question","toolKind":"question","name":"ask","phase":"started",
+        "question":{"question":"Choose","options":["A","B"],"multiSelect":false,"askedAtStep":3,"privateInput":"DO NOT SEND"}}), None).unwrap();
+    // This Native-only setting is not an Electron runtime event. Its
+    // receipt must not make all later replies and completion disappear.
+    writer.append("context.auto_compact_changed", json!({"level":50}), None).unwrap();
+    message(&mut writer, "last", "The final words", true, "replace");
+    writer.append("run.completed", json!({"usage":{"inputTokens":42,"outputTokens":17,"usd":0.5},
+        "resolvedModel":"fixture-model","process":{"exitCode":0,"recordCount":8,"private":"DO NOT SEND"}}), None).unwrap();
+    drop(writer);
+
+    let m = f.one("m_kinds")["data"]["mission"].clone();
+    let events = m["events"].as_array().unwrap();
+    assert_eq!(m["phase"], "completed");
+    assert_eq!(m["eventCount"], 8);
+    assert_eq!(events.len(), 7);
+    assert_eq!(events[0]["payload"]["evidence"]["raw"], json!({"model":"fixture-model"}));
+    assert_eq!(events[1]["payload"]["plan"], json!([{"step":"Inspect","status":"completed"},{"step":"Write","status":"pending"}]));
+    assert_eq!(events[2]["payload"], json!({"stepKind":"reasoning","itemId":"thought","message":"A summary","durationMs":1234}));
+    assert_eq!(events[3]["payload"]["parentItemId"], "helper");
+    assert_eq!(events[3]["payload"]["patch"], json!({"text":"+one","added":1,"removed":0,"truncated":false}));
+    assert_eq!(events[3]["payload"]["output"]["password"], "[redacted]");
+    assert_eq!(events[4]["payload"]["question"], json!({"question":"Choose","options":["A","B"],"multiSelect":false,"askedAtStep":3}));
+    assert_eq!(events[5]["payload"]["text"], "The final words");
+    assert_eq!(events[6]["payload"]["usage"], json!({"inputTokens":42,"outputTokens":17,"usd":0.5}));
+    assert_eq!(events[6]["payload"]["process"], json!({"exitCode":0,"recordCount":8}));
+    assert!(!m.to_string().contains("DO NOT SEND"));
+}
+
+// mission-history.ts:311–321: only the last 25 checkpoint receipts and
+// each unsettled action's public item/name, not its digest or summary.
+#[test]
+fn job219_desk_history_exposes_only_the_bounded_checkpoint_projection() {
+    let f = Fixture::new();
+    let mut writer = f.writer("m_checkpoint", &Value::Null, None);
+    writer.append("tool.started", json!({"itemId":"pending","toolKind":"command_execution","name":"shell","phase":"started"}), None).unwrap();
+    message(&mut writer, "reply", "Private summary", true, "replace");
+    drop(writer);
+    let path = f.file("m_checkpoint");
+    let recovered = ledger::read_ledger(&path).unwrap();
+    let metadata = recovered.records[0]["metadata"].clone();
+    let events: Vec<_> = recovered.records.iter().filter_map(|r| r.get("event").cloned()).collect();
+    for epoch in 1..=28 {
+        let cp = crate::carry_on::reconcile(&metadata, &events, false, "manual", epoch, "2026-01-01T10:00:00.000Z");
+        crate::ledger_write::append_checkpoint(&path, &cp).unwrap();
+    }
+    let m = f.one("m_checkpoint")["data"]["mission"].clone();
+    let checkpoints = m["checkpoints"].as_array().unwrap();
+    assert_eq!(checkpoints.len(), 25);
+    assert_eq!(checkpoints[0]["epoch"], 4);
+    assert_eq!(checkpoints[24]["epoch"], 28);
+    assert_eq!(checkpoints[24]["unsettledActions"], json!([{"itemId":"pending","name":"shell"}]));
+    assert_eq!(checkpoints[24]["resumeSafety"], "approval-required");
+    assert!(checkpoints.iter().all(|c| c.get("transcriptDigest").is_none() && c.get("assistantSummary").is_none()));
+}
+
+// mission-store index.ts:1395–1414. A mismatched adapter/run is damage,
+// never another teammate's normalized event on this run.
+#[test]
+fn job219_desk_history_a_wrong_runtime_event_cannot_extend_the_public_prefix() {
+    let f = Fixture::new();
+    let mut writer = f.writer("m_correlated", &Value::Null, None);
+    message(&mut writer, "first", "Valid", true, "replace");
+    message(&mut writer, "other", "Not this runtime", true, "replace");
+    writer.append("run.completed", json!({"process":{"exitCode":0}}), None).unwrap();
+    drop(writer);
+    let path = f.file("m_correlated");
+    let mut records = ledger::read_ledger(&path).unwrap().records;
+    records[2]["event"]["sourceAdapter"] = json!("claude");
+    fs::write(path, records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    let m = f.one("m_correlated")["data"]["mission"].clone();
+    assert_eq!(m["events"].as_array().unwrap().len(), 1);
+    assert_eq!(m["integrityIssueCount"], 1);
+    assert_eq!(m["phase"], "interrupted");
+    assert_eq!(m["events"][0]["payload"]["text"], "Valid");
+}
+
+// Bound whole records even for a small transcript (the byte budget cannot
+// be the thing suppressing the twenty-first digest).
+#[test]
+fn job219_desk_history_at_most_twenty_small_records_have_their_events() {
+    let f = Fixture::new();
+    for i in 0..22 {
+        let mut writer = f.writer(&format!("m_small_{i:02}"), &Value::Null, None);
+        message(&mut writer, "reply", "Small text", true, "replace");
+    }
+    let answer = f.page(&PresentationReads::default(), &[]);
+    let rows = answer["data"]["missions"].as_array().unwrap();
+    assert_eq!(rows.len(), 22);
+    assert_eq!(rows.iter().filter(|r| r.get("digest").is_some()).count(), 20);
+    assert!(rows[20..].iter().all(|r| r["events"] == json!([]) && r["eventCount"] == 1));
+}

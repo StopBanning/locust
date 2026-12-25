@@ -95,12 +95,15 @@ fn continuation(source: &Value) -> Option<Value> {
 
 /// The normalized event is public, not the unreviewed envelope of a record.
 /// Its provider-specific raw evidence is not needed to draw a thread.
+fn event_envelope(event: &Value, metadata: &Value, sequence: u64) -> bool {
+    event["missionId"] == metadata["missionId"] && event["runId"] == metadata["runId"]
+        && event["sourceAdapter"] == metadata["runtime"] && event["sequence"].as_u64() == Some(sequence)
+        && event["id"].as_str().is_some_and(|s| !s.is_empty())
+        && event["occurredAt"].as_str().is_some_and(valid_time)
+        && event["payload"].is_object()
+}
 fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Option<Value> {
-    if event["missionId"] != metadata["missionId"] || event["runId"] != metadata["runId"]
-        || event["sourceAdapter"] != metadata["runtime"] || event["sequence"].as_u64() != Some(sequence)
-        || !event["id"].as_str().is_some_and(|s| !s.is_empty())
-        || !event["occurredAt"].as_str().is_some_and(valid_time)
-        || !event["payload"].is_object() { return None; }
+    if !event_envelope(event, metadata, sequence) { return None; }
     let kind = event["type"].as_str()?;
     let keys: &[&str] = match kind {
         "run.started" => &["runtimeThreadId"],
@@ -123,6 +126,9 @@ fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Option<Value>
         || !matches!(source["operation"].as_str(), Some("append" | "replace"))
         || !source["text"].is_string() || !source["final"].is_boolean()) { return None; }
     let mut payload = field_map(source, keys);
+    for key in ["plan", "output", "usage"] {
+        if let Some(v) = payload.get_mut(key) { redact_tree(v); }
+    }
     for (key, allowed) in [
         ("patch", &["text", "added", "removed", "truncated"][..]),
         ("question", &["question", "options", "multiSelect", "askedAtStep"][..]),
@@ -133,12 +139,37 @@ fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Option<Value>
         if let Some(v) = payload.get_mut(key) { *v = fields(v, allowed); }
     }
     if let Some(evidence) = source.get("evidence").filter(|v| v.is_object()) {
-        payload.insert("evidence".into(), fields(evidence, &["transportSequence", "runtimeEventType", "redacted"]));
+        let mut public = fields(evidence, &["transportSequence", "runtimeEventType", "redacted"]);
+        // missionView.ts:5112–5117,5144–5146 read only this reported model
+        // from a start. No other provider fields are public history data.
+        if kind == "run.started" && let Some(model) = source["reportedModel"].as_str()
+            .or_else(|| evidence["raw"]["model"].as_str()).filter(|s| !s.is_empty() && s.encode_utf16().count() <= 256) {
+            public["raw"] = json!({"model":crate::secrets::redact_secrets(model)});
+        }
+        payload.insert("evidence".into(), public);
+    } else if kind == "run.started" {
+        let mut evidence = json!({"redacted":true});
+        if let Some(model) = source["reportedModel"].as_str().filter(|s| !s.is_empty() && s.encode_utf16().count() <= 256) {
+            evidence["raw"] = json!({"model":crate::secrets::redact_secrets(model)});
+        }
+        payload.insert("evidence".into(), evidence);
     }
     let mut out = field_map(event, &["id", "runId", "missionId", "sequence", "occurredAt", "sourceAdapter",
         "cliVersion", "requestedRouteId", "resolvedRouteId", "runtimeThreadId", "type"]);
     out.insert("payload".into(), Value::Object(payload));
     Some(Value::Object(out))
+}
+
+fn redact_tree(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = crate::secrets::redact_secrets(text),
+        Value::Array(items) => items.iter_mut().for_each(redact_tree),
+        Value::Object(map) => for (key, value) in map {
+            if crate::secrets::sensitive_key(key) { *value = json!("[redacted]"); }
+            else { redact_tree(value); }
+        },
+        _ => {}
+    }
 }
 
 fn valid_time(s: &str) -> bool { chrono::DateTime::parse_from_rfc3339(s).is_ok() }
@@ -263,6 +294,7 @@ fn projected(path: &Path, id: &str, messages: &HashMap<String, crate::workroom::
         || !m["createdAt"].as_str().is_some_and(valid_time) { return Ok(Loaded::Unreadable(issues + 1)); }
     let mut readings = vec![fields(&header, &["recordType", "metadata"])];
     let mut events = Vec::new();
+    let mut event_count = 0u64;
     let mut checkpoints = VecDeque::new();
     let mut peers = Vec::new();
     let mut check = None;
@@ -271,15 +303,29 @@ fn projected(path: &Path, id: &str, messages: &HashMap<String, crate::workroom::
     for record in records {
         match record["recordType"].as_str() {
             Some("mission.event") => {
-                let Some(event) = public_event(&record["event"], m, events.len() as u64 + 1) else {
+                let source = &record["event"];
+                // A Native-only setting was recorded in this event stream.
+                // The Electron browser does not draw it, but it cannot
+                // swallow the turns/receipts that come afterwards.
+                if source["type"] == "context.auto_compact_changed" && event_envelope(source, m, event_count + 1) {
+                    event_count += 1;
+                    updated = source["occurredAt"].clone();
+                    continue;
+                }
+                let Some(event) = public_event(source, m, event_count + 1) else {
                     issues += 1;
                     break;
                 };
-                if event["occurredAt"] != record["occurredAt"] { issues += 1; break; }
+                event_count += 1;
+                // Native append_events stamps its envelope on append,
+                // and late approval notes can carry their earlier time.
+                // The browser uses the event's own clock, as Electron does.
+                updated = event["occurredAt"].clone();
                 if matches!(event["type"].as_str(), Some("route.limit_detected" | "run.completed" | "adapter.diagnostic")) {
-                    readings.push(json!({"event":event}));
+                    readings.push(json!({"event":fields(&event,&["type","occurredAt","sourceAdapter","payload"])}));
                 }
                 events.push(event);
+                continue;
             }
             Some("mission.checkpoint") => {
                 let cp = &record["checkpoint"];
@@ -303,7 +349,7 @@ fn projected(path: &Path, id: &str, messages: &HashMap<String, crate::workroom::
         _ => None,
     }).unwrap_or(if failure.is_some() { "failed" } else { "interrupted" });
 
-    let count = events.len();
+    let count = event_count;
     let money = events.iter().find(|e| e["type"] == "run.completed")
         .map(|e| crate::spend::money_of_usage(&e["payload"]["usage"]).0);
     let whole = join(events);
