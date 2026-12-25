@@ -163,3 +163,24 @@ fn the_row_says_nothing_about_a_command_that_never_ran() {
     assert!(reach_badge(&row(ARENA, "refused")).is_none());
     assert!(reach_badge(&row(ARENA, "declined")).is_none());
 }
+
+#[test]
+fn job231_reach_is_an_outline_fact_not_a_filled_stalled_verdict(){
+    let item=ledger::Item::Tool{name:"Bash".into(),summary:String::new(),detail:Box::new(ledger::ToolDetail{
+        id:"c1".into(),arguments:ARENA.into(),exit_code:Some(0),finished:true,..Default::default()
+    }),status:ledger::Status::Done};
+    let mut rt=rune::Runtime::new((State::default(),item),|(s,item),_|activity_item(item,&Palette::new(true),s,"conv"),(700.0,200.0),rune::Env::new(true,1.0));
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let nodes=rt.elements();let b=reach_badge(&nodes).unwrap();
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(b.fill,Color::TRANSPARENT);
+    assert_eq!(b.radius,l.t.px("radius-control"));
+    let t=nodes.iter().find(|e|e.text.as_deref()==Some("stops every python.exe")).unwrap();
+    assert_eq!(t.text_style.unwrap().size,type_::COMMAND_NOTE.size);
+    assert_eq!(t.text_color,Some(l.c("amber-text")));
+    assert!((b.rect[2]-t.rect[2]-8.0).abs()<0.6);
+    assert!((b.rect[3]-t.rect[3]-2.0).abs()<0.6);
+    let amber=l.c("amber-tint").premul(1.0);
+    assert!(rt.instances.iter().any(|i|i.rect.iter().zip(b.rect).all(|(a,b)|(a-b).abs()<1.1)
+        &&(i.fill.iter().zip(amber).all(|(a,b)|(a-b).abs()<0.002)||i.border.iter().zip(amber).all(|(a,b)|(a-b).abs()<0.002))),"the inset amber ring is actually painted");
+}

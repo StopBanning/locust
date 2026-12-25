@@ -330,3 +330,37 @@ fn switch_track_crossfades_both_ways_and_keeps_its_ring_and_checked_value() {
         assert_eq!(draw(&rt, on), if on { 1.0 } else { 0.0 });
     }
 }
+
+#[test]
+fn job231_the_primary_has_the_transparent_layout_edge_and_point_38_disabled_ink(){
+    for dark in [true,false] {
+        let mut rt=window(S{dark,on:false,disabled:false});
+        let button=info(&rt,"primary");
+        let words=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("Send")).unwrap();
+        assert_eq!(button.border,Color::TRANSPARENT);
+        assert_eq!(button.border_width,1.0);
+        assert_eq!(button.rect[3],32.0);
+        assert!((words.rect[0]-button.rect[0]-17.0).abs()<0.6,"the invisible edge is in the layout");
+        rt.update(|s,_|s.disabled=true);rt.settle_all();rt.frame(0.016);
+        assert!((info(&rt,"primary").opacity-0.38).abs()<0.001);
+        assert!(!info(&rt,"primary").focusable);
+    }
+}
+
+#[test]
+fn job231_board_controls_grow_only_when_their_own_words_need_to_wrap(){
+    let mut rt=Runtime::new((),|_,_|{
+        let l=Look::new(true);
+        col().w(125.0).gap(5.0)
+            .child(primary_button_wrapped(&l,"A very long unbrokenlabelwhichmustwrap",false).key("board-primary"))
+            .child(ghost_button_wrapped(&l,"A very long unbrokenlabelwhichmustwrap").key("board-ghost"))
+            .child(primary_button_wrapped(&l,"OK",false).key("board-short"))
+    },(300.0,500.0),Env::new(true,1.0));
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let find=|key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    for key in ["board-primary","board-ghost"] {
+        let b=find(key);
+        assert!(b.rect[2]<=125.5&&b.rect[3]>32.5,"{key} {:?}",b.rect);
+    }
+    assert_eq!(find("board-short").rect[3],32.0);
+}

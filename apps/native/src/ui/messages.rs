@@ -2769,6 +2769,30 @@ mod tests {
     }
 
     #[test]
+    fn job231_group_join_and_leave_share_note_geometry_with_a_two_point_dashed_rule(){
+        let joins=[locust_core::groups::GroupBoundary{group_name:"Made up".into(),instructions:"Do one thing.".into(),before_turn:0}];
+        let leaves=[locust_core::groups::GroupLeaving{group_name:"Old".into(),before_turn:0}];
+        let mut rt=Box::new(rune::Runtime::new(State::default(),move |s,_|emit_group_lines_at(
+            col().w_full().gap(12.0),&joins,&leaves,None,|_|true,&Palette::new(true),s
+        ),(900.0,400.0),rune::Env::new(true,1.0)));
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        let nodes=rt.elements();
+        let select=|key:&str|nodes.iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+        let join=select("group-join-note-0");let leave=select("group-leaving-0");
+        let rule=select("group-leave-dashed-rule");
+        let said=select("group-join-line-0");
+        assert_eq!(join.role,"note");assert_eq!(leave.role,"note");
+        assert!(join.rect[2]<=640.5&&leave.rect[2]<=640.5);
+        assert!((said.rect[0]-join.rect[0]-12.0).abs()<0.6&& (said.rect[1]-join.rect[1]-2.0).abs()<0.6);
+        assert_eq!(said.text_style.unwrap().size,type_::BODY.size);
+        assert!((rule.rect[0]-leave.rect[0]).abs()<0.6&& (rule.rect[2]-2.0).abs()<0.6);
+        assert!(rt.instances.iter().any(|i|i.params[1]==rune::render::KIND_DASHED&&i.rect.iter().zip(rule.rect).all(|(a,b)|(a-b).abs()<0.6)));
+        let (x,y)=rt.find("group-join-toggle-0").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Do one thing.")));
+    }
+
+    #[test]
     fn thread_renders_group_join_expandable_instructions_and_leaving_line() {
         let mut s = State::default();
         let gid = "grp_trading".to_owned();

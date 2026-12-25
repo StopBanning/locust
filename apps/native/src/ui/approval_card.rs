@@ -727,6 +727,27 @@ mod tests {
         assert!(mark < name, "the mark, then its name");
     }
 
+    #[test]
+    fn job231_approval_buttons_keep_their_own_half_opacity_while_the_answer_waits(){
+        let mut s=State::default();
+        s.pending_approvals=vec![request("codex")];
+        s.approval_replies.insert("ap_1".into(),Default::default());
+        let mut rt=Box::new(Runtime::new(s,|s,_|approval_card(s,&Palette::new(true)),(800.0,900.0),Env::new(true,1.0)));
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        for key in ["approve-once","approve-always","deny"] {
+            let b=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+            assert!((b.opacity-0.5).abs()<0.001,"{key}: {}",b.opacity);
+            assert!(!b.focusable);
+            if key=="approve-once"{assert_eq!(b.border_width,1.0);}
+        }
+        rt.update(|s,_|s.approval_forms.entry("ap_1".into()).or_default().denying=true);
+        rt.settle_all();rt.frame(0.016);
+        for key in ["approval-confirm-denial","approval-denial-back"] {
+            let b=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+            assert!((b.opacity-0.5).abs()<0.001,"{key}: {}",b.opacity);assert!(!b.focusable);
+        }
+    }
+
     // case: still says Codex for a request recorded before runtimes were named on it
     #[test]
     fn still_says_codex_for_a_request_recorded_before_runtimes_were_named_on_it() {

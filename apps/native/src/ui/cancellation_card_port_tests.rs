@@ -339,3 +339,18 @@ fn the_stopped_notices_keep_padding_outside_their_text_boxes() {
         assert_eq!(finish.text_color, Some(l.c("amber-text")));
     }
 }
+
+
+#[test]
+fn job231_cancellation_values_cap_at_sixty_unrounded_zero_advances(){
+    let _font=rune::text::with_families("Inter","Inter");
+    let mut rt=Runtime::new(Summary{settled:vec!["word ".repeat(200)],interrupted:vec!["unfinished".into()],..Default::default()},|s,_|
+        col().w_full().child(card(s,true,None,&Palette::new(true))),
+        (1200.0,2000.0),Env::new(true,1.0));
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let nodes=rt.elements();
+    let index=nodes.iter().position(|e|e.key.as_deref()==Some("stopped-fact-Finished")).unwrap();
+    let value=nodes.iter().filter(|e|e.parent==Some(index)).nth(1).unwrap();
+    let cap=rune::text::advance("0",type_::BODY)*60.0;
+    assert!((value.rect[2]-cap).abs()<0.6,"the actual capped value {:?}, exact {cap}",value.rect);
+}
