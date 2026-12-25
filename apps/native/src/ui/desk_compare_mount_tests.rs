@@ -430,3 +430,40 @@ fn job223_browser_rerun_unknown_live_or_admission_never_becomes_finished_or_retr
         assert_eq!(engine.sends.lock().unwrap().len(),count);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn job223_browser_rerun_never_admits_a_replaced_column_copy(){
+    use serde_json::json;
+    use locust_core::compare::{CompareStore,CompareSlotId};
+    let (root,store)=temp_store("desk-rerun-copy-authority");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    let git=|args:&[&str]|assert!(std::process::Command::new("git").current_dir(&folder).args(args).output().unwrap().status.success());
+    git(&["init","-q"]);std::fs::write(folder.join("note.txt"),"project\n").unwrap();
+    git(&["add","."]);git(&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-qm","initial"]);
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(true));
+    assert_eq!(start["ok"],true,"{start}");
+    let origin=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    let judge=compare_call(&mut rt,&relay,&browser,3,"compare:judge",json!([{"compareId":origin,"route":{"runtime":"codex","model":"judge"}}]));
+    assert_eq!(judge["ok"],true,"{judge}");
+    let (seen,heard)=std::sync::mpsc::channel();let (release,wait)=std::sync::mpsc::channel();
+    *engine.hold.lock().unwrap()=Some((seen,wait));
+    let start=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,1,false]));
+    assert_eq!(start["ok"],true,"{start}");
+    let mut held=false;pump_until(&mut rt,"held first column",|_|{held|=heard.try_recv().is_ok();held});
+    let comparisons=CompareStore::from_store(&store).unwrap();
+    let child=comparisons.get(&origin).unwrap().unwrap().reruns[0].clone();
+    let outside=root.0.join("unrelated");std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("note.txt"),"outside\n").unwrap();
+    let copy=locust_core::compare_copies::compare_root(&store).join(locust_core::compare::compare_tree_id(&child,CompareSlotId::B));
+    std::os::unix::fs::symlink(&outside,&copy).unwrap();
+    release.send(()).unwrap();
+    pump_until(&mut rt,"refused copy releases worker",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+    assert_eq!(engine.sends.lock().unwrap().len(),4,"the replaced B copy never reaches the engine");
+    let row=comparisons.get(&child).unwrap().unwrap();
+    assert!(!row.settled);
+    assert!(row.slots[1].mission_ids.is_empty());
+    assert_eq!(std::fs::read_to_string(outside.join("note.txt")).unwrap(),"outside\n");
+}
