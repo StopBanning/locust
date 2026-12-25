@@ -2067,3 +2067,25 @@ fn job211_keep_does_not_touch_the_copies_when_the_live_list_is_unknown() {
     assert!(CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap().kept.is_none());
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|words| words.contains("The engine did not answer the live list."))));
 }
+
+// A browser holds the same comparison operation while the actual desktop
+// Keep button is pressed. Keep must say why, and cannot touch either copy.
+#[test]
+fn job221_window_keep_cannot_pass_a_browser_held_operation(){
+    let (dirs,store,mut rt,id)=compare_two_changed_copies();
+    let cmp=locust_core::compare::CompareStore::from_store(&store).unwrap();
+    let guard=locust_core::compare::begin_operation(&store,&id).unwrap();
+    let workspace=dirs.0.join("work");
+    let copies=locust_core::compare_copies::compare_root(&store);
+    let before=std::fs::read(workspace.join("notes.txt")).unwrap();
+    let a=copies.join(format!("{id}-a")).join("notes.txt");
+    let before_copy=std::fs::read(&a).unwrap();
+    click(&mut rt,"compare-keep-a");
+    wait_for_compare_file_work(&mut rt);
+    assert_eq!(rt.state.compare.problem.as_deref(),Some(locust_core::compare::OPERATION_BUSY));
+    assert!(cmp.get(&id).unwrap().unwrap().kept.is_none());
+    assert_eq!(std::fs::read(workspace.join("notes.txt")).unwrap(),before);
+    assert_eq!(std::fs::read(a).unwrap(),before_copy);
+    drop(guard);
+    assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
+}

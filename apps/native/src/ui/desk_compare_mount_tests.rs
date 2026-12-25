@@ -40,3 +40,176 @@ fn job220_desk_comparison_reads_reach_the_registered_worker_and_keep_the_browser
     assert!(comparisons.get(id).unwrap().unwrap().kept.is_none());
     assert_eq!(std::fs::read_to_string(project.join("before.txt")).unwrap(),"old\n");
 }
+
+#[derive(Clone,Debug,PartialEq)]
+struct CompareWireSend{mission:String,prompt:String,prior:Option<String>,slot:String,project:PathBuf}
+struct CompareWireEngine{
+    store:locust_core::store::Store,
+    sends:Mutex<Vec<CompareWireSend>>,
+    stops:Mutex<Vec<String>>,
+    live:Mutex<Result<Vec<String>,String>>,
+    lose_next:std::sync::atomic::AtomicBool,
+    hold:Mutex<Option<(std::sync::mpsc::Sender<()>,std::sync::mpsc::Receiver<()>)>>,
+}
+impl CompareWireEngine{
+    fn new(store:locust_core::store::Store)->Arc<Self>{
+        Arc::new(Self{store,sends:Mutex::default(),stops:Mutex::default(),live:Mutex::new(Ok(vec![])),
+            lose_next:std::sync::atomic::AtomicBool::new(false),hold:Mutex::default()})
+    }
+}
+impl locust_core::engine_api::EngineApi for CompareWireEngine{
+    fn send(&self,job:locust_core::native::Send,origin:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{
+        use serde_json::json;
+        let project=origin.folder.expect("recorded project");
+        let mode=origin.mode.unwrap();
+        let slot=origin.slot.expect("comparison's own slot");
+        let runtime=origin.runtime.expect("comparison's own route");
+        let mut calls=self.sends.lock().unwrap();
+        let mission=format!("m_cmp_wire_{}",calls.len()+1);
+        calls.push(CompareWireSend{mission:mission.clone(),prompt:job.prompt.clone(),prior:job.conversation.clone(),slot:slot.key.clone(),project:project.clone()});
+        drop(calls);
+        if let Some((seen,release))=self.hold.lock().unwrap().take(){
+            seen.send(()).unwrap();release.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        if self.lose_next.swap(false,Ordering::AcqRel){return Err("Locust's engine did not answer: fixture lost receipt".into())}
+        let mut meta=json!({"workspaceId":locust_core::people::workspace_id(&project),"mode":mode.as_str(),"sandbox":mode.sandbox()});
+        if let Some(marker)=origin.window_send_id{meta["windowSendId"]=json!(marker);}
+        if let Some(prior)=job.conversation{meta["continuesFrom"]=json!({"missionId":prior,"checkpointEpoch":1,"reason":"follow-up"});}
+        let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&self.store,&mission,&job.prompt,
+            job.model.as_deref().unwrap_or("account-default"),"fixture",&runtime,&[],None,&meta).unwrap();
+        let answer=if slot.key.starts_with("draft:"){"POINT 1: Check the answer\nPOINT 2: Name the missing evidence"}else{"The synthetic answer."};
+        writer.append("message.delta",json!({"itemId":"reply","operation":"replace","text":answer,"final":true,
+            "evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+        Ok(locust_core::engine::Started{conversation_id:mission.clone(),mode:mode.as_str().into(),turn:Some(mission)})
+    }
+    fn running(&self)->Vec<String>{vec!["anchor-alias".into()]}
+    fn running_missions_now(&self)->Result<Vec<String>,String>{self.live.lock().unwrap().clone()}
+    fn stop_mission(&self,id:&str)->Result<String,String>{self.stops.lock().unwrap().push(id.into());Ok("Stop requested".into())}
+    fn stop(&self,_:&str)->Result<String,String>{panic!("Keep must not Stop a conversation alias")}
+    fn owns(&self,_:&str)->bool{false}
+    fn waiting(&self)->Vec<locust_core::approval::Request>{vec![]}
+    fn decide(&self,_:&str,_:locust_core::approval::Decision,_:Option<String>)->Result<(),String>{unreachable!()}
+    fn answer(&self,_:&str,_:Vec<(String,Vec<String>)>)->Result<(),String>{unreachable!()}
+    fn save_rule_and_decide(&self,_:&locust_core::approval::Request,_:locust_core::approval_rules::RuleEffect)->Result<(),String>{unreachable!()}
+    fn carry(&self,_:&str,_:&str,_:Option<&str>)->Result<(String,Option<String>,String),String>{unreachable!()}
+    fn shut_down(&self){}
+    fn wait_for_shutdown(&self){}
+    fn room_notices(&self)->Vec<locust_core::room_tasks::RoomNotice>{vec![]}
+}
+fn compare_pair(store:locust_core::store::Store,project:&Path,relay:&FakeRelay,engine:Arc<CompareWireEngine>)
+    ->(Box<rune::Runtime<State>>,DeskBrowser){
+    let mut rt=Box::new(headless_phone_window(store,relay));
+    rt.update(|s,_|{s.home.folder_path=Some(project.to_string_lossy().into_owned());s.phone_anywhere_link.desk_reads.lock().unwrap().action_engine=Some(engine);});
+    click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
+    let browser=pair_desk_browser(&mut rt,relay);
+    desk_frame(relay,&browser,1,serde_json::json!([{"kind":"take","id":"take"}]));
+    pump_until(&mut rt,"browser owned",|s|s.elsewhere_cover.covered&&job219_desk_answer(relay,&browser,"take").is_some());
+    (rt,browser)
+}
+fn compare_call(rt:&mut rune::Runtime<State>,relay:&FakeRelay,browser:&DeskBrowser,q:u64,channel:&str,args:serde_json::Value)->serde_json::Value{
+    let id=format!("call-{q}");
+    desk_frame(relay,browser,q,serde_json::json!([{"kind":"call","id":id,"channel":channel,"args":args.to_string()}]));
+    pump_until(rt,channel,|_|job219_desk_answer(relay,browser,&id).is_some());
+    job219_read_value(relay,browser,&id)
+}
+fn compare_start_request(edits:bool)->serde_json::Value{
+    serde_json::json!([{"prompt":"Compare first","routes":[{"runtime":"codex","model":"a"},{"runtime":"claude","model":"b"}],"changes":edits}])
+}
+
+#[test]
+fn job221_browser_compare_start_add_ask_retry_judge_and_draft_share_admissions(){
+    use serde_json::json;
+    let (root,store)=temp_store("desk-compare-actions");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(false));
+    assert_eq!(start["ok"],true,"{start}");
+    let id=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    assert_eq!(engine.sends.lock().unwrap().len(),2);
+    let add=compare_call(&mut rt,&relay,&browser,3,"compare:add-model",json!([{"compareId":id,"route":{"runtime":"codex","model":"c"}}]));
+    assert_eq!(add["ok"],true,"{add}");
+    assert_eq!(add["data"]["compare"]["slots"].as_array().unwrap().len(),3);
+    let ask=compare_call(&mut rt,&relay,&browser,4,"compare:ask",json!([id,"Compare again"]));
+    assert_eq!(ask["ok"],true,"{ask}");
+    let first=ask["data"]["compare"]["slots"][0]["missionIds"].as_array().unwrap().clone();
+    let retry=compare_call(&mut rt,&relay,&browser,5,"compare:retry",json!([id,"a"]));
+    assert_eq!(retry["ok"],true,"{retry}");
+    let retried=&retry["data"]["compare"]["slots"][0];
+    assert_eq!(retried["retried"],json!([first[1]]));
+    assert_eq!(retried["missionIds"][0],first[0]);
+    let calls=engine.sends.lock().unwrap().clone();
+    assert_eq!(calls.len(),7);
+    assert_eq!(calls[6].prompt,"Compare again","retry repeats its own last question");
+    assert_eq!(calls[6].prior.as_deref(),first[0].as_str());
+    assert!(calls.iter().all(|c|c.project==folder));
+    let judge=compare_call(&mut rt,&relay,&browser,6,"compare:judge",json!([{"compareId":id,"route":{"runtime":"codex","model":"judge"}}]));
+    assert_eq!(judge["ok"],true,"{judge}");
+    assert!(judge["data"]["compare"]["judge"]["missionIds"].as_array().is_some_and(|a|a.len()==1));
+    let draft=compare_call(&mut rt,&relay,&browser,7,"compare:draft-points",json!([{"compareId":id,"route":{"runtime":"codex","model":"judge"}}]));
+    assert_eq!(draft,json!({"ok":true,"points":["Check the answer","Name the missing evidence"]}));
+    assert_eq!(engine.sends.lock().unwrap().len(),9);
+    let saved=locust_core::compare::CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap();
+    assert_eq!(saved.point_drafts.len(),1);
+}
+
+#[test]
+fn job221_browser_compare_unknown_start_keeps_the_column_and_duplicate_ask_starts_nothing(){
+    use serde_json::json;
+    let (root,store)=temp_store("desk-compare-unknown");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    engine.lose_next.store(true,Ordering::Release);
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let answer=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(false));
+    assert_eq!(answer["ok"],true,"unknown must not restore the draft: {answer}");
+    assert_eq!(answer["data"]["refused"],json!([]));
+    assert!(answer["data"]["compare"]["slots"][0]["refused"].as_str().unwrap().contains("not confirmed"));
+    let id=answer["data"]["compare"]["compareId"].as_str().unwrap();
+    let saved=locust_core::compare::CompareStore::from_store(&store).unwrap().get(id).unwrap().unwrap();
+    assert!(saved.slots[0].mission_ids.is_empty()&&saved.slots[0].refused.is_none(),"not a definite refusal");
+    let before=engine.sends.lock().unwrap().len();
+    let retry=compare_call(&mut rt,&relay,&browser,3,"compare:retry",json!([id,"a"]));
+    assert_eq!(retry["ok"],false,"{retry}");
+    assert!(retry["error"]["message"].as_str().unwrap().contains("not confirmed"));
+    assert_eq!(engine.sends.lock().unwrap().len(),before);
+}
+
+fn compare_keep_fixture(conflict:bool){
+    use serde_json::json;
+    let (root,store)=temp_store(if conflict{"desk-compare-conflict"}else{"desk-compare-keep"});
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    std::fs::write(folder.join("a.txt"),"before a\n").unwrap();std::fs::write(folder.join("b.txt"),"before b\n").unwrap();
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(true));
+    assert_eq!(start["ok"],true,"{start}");
+    let id=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    let a=start["data"]["compare"]["slots"][0]["missionIds"][0].as_str().unwrap().to_owned();
+    let b=start["data"]["compare"]["slots"][1]["missionIds"][0].as_str().unwrap().to_owned();
+    let copies=locust_core::compare_copies::compare_root(&store);
+    let a_copy=copies.join(format!("{id}-a"));let b_copy=copies.join(format!("{id}-b"));
+    std::fs::write(a_copy.join("a.txt"),"from a\n").unwrap();std::fs::write(a_copy.join("b.txt"),"also a\n").unwrap();
+    std::fs::write(b_copy.join("a.txt"),"from b\n").unwrap();
+    if conflict{std::fs::write(folder.join("b.txt"),"my change\n").unwrap();}
+    let snapshot=|dir:&Path|[std::fs::read(dir.join("a.txt")).unwrap(),std::fs::read(dir.join("b.txt")).unwrap()];
+    let original=snapshot(&folder);let first_copy=snapshot(&a_copy);let second_copy=snapshot(&b_copy);
+    *engine.live.lock().unwrap()=Ok(vec![a.clone(),b.clone(),"m_unrelated".into()]);
+    let kept=compare_call(&mut rt,&relay,&browser,3,"compare:keep",json!([id,"a"]));
+    assert_eq!(*engine.stops.lock().unwrap(),vec![b],"only exact losing mission is stopped");
+    let saved=locust_core::compare::CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap();
+    if conflict{
+        assert_eq!(kept["ok"],false,"{kept}");
+        assert!(kept["error"]["message"].as_str().unwrap().contains("nothing was put into your folder"));
+        assert!(saved.kept.is_none());assert_eq!(snapshot(&folder),original);assert_eq!(snapshot(&a_copy),first_copy);assert_eq!(snapshot(&b_copy),second_copy);
+    }else{
+        assert_eq!(kept["ok"],true,"{kept}");
+        assert_eq!(snapshot(&folder),first_copy);assert!(saved.kept.is_some());
+        assert!(!a_copy.exists()&&!b_copy.exists());
+    }
+}
+#[test]
+fn job221_browser_compare_keep_brings_in_exact_copy_only(){compare_keep_fixture(false);}
+#[test]
+fn job221_browser_compare_keep_conflict_preserves_every_original_and_copy_byte(){compare_keep_fixture(true);}
