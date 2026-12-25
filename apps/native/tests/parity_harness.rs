@@ -757,13 +757,6 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "2026-12-11"
             ],
             [
-                "thread-end",
-                "region:content/Edited 5 files, created a file, deleted a file",
-                "moved",
-                "Big Brother",
-                "2026-12-19"
-            ],
-            [
                 "thread-stopped",
                 "region:content/Run the test suite",
                 "moved",
