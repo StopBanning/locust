@@ -129,7 +129,9 @@ fn walk_through(s: &mut State) {
     });
 }
 fn button(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
+    let label = label.into();
+    text(label.clone())
+        .role("button").label(label).focusable(true)
         .font(type_::LABEL)
         .color(p.secondary)
         .padding(7.0)
