@@ -9,12 +9,18 @@ fn queries_are_answered_at_their_cursor_once_across_reads_and_never_echo_titles(
     for expected in [b"\x1b[1;4R".as_slice(), b"\x1b[?7;8R", b"\x1b[0n", b"\x1b[?1;2c", b"\x1b[>0;276;0c"] {
         assert_eq!(rx.try_recv().unwrap(),expected);
     }
-    p.process(b"\x1b]10;?;?;?\x1b");
-    assert!(rx.try_recv().is_err());
-    p.process(b"\\");
+    p.process(b"\x1b]10;?;?;?");
+    assert!(rx.try_recv().is_err(),"an unfinished OSC cannot reply");
+    // xterm 6 EscapeSequenceParser.ts:119,743–749 dispatches OSC_END
+    // on ESC itself, then starts Escape state. A following ST backslash
+    // is not a second OSC completion, even across separate reads.
+    p.process(b"\x1b");
     for expected in [b"\x1b]10;rgb:1212/3434/5656\x1b\\".as_slice(), b"\x1b]11;rgb:7878/9a9a/bcbc\x1b\\", b"\x1b]12;rgb:dede/f0f0/0101\x1b\\"] {
         assert_eq!(rx.try_recv().unwrap(),expected);
     }
+    assert!(rx.try_recv().is_err(),"ESC dispatched each query once");
+    p.process(b"\\");
+    assert!(rx.try_recv().is_err(),"the split ST backslash does not dispatch another answer");
     p.process(b"\x1b]0;private label?\x07\x1b]2;private title?\x07\x1b[21t\x1b[20t\x1b[?5n\x1b[1c\x1b[>1c\x1b[575n\x1b]52;c;?\x07\x1bPignored\x1b\\");
     assert!(rx.try_recv().is_err(),"no title, clipboard or arbitrary response");
     p.process(b"\x1b[?2004$p\x1b[?2004h\x1b[?2004$p\x1b[?1006h\x1b[?1006$p\x1b[?9000$p");
