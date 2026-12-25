@@ -190,12 +190,14 @@ fn beside_and_middle_keep_independent_scroll_positions(){
     let middle_before=y(&rt,"Middle paragraph 69.");
     let side_before=y(&rt,"Beside paragraph 69.");
     let (x,y0)=rt.find("beside-scroll/mission_sable").expect("beside scroller");
-    rt.wheel(x,y0,350.);rt.settle_all();rt.frame(0.016);
+    // A settle_all would deliberately repin every stick-bottom viewport (Rune commit/apply.rs:683).
+    rt.wheel(x,y0,350.);rt.frame(0.016);
     let side_after=y(&rt,"Beside paragraph 69.");
     assert!(side_after>side_before+50.,"the side reader moved upward in its own transcript");
     assert!((y(&rt,"Middle paragraph 69.")-middle_before).abs()<1.);
     let (x,y0)=rt.find("messages").expect("middle scroller");
-    rt.wheel(x,y0,350.);rt.settle_all();rt.frame(0.016);
+    // A settle_all would deliberately repin every stick-bottom viewport (Rune commit/apply.rs:683).
+    rt.wheel(x,y0,350.);rt.frame(0.016);
     assert!(y(&rt,"Middle paragraph 69.")>middle_before+50.);
     assert!((y(&rt,"Beside paragraph 69.")-side_after).abs()<1.);
 }
