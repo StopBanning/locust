@@ -4255,6 +4255,7 @@ fn page_shown(s: &State) -> pages::Page {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    phone_section::observe_system_theme(s,cx.system_dark());
     startup_mark!("first_view");
     // What this build derives more than once is derived once (view_memo.rs); emptied when the build returns.
     let _memo = s.view_memo.open();

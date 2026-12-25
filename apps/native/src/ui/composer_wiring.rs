@@ -5,7 +5,11 @@ const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again
 
 #[path = "queue_io.rs"]
 mod queue_io;
-pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
+pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit, desk_append};
+#[cfg(test)]
+pub(crate) fn hold_desk_queue_write_for_test(s:&mut State,gate:Option<std::sync::Arc<dyn Fn()+Send+Sync>>) {
+    s.queue_io.desk_gate=gate;
+}
 #[cfg(test)]
 pub(crate) fn begin_queue_for_test(s: &mut State) {
     let store = s.data.clone().expect("fixture store");

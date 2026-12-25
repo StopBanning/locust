@@ -33,6 +33,8 @@ pub(crate) struct QueueIo {
     write_hook: Option<WriteHook>,
     #[cfg(test)]
     dispatch_hook: Option<DispatchHook>,
+    #[cfg(test)]
+    pub(super) desk_gate: Option<std::sync::Arc<dyn Fn()+Send+Sync>>,
 }
 
 impl QueueIo {
@@ -104,6 +106,8 @@ struct TrackedStart {
 }
 
 enum Intent {
+    DeskAppend { store: store::Store, workspace: std::path::PathBuf, before: Rows,
+        answer: std::sync::mpsc::Sender<Result<serde_json::Value,String>> },
     Rekey { from: String, to: String, hold: bool, cloud_mission: Option<String> },
     Add {
         row: composer::QueuedRow,
@@ -220,6 +224,7 @@ fn start_edit(s: &mut State) {
                 let ids: std::collections::HashSet<_> = own.iter().map(|r| &r.id).collect();
                 s.queue_rows.iter().filter(|r| r.key != row.key || !ids.contains(&r.id)).cloned().collect()
             }
+            Intent::DeskAppend { .. } => unreachable!("A desk write never queues behind a pending acknowledgement"),
             Intent::FinishReceipt => unreachable!("Receipt cleanup writes immediately"),
             Intent::ClosingRestore => unreachable!("Closing restore writes immediately"),
             Intent::Send { .. } => unreachable!("Send never queues behind a pending acknowledgment"),
@@ -229,16 +234,54 @@ fn start_edit(s: &mut State) {
     }
 }
 
+/// The phone's request worker asks the queue's existing window owner,
+/// never a second writer with its own mutable row list. The Electron
+/// replace shape does not distinguish an Edit/Delete from a send removal.
+pub(super) fn desk_append(s:&mut State, workspace:std::path::PathBuf, value:serde_json::Value,
+    answer:std::sync::mpsc::Sender<Result<serde_json::Value,String>>) -> bool {
+    let unavailable=|answer:std::sync::mpsc::Sender<_>,why:&str|{
+        let _=answer.send(Ok(serde_json::json!({"ok":false,"message":why})));false
+    };
+    let Some(store)=s.data.clone() else{return unavailable(answer,"Saved messages are unavailable.");};
+    if !s.queue_io.managed || s.queue_io.blocked() || s.queue_io.closing
+        || !s.queue_io.returning.is_empty() || !s.queue_io.settled_ids.is_empty()
+        || !s.queue_io.deferred.is_empty() || s.queue_in_flight.is_some()
+        || s.steering.is_pending() || s.queue_send_now.is_some()
+        || s.queue_rows.iter().any(|r|!r.restored||r.held.is_some()||r.cloud_runtime.is_some()||r.wait_for.is_some()){
+        return unavailable(answer,"Saved messages are being used in Locust on your computer. Review them there.");
+    }
+    let Ok(rows)=composer::queue_store::saved_queued_messages(&value) else{
+        return unavailable(answer,"This queue change was not saved. Your queued messages are still here; try again.");
+    };
+    let before=s.queue_rows.clone();
+    write(s,rows,Intent::DeskAppend{store,workspace,before,answer});
+    true
+}
+
 fn write(s: &mut State, rows: Rows, intent: Intent) {
     let Some(store) = s.data.clone() else { return; };
     let originals = match &intent {
         Intent::Send { originals, .. } => Some(originals.clone()),
         _ => None,
     };
+    let desk=match &intent {
+        Intent::DeskAppend{workspace,before,..}=>Some((workspace.clone(),before.clone())),
+        _=>None,
+    };
     s.queue_io.writing = Some(intent);
     #[cfg(test)]
+    let desk_gate=s.queue_io.desk_gate.clone();
+    #[cfg(test)]
     let hook = s.queue_io.write_hook.clone();
-    s.queue_io.answer.request((store, rows, originals), move |(store, mut rows, originals)| {
+    s.queue_io.answer.request((store, rows, originals,desk), move |(store, mut rows, originals,desk)| {
+        if let Some((workspace,before))=desk{
+            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+                #[cfg(test)]
+                if let Some(gate)=desk_gate{gate();}
+                composer::queue_store::append_for_desk(&store,&workspace,&before,&rows)
+            })).unwrap_or_else(|_|Err("The queue change could not be confirmed. Review saved messages before trying again.".into()));
+            return match result{Ok(saved)=>Answer::Written(saved,Ok(())),Err(why)=>Answer::Written(rows,Err(why))};
+        }
         #[cfg(test)]
         if let Some(write) = hook {
             // The seam holds the removal itself, not the original-word receipt.
@@ -293,6 +336,22 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
         }
         Some(Answer::Written(rows, result)) => {
             if let Some(intent) = s.queue_io.writing.take() {
+                if let Intent::DeskAppend { store, answer, .. } = intent {
+                    let same=s.data.as_ref().is_some_and(|current|current.root()==store.root()&&current.electron()==store.electron());
+                    let reply=match result{
+                        Ok(())=>{
+                            let public=composer::queue_store::serialize_queued(&rows).and_then(|text|
+                                serde_json::from_str::<serde_json::Value>(&text).map_err(|_|"Saved messages could not be read.".into()));
+                            if same{s.queue_rows=rows;s.queue_error=None;}
+                            public.map(|public|serde_json::json!({"ok":true,"rows":public["rows"]}))
+                        }
+                        Err(message)=>Ok(serde_json::json!({"ok":false,"message":message})),
+                    };
+                    let _=answer.send(reply);
+                    finish_proven_receipts(s);
+                    start_edit(s);
+                    return true;
+                }
                 match result {
                     Ok(()) => {
                         s.queue_rows = rows;

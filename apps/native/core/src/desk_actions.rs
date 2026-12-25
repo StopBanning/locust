@@ -58,6 +58,12 @@ pub fn answer(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi,
     Ok(DeskValue::Json(value))
 }
 
+/// A saved browser follow-up is addressed only to a recorded local
+/// conversation, in a folder the ordinary send road recognizes.
+pub fn desk_queue_destination(store:&Store, chosen:&Path, mission:&str)->Result<(),String>{
+    more::queue_destination(store,chosen,mission)
+}
+
 fn text<'a>(request: &'a Value, key: &str) -> Option<&'a str> {
     request[key].as_str()
 }

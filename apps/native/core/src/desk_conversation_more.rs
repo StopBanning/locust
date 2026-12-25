@@ -208,3 +208,13 @@ pub(super) fn answer(store:&Store,chosen_folder:Option<&Path>,engine:&dyn Engine
         _=>Err("Locust on your computer does not know that call.".into()),
     }
 }
+
+pub(super) fn queue_destination(store:&Store, folder:&Path, mission:&str)->Result<(),String>{
+    let folder=chosen(Some(folder))?;
+    let roster=roster(store)?;
+    let src=source(store,&folder,&roster,mission)?;
+    if src.prior.metadata["startedBy"]["kind"]=="side" || src.prior.metadata["compareId"].is_string() {
+        return Err(SOURCE.into());
+    }
+    Ok(())
+}

@@ -279,6 +279,51 @@ pub fn write_queue(store: &Store, rows: &[QueuedRow]) -> Result<Vec<QueuedRow>, 
     Ok(saved.into_iter().filter(|r| r.origin == Origin::Person).collect())
 }
 
+/// Browser replacement has no operation or message ID that distinguishes
+/// Edit/Discard from the first half of a Send. Accept only an exact
+/// append to the window owner's idle list, preserving every old row. A
+/// new row is held for a deliberate desktop Send, not scheduled twice.
+pub(crate) fn append_for_desk(
+    store:&Store, workspace:&std::path::Path, before:&[QueuedRow], after:&[QueuedRow],
+)->Result<Vec<QueuedRow>,String>{
+    let _write=WRITES.lock().unwrap_or_else(|e|e.into_inner());
+    let (disk,pending)=read_file(store)?;
+    if !pending.is_empty() || disk.iter().any(|r|r.held.is_some()||r.cloud_runtime.is_some()||r.wait_for.is_some()) {
+        return Err("The queue has a message that is held or whose send was not confirmed. Open Locust on your computer to review it.".into());
+    }
+    if serialize_queued(&disk)?!=serialize_queued(before)? {
+        return Err("Saved messages changed. Open Locust on your computer to review them.".into());
+    }
+    let existing:Vec<_>=before.iter().filter(|r|r.origin==Origin::Person).collect();
+    let proposed:Vec<_>=after.iter().filter(|r|r.origin==Origin::Person).collect();
+    let same=|a:&&QueuedRow,b:&&QueuedRow| -> Result<bool,String> {
+        Ok(serialize_queued(std::slice::from_ref(*a))?==serialize_queued(std::slice::from_ref(*b))?)
+    };
+    if proposed.len()<existing.len() || !existing.iter().zip(proposed.iter())
+        .map(|(a,b)|same(a,b)).collect::<Result<Vec<_>,_>>()?.into_iter().all(|yes|yes) {
+        return Err("Send, edit or remove saved messages in Locust on your computer.".into());
+    }
+    let mut ids:std::collections::HashSet<_>=existing.iter().map(|r|r.id.as_str()).collect();
+    for row in proposed.iter().skip(existing.len()){
+        if !ids.insert(row.id.as_str()) || row.held.is_some() || row.cloud_runtime.is_some()
+            || row.wait_for.is_some() || row.issue.is_some() || !row.attachments.is_empty(){
+            return Err("This queued message must be saved in Locust on your computer.".into());
+        }
+        locust_core::desk_actions::desk_queue_destination(store,workspace,&row.key)?;
+    }
+    let mut result=before.to_vec();
+    result.extend(proposed.into_iter().skip(existing.len()).map(|r| {
+        let mut row=(*r).clone();
+        row.restored=true;
+        row
+    }));
+    // No caller-controlled mutation bypasses the same writer that keeps the
+    // local queue's receipts; the compare, validation and replacement are
+    // one write transaction.
+    write_file(store,&result,&[])?;
+    Ok(result)
+}
+
 fn write_file(store: &Store, rows: &[QueuedRow], pending: &[QueuedRow]) -> Result<Vec<QueuedRow>, String> {
     let path = queue_path(store).map_err(|e| e.to_string())?;
     let mut text = serialize_queued(rows)?;

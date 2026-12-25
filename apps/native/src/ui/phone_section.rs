@@ -77,6 +77,9 @@ enum PhoneMode {
     Wifi,
 }
 
+#[path = "desk_window_calls.rs"]
+mod desk_window_calls;
+
 #[derive(Default)]
 pub(crate) struct PhoneAnywhereLink {
     pub(super) remote_mcp_change: Option<std::sync::mpsc::Receiver<locust_core::remote_mcp::RemoteMcpState>>,
@@ -125,7 +128,11 @@ pub(crate) struct PhoneAnywhereLink {
     /// What this window draws, kept as a browser reads it (desk_snapshot.rs): written on the window's thread each poll,
     /// read on the line's when a browser asks.
     desk_view: Arc<Mutex<Option<DeskSnapshot>>>,
-    desk_appearance: Option<Option<bool>>,
+    desk_appearance: Option<AppearanceReceipt>,
+    /// Last actual environment presented by Rune, including while the app
+    /// has an explicit theme selected.
+    desk_system_dark: std::cell::Cell<Option<bool>>,
+    desk_window_calls: desk_window_calls::Shared,
     /// The current window scope and already-known reads for the browser.
     desk_reads: crate::desk_reads::Shared,
     desk_folder_switch: crate::desk_folder_switch::Shared,
@@ -217,7 +224,7 @@ struct DeskHeard {
     checks: Vec<(String, String)>,
     notices: Vec<locust_core::native::RelayNotice>,
     starting: Option<locust_core::native::RelayStarting>,
-    appearance: Option<bool>,
+    appearance: Option<AppearanceReceipt>,
     update: locust_core::updates::AppUpdateState,
     pr_news: Option<locust_core::pull_requests::PullRequestNews>,
     scout: Option<locust_core::scout::types::ScoutState>,
@@ -555,29 +562,48 @@ const APPEARANCE_GET: &str = "appearance:get";
 /// give the window: `appearanceNow()` for `appearance:get`).
 const DESK_DRAWN: &[&str] = &[APPEARANCE_GET];
 
-/// The window's appearance as `appearance:get` answers it (`AppearanceState`): no Liquid glass here.
-fn appearance_json(appearance: Option<bool>) -> serde_json::Value {
-    #[cfg(test)]
-    crate::desk_reads::count_json_build();
-    let theme = match appearance {
-        Some(true) => "dark",
-        Some(false) => "light",
-        None => "system",
-    };
-    let resolved = if appearance.unwrap_or(true) { "dark" } else { "light" };
-    serde_json::json!({ "theme": theme, "resolved": resolved, "look": "standard", "liquidOffered": false, "glassGround": "desktop" })
+/// The exact window's appearance receipt, before public JSON is built.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct AppearanceReceipt {
+    theme:locust_core::workspace_settings::ThemeChoice,
+    resolved_dark:bool,
+    look:locust_core::workspace_settings::LookChoice,
+    liquid_offered:bool,
+    ground:locust_core::workspace_settings::GlassGround,
 }
 
-/// Keeps what this window draws where a browser's read finds it; compare
-/// the typed theme before constructing even the small JSON answer.
+/// The environment belongs to Rune's actual window, not the relay's
+/// worker or a browser's preference. Wake the existing data look only
+/// when a visible System appearance changes.
+pub(crate) fn observe_system_theme(s:&State,dark:bool){
+    let link=&s.phone_anywhere_link;
+    let previous=link.desk_system_dark.replace(Some(dark));
+    if previous!=Some(dark)&&s.appearance.is_none()&&link.desk.is_some()
+        && let Some(wake)=&link.waker {wake();}
+}
+fn current_appearance(s:&State)->Option<AppearanceReceipt>{
+    use locust_core::workspace_settings::ThemeChoice;
+    Some(AppearanceReceipt{theme:ThemeChoice::from_appearance(s.appearance),
+        resolved_dark:s.appearance.or(s.phone_anywhere_link.desk_system_dark.get())?,
+        look:s.settings_panel.look,liquid_offered:s.settings_panel.liquid_offered,ground:s.settings_panel.glass_ground})
+}
+fn appearance_json(appearance:AppearanceReceipt)->serde_json::Value{
+    #[cfg(test)]
+    crate::desk_reads::count_json_build();
+    serde_json::json!({"theme":appearance.theme.as_str(),"resolved":if appearance.resolved_dark{"dark"}else{"light"},
+        "look":appearance.look.as_str(),"liquidOffered":appearance.liquid_offered,"glassGround":appearance.ground.as_str()})
+}
+
+/// Compare typed receipt only, before constructing JSON on a finished look.
 fn publish_desk_view(s: &mut State) {
-    let link = &mut s.phone_anywhere_link;
-    if link.desk_appearance == Some(s.appearance) { return; }
-    let key = snapshot_key(APPEARANCE_GET, &[]);
-    let value = appearance_json(s.appearance);
-    let mut view = link.desk_view.lock().unwrap_or_else(|e| e.into_inner());
-    *view = Some(snapshot_with(view.as_ref(), &key, value, now_ms().max(0) as u64));
-    link.desk_appearance = Some(s.appearance);
+    let Some(appearance)=current_appearance(s) else{return;};
+    let link=&mut s.phone_anywhere_link;
+    if link.desk_appearance==Some(appearance){return;}
+    let key=snapshot_key(APPEARANCE_GET,&[]);
+    let value=appearance_json(appearance);
+    let mut view=link.desk_view.lock().unwrap_or_else(|e|e.into_inner());
+    *view=Some(snapshot_with(view.as_ref(),&key,value,now_ms().max(0) as u64));
+    link.desk_appearance=Some(appearance);
 }
 
 /// One read a browser may make, answered from the kept view by its call and arguments.
@@ -658,7 +684,7 @@ fn desk_heard(s: &State) -> DeskHeard {
         checks,
         notices: s.relay_live.notices.clone(),
         starting: s.relay_live.starting.clone(),
-        appearance: s.appearance,
+        appearance: current_appearance(s),
         update,
         pr_news: s.pr.news.clone(),
         scout: s.scout.state.clone(),
@@ -724,8 +750,8 @@ fn desk_news(was: &DeskHeard, now: &DeskHeard) -> Vec<(&'static str, serde_json:
             ));
         }
     }
-    if was.appearance != now.appearance {
-        news.push(("appearance:changed", appearance_json(now.appearance)));
+    if was.appearance != now.appearance && let Some(appearance)=now.appearance {
+        news.push(("appearance:changed", appearance_json(appearance)));
     }
     if was.update != now.update {
         news.push(("app:update-state", app_update_json(&now.update)));
@@ -893,6 +919,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         crate::desk_team_ui::register_extras(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
         crate::desk_local_extras::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_local_extras.clone(),link.waker.clone());
         crate::desk_routines::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_routines.clone());
+        desk_window_calls::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_window_calls.clone(),link.waker.clone());
         handlers.insert("workspace-settings:change".to_owned(),
             desk_change_settings(store, link.desk_settings.clone(), link.waker.clone()));
     }
@@ -947,8 +974,10 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
 /// The desk cover goes up or down. The public receipt waits until the
 /// whole data look has finished (mirror_desk), not this middle of it.
 fn poll_desk(s: &mut State) -> bool {
+    let calls=s.phone_anywhere_link.desk_window_calls.clone();
+    let changed=desk_window_calls::poll(s,&calls);
     let notices=s.phone_anywhere_link.desk_conversations.clone();
-    let changed=crate::desk_conversations::poll(s,&notices);
+    let changed=changed|crate::desk_conversations::poll(s,&notices);
     let team=s.phone_anywhere_link.desk_team.clone();
     let changed=changed|crate::desk_team_ui::poll(s,&team);
     let local=s.phone_anywhere_link.desk_local_extras.clone();
@@ -3288,7 +3317,10 @@ mod tests {
         link(&mut s.phone_anywhere_link);
         let mut rt = rune::Runtime::new(
             s,
-            |s, _| if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() },
+            |s, cx| {
+                observe_system_theme(s,cx.system_dark());
+                if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() }
+            },
             (1200.0, 1400.0),
             rune::Env::new(true, 1.0),
         );
@@ -3948,6 +3980,7 @@ mod tests {
     }
 
     include!("desk_action_mount_tests.rs");
+    include!("desk_window_calls_mount_tests.rs");
     include!("desk_compare_mount_tests.rs");
     include!("desk_project_mount_tests.rs");
     include!("desk_folder_switch_mount_tests.rs");
