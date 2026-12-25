@@ -6425,6 +6425,20 @@ mod job222_resume_tests{
         }
     }
     #[test]
+    fn job222_resume_wrong_successor_epoch_is_unconfirmed_not_success(){
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|job,origin,prepared|{
+            let mut wrong=ResumePrepared{anchor:prepared.anchor.clone(),mission:prepared.mission.clone(),link:prepared.link.clone(),omitted:prepared.omitted.clone()};
+            let mode=origin.mode.unwrap();let runtime=origin.runtime.clone().unwrap();
+            wrong.link["checkpointEpoch"]=json!(1); // the successor does not name the checkpoint just written
+            let _writer=LedgerWriter::create_runtime_with(&f.store,"m_resume_new",&job.prompt,job.model.as_deref().unwrap(),"fixture",&runtime,&[],None,
+                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"continuesFrom":wrong.link,
+                    "startedBy":origin.started_by,"resumeOmittedBriefing":wrong.omitted,"peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:mode.as_str().into(),turn:Some("m_resume_new".into())})
+        });
+        assert!(result.unwrap_err().contains("Resume not confirmed"));
+    }
+    #[test]
     fn job222_resume_refuses_active_source_and_auto_before_checkpoint_or_launch(){
         let f=Fixture::new();
         let path=f.store.ledger_dir().unwrap().join("m_resume_source.jsonl");

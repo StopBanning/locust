@@ -33,8 +33,10 @@ impl Book{
         };
         let record=crate::desk_actions::recorded(store,mission)?;
         if record["runId"]!=run{return Err(UNKNOWN.into());}
-        let folder=record["cwd"].as_str().or_else(||record["command"]["cwd"].as_str())
-            .filter(|p|!p.is_empty()&&Path::new(p).is_absolute()).map(PathBuf::from);
+        let folder=match record.get("cwd").or_else(||record["command"].get("cwd")).filter(|v|!v.is_null()){
+            Some(v)=>Some(PathBuf::from(v.as_str().filter(|p|!p.is_empty()&&Path::new(p).is_absolute()).ok_or(UNKNOWN)?)),
+            None=>None,
+        };
         let folder=match folder{
             Some(folder)=>folder,
             // Older records kept the folder id rather than its working
@@ -126,7 +128,7 @@ mod tests{
         }
     }
     impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
-    struct Owner{store:Store,asked:Mutex<Vec<String>>}
+    struct Owner{store:Store,asked:Mutex<Vec<String>>,resumes:Mutex<Vec<crate::native::ResumeRequest>>}
     impl EngineApi for Owner{
         fn send(&self,_:crate::native::Send,_:crate::native::Origin)->Result<crate::engine::Started,String>{panic!("not send")}
         fn stop(&self,_:&str)->Result<String,String>{panic!("not stop")}
@@ -141,6 +143,10 @@ mod tests{
         fn wait_for_shutdown(&self){}
         fn room_notices(&self)->Vec<crate::room_tasks::RoomNotice>{vec![]}
         fn undo_checkpoint(&self,_:&Path,_:&str)->Result<Value,String>{panic!("browser must not supply a folder")}
+        fn resume_recorded(&self,request:crate::native::ResumeRequest)->Result<Value,String>{
+            self.resumes.lock().unwrap().push(request);
+            Ok(json!({"ok":false,"error":{"code":"HANDOFF_REFUSED","message":"Fixture refused"}}))
+        }
         fn undo_recorded_turn(&self,run:&str)->Result<Value,String>{
             self.asked.lock().unwrap().push(run.into());
             undo_at(&self.store,run)
@@ -152,7 +158,7 @@ mod tests{
         let other=f.root.join("other");std::fs::create_dir(&other).unwrap();std::fs::write(other.join("note.txt"),"other").unwrap();
         assert_eq!(f.states(&["run_m_undo","m_undo","run_absent"]).unwrap(),json!({
             "run_m_undo":{"kind":"ready","files":1,"notKept":[]},"m_undo":{"kind":"none"},"run_absent":{"kind":"none"}}));
-        let engine=Owner{store:f.store.clone(),asked:Mutex::default()};
+        let engine=Owner{store:f.store.clone(),asked:Mutex::default(),resumes:Mutex::default()};
         let before=chrono::Utc::now()-chrono::Duration::seconds(1);
         let args=[DeskValue::Json(json!("run_m_undo"))];
         let receipt=act(&engine,&args).unwrap().to_json_lossy();
@@ -175,6 +181,11 @@ mod tests{
         std::fs::write(&record,"bad").unwrap();
         assert!(f.states(&["run_m_undo"]).is_err());
         assert!(undo_at(&f.store,"run_m_undo").is_err());
+        let mut wrong:Value=serde_json::from_slice(&before).unwrap();
+        wrong["workspace"]=json!(f.root.join("other"));
+        std::fs::write(&record,wrong.to_string()).unwrap();
+        assert!(f.states(&["run_m_undo"]).is_err());
+        assert!(undo_at(&f.store,"run_m_undo").is_err());
         std::fs::write(&record,before).unwrap();
         let claims=dir.join("claims");std::fs::create_dir_all(&claims).unwrap();std::fs::write(claims.join("m_undo.json"),"held").unwrap();
         assert!(f.states(&["run_m_undo"]).unwrap_err().contains("not confirmed"));
@@ -183,6 +194,22 @@ mod tests{
         assert!(f.states(&["run_m_undo"]).unwrap_err().contains("did not record its time"));
         assert!(undo_at(&f.store,"run_m_undo").is_err());
         assert_eq!(std::fs::read_to_string(f.folder.join("note.txt")).unwrap(),"after");
+    }
+    #[test]
+    fn job222_desk_resume_calls_typed_engine_with_host_folder_and_refuses_auto(){
+        let f=Fixture::new();
+        let engine=Owner{store:f.store.clone(),asked:Mutex::default(),resumes:Mutex::default()};
+        let args=[DeskValue::Json(json!({"missionId":"m_undo","runtime":"claude","mode":"plan","model":"asked-model","effort":"high","folder":"/wrong"}))];
+        assert_eq!(resume(&f.store,Some(&f.folder),&engine,&args).unwrap().to_json_lossy()["error"]["message"],"Fixture refused");
+        {
+            let requests=engine.resumes.lock().unwrap();
+            assert_eq!(requests.len(),1);
+            let r=&requests[0];assert_eq!(r.folder,f.folder);assert_eq!(r.mission,"m_undo");assert_eq!(r.runtime,"claude");
+            assert_eq!(r.mode,"plan");assert_eq!(r.effort.as_deref(),Some("high"));
+        }
+        let args=[DeskValue::Json(json!({"missionId":"m_undo","runtime":"codex","mode":"auto"}))];
+        assert!(resume(&f.store,Some(&f.folder),&engine,&args).is_err());
+        assert_eq!(engine.resumes.lock().unwrap().len(),1);
     }
     #[test]
     fn job222_desk_undo_duplicate_or_unreadable_run_address_is_unknown(){
