@@ -271,3 +271,29 @@ fn a_running_turn_that_writes_a_handover_is_found_when_folder_is_past_the_limit(
 
     assert!(named_by_a_teammate(&dirs, "/work/late-handover.md", &[]), "live turn handover must not be dropped");
 }
+
+#[test]
+fn job225_named_file_cache_has_a_cross_profile_limit_without_losing_any_proof() {
+    let dir = std::env::temp_dir().join(format!("locust-named-budget-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = Ledger(dir.clone());
+    let here = dir.join("here");
+    let other = dir.join("other");
+    std::fs::create_dir_all(&here).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let path = write_named_ledger(&here, 1, Some("/work/own-proof.md"), false, 1_700_000_000);
+    let remote = write_named_ledger(&other, 2, Some("/work/remote-proof.md"), false, 1_700_000_000);
+    let entry = read_entry(&path, (0, 0));
+    let remote_entry = read_entry(&remote, (0, 0));
+    let mut held = HashMap::new();
+    keep_entry(&mut held, remote.clone(), remote_entry, std::slice::from_ref(&other), 1);
+    keep_entry(&mut held, path.clone(), entry.clone(), std::slice::from_ref(&here), 1);
+    assert_eq!(held.len(), 1);
+    assert!(held.get(&path).unwrap().named.contains(&named_file_key("/work/own-proof.md").unwrap()));
+    let another = here.join("another.jsonl");
+    keep_entry(&mut held, another, entry, std::slice::from_ref(&here), 1);
+    assert_eq!(held.len(), 1);
+    // Eviction is only of the memo. The same real read still proves a file in either profile.
+    assert!(named_by_a_teammate(&[other], "/work/remote-proof.md", &[]));
+    assert!(named_by_a_teammate(&[here], "/work/own-proof.md", &[]));
+}

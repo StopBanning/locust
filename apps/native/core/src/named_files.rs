@@ -190,6 +190,15 @@ fn read_entry(path: &Path, stamp: (u64, u128)) -> Entry {
 /// Electron's `MAX_MISSION_FILES` (`packages/mission-store/src/index.ts:217`), which `namedByATeammate` reads through
 /// `refreshedLedger` (`apps/desktop/src/main/mission-history.ts:627-629,676-690`).
 const MAX_MISSION_FILES: usize = 2_000;
+const MAX_CACHED_MISSION_FILES: usize = 16_384;
+
+fn keep_entry(held: &mut HashMap<PathBuf, Entry>, path: PathBuf, entry: Entry, dirs: &[PathBuf], limit: usize) {
+    if held.len() >= limit && !held.contains_key(&path) {
+        // Other profiles can read their proofs again; never leave an active scope without its answer.
+        held.retain(|p, _| dirs.iter().any(|d| p.starts_with(d)));
+    }
+    if held.len() < limit || held.contains_key(&path) { held.insert(path, entry); }
+}
 
 /// Up to the newest `MAX_MISSION_FILES` ledger entries per folder in `dirs`, brought up to date: a file that changed
 /// since the last read is parsed again, one that is gone or past the cap is forgotten.
@@ -220,7 +229,7 @@ fn refreshed(dirs: &[PathBuf]) -> Vec<Entry> {
             Some(hit) => hit.clone(),
             None => {
                 let read = read_entry(&path, stamp);
-                held.insert(path, read.clone());
+                keep_entry(&mut held, path, read.clone(), dirs, MAX_CACHED_MISSION_FILES);
                 read
             }
         };
