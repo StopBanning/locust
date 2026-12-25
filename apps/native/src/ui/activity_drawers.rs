@@ -1925,7 +1925,6 @@ struct GroupFacts {
     items: Vec<ledger::Item>,
     workspace: Option<String>,
     open: bool,
-    finished: bool,
     entries: std::rc::Rc<Vec<(usize, locust_core::activity_entries::FileEntry)>>,
     line: std::rc::Rc<locust_core::steps_line::StepsLine>,
     /// The pictures the steps read or wrote, oldest first, each once.
@@ -1949,7 +1948,6 @@ fn group_facts(
         *tick += 1;
         if let Some(held) = groups.get_mut(key)
             && held.open == open
-            && held.finished == finished
             && held.workspace.as_deref() == workspace
             && held.items.as_slice() == items
         {
@@ -1966,7 +1964,7 @@ fn group_facts(
             groups.retain(|_, g| g.used > cut);
         }
         groups.insert(key.to_owned(), GroupFacts {
-            items: items.to_vec(), workspace: workspace.map(str::to_owned), open, finished,
+            items: items.to_vec(), workspace: workspace.map(str::to_owned), open,
             entries: entries.clone(), line: line.clone(), pictures: pictures.clone(), used: *tick,
         });
         (entries, line, pictures)

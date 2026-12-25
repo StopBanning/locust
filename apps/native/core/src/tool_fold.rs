@@ -128,12 +128,11 @@ fn foldable(item: &Item) -> Option<String> {
     let Item::Tool { name, status, summary, detail } = item else { return None };
     let plain = *status == Status::Done
         && !detail.helper
-        && detail.recorded_step.as_ref().map_or_else(||{
-            !crate::mission_export::is_shell_tool(name, None)
-                && !matches!(name.to_lowercase().as_str(), "exec_command" | "commandexecution" | "command_execution")
-                && name != "file_change"
-                && !crate::mission_export::edit_tool_name(name)
-        }, |step|step.kind==crate::steps_line::Kind::Tool);
+        && !crate::mission_export::is_shell_tool(name, None)
+        // Codex's command, which Electron knows by its kind (`command_execution`) and native's record by these names.
+        && !matches!(name.to_lowercase().as_str(), "exec_command" | "commandexecution" | "command_execution")
+        && name != "file_change"
+        && !crate::mission_export::edit_tool_name(name);
     let shown = shown_name_with_target(name, summary, &detail.arguments, &detail.display_target);
     let recorded = if summary.trim().is_empty() { &detail.arguments } else { summary };
     (plain && !is_image_path(recorded)).then_some(shown)
