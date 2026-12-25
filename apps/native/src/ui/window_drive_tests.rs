@@ -7959,6 +7959,7 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     rt.state.home.splash_open=false;
     rt.state.settings_panel.agents=Some(vec![]);
     rt.state.route_can_run=true;
+    rt.state.selected_ready=true;
     rt.state.nothing_installed=false;
     rt.on_key=Some(crate::on_key);
     let (sent,wakes)=std::sync::mpsc::channel();
@@ -7966,17 +7967,39 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     engine_api::on_change(waker.clone());
     rt.state.team.set_waker(waker);
     let (release,held)=std::sync::mpsc::channel();
+    let (joined, joining_seen)=std::sync::mpsc::channel();
+    let (release_roster,held_roster)=std::sync::mpsc::channel();
     let team=vec![teammate(&dirs.0,"ask")];
+    let says=|rt:&Runtime<State>, words:&str|rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains(words)));
+
+    rt.update(|s,_|{
+        crate::read_engine_presentation(s);
+        s.draft.replace_text("Words to keep during startup");
+    });
+    settle(&mut rt);
+    assert!(says(&rt,"Running not known yet"));
+    assert!(rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some("send")).unwrap().1.is_disabled(),"the real Send is unavailable before any roster job");
+    click(&mut rt,"send");
+    assert_eq!(rt.state.draft.text,"Words to keep during startup");
+    // Neither browser nor routine initialisation may bind itself to the
+    // empty local owner while the engine's selection is outstanding.
+    rt.update(|s,tx|{
+        s.browser.initialized=false;
+        crate::browser_panel::attach_in_tests();
+        crate::browser_panel::poll(s,tx);
+        crate::routines_panel::poll(s);
+    });
+    assert!(!rt.state.browser.initialized);
+    assert!(rt.state.routines.engine.is_none());
+    rt.state.browser.initialized=true;
     rt.state.team.request(team,move |team|{
         held.recv_timeout(Duration::from_secs(30)).expect("release the synthetic join");
         crate::finish_engine_join(true,Ok(Arc::new(Joined))).unwrap();
+        let _=joined.send(());
+        held_roster.recv_timeout(Duration::from_secs(30)).expect("release the roster after the owner chose");
         Ok((Kind::Native,team,None))
     });
-    let says=|rt:&Runtime<State>, words:&str|rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains(words)));
-
-    rt.update(|s,_|{crate::read_engine_presentation(s);});
-    settle(&mut rt);
-    assert!(says(&rt,"Running not known yet"));
+    rt.state.draft.clear();
     // Enter on the real message box leaves the original words and files
     // intact and names the unknown owner (rather than reaching a door).
     type_and_send(&mut rt,"Words to keep during startup");
@@ -7984,6 +8007,43 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     assert_eq!(rt.state.composer_note.as_deref(),Some(OWNER_UNKNOWN));
     assert!(rt.state.flight.is_none()&&!rt.state.sending.is_pending());
     assert!(first_records(&store).is_empty());
+
+    // Direct starter/card dispatch has the same boundary, including the
+    // box it has already prepared for the worker. Hand back exact files.
+    rt.update(|s,tx|{
+        s.draft.replace_text("Prepared attachment block");
+        crate::send_with_draft(s,tx,Some(composer::BoxDraft{
+            words:"Original words".into(),files:vec!["made-up-note.txt".into()],why:None
+        }));
+    });
+    assert_eq!(rt.state.draft.text,"Original words");
+    assert_eq!(rt.state.attached,["made-up-note.txt"]);
+
+    // Even a record that says running does not establish who owns it.
+    // Enter would normally queue a follow-up; the stale real Stop and
+    // send button must not silently arm or remove this row.
+    rt.update(|s,_|{
+        s.ledger=crate::messages::tests_live_state().ledger;
+        s.ledger.as_mut().unwrap().snapshot.tip="m_1".into();
+        s.page=pages::Page::Conversation;
+        s.draft.clear();
+        s.attached.clear();
+    });
+    type_and_send(&mut rt,"Follow up while owner unknown");
+    assert_eq!(rt.state.draft.text,"Follow up while owner unknown");
+    assert!(rt.state.queue_rows.is_empty());
+    assert!(rt.accessibility_tree().nodes.iter().find(|(_,n)|n.author_id()==Some("send")).unwrap().1.is_disabled(),"a queued send is unavailable too");
+    rt.update(|s,_|{
+        s.queue_rows.push(composer::QueuedRow{
+            id:"fixture-queued".into(),key:"m_1".into(),wait_for:None,text:"A saved row".into(),
+            origin:composer::queue::Origin::Person,attachments:vec![],issue:None,restored:false,
+            held:None,retry_at:None,tries:None,cloud_runtime:None,cloud_after:None,
+        });
+    });
+    click(&mut rt,"queued-stop-and-send");
+    assert_eq!(rt.state.queue_rows[0].text,"A saved row");
+    assert!(rt.state.queue_send_now.is_none(),"an unknown Stop did not arm an automatic send");
+    rt.update(|s,_|{s.ledger=None;s.queue_rows.clear();s.draft.clear();});
 
     // Palette item already offered by a prior frame: it still rechecks the
     // owner on the actual press rather than pretending no turn runs.
@@ -8026,6 +8086,12 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     // release: the owner/roster jobs wake and land as usual.
     while wakes.try_recv().is_ok(){}
     release.send(()).unwrap();
+    joining_seen.recv_timeout(Duration::from_secs(30)).expect("the shared answer arrived, before its roster");
+    assert!(engine_api::joined_shared());
+    // Installation alone cannot turn a still-unaddressed Kind into an
+    // Electron-door send. The roster's own selection has not landed yet.
+    assert_eq!(crate::composer_wiring::send_blocked_now(&rt.state),Some(OWNER_UNKNOWN));
+    release_roster.send(()).unwrap();
     let until=std::time::Instant::now()+Duration::from_secs(30);
     loop {
         rt.update(|s,_|{
