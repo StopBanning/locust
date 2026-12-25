@@ -229,3 +229,12 @@ fn job219_live_mission_ids_are_an_optional_exact_field_on_the_existing_read() {
     assert!(!empty.same_presentation(&old));
     assert!(!known.same_presentation(&empty));
 }
+
+#[test]
+fn job219_the_owner_read_sends_the_known_empty_exact_live_missions_field() {
+    if !isolated("job219_the_owner_read_sends_the_known_empty_exact_live_missions_field") { return; }
+    let reply = answer(&InProcess, &json!({"op":"reads"}));
+    assert_eq!(reply["ok"]["live_mission_ids"], json!([]), "the actual reads answer carries an explicit known empty list");
+    let (decoded, _) = decode_reads(&reply["ok"]);
+    assert_eq!(decoded.live_mission_ids, Some(Vec::<String>::new()));
+}
