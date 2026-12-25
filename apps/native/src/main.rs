@@ -3291,6 +3291,10 @@ fn land_reply(s: &mut State, teammate_id: &str, result: Result<Reply, String>, t
 /// read again and the open waits for it, for up to ten seconds.
 fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
     if let Some(id) = clicked {
+        #[cfg(any(test, target_os = "macos"))]
+        menu_bar::window::bring_forward(s);
+        // A notification without a conversation only brings the window forward.
+        if id.is_empty() { return true; }
         s.open_when_listed = Some((id, std::time::Instant::now() + Duration::from_secs(10)));
         refresh_recent(s);
     }
@@ -3622,6 +3626,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= edit_message::poll(s);
     changed |= commit_panel::poll(s);
     changed |= pull_request_chip::poll(s, tx);
+    attention_watch::wake_finish(s, tx);
     changed |= pet_picks::poll(s);
     changed |= pet_faces::poll(s, tx);
     changed |= terminal_panel::poll(s);

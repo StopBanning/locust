@@ -74,6 +74,9 @@ mod mac {
                 let key: &AnyObject = key.as_ref();
                 if let Some(id) = info.objectForKey(key).and_then(|v| v.downcast::<NSString>().ok()) {
                     super::clicked(&id.to_string());
+                } else {
+                    // Focus-only notice (PR news, routine, connection, etc.).
+                    super::clicked("");
                 }
                 done.call(());
             }

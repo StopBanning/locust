@@ -238,3 +238,41 @@ fn a_replaced_pr_news_press_keeps_the_new_draft_and_its_files() {
     assert_eq!(rt.state.attached, ["/work/keep.pdf"]);
     assert_eq!(rt.state.pr.news.as_ref(), Some(&news()));
 }
+
+#[test]
+fn job229_pr_news_uses_the_real_watch_poll_and_the_finish_burst_only_once() {
+    let folder = std::env::temp_dir();
+    let folder = folder.canonicalize().unwrap();
+    let mut s = Box::new(State::default());
+    s.engine = Some(Kind::Native);
+    s.pr.watched_loaded = true;
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let receipt = shown.clone();
+    crate::attention_watch::capture_desktop_test(&mut s, Arc::new(move |title, body, mission| {
+        receipt.lock().unwrap().push((title.to_owned(),body.to_owned(),mission.map(str::to_owned)));
+    }));
+    let (send, receive) = channel();
+    s.pr.watch_said = receive;
+    s.pr.watch_epochs.insert(news().url, 7);
+    s.pr.watch_target.lock().unwrap().folders.insert(news().url, folder);
+    s.window_focused = false;
+    send.send(WatchSaid::News(6, news())).unwrap(); // obsolete watch must not alert
+    poll(&mut s, &mut Tx::default());
+    assert!(s.finishes.is_empty());
+    send.send(WatchSaid::News(7, news())).unwrap();
+    poll(&mut s, &mut Tx::default());
+    assert_eq!(s.pr.news.as_ref(), Some(&news()));
+    assert!(shown.lock().unwrap().is_empty());
+    let due = s.finishes_due.expect("PR news enters the existing finish burst");
+    crate::attention_watch::say_finishes(&mut s, due, true, &mut |t,b,m| {
+        shown.lock().unwrap().push((t.to_owned(),b.to_owned(),m.map(str::to_owned)));
+    });
+    assert_eq!(&*shown.lock().unwrap(), &[("Pull request #12".into(),"1 of 3 checks did not pass.".into(),None)]);
+    crate::attention_watch::say_finishes(&mut s, due, true, &mut |_,_,_| panic!("same burst told twice"));
+    send.send(WatchSaid::News(7, news())).unwrap();
+    poll(&mut s, &mut Tx::default());
+    s.finishes_due = Some(std::time::Instant::now());
+    s.window_focused = true;
+    crate::attention_watch::poll(&mut s);
+    assert_eq!(shown.lock().unwrap().len(), 1, "focused window does not receive desktop PR news");
+}
