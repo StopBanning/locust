@@ -1,6 +1,7 @@
 //! The secondary gesture (right-click, macOS control-click, the Menu key and Shift+F10):
 //! which element's menu it opens.
 use super::*;
+use crate::PointerButton;
 
 impl<S: 'static> Runtime<S> {
     /// The nearest element with `on_secondary_press` (or a link with `on_link_secondary`) at

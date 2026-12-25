@@ -48,7 +48,7 @@ impl MouseMode {
 }
 
 #[derive(Clone,Copy,Default)]
-enum State { #[default] Ground, Escape, Csi, IgnoreCsi, String{osc:bool}, StringEsc{osc:bool} }
+enum State { #[default] Ground, Escape, Csi, IgnoreCsi, String{osc:bool} }
 pub(super) struct ModeScan { state:State, bytes:[u8;64], len:usize }
 impl Default for ModeScan {fn default()->Self{Self{state:State::Ground,bytes:[0;64],len:0}}}
 impl ModeScan {
@@ -100,10 +100,11 @@ impl ModeScan {
                 0..=0x1f=>{}
                 _=>self.state=IgnoreCsi,
             },
-            String{osc}=>{if b==27{self.state=StringEsc{osc}}else if osc&&b==7{self.state=Ground}},
-            // A literal ESC inside a string leads to its terminating ST;
-            // otherwise stay in the string rather than learn a fake mode.
-            StringEsc{osc}=>match b{b'\\'=>self.state=Ground,27=>{},7 if osc=>self.state=Ground,_=>self.state=String{osc}},
+            // vte's OSC and DCS parser terminates/cancels on ESC and
+            // treats the next byte as an Escape dispatch. Literal string
+            // bytes never become mode changes; a new escape after the
+            // cancellation is a new command, not part of the old title.
+            String{osc}=>{if b==27{self.state=Escape}else if (osc&&b==7)||(!osc&&b==0x9c){self.state=Ground}},
         }
         None
     }

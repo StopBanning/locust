@@ -82,6 +82,16 @@ fn mouse_reports_match_xterm_modes_encodings_and_reset_even_when_another_mode_wa
     p.process(b"\x1b[?1000l\x1b[?1006l");
     assert_eq!(p.mouse_mode().protocol,P::Off);
     assert_eq!(p.mouse_mode().encoding,E::Default);
-    p.process(b"\x1b]0;literal [ ?1003h title\x07\x1bP\x1b[?1003h\x1b\\");
+    p.process(b"\x1b]0;literal [ ?1003h title\x07\x1bPq[?1003h\x1b\\");
+    assert_eq!(p.mouse_mode().protocol,P::Off);
+    // A long title and an overlong CSI cannot teach the mode scanner.
+    p.process(b"\x1b]2;");
+    p.process(&vec![b'x';64*1024]);p.process(b"[?1003h\x07");
+    p.process(b"\x1b[?1003;");p.process(&vec![b'9';4096]);p.process(b"h");
+    assert_eq!(p.mouse_mode().protocol,P::Off);
+    // ESC cancels a malformed unterminated title in the real parser.
+    p.process(b"\x1b]2;broken title\x1b[?1002h");
+    assert_eq!(p.mouse_mode().protocol,P::Drag);
+    p.process(b"\x1bc");
     assert_eq!(p.mouse_mode().protocol,P::Off);
 }
