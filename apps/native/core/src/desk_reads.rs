@@ -401,8 +401,16 @@ pub fn read(store: &Store, workspace: Option<&Path>, channel:&str,args:&[DeskVal
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> (tempfile::TempDir, Store) {
-        let temp = tempfile::tempdir().unwrap();
+    struct Temp(std::path::PathBuf);
+    impl Temp {
+        fn path(&self) -> &Path { &self.0 }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    fn fixture() -> (Temp, Store) {
+        let temp = Temp(std::env::temp_dir().join(format!("locust-desk-reads-{}", crate::invariants::unique_nanos())));
+        std::fs::create_dir(&temp.0).unwrap();
         let store = Store::with_codex(temp.path().join("native"), temp.path().join("electron"), vec![]).unwrap();
         std::fs::create_dir_all(store.root()).unwrap();
         std::fs::create_dir_all(store.electron()).unwrap();
@@ -543,6 +551,63 @@ mod tests {
         let query=[DeskValue::Json(json!({"action":"list","missionId":"m_known"}))];
         assert_eq!(request(&store,None,"conversation:references",&query),
             json!({"ok":true,"references":[reference],"cwd":"/fixture/work"}));
+    }
+
+    #[test]
+    fn job219_profile_reader_refuses_non_fixed_relative_names_even_inside_the_profile() {
+        let (_temp,store)=fixture();
+        put(store.root(),"fixture.json",json!({"known":true}));
+        std::fs::create_dir(store.root().join("nested")).unwrap();
+        assert_eq!(profile_json(&store,"fixture.json").unwrap(),Some(json!({"known":true})));
+        assert!(profile_json(&store,"nested/../fixture.json").is_err());
+        assert!(profile_json(&store,"").is_err());
+    }
+
+    #[test]
+    fn job219_profile_reader_refuses_a_valid_record_past_its_byte_limit() {
+        let (_temp,store)=fixture();
+        let mut valid=String::from("{}");
+        valid.extend(std::iter::repeat_n(' ',4 * 1024 * 1024 - 2));
+        std::fs::write(store.root().join("fixture.json"),&valid).unwrap();
+        assert_eq!(profile_json(&store,"fixture.json").unwrap(),Some(json!({})));
+        valid.push(' ');
+        std::fs::write(store.root().join("fixture.json"),&valid).unwrap();
+        assert!(profile_json(&store,"fixture.json").is_err());
+    }
+
+    #[test]
+    fn job219_roster_is_capped_and_no_teammate_is_drawn_twice() {
+        let (_temp,store)=fixture();
+        let make=|id:usize|json!({
+            "teammateId":format!("t_{id}"),"name":format!("Teammate {id}"),"hue":crate::native::HUES[0],
+            "role":crate::native::ROLES[0],"createdAt":"2026-01-01T00:00:00Z"
+        });
+        let mut rows=vec![make(0),make(0)];
+        rows.extend((1..64).map(make));
+        put(store.root(),"teammates.json",json!({"schemaVersion":1,"teammates":rows}));
+        let answer=request(&store,None,"teammates:list",&[]);
+        let roster=answer["data"]["teammates"].as_array().unwrap();
+        assert_eq!(roster.len(),63);
+        assert_eq!(roster.last().unwrap()["teammateId"],"t_62");
+        assert_eq!(roster.iter().filter(|row| row["teammateId"]=="t_0").count(),1);
+    }
+
+    #[test]
+    fn job219_malformed_roster_shape_is_refused_instead_of_empty() {
+        let (_temp,store)=fixture();
+        for value in [
+            json!({"schemaVersion":2,"teammates":[]}),
+            json!({"schemaVersion":1,"teammates":{}}),
+            json!({"schemaVersion":1,"teammates":[],"missionOwners":[]}),
+            json!({"schemaVersion":1,"teammates":[],"missionTitles":[]}),
+            json!({"schemaVersion":1,"teammates":[],"missionSettled":[]}),
+            json!({"schemaVersion":1,"teammates":[],"missionPins":{}}),
+            json!({"schemaVersion":1,"teammates":[],"settings":[]}),
+        ] {
+            put(store.root(),"teammates.json",value.clone());
+            assert_eq!(request(&store,None,"teammates:list",&[]),
+                json!({"ok":false,"error":{"code":"TEAMMATES_UNAVAILABLE","message":"The local teammate roster could not be read."}}),"{value}");
+        }
     }
 
 }
