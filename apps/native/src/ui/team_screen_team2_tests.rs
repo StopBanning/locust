@@ -671,6 +671,8 @@ fn job218_p191_a_home_import_does_not_take_a_later_visit_back_to_team() {
     });
     rt.frame(0.05);
     assert!(crate::pages::is(&rt.state,crate::pages::Page::Home));
+    let tree=rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_,n)|n.label()==Some("Team from an image")&&n.is_disabled()),"one import at a time: the button says so");
     release.send(()).unwrap();
     job218_import_poll(&mut rt,&woke);
     assert!(crate::pages::is(&rt.state,crate::pages::Page::Home),"an older Home press cannot take over a newer visit");

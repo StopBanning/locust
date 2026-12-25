@@ -217,6 +217,9 @@ pub(super) fn chosen_folder(s:&mut State){
     s.named_project.active=None;
     s.named_project.folder_revision=s.named_project.folder_revision.wrapping_add(1);
 }
+/// How many times a folder was chosen, for tests of the places that choose one.
+#[cfg(test)]
+pub(super) fn folder_choices(s:&State)->u64{s.named_project.folder_revision}
 /// Before the worker's switch result is known, a second new Send from the
 /// same project's UI could otherwise read a different durable workspace.
 pub(super) fn switching(s:&State)->bool{
