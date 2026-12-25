@@ -5735,6 +5735,9 @@ pub(crate) fn picture_render(scenes: &'static [(&'static str, fn(&mut State))], 
 }
 #[cfg(test)]
 mod picture_tests;
+#[cfg(test)]
+#[path = "ui/reading_font_tests.rs"]
+mod reading_font_tests;
 
 #[cfg(test)]
 #[path = "ui/tests.rs"]

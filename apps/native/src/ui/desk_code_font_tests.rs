@@ -161,3 +161,30 @@ fn every_switch_in_settings_writes_only_its_own_key() {
         assert_eq!(changed, [name], "{key}");
     }
 }
+
+#[test]
+fn job225_paired_browser_cannot_select_or_clear_native_only_fonts() {
+    let root=Data(std::env::temp_dir().join(format!("locust-reader-desk-{}",locust_core::invariants::unique_nanos())));
+    let store=locust_core::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    use locust_core::workspace_settings as prefs;
+    prefs::write_native_font(&store,"replyFont","inter").unwrap();
+    prefs::write_native_font(&store,"codeFont","jetbrains").unwrap();
+    let mut s=State::default();s.data=Some(store.clone());
+    let host=desk_host(&mut s,Arc::new(||Some("Fixture computer".into())));
+    host.handle("browser",&[DeskAsk::Take{id:"take".into()}]);
+    let call=|id:&str,args:serde_json::Value|host.handle("browser",&[DeskAsk::Call{id:id.into(),channel:"workspace-settings:change".into(),args:json!([args]).to_string()}]);
+    // All the access checks are real. New local keys and values are not a browser setting.
+    call("new",json!({"replyFont":"atkinson","codeFont":"atkinson","nativeCodeFont":"paper"}));
+    let (saved,public)=take_desk_settings(&mut s).unwrap();
+    assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str()),("inter","jetbrains"));
+    assert!(public.get("replyFont").is_none());
+    assert_ne!(public["codeFont"],"jetbrains");
+    call("old",json!({"codeFont":"paper","replySize":"large"}));
+    let (saved,public)=take_desk_settings(&mut s).unwrap();
+    assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str()),("inter","jetbrains"));
+    assert_eq!(public["codeFont"],"paper");
+    // Nor can a browser reset something it didn't know existed by naming a new value.
+    prefs::write_native_font(&store,"codeFont","paper").unwrap();
+    call("unknown",json!({"codeFont":"jetbrains"}));
+    assert_eq!(prefs::load(&store).unwrap().code_font,"paper");
+}
