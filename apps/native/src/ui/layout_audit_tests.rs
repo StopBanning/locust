@@ -142,7 +142,7 @@ fn lengthen(s:&mut State) {
         room.name=LONG_TITLE.into();
         for post in &mut room.posts{post.text=format!("{}\n\n{LONG_WORD}",post.text);}
     }
-    for trans in s.rooms.transcripts.values_mut(){trans.answer_text=format!("{}\n\n{LONG_WORD}",trans.answer_text);}
+    for trans in s.rooms.transcripts.values_mut(){trans.answer_text=format!("{}\n\n{LONG_WORD}",trans.answer_text);trans.model=LONG_MODEL.into();}
     if s.import_dialog.open {
         if let Some(sessions)=s.import_dialog.sessions.as_mut(){
             for session in sessions{session.title=LONG_TITLE.into();session.cwd=format!("/{LONG_PATH}");}
@@ -302,6 +302,7 @@ fn job226_layout_sweep_other_panels(){
     audit_one("compare-blind-three-columns",|s|compared_fixture(s,true),None);
     audit_one("room-list",|s|room_fixture(s,true),None);
     audit_one("room-conversation",|s|room_fixture(s,false),None);
+    audit_one("room-side-by-side",|s|{room_fixture(s,false);s.rooms.side_by_side=true;},None);
     audit_one("new-room",|s|{team_scene(s);room_screen::open_new(s);},None);
     audit_one("side-chat",|s|{ledger_transcript_scene(s);s.side_chat=Some(side_chat::presentation_side_fixture("audit-side"));},None);
     audit_one("terminal-command",terminal_panel::seed_command_scene,None);
@@ -324,4 +325,48 @@ fn job226_layout_sweep_more_dialogs_and_cards(){
     audit_one("scout-settings",|s|{scout_fixture(s);pages::show(s,pages::Page::Settings);s.settings_panel.page=Some(settings_pages::SettingsPageId::App);},None);
     audit_one("group-settings",|s|{org_sidebar_scene(s);if let Some(group)=s.org.groups.first(){let id=group.group_id.clone();group_settings_dialog::open(s,&id);}},None);
     audit_one("folder-confirmation",|s|{team_scene(s);s.home.folder_path=Some("/".into());folder_confirmation::hold_send(s);},None);
+}
+
+#[inline(never)]
+fn room_window_for_fit(columns:bool,long_model:bool)->Box<Runtime<State>>{
+    let mut s=State::default();room_fixture(&mut s,false);
+    s.demo=true;s.browser.initialized=true;s.reduced_motion.set(true);
+    s.rooms.side_by_side=columns;
+    if long_model {
+        for trans in s.rooms.transcripts.values_mut(){trans.model=LONG_MODEL.into();}
+    }
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,SMALL,rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    settle(&mut rt);rt
+}
+
+#[test]
+fn job226_room_post_counts_and_their_face_index_both_fit_the_line(){
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let rt=room_window_for_fit(false,false);let elements=rt.elements();
+    let item=|key:&str|elements.iter().find(|e|e.key.as_deref()==Some(key)).expect("room post mounted");
+    let counts=item("room-post-time-audit-room-post");
+    let face=item("room-posthead-face-audit-room-post-codec");
+    let next=item("room-posthead-face-audit-room-post-argon");
+    assert!(counts.text.as_ref().is_some_and(|w|w.contains("answered")));
+    let words=rune::text::measure(counts.text.as_deref().unwrap(),&[],counts.text_style.unwrap(),None).0;
+    assert!(counts.rect[2]>=words-1.0,"the room counts actually have a reading width: {:?}, need {words}",counts.rect);
+    assert!(counts.rect[0]+counts.rect[2]<=face.rect[0]+0.5,"counts and face index stay separate");
+    assert!(face.rect[0]+face.rect[2]<=next.rect[0]+0.5,"faces keep their own press seats");
+    assert!(rt.layout_audit().iter().find(|p|p.path==face.path).unwrap().centre_hits);
+    assert!(rt.layout_audit().iter().find(|p|p.path==next.path).unwrap().centre_hits);
+}
+
+#[test]
+fn job226_room_answer_long_model_wraps_with_its_own_column(){
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let rt=room_window_for_fit(true,true);let elements=rt.elements();
+    let card=elements.iter().find(|e|e.key.as_deref()==Some("room-answer-audit-room-post-codec")).expect("answer card");
+    let route=elements.iter().find(|e|e.path.starts_with(&format!("{}/",card.path))&&e.text.as_deref()==Some(format!("codex/{LONG_MODEL}").as_str())).expect("full recorded model label");
+    let proof=rt.layout_audit().into_iter().find(|p|p.path==route.path).unwrap();
+    let (words,space)=proof.text_width.expect("the recorded route has laid-out words");
+    assert!(inside(route.rect,card.rect,true),"the whole model label stays in its own card: {:?} in {:?}",route.rect,card.rect);
+    assert!(words<=space+1.0,"the label's actual lines fit its available text: {words} > {space}");
+    let open=elements.iter().find(|e|e.key.as_deref()==Some("room-answer-open-audit-room-post-codec")).expect("answer Open");
+    assert!(inside(open.rect,card.rect,true),"answer action remains in its own column");
+    assert!(rt.layout_audit().iter().find(|p|p.path==open.path).unwrap().centre_hits,"the actual centre reaches this answer");
 }
