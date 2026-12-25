@@ -57,6 +57,7 @@ pub(super) fn chip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     let summary = s.usage_line.as_ref().filter(|u| u.turns > 0)?;
     let title = format!("{} in the last 30 days. {OPEN_TITLE}", usage_line_facts(summary));
     let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+    let open = |s: &mut State, _: &mut Tx| crate::usage_panel::open(s);
     Some(row().key("usage-chip").role("button").label("Usage")
         .help(title.clone()).description(title).focusable(true)
         .cursor(rune::Cursor::Pointer)
@@ -67,7 +68,8 @@ pub(super) fn chip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
         .child(spark(summary, l, true))
         .child(text("Usage").key("usage-chip-word").font(type_::BODY)
             .color(l.c("text-secondary")).group_color(l.c("text-primary")))
-        .on_press(crate::usage_panel::open))
+        .on_press_tx(open)
+        .on_key(crate::sidebar::enter_on_conversation_button(open)))
 }
 
 pub(super) fn line(s: &State, l: &crate::look::controls::Look) -> Option<El> {
@@ -208,6 +210,7 @@ mod tests {
         fonts.set_font_smoothing(type_::SMOOTHING);
         let mut rt = Box::new(Runtime::with_text(s, crate::view, (1120.0, 720.0), Env::new(dark, 1.0), fonts));
         rt.on_key = Some(crate::on_key);
+        rt.set_tab_visits_controls(true);
         rt.window_focus(true);
         let land = |rt: &mut Runtime<State>| {
             for _ in 0..6 { rt.settle_all(); rt.frame(0.016); }
@@ -276,6 +279,9 @@ mod tests {
         assert!(item(&rt,"usage-dialog").is_some(),"the real chip press opens Usage");
         click(&mut rt,"usage-close-head");
         rt.pointer_leave();land(&mut rt);
+        // A returned pointer focus is not keyboard focus-visible; actually
+        // move with Tab even if closing the dialog restored its opener.
+        rt.key(rune::Key::Tab.into());land(&mut rt);
         for _ in 0..80 {
             if visible(&rt,"usage-chip").focused {break;}
             rt.key(rune::Key::Tab.into());land(&mut rt);
