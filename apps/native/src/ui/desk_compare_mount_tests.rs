@@ -48,12 +48,13 @@ struct CompareWireEngine{
     sends:Mutex<Vec<CompareWireSend>>,
     stops:Mutex<Vec<String>>,
     live:Mutex<Result<Vec<String>,String>>,
+    checks:Mutex<Result<Vec<(String,String)>,String>>,
     lose_next:std::sync::atomic::AtomicBool,
     hold:Mutex<Option<(std::sync::mpsc::Sender<()>,std::sync::mpsc::Receiver<()>)>>,
 }
 impl CompareWireEngine{
     fn new(store:locust_core::store::Store)->Arc<Self>{
-        Arc::new(Self{store,sends:Mutex::default(),stops:Mutex::default(),live:Mutex::new(Ok(vec![])),
+        Arc::new(Self{store,sends:Mutex::default(),stops:Mutex::default(),live:Mutex::new(Ok(vec![])),checks:Mutex::new(Ok(vec![])),
             lose_next:std::sync::atomic::AtomicBool::new(false),hold:Mutex::default()})
     }
 }
@@ -86,6 +87,7 @@ impl locust_core::engine_api::EngineApi for CompareWireEngine{
     }
     fn running(&self)->Vec<String>{vec!["anchor-alias".into()]}
     fn running_missions_now(&self)->Result<Vec<String>,String>{self.live.lock().unwrap().clone()}
+    fn running_checks_now(&self)->Result<Vec<(String,String)>,String>{self.checks.lock().unwrap().clone()}
     fn stop_mission(&self,id:&str)->Result<String,String>{self.stops.lock().unwrap().push(id.into());Ok("Stop requested".into())}
     fn stop(&self,_:&str)->Result<String,String>{panic!("Keep must not Stop a conversation alias")}
     fn owns(&self,_:&str)->bool{false}
@@ -214,3 +216,62 @@ fn compare_keep_fixture(conflict:bool){
 fn job221_browser_compare_keep_brings_in_exact_copy_only(){compare_keep_fixture(false);}
 #[test]
 fn job221_browser_compare_keep_conflict_preserves_every_original_and_copy_byte(){compare_keep_fixture(true);}
+
+#[test]
+fn job221_browser_compare_all_existing_writes_wait_for_the_same_window_operation_and_unknown_check_refuses(){
+    use serde_json::json;
+    let (root,store)=temp_store("desk-compare-shared");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(false));
+    let id=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    let operation=locust_core::compare::begin_operation(&store,&id).unwrap();
+    for(q,channel,args) in [
+        (3,"compare:ask",json!([id,"Again"])),
+        (4,"compare:retry",json!([id,"a"])),
+        (5,"compare:add-model",json!([{"compareId":id,"route":{"runtime":"codex","model":"third"}}])),
+        (6,"compare:judge",json!([{"compareId":id,"route":{"runtime":"codex","model":"judge"}}])),
+        (7,"compare:draft-points",json!([{"compareId":id,"route":{"runtime":"codex","model":"judge"}}])),
+        (8,"compare:keep",json!([id,"a"])),
+    ]{
+        let answer=compare_call(&mut rt,&relay,&browser,q,channel,args);
+        assert_eq!(answer["ok"],false,"{channel}: {answer}");
+        assert_eq!(answer["message"].as_str().or_else(||answer["error"]["message"].as_str()),Some(locust_core::compare::OPERATION_BUSY),"{channel}: {answer}");
+    }
+    assert_eq!(engine.sends.lock().unwrap().len(),2);
+    assert!(engine.stops.lock().unwrap().is_empty());
+    drop(operation);
+    *engine.checks.lock().unwrap()=Err("The check list could not be read.".into());
+    let judge=compare_call(&mut rt,&relay,&browser,9,"compare:judge",json!([{"compareId":id,"route":{"runtime":"codex","model":"judge"}}]));
+    assert_eq!(judge["ok"],false,"{judge}");assert_eq!(judge["error"]["message"],"The check list could not be read.");
+    assert_eq!(engine.sends.lock().unwrap().len(),2);
+}
+
+#[test]
+fn job221_browser_compare_wrong_project_and_unknown_live_keep_never_touch_a_file(){
+    use serde_json::json;
+    let (root,store)=temp_store("desk-compare-wrong");
+    let folder=root.0.join("project");let other=root.0.join("other");std::fs::create_dir(&folder).unwrap();std::fs::create_dir(&other).unwrap();
+    for path in [&folder,&other]{std::fs::write(path.join("a.txt"),"original\n").unwrap();}
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(true));
+    let id=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    let copy=locust_core::compare_copies::compare_root(&store).join(format!("{id}-a"));
+    std::fs::write(copy.join("a.txt"),"column\n").unwrap();
+    rt.update(|s,_|{s.home.folder_path=Some(other.to_string_lossy().into_owned());mirror_desk(s);});
+    let wrong=compare_call(&mut rt,&relay,&browser,3,"compare:keep",json!([id,"a"]));
+    assert_eq!(wrong["ok"],false,"{wrong}");
+    assert!(wrong["error"]["message"].as_str().unwrap().contains("project could not be read"));
+    assert_eq!(std::fs::read(other.join("a.txt")).unwrap(),b"original\n");
+    assert!(engine.stops.lock().unwrap().is_empty());
+    rt.update(|s,_|{s.home.folder_path=Some(folder.to_string_lossy().into_owned());mirror_desk(s);});
+    *engine.live.lock().unwrap()=Err("Unknown live list".into());
+    let unknown=compare_call(&mut rt,&relay,&browser,4,"compare:keep",json!([id,"a"]));
+    assert_eq!(unknown["ok"],false,"{unknown}");
+    assert_eq!(unknown["error"]["message"],"Unknown live list");
+    assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(),b"original\n");
+    assert_eq!(std::fs::read(copy.join("a.txt")).unwrap(),b"column\n");
+    assert!(engine.stops.lock().unwrap().is_empty());
+}
