@@ -2449,15 +2449,20 @@ fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
 
 /// App.tsx:7157-7172: a teammate removed mid-run is stopped first, then taken off the roster. As there, the removal does
 /// not wait for the stops to be answered. The Team page and the roster's right-click menu both remove through here.
-fn remove_on_disk(store:&crate::store::Store,id:&str,demo:bool)->Result<bool,String> {
+pub(super) fn remove_on_disk(store:&crate::store::Store,id:&str,demo:bool,
+    stand_in:Option<Arc<dyn locust_core::engine_api::EngineApi>>)->Result<bool,String> {
     let file = people::team(store)?;
-    let own = file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == id && r["ownBrowser"] == true));
+    let row = file["teammates"].as_array().and_then(|rows|rows.iter().find(|r|r["teammateId"]==id))
+        .ok_or("That teammate could not be found.")?;
+    let own = row["ownBrowser"] == true;
     let theirs: std::collections::HashSet<String> = file["missionOwners"].as_object().into_iter().flatten()
         .filter(|(_, who)| who.as_str() == Some(id)).map(|(mission, _)| mission.clone()).collect();
     if !demo && !theirs.is_empty() {
         // The engine may be another process: asked off the window's thread, with the names read before they are gone.
         std::thread::spawn(move || {
-            let engine = locust_core::engine_api::api();
+            let engine: &dyn locust_core::engine_api::EngineApi = match &stand_in {
+                Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api(),
+            };
             // A refused/unavailable Stop does not make a removal wait
             // (App.tsx:7157–7172); an unknown list is not a known idle one.
             if let Ok(running)=engine.running_now() {
@@ -2504,7 +2509,7 @@ pub(crate) fn request_remove(s:&mut State,id:&str) {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
             #[cfg(test)]
             if let Some(hold)=hold {hold();}
-            let own=remove_on_disk(&store,&who,demo)?;
+            let own=remove_on_disk(&store,&who,demo,None)?;
             let answer=read_profile(&store,ReadKind::Full,asked.folder.as_deref());
             let team=answer.profile.as_ref().and_then(|p|p.as_ref().ok()).and_then(|p|
                 native::parse_roster(&p.team.to_string()).ok().map(|members|(p.team.clone(),members)));
@@ -2559,6 +2564,17 @@ pub(super) fn wait_for_remove_test(s:&mut State) {
         std::thread::yield_now();
     }
 }
+/// A confirmed browser action installs only the deletion receipt and uses
+/// the very same roster reader as the native Team page. No covered draft
+/// or newer project's list is replaced by a worker's old snapshot.
+pub(super) fn apply_desk_removal(s:&mut State,id:&str,own:bool) {
+    if own {crate::browser_panel::forget_sign_ins(s,id);}
+    s.mission_owners.retain(|_,owner|owner!=id);
+    forget_drawn_teammate(s,id);
+    request_profile(s);
+    crate::refresh_recent(s);
+}
+
 fn forget_drawn_teammate(s:&mut State,id:&str) {
     let mut loaded=s.people_panel.team.clone();
     if let Some(rows)=loaded["teammates"].as_array_mut(){rows.retain(|r|r["teammateId"]!=id);}

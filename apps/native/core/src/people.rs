@@ -1269,12 +1269,14 @@ pub fn remove_teammate(store: &Store, who: &str) -> Result<(), String> {
         }
         store.save_json("teammates.json", &file)?;
     }
+    // main/index.ts:7438–7445: after the roster, routines, rooms,
+    // lessons, skills and keys, in that order. Each is best effort.
+    let _ = crate::routines::remove_for_teammate(store, who);
+    let _ = crate::room_store::remove_teammate(store, who);
     let _ = crate::tune_lesson_store::remove_for_teammate(store, who);
     let _ = crate::teammate_skills::remove_for_teammate(store, who);
     // Its keys go with it (teammate-keys.ts forget). None kept: no keychain is asked.
     crate::teammate_keys::for_store(store).forget(who);
-    let _ = crate::room_store::remove_teammate(store, who);
-    let _ = crate::routines::remove_for_teammate(store, who);
     Ok(())
 }
 pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> Result<(), String> {
