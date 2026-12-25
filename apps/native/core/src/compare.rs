@@ -1055,7 +1055,11 @@ impl CompareOperation {
                 // the child's copies. Missing/trashed started history also
                 // stays held. Only a known never-entered permission clears.
                 let exact_column=comparison_marker(&marker)&&column.is_some_and(|(kind,_)|matches!(kind,"start"|"retry"));
-                let known_exact=matches!(&exact,Ok(Some((_,true))));
+                let known_exact=match (&state,&exact){
+                    (Some(AdmissionState::Started(recorded)),Ok(Some((mission,true))))=>recorded==mission,
+                    (_,Ok(Some((_,true))))=>true,
+                    _=>false,
+                };
                 let positive=matches!(state,Some(AdmissionState::Started(_)))||matches!(&exact,Ok(Some(_)));
                 if positive&&!(exact_column&&known_exact){return Err(UNKNOWN_COMPARISON.into());}
             }

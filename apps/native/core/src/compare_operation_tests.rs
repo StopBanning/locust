@@ -353,4 +353,15 @@ fn job223_rerun_reconciles_only_its_linked_exact_column_and_keeps_aggregate_unkn
     let marker=op.begin_send("start-a").unwrap();admitted(&marker,"m_unlinked");drop(op);
     assert!(matches!(begin_operation(&f.store,&unlinked.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
     assert!(store.get(&unlinked.compare_id).unwrap().unwrap().slots[0].mission_ids.is_empty());
+
+    let (conflict,mut op)=store.create_guarded(child_input()).unwrap();
+    store.add_rerun(&origin.compare_id,&conflict.compare_id).unwrap();
+    let marker=op.begin_send("start-a").unwrap();
+    with_marked_admission(&f.store,&marker,||{
+        let _writer=crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_recorded","First","model","fixture","codex",&[],None,
+            &json!({"windowSendId":marker})).unwrap();
+        Ok(crate::engine::Started{conversation_id:"m_other".into(),mode:"ask".into(),turn:Some("m_other".into())})
+    }).unwrap();drop(op);
+    assert!(matches!(begin_operation(&f.store,&conflict.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    assert!(store.get(&conflict.compare_id).unwrap().unwrap().slots[0].mission_ids.is_empty());
 }
