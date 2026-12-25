@@ -166,12 +166,24 @@ const TOO_MANY_FILES: &str = "This folder has more than 20,000 files, too many t
 const TOO_MANY_BYTES: &str = "This folder holds more than 300 MB of files, too much to keep a copy of before each turn.";
 pub(crate) const PRE_FLIGHT_NOTE: &str = "host.checkpoint-not-kept";
 pub const TOO_BIG_REMEMBERED: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-static TOO_BIG: OnceLock<Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, String)>>> = OnceLock::new();
+type Refusals = std::collections::HashMap<PathBuf, (std::time::Instant, String)>;
+static TOO_BIG: OnceLock<Mutex<Refusals>> = OnceLock::new();
+const MAX_REMEMBERED_REFUSALS: usize = 256;
+
+fn remember_refusal(known: &mut Refusals, dir: &Path, why: String, until: std::time::Instant, real_now: std::time::Instant) {
+    known.retain(|_, (expires, _)| *expires > real_now);
+    if !known.contains_key(dir) && known.len() >= MAX_REMEMBERED_REFUSALS {
+        if let Some(oldest) = known.iter().min_by_key(|(_, (expires, _))| *expires).map(|(path, _)| path.clone()) {
+            known.remove(&oldest);
+        }
+    }
+    known.insert(dir.to_path_buf(), (until, why));
+}
 
 /// Refuse a folder for being too big, and remember it for that folder alone.
 fn too_big(dir: &Path, why: String, now: std::time::Instant) -> io::Error {
     if let Ok(mut known) = TOO_BIG.get_or_init(Mutex::default).lock() {
-        known.insert(dir.to_path_buf(), (now + TOO_BIG_REMEMBERED, why.clone()));
+        remember_refusal(&mut known, dir, why.clone(), now + TOO_BIG_REMEMBERED, std::time::Instant::now());
     }
     io::Error::other(why)
 }
@@ -186,7 +198,13 @@ fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::t
         .get_or_init(Mutex::default)
         .lock()
         .ok()
-        .and_then(|known| known.get(&dir).filter(|(until, _)| now < *until).map(|(_, why)| why.clone()));
+        .and_then(|mut known| {
+            // Other folders expire by the real clock, even while a different project is opened. The
+            // explicit clock argument is a seam for this folder only.
+            known.retain(|_, (expires, _)| *expires > std::time::Instant::now());
+            if known.get(&dir).is_some_and(|(expires, _)| *expires <= now) { known.remove(&dir); }
+            known.get(&dir).map(|(_, why)| why.clone())
+        });
     if let Some(why) = believed {
         return Err(io::Error::other(why));
     }

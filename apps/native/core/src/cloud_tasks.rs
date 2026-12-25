@@ -397,10 +397,13 @@ pub fn reads_like_codex_log(text: &str) -> bool {
         .all(|line| codex_log_line_re().is_match(line))
 }
 
+static LOG_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
 fn folder_lock(cwd: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let map = LOG_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    // The map owns one Arc. An owner or waiter has another; never discard its gate.
+    guard.retain(|_, lock| Arc::strong_count(lock) > 1);
     guard
         .entry(cwd.to_path_buf())
         .or_insert_with(|| Arc::new(Mutex::new(())))

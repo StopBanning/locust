@@ -119,3 +119,22 @@ fn recognises_codexs_lines_and_nothing_else() {
     assert!(reads_like_codex_log(CODEX));
     assert!(!reads_like_codex_log(&format!("{CODEX}my own line\n")));
 }
+
+#[test]
+fn job225_completed_cloud_calls_leave_no_per_folder_lock_behind() {
+    let dir = TempDir::new("job225-cloud-locks");
+    let held_dir = dir.path.join("held");
+    let held = super::folder_lock(&held_dir);
+    let _guard = held.lock().unwrap();
+    for index in 0..64 {
+        let cwd = dir.path.join(index.to_string());
+        let answer = run_leaving_no_log(&["cloud", "list"], &cwd, |_, _| {
+            // A simultaneous call for the held folder must see the original lock.
+            assert!(Arc::ptr_eq(&held, &super::folder_lock(&held_dir)));
+            Ok(Ran::ok("held"))
+        }).unwrap();
+        assert_eq!(answer.stdout, "held");
+    }
+    let map = super::LOG_LOCKS.get().unwrap().lock().unwrap();
+    assert_eq!(map.keys().filter(|p| p.starts_with(&dir.path)).count(), 2);
+}

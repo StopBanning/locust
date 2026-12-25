@@ -33,6 +33,8 @@ pub const MAX_MESSAGE: usize = 20_000;
 /// Wrong keys from one remote address before it is refused for a while.
 pub const MAX_WRONG: usize = 20;
 pub const WRONG_WINDOW_MS: i64 = 10 * 60_000;
+// Never evict a live lockout to admit an attacker from a different address.
+const MAX_WRONG_ADDRESSES: usize = 1024;
 
 pub const PHONE_MAX_CONVERSATIONS: usize = 20;
 pub const PHONE_MAX_TURNS: usize = 8;
@@ -907,15 +909,11 @@ impl PhoneRequestHandler {
         }
         let now = (self.now_ms)();
         let mut wrong = self.wrong.lock().unwrap_or_else(|e| e.into_inner());
-        let recent: Vec<i64> = wrong
-            .get(&req.remote_addr)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|at| now - *at < WRONG_WINDOW_MS)
-            .collect();
-        if recent.len() >= MAX_WRONG {
-            wrong.insert(req.remote_addr.clone(), recent);
+        wrong.retain(|_, times| {
+            times.retain(|at| now.saturating_sub(*at) < WRONG_WINDOW_MS);
+            !times.is_empty()
+        });
+        if wrong.get(&req.remote_addr).is_some_and(|recent| recent.len() >= MAX_WRONG) {
             return Ok(PhoneHttpResponse::json(
                 429,
                 &json!({ "message": "Too many wrong keys. Scan the code in Locust again in a few minutes." }),
@@ -930,9 +928,13 @@ impl PhoneRequestHandler {
             .as_deref()
             .is_some_and(|exp| same_key(supplied, exp));
         if !authed {
-            let mut next = recent;
-            next.push(now);
-            wrong.insert(req.remote_addr.clone(), next);
+            if !wrong.contains_key(&req.remote_addr) && wrong.len() >= MAX_WRONG_ADDRESSES {
+                return Ok(PhoneHttpResponse::json(
+                    429,
+                    &json!({ "message": "Too many wrong keys. Scan the code in Locust again in a few minutes." }),
+                ));
+            }
+            wrong.entry(req.remote_addr.clone()).or_default().push(now);
             return Ok(PhoneHttpResponse::json(
                 401,
                 &json!({ "message": "This phone is not paired. Scan the code in Locust’s Settings again." }),
