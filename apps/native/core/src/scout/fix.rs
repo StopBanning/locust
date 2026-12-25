@@ -586,7 +586,7 @@ impl ScoutFixes {
     }
 
     pub fn apply_in(&self,fix_id:&str,folder:&Path)->Result<FixApplyResult,String>{
-        let _copy=self.copy_actions.lock().unwrap_or_else(|e|e.into_inner());
+        let _copy=self.copy_actions.try_lock().map_err(|_|"Scout is already working on a fix. Try again.")?;
         if !is_fix_id(fix_id){return Err("That fix is gone.".into());}
         let copies=self.deps.copies();
         Ok(match copies.keep_in(fix_id,folder)?{

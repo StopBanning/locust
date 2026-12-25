@@ -122,6 +122,7 @@ struct TestFixDeps {
     stopped: Mutex<Vec<String>>,
     ends: Mutex<HashMap<String, FixTurnEnd>>,
     durable_ends: std::sync::atomic::AtomicBool,
+    root_hook: Mutex<Option<Box<dyn FnOnce()+Send>>>,
 }
 
 impl TestFixDeps {
@@ -135,12 +136,14 @@ impl TestFixDeps {
             stopped: Mutex::new(Vec::new()),
             ends: Mutex::new(HashMap::new()),
             durable_ends: std::sync::atomic::AtomicBool::new(false),
+            root_hook: Mutex::new(None),
         })
     }
 }
 
 impl ScoutFixDeps for TestFixDeps {
     fn root(&self) -> PathBuf {
+        let hook=self.root_hook.lock().unwrap().take();if let Some(hook)=hook{hook();}
         self.root.clone()
     }
 
@@ -1159,4 +1162,22 @@ fn job223_checked_scout_apply_keeps_its_card_while_another_control_is_pressed(){
     let applied=scout.apply_fix_checked("card-ready",top.path()).unwrap();
     assert!(matches!(applied.cards[0].fix,Some(ScoutFix::Applied{..})));
     assert!(deps.fix_ctrl.discarded.lock().unwrap().is_empty());
+}
+
+#[test]
+fn job223_checked_scout_copy_refuses_a_second_apply_before_the_first_write(){
+    let top=TempDir::new();let project=top.path().join("project");fs::create_dir(&project).unwrap();
+    fs::write(project.join("answer.txt"),"old").unwrap();
+    let root=top.path().join("copies");
+    let copies=crate::routine_copy::RoutineCopies::new(&root);
+    let id=new_fix_id();let copy=copies.make(&id,&project).unwrap();fs::write(copy.join("answer.txt"),"new").unwrap();
+    let deps=TestFixDeps::new(root,FakeScheduler::new(0),Arc::new(|_,_|panic!("no agent should start")));
+    let fixes=ScoutFixes::new(deps.clone());let second=Arc::downgrade(&fixes);let second_id=id.clone();let folder=project.clone();
+    *deps.root_hook.lock().unwrap()=Some(Box::new(move||{
+        let result=second.upgrade().unwrap().apply_in(&second_id,&folder);
+        assert!(result.is_err(),"a second apply must not touch the first copy");
+        assert_eq!(fs::read_to_string(folder.join("answer.txt")).unwrap(),"old");
+    }));
+    assert_eq!(fixes.apply_in(&id,&project).unwrap(),FixApplyResult::Brought(vec!["answer.txt".into()]));
+    assert_eq!(fs::read_to_string(project.join("answer.txt")).unwrap(),"new");
 }
