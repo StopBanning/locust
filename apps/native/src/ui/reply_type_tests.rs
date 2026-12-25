@@ -443,3 +443,28 @@ fn a_reply_code_chip_paints_the_mono_font_box_plus_its_vertical_insets() {
         }
     }
 }
+
+// One reply stays one numbered set of code actions even when inline maths
+// or a runtime gap makes the renderer draw its Markdown in several parts.
+#[test]
+fn job229_code_actions_keep_one_number_through_formula_and_runtime_gap() {
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut s=State::default();
+    s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    let body="\x60\x60\x60text\nFirst bytes\n\x60\x60\x60\n\nThe width is $w \\le 1215$.\n\n\x60\x60\x60text\nSecond bytes\n\x60\x60\x60\n\n<truncated 99 bytes>\n\n\x60\x60\x60text\nThird bytes\n\x60\x60\x60";
+    let mut rt=Box::new(Runtime::with_text((s,body),|(s,body),_|reply_with(s,body,false,false,true,true,&Palette::new(true)),
+        (720.0,1200.0),Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e|e.role=="image"&&e.label.as_deref()==Some("w \\le 1215")),"the real inline formula split the reply");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("99 bytes the runtime did not keep")));
+    for (i,body) in ["First bytes","Second bytes","Third bytes"].iter().enumerate() {
+        let key=format!("reply-code-copy-{i}");
+        let said=format!("Copy code block {}",i+1);
+        let tree=rt.accessibility_tree();
+        assert_eq!(tree.nodes.iter().filter(|(_,n)|n.author_id()==Some(key.as_str())&&n.label()==Some(said.as_str())).count(),1,
+            "there is exactly one spoken action for {key}");
+        let (x,y)=rt.find(&key).unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_eq!(clipboard.text().as_deref().map(str::trim),Some(*body),"each actual button copies only its own code");
+    }
+}

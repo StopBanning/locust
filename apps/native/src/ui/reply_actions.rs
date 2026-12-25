@@ -798,6 +798,7 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pi
     let mut out = col().w_full().gap(8.0);
     let mut start = 0;
     let mut offset = 0;
+    let mut code_offset = 0;
     let mut fence: Option<(char, usize)> = None;
     for line in body.split_inclusive('\n') {
         let bare = line.trim_end_matches(['\r', '\n']);
@@ -816,7 +817,7 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pi
             .strip_prefix("<truncated ").and_then(|t| t.strip_suffix(" bytes>"))
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             if start < offset {
-                out = out.child(reply_markdown(s, &body[start..offset], live, false, can_draft, pictures, p));
+                out = out.child(reply_markdown_at(s, &body[start..offset], live, false, can_draft, pictures, p, &mut code_offset, true));
             }
             out = out.child(text(format!("{bytes} bytes the runtime did not keep"))
                 .key(format!("runtime-gap-{offset}"))
@@ -829,7 +830,7 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pi
         return reply_markdown(s, body, live, copy, can_draft, pictures, p);
     }
     if start < body.len() {
-        out = out.child(reply_markdown(s, &body[start..], live, false, can_draft, pictures, p));
+        out = out.child(reply_markdown_at(s, &body[start..], live, false, can_draft, pictures, p, &mut code_offset, false));
     }
     // A reply with a gap in it still copies whole, once.
     if copy {
@@ -1617,6 +1618,11 @@ pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown:
 };
 
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette) -> El {
+    reply_markdown_at(s, body, live, copy, can_draft, pictures_linked, p, &mut 0, false)
+}
+
+fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette,
+    code_offset: &mut usize, more_reply: bool) -> El {
     let chip_reply = body_key(body);
     let feedback = s.copy_feedback.clone();
     let crate::markdown_prep::Prepared {
@@ -1625,6 +1631,14 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         math: math_pngs,
         inline_math,
     } = crate::markdown_prep::prepare_reply(if live { without_bare_header(body) } else { body }, p.dark);
+    // The local Markdown renderer starts its frame indices at zero. The
+    // reply does not: a reported gap or inline equation splits the render
+    // into chunks but does not start a new reply. Use the parser's own
+    // Code/Mermaid count (also used by take_undrawn_markers).
+    let reply_base = *code_offset;
+    if more_reply {
+        *code_offset += crate::diagram::count_framed_blocks(&prepared);
+    }
     let diagram_tabs = s.diagram_code_tab.clone();
     let image_cache = s.image_cache.clone();
     let pictures = crate::step_pictures::reply_pictures(s, &prepared);
@@ -1642,7 +1656,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let secondary = p.secondary;
 
     let file_menu_owner = inline_file_menu::owner(s);
-    let render_md_chunk = |chunk: String| -> El {
+    let render_md_chunk = |chunk: String, chunk_base: usize| -> El {
         let frame_palette = page;
         let picture_palette = page;
         let feedback = feedback.clone();
@@ -1704,6 +1718,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 let tabs = diagram_tabs.clone();
                 let palette = page;
                 move |card, frame| {
+                    let index = reply_base + chunk_base + frame.index;
                     let key = body_key(frame.source);
                     let code_on = tabs.get(&key).copied().unwrap_or(false);
                     let kind = crate::diagram::diagram_kind_words(crate::diagram::diagram_kind_of(
@@ -1717,7 +1732,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                     let words = rune::TextStyle { size, ..l.ty.body }.lh(size * type_::LEADING);
                     let tab = |name: &'static str, chosen: bool, code: bool, end: &str| {
                         row()
-                            .key(format!("diagram-{}/tab-{end}", frame.index))
+                            .key(format!("diagram-{}/tab-{end}", index))
                             .role("tab")
                             .label(name)
                             .focusable(true)
@@ -1740,7 +1755,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                             })
                     };
                     let track = row()
-                        .key(format!("diagram-{}/tabs", frame.index))
+                        .key(format!("diagram-{}/tabs", index))
                         .gap(2.0)
                         .padding(2.0)
                         .radius(crate::look::shape::REPLY_DIAGRAM_TAB_TRACK)
@@ -1750,7 +1765,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         .child(tab(crate::diagram::TAB_DIAGRAM, !code_on, false, "diagram"))
                         .child(tab(crate::diagram::TAB_CODE, code_on, true, "code"));
                     let mut bar = row()
-                        .key(format!("diagram-{}/bar", frame.index))
+                        .key(format!("diagram-{}/bar", index))
                         .w_full()
                         .center_y()
                         .gap(10.0)
@@ -1769,7 +1784,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                     }
                     bar = bar.child(rune::spacer()).child(
                         text(kind)
-                            .key(format!("diagram-{}/kind", frame.index))
+                            .key(format!("diagram-{}/kind", index))
                             .pr(4.0)
                             .font(words)
                             .color(l.c("text-muted")),
@@ -1778,7 +1793,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         // Its text as `.lc-code` draws it, without the card this frame already is
                         // (`.lc-replypage__code`, shell.css:23198-23204): plain source, never a ```mermaid fence again.
                         col()
-                            .key(format!("diagram-{}/code", frame.index))
+                            .key(format!("diagram-{}/code", index))
                             .w_full()
                             .fill(l.c("diff-surface"))
                             .child(
@@ -1808,7 +1823,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                         card.fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT).radius(crate::look::shape::REPLY_DIAGRAM_STAGE).clip_rounded(crate::look::shape::REPLY_DIAGRAM_STAGE).px(18.0).py(20.0)
                     };
                     col()
-                        .key(format!("diagram-{}", frame.index))
+                        .key(format!("diagram-{}", index))
                         .w_full()
                         .my(10.0)
                         .radius(l.t.px("radius-card"))
@@ -1826,11 +1841,13 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 let feedback = feedback.clone();
                 let undrawn = undrawn.clone();
                 move |card, frame| {
+                    let local_index = chunk_base + frame.index;
+                    let index = reply_base + local_index;
                     let p = &frame_palette;
-                    if let Some(message) = undrawn.get(&frame.index) {
+                    if let Some(message) = undrawn.get(&local_index) {
                         let caption = crate::diagram::not_drawn_caption(message);
                         return col()
-                            .key(format!("diagram-text-{}", frame.index))
+                            .key(format!("diagram-text-{}", index))
                             .w_full()
                             .gap(4.0)
                             .role("figure")
@@ -1843,7 +1860,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                             );
                     }
                     let mut controls = row().w_full().justify_end().gap(8.0);
-                    if let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, frame.index, p) {
+                    if let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, index, p) {
                         controls = controls.child(open_page);
                     }
                     // ThreadItems.tsx:462-466: a block named by a path is drawn as any named block is, the path its
@@ -1855,10 +1872,10 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                             feedback.as_ref(),
                             frame.source.to_owned(),
                             p,
-                        ).key(format!("reply-code-copy-{}",frame.index))
+                        ).key(format!("reply-code-copy-{}",index))
                             .label(copy_accessible_name(
                                 copy_label(feedback.as_ref(), frame.source, Instant::now()),
-                                &format!("code block {}",frame.index+1),
+                                &format!("code block {}",index+1),
                             ))))
                         .child(card)
                 }
@@ -1870,19 +1887,23 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
     let body_el = if segments.len() == 1
         && matches!(segments.first(), Some(ReplySegment::Markdown(_)))
     {
-        render_md_chunk(prepared)
+        render_md_chunk(prepared, 0)
     } else {
         let mut stack = col().w_full();
         let prose_font = type_::prose(&s.settings_panel.settings.reply_size);
         let blank = |line: &&str| line.trim_matches([' ', '\t']).is_empty();
         let mut previous = None;
+        let mut chunk_base = 0;
         for seg in segments {
             let (starts_prose, ends_prose, leading, trailing, shown) = match seg {
                 ReplySegment::Markdown(md) => {
                     let (first, last) = rune_kit::markdown::prose_edges(&md, live);
                     let leading = md.lines().take_while(blank).count();
                     let trailing = md.lines().rev().take_while(blank).count();
-                    (first, last, leading, trailing, render_md_chunk(md))
+                    let count = crate::diagram::count_framed_blocks(&md);
+                    let shown = render_md_chunk(md, chunk_base);
+                    chunk_base += count;
+                    (first, last, leading, trailing, shown)
                 }
                 ReplySegment::InlineMathPara { pieces, blank_lines_before } => (
                     true, true, blank_lines_before, 0,
