@@ -4026,21 +4026,22 @@ mod tests {
         use serde_json::json;
         let (root,store)=temp_store("desk-background");let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();
         let file=locust_core::native::background_runs_path(&store);
-        std::fs::write(&file,json!([{"id":"fixture-run","folder":folder,"sessionId":"private-session","prompt":"A background ask","startedAt":"2026-01-01T00:00:00Z","state":"running"}]).to_string()).unwrap();
+        std::fs::write(&file,json!([{"id":"ad39859a","folder":folder,"sessionId":"private-session","prompt":"A background ask","startedAt":"2026-01-01T00:00:00Z","state":"working"}]).to_string()).unwrap();
         let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
         click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|a|a.enabled&&a.connected));
         let browser=pair_desk_browser(&mut rt,&relay);
         rt.update(|s,_|{let mut manager=locust_core::native::background_runs_for(&store);s.background_runs.runs=manager.list();s.background_runs.watcher=Some(manager);poll_desk(s);});
         desk_frame(&relay,&browser,1,json!([{"kind":"call","id":"bg","channel":"background:list","args":"[]"}]));
         pump_until(&mut rt,"background reply",|_|job219_desk_answer(&relay,&browser,"bg").is_some());
-        let read=job219_read_value(&relay,&browser,"bg");assert_eq!(read[0]["id"],"fixture-run");assert_eq!(read[0]["prompt"],"A background ask");
+        let read=job219_read_value(&relay,&browser,"bg");assert_eq!(read[0]["id"],"ad39859a");assert_eq!(read[0]["prompt"],"A background ask");
         assert!(read[0].get("folder").is_none()&&read[0].get("sessionId").is_none());
         // The only manager leaves the window for the next operation. A
         // durable list shrinking meanwhile cannot replace its last receipt.
         let mut manager=None;rt.update(|s,_|{manager=s.background_runs.watcher.take();poll_desk(s);});
         std::fs::write(&file,"[]").unwrap();
         desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"heldbg","channel":"background:list","args":"[]"}]));
-        pump_until(&mut rt,"held background reply",|_|job219_desk_answer(&relay,&browser,"heldbg").is_some());
+        let deadline=std::time::Instant::now()+Duration::from_secs(30);
+        while job219_desk_answer(&relay,&browser,"heldbg").is_none(){assert!(std::time::Instant::now()<deadline,"the sealed background receipt did not arrive");std::thread::yield_now();}
         assert_eq!(job219_read_value(&relay,&browser,"heldbg"),read);
         std::fs::write(&file,"{damaged").unwrap();desk_frame(&relay,&browser,3,json!([{"kind":"call","id":"badbg","channel":"background:list","args":"[]"}]));
         pump_until(&mut rt,"background refusal",|_|job219_desk_answer(&relay,&browser,"badbg").is_some());
