@@ -7,7 +7,7 @@
 //! - **One engine at a time.** The server holds an exclusive lock on `engine.lock` for as long as it runs. A second
 //!   engine finds the lock taken and refuses to start. A stale socket left by a crash is replaced only by the process
 //!   that holds the lock.
-//! - **Only state crosses the socket.** Windows still follow the ledger files for streaming.
+//! - **Windows follow the ledger files for streaming.** A holding browser opts into a bounded, read-only event feed.
 //! - **One request at a time per connection.** One JSON line goes in and one comes out. A connection whose reply was
 //!   not read whole is closed, never used again, so a half-read reply can never be mistaken for the next one.
 //! - **Reads share a kept connection; everything else gets its own.** The window asks `running`, `waiting` and the
@@ -682,6 +682,10 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
                 conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true, request["commandEvents"] == true);
+                return;
+            }
+            Ok(request) if request["op"] == "watch-desk-events" => {
+                crate::desk_live::serve(root, stream, &mut reader);
                 return;
             }
             Ok(request) if request["op"] == "cloud-request" => {

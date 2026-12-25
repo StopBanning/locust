@@ -441,6 +441,7 @@ fn write_after(path: &std::path::Path, tail: Tail, records: Vec<Value>) -> io::R
             reads
         });
     if kept {
+        crate::desk_live::written(path, &state.header["metadata"], &records);
         let mut end = tail.end;
         end.extend_from_slice(&bytes);
         let known = Known { id: file_id(&meta), len: meta.len(), modified: meta.modified().ok(), end: last_bytes(&end), state };
@@ -693,13 +694,15 @@ where
     after_tail();
     let Some(records) = event_records(&view, make_events)? else { return Ok(()) };
     let mut buf = Vec::new();
-    for record in records {
-        serde_json::to_writer(&mut buf, &record)?;
+    for record in &records {
+        serde_json::to_writer(&mut buf, record)?;
         buf.push(b'\n');
     }
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(&buf)?;
-    sync_ledger(&file, path)
+    sync_ledger(&file, path)?;
+    crate::desk_live::written(path, view.meta(), &records);
+    Ok(())
 }
 
 pub fn append_note(path: &std::path::Path, code: &str, message: &str) -> io::Result<()> {
@@ -756,11 +759,14 @@ fn append_note_whole(path: &std::path::Path, level: &str, code: &str, message: &
     let records: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let view = TailView::of_lines(&records)?;
     after_tail();
-    let mut line = serde_json::to_vec(&note_record(&view, level, code, message))?;
+    let record = note_record(&view, level, code, message);
+    let mut line = serde_json::to_vec(&record)?;
     line.push(b'\n');
     let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
     file.write_all(&line)?;
-    sync_ledger(&file, path)
+    sync_ledger(&file, path)?;
+    crate::desk_live::written(path, view.meta(), std::iter::once(&record));
+    Ok(())
 }
 
 /// mission-store's `requireText`: nonblank, at most `maximum` UTF-16 units, no NUL.
@@ -1286,6 +1292,9 @@ impl LedgerWriter {
                 None if first => TailState::of_header(&value),
                 Some(mut state) if state.reads(&value, size) => {
                     state.take(&value);
+                    // Only normal post-write records, after scrub_key_values
+                    // and the same reader check; never the provider's raw line.
+                    crate::desk_live::written(&self.path, &state.header["metadata"], std::iter::once(&value));
                     Some(state)
                 }
                 _ => None,

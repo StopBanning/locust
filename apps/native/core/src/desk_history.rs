@@ -102,7 +102,7 @@ fn event_envelope(event: &Value, metadata: &Value, sequence: u64) -> bool {
         && event["occurredAt"].as_str().is_some_and(valid_time)
         && event["payload"].is_object()
 }
-fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Option<Value> {
+pub(crate) fn public_event(event: &Value, metadata: &Value, sequence: u64) -> Option<Value> {
     if !event_envelope(event, metadata, sequence) { return None; }
     let kind = event["type"].as_str()?;
     let keys: &[&str] = match kind {
