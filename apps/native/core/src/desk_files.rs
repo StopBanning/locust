@@ -197,6 +197,7 @@ mod tests{
         let table=f.ask("workspace:text",vec![json!(csv)]).unwrap();
         assert_eq!(table["mode"],"table");
         assert_eq!(table["workbook"]["sheets"][0]["rows"][0][1],json!({"text":"b","kind":"text"}));
+        std::fs::write(f.folder.join("note.svg"),"<svg/>").unwrap();
         assert_eq!(f.ask("workspace:image",vec![json!("note.svg")]).unwrap()["ok"],false);
         assert_eq!(f.ask("workspace:image",vec![json!("https://example.invalid/pic.png")]).unwrap()["message"],"Not a local image.");
     }
@@ -212,6 +213,11 @@ mod tests{
         assert_eq!(f.ask("workspace:text",vec![json!(f.folder.join("linked.txt"))]).unwrap()["message"],LINKED);
         assert_eq!(f.ask("workspace:image",vec![json!("linked.png")]).unwrap()["message"],"Outside the workspace.");
         assert_eq!(f.ask("workspace:image",vec![json!("outside.png"),json!(f.root)]).unwrap()["message"],"No workspace.");
+        std::fs::write(f.folder.join("inside.png"),"project").unwrap();
+        let alias=f.root.join("alias");std::os::unix::fs::symlink(&f.folder,&alias).unwrap();
+        assert_eq!(f.ask("workspace:image",vec![json!("inside.png"),json!(alias)]).unwrap()["message"],"No workspace.");
+        let below=f.folder.join("outside-dir");std::os::unix::fs::symlink(&f.root,&below).unwrap();
+        assert_eq!(f.ask("workspace:image",vec![json!("outside.png"),json!(below)]).unwrap()["message"],"No workspace.");
         assert_eq!(f.ask("workspace:text",vec![json!("inside.txt")]).unwrap()["ok"],false);
         assert_eq!(f.ask("workspace:image",vec![json!("pic.png"),json!(f.folder),json!("extra")]).unwrap()["ok"],false);
         assert!(crate::text_files::read_for_copy_checked("linked.txt",&f.folder.join("linked.txt"),&[f.folder.clone()]).is_err());
