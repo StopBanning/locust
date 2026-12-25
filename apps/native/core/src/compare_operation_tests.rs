@@ -163,7 +163,12 @@ fn job223_compare_owner_held_after_window_lost_and_dirty_ledger_never_grants_ano
     // Real owner entry consumes the permit and holds its gate across the
     // callback, even after the window's operation lock was released.
     let second_attempt=with_marked_admission(&f.store,&marker,||{
+        // Even a ledger header that has landed does not prove the owner
+        // finished admission; no Keep or second Ask can cross its live gate.
+        crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_held","First","model","fixture","codex",&[],None,
+            &json!({"windowSendId":marker})).unwrap();
         assert!(matches!(begin_operation(&f.store,id),Err(e) if e==UNKNOWN_COMPARISON));
+        std::fs::remove_file(f.store.ledger_dir().unwrap().join("m_held.jsonl")).unwrap();
         assert!(with_marked_admission(&f.store,&marker,||panic!("the same marker was admitted twice")).is_err());
         Err("The fixture refused before launch.".into())
     });
