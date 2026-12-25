@@ -84,12 +84,26 @@ fn job225_real_font_radios_change_the_open_conversation_and_release_preview_face
     let epoch = rune::text::font_epoch();
     for _ in 0..8 { rt.frame(0.016); }
     assert_eq!(rune::text::font_epoch(), epoch, "an unchanged reading list never invalidates measurements");
+    // Runtime::update calls update_if(... true), invalidates the view and
+    // commits it on the next frame even when font choices did not change.
+    for n in 0..8 {
+        rt.update(|s,_| s.settings_panel.error = format!("Reader fixture status {n}"));
+        rt.frame(0.016);
+    }
+    assert_eq!(rune::text::font_epoch(), epoch, "ordinary thread redraws don't rebuild the same palette");
+    rt.update(|s,_| s.settings_panel.error.clear());
     rt.update(|s,_|appearance(s));settle(&mut rt);
     let preview_bytes=base_bytes+crate::look::extra_faces("figtree","geist",true).iter().map(|f|f.bytes.len()).sum::<usize>();
     assert_eq!(rt.embedded_font_sources(),(14,preview_bytes),"the visible previews each require their actual face");
     let preview_epoch = rune::text::font_epoch();
     for _ in 0..8 { rt.frame(0.016); }
     assert_eq!(rune::text::font_epoch(), preview_epoch, "an idle open picker does not rebuild its fonts");
+    for n in 0..8 {
+        rt.update(|s,_| s.settings_panel.error = format!("Reader fixture status {n}"));
+        rt.frame(0.016);
+    }
+    assert_eq!(rune::text::font_epoch(), preview_epoch, "ordinary picker redraws don't rebuild the same palette");
+    rt.update(|s,_| s.settings_panel.error.clear());settle(&mut rt);
     assert!(by_key(&rt,"settings-line-reply-font").rect[1] < by_key(&rt,"settings-line-code-font").rect[1]);
     for (id,label) in [("figtree","Figtree"),("geist","Geist"),("inter","Inter"),("atkinson","Atkinson Hyperlegible Next"),("system","System")] {
         let e=by_key(&rt,&format!("settings-reply-font-{id}"));
