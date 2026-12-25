@@ -275,6 +275,25 @@ mod tests{
         assert_eq!(f.ask("pdf:pages",vec![json!(pdf)]).unwrap()["ok"],false);
     }
     #[test]
+    fn job221_desk_folder_diff_does_not_run_a_repository_textconv_driver(){
+        let f=Fixture::new();
+        let git=|args:&[&str]|assert!(std::process::Command::new("git").args(args).current_dir(&f.folder).status().unwrap().success());
+        git(&["init","-q"]);
+        std::fs::write(f.folder.join(".gitattributes"),"*.txt diff=fixture\n").unwrap();
+        std::fs::write(f.folder.join("tracked.txt"),"old\n").unwrap();
+        git(&["add","."]);git(&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-q","-m","Base"]);
+        let marker=f.root.join("driver-was-called");
+        let script=f.root.join("textconv.sh");
+        std::fs::write(&script,format!("#!/bin/sh\nprintf called > '{}'\ncat \"$1\"\n",marker.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script,std::fs::Permissions::from_mode(0o700)).unwrap();
+        git(&["config","diff.fixture.textconv",&script.to_string_lossy()]);
+        std::fs::write(f.folder.join("tracked.txt"),"new\n").unwrap();
+        let v=crate::desk_project::ProjectHandlers::default().answer(&f.store,Some(&f.folder),&crate::engine_api::InProcess,"folder:diff",&[]).unwrap().to_json_lossy();
+        assert_eq!(v["kind"],"diff");assert!(v["text"].as_str().unwrap().contains("+new"));
+        assert!(!marker.exists(),"browser diff may not execute a configured textconv driver");
+    }
+    #[test]
     fn job221_desk_folder_diff_skips_untracked_outbound_symlink_but_window_keeps_it(){
         let f=Fixture::new();
         let git=|args:&[&str]|assert!(std::process::Command::new("git").args(args).current_dir(&f.folder).status().unwrap().success());
