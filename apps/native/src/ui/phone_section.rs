@@ -2736,6 +2736,7 @@ mod tests {
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         pair_open_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+        push_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     }
 
     impl locust_core::phone_anywhere::RelaySocket for FakeRelayLine {
@@ -2746,6 +2747,10 @@ mod tests {
             let id = val.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
             if matches!(kind, "pair-open" | "github-open" | "github-close" | "remove" | "reset") && id.is_some() {
                 let held = self.pair_open_hold.lock().unwrap().clone();
+                if let Some(held) = held { held(); }
+            }
+            if kind == "push" {
+                let held = self.push_hold.lock().unwrap().take();
                 if let Some(held) = held { held(); }
             }
             let reply = match kind {
@@ -2817,6 +2822,7 @@ mod tests {
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         pair_open_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+        push_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
         /// No line can be made to it: this computer is off the network.
         out_of_reach: Arc<std::sync::atomic::AtomicBool>,
     }
@@ -2843,6 +2849,7 @@ mod tests {
                 notes: Arc::new(std::sync::Mutex::new(Vec::new())),
                 away_letters: Arc::new(std::sync::Mutex::new(Vec::new())),
                 pair_open_hold: Arc::new(Mutex::new(None)),
+                push_hold: Arc::new(Mutex::new(None)),
                 out_of_reach: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }
         }
@@ -2865,6 +2872,7 @@ mod tests {
             let away_letters = Arc::clone(&self.away_letters);
             let out_of_reach = Arc::clone(&self.out_of_reach);
             let pair_open_hold = self.pair_open_hold.clone();
+            let push_hold = self.push_hold.clone();
             Arc::new(move |_url: &str| {
                 if out_of_reach.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("offline".to_owned());
@@ -2880,6 +2888,7 @@ mod tests {
                     notes: Arc::clone(&notes),
                     away_letters: Arc::clone(&away_letters),
                     pair_open_hold: pair_open_hold.clone(),
+                    push_hold: push_hold.clone(),
                 }) as Arc<dyn locust_core::phone_anywhere::RelaySocket>)
             })
         }
@@ -2962,6 +2971,190 @@ mod tests {
         for _ in 0..5{rt.update(|s,tx|{crate::poll(s,0.0,tx);});rt.frame(0.05);}
         assert_eq!(count.load(Ordering::SeqCst),2,"an unknown receipt does not retry itself");
         assert_eq!(sent(&relay,"push"),1);
+    }
+
+    // A real saved phone has a valid offline device and Web Push keys. A
+    // second device (without push) can hold an unrelated local removal
+    // under the phone's serial gate without removing our alert target.
+    fn job219_alert_store(tag: &str) -> (TempRoot, locust_core::store::Store, String) {
+        use locust_core::relay_crypto::{
+            device_id_of, new_pc_keys, p256_generate_keypair, random_bytes, to_base64url,
+        };
+        let (root, store) = temp_store(tag);
+        let pc = new_pc_keys();
+        let dev = new_pc_keys();
+        let other = new_pc_keys();
+        let other_id = device_id_of(&other.public_key);
+        let receiver = p256_generate_keypair();
+        std::fs::write(
+            store.root().join(PHONE_ANYWHERE_FILE),
+            serde_json::json!({
+                "v": 1, "relay": "https://relay.test",
+                "room": to_base64url(&random_bytes(16)),
+                "token": to_base64url(&random_bytes(32)),
+                "key": {"d": to_base64url(&pc.private_key)},
+                "publicKey": pc.public_key,
+                "devices": [
+                    {"name": "Fixture phone", "id": device_id_of(&dev.public_key),
+                     "key": dev.public_key, "added": 1, "seq": 0,
+                     "push": {"endpoint": "https://fcm.googleapis.com/fcm/send/fixture-alert",
+                              "p256dh": to_base64url(&receiver.public_key),
+                              "auth": to_base64url(&random_bytes(16))}},
+                    {"name": "Another fixture", "id": other_id, "key": other.public_key,
+                     "added": 2, "seq": 0}
+                ]
+            }).to_string(),
+        ).unwrap();
+        (root, store, other_id)
+    }
+
+    fn job219_alert_delivery(receipt: &str, tag: &str) -> locust_core::phone_alert_owner::Delivery {
+        locust_core::phone_alert_owner::Delivery {
+            recipient: receipt.to_owned(),
+            kind: locust_core::phone_alerts::AlertKind::Approval,
+            title: "Fixture needs your approval".into(),
+            body: "The turn is paused until you answer.".into(),
+            tag: tag.into(),
+        }
+    }
+
+    // index.ts:10713 gives an alert to the *live* phone link. Hold the
+    // first link's engine response over set_live's handover, before its
+    // caller disposes the returned link. Both links use this same profile,
+    // so the profile gate alone cannot distinguish their receipts.
+    #[test]
+    fn job219_a_replacing_the_live_phone_retires_its_held_alert_receipt() {
+        use std::sync::mpsc;
+        let (_root, store, _) = job219_alert_store("replaced-alert");
+        let old_relay = FakeRelay::new();
+        let new_relay = FakeRelay::new();
+        let (entered, heard) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let wait = Mutex::new(Some(wait));
+        let receipts = Arc::new(Mutex::new(Vec::new()));
+        let reads = receipts.clone();
+        let read = Arc::new(move |receipt: &str, _: bool| {
+            reads.lock().unwrap().push(receipt.to_owned());
+            if let Some(wait) = wait.lock().unwrap().take() {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                Ok(vec![job219_alert_delivery(receipt, "old-link")])
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        let connector = old_relay.connector();
+        let mut rt = Box::new(headless_window_pending(store, move |link| {
+            link.set_test_relay(connector, "https://relay.test", None);
+            link.alert_lane.test_receipt = Some(read);
+            link.alert_lane.test_revision = Some(1);
+        }));
+        pump_until(&mut rt, "connected old phone and waiting receipt", |s| {
+            s.phone_anywhere.as_ref().is_some_and(|p| p.connected)
+                && s.phone_anywhere_link.alert_lane.job.is_some()
+        });
+        heard.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(sent(&old_relay, "push"), 0);
+
+        // This is the real handover, not a synthetic epoch change. Hold the
+        // returned link open so transport shutdown cannot mask a stale push.
+        let next_connector = new_relay.connector();
+        let mut old = None;
+        rt.update(|s, _| {
+            s.phone_anywhere_link.set_test_relay(next_connector, "https://relay.test", None);
+            let next = make_anywhere(s).expect("replacement phone host");
+            old = s.phone_anywhere_link.set_live(Some(next));
+        });
+        let old = old.expect("the previous link is returned to its caller");
+        assert!(old.connected(), "the previous link is still able to send");
+        assert!(rt.find("phone-switch").is_some(), "Settings stays mounted");
+        release.send(()).unwrap();
+        pump_until(&mut rt, "retired alert response and new lease", |s| {
+            s.phone_anywhere_link.alert_lane.job.is_none()
+        });
+        // On the mutant, set_live leaves the epoch unchanged. The old
+        // worker then pushes on its captured old transport, and the new
+        // link incorrectly inherits its lease.
+        let pushes = sent(&old_relay, "push") + sent(&new_relay, "push");
+        let calls = receipts.lock().unwrap().clone();
+        old.dispose();
+        assert_eq!(pushes, 0, "the old link's held receipt must not deliver after handover");
+        assert_eq!(calls.len(), 2, "the replacement asks for its own receipt");
+        assert_ne!(calls[0], calls[1], "the replacement has a fresh lease");
+    }
+
+    // A press of the real Your phone switch withdraws delivery authority
+    // immediately (PhoneSettings.tsx:108–114, main/index.ts:10715–10721).
+    // Hold one push over that press. An unrelated removal holds the
+    // serial gate, so turning off has not yet cleared the target's keys:
+    // only the epoch check between deliveries can suppress the second.
+    #[test]
+    fn job219_a_turning_off_between_phone_alerts_suppresses_the_second_delivery() {
+        use std::sync::mpsc;
+        let (_root, store, other_id) = job219_alert_store("off-between-alerts");
+        let relay = FakeRelay::new();
+        let reads = Arc::new(AtomicU64::new(0));
+        let count = reads.clone();
+        let read = Arc::new(move |receipt: &str, _: bool| {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(vec![
+                    job219_alert_delivery(receipt, "first"),
+                    job219_alert_delivery(receipt, "second"),
+                ])
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        let connector = relay.connector();
+        let mut rt = Box::new(headless_window_pending(store, move |link| {
+            link.set_test_relay(connector, "https://relay.test", None);
+        }));
+        pump_until(&mut rt, "ready live phone", |s| {
+            s.phone_anywhere.as_ref().is_some_and(|p| p.connected)
+                && !s.phone_anywhere_link.phone_busy()
+        });
+
+        // Do real transport work outside the window while retaining the
+        // serial gate. This models a browser's unrelated phone operation.
+        let (hold_remove, remove_enter, release_remove) = held_phone_call();
+        *relay.pair_open_hold.lock().unwrap() = Some(hold_remove);
+        let live = rt.state.phone_anywhere_link.live.clone().unwrap();
+        let remove = std::thread::spawn(move || {
+            live.remove(&other_id);
+        });
+        remove_enter.recv_timeout(Duration::from_secs(30)).expect("unrelated remove holds the serial gate");
+        // Only this particular remove is held, not the later off/reset.
+        *relay.pair_open_hold.lock().unwrap() = None;
+
+        let (hold_push, push_enter, release_push) = held_phone_call();
+        *relay.push_hold.lock().unwrap() = Some(hold_push);
+        rt.update(|s, tx| {
+            // Arm the receipt only when the genuine connection is ready.
+            s.phone_anywhere_link.alert_lane.test_receipt = Some(read);
+            s.phone_anywhere_link.alert_lane.test_revision = Some(1);
+            crate::poll(s, 0.0, tx);
+        });
+        push_enter.recv_timeout(Duration::from_secs(30)).expect("the first push reaches its transport");
+        assert_eq!(sent(&relay, "push"), 1);
+
+        press_key(&mut rt, "phone-switch");
+        assert!(rt.state.phone_anywhere_link.phone_busy(), "the real Off press starts its worker");
+        assert!(rt.state.phone_anywhere_link.shared.live().is_none(), "delivery authority was withdrawn");
+        assert_eq!(sent(&relay, "reset"), 0, "the reset cannot pass the held serial gate yet");
+        release_push.send(()).unwrap();
+        pump_until(&mut rt, "the alert's delivery loop has returned", |s| {
+            s.phone_anywhere_link.alert_lane.job.is_none()
+        });
+        let pushes = sent(&relay, "push");
+        release_remove.send(()).unwrap();
+        remove.join().unwrap();
+        pump_until(&mut rt, "the Off press completes", |s| {
+            !s.phone_anywhere_link.phone_busy()
+                && s.phone_anywhere.as_ref().is_some_and(|p| !p.enabled)
+        });
+        assert_eq!(sent(&relay, "reset"), 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(pushes, 1, "the off link must not send a second alert from its held receipt");
     }
 
     fn headless_phone_window(
