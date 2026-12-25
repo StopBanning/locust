@@ -2462,14 +2462,15 @@ pub(super) fn remove_on_disk(store:&crate::store::Store,id:&str,demo:bool,
         // The native engine exposes a synchronous port, not a fire-and-forget
         // one. This is the shared removal WORKER, never the window thread:
         // invoke Stop here so its request cannot race the profile deletion.
-        // Refused/unavailable Stop still does not veto removal, as in Electron.
+        // A known run's refused Stop still does not veto removal, as in
+        // Electron. An unavailable fresh live list is not a known empty one.
         let engine: &dyn locust_core::engine_api::EngineApi = match &stand_in {
             Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api(),
         };
-        if let Ok(running)=engine.running_now() {
-            for run in running.iter().filter(|run| theirs.contains(*run)) {
-                let _ = engine.stop(run);
-            }
+        let running=engine.running_now().map_err(|_|
+            "Locust could not check that teammate’s running turns. Nothing was removed.")?;
+        for run in running.iter().filter(|run| theirs.contains(*run)) {
+            let _ = engine.stop(run);
         }
     }
     people::remove_teammate(store, id)?;

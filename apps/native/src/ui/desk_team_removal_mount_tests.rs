@@ -3,6 +3,7 @@
 struct DRemoveEngine {
     calls:Mutex<Vec<String>>,
     store:locust_core::store::Store,
+    unknown_running:std::sync::atomic::AtomicBool,
 }
 impl locust_core::engine_api::EngineApi for DRemoveEngine {
     fn send(&self,_:locust_core::native::Send,_:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{panic!("not a send")}
@@ -15,6 +16,10 @@ impl locust_core::engine_api::EngineApi for DRemoveEngine {
     }
     fn owns(&self,_:&str)->bool{false}
     fn running(&self)->Vec<String>{vec!["m_d_removed".into(),"m_d_other".into()]}
+    fn running_now(&self)->Result<Vec<String>,String>{
+        if self.unknown_running.load(Ordering::Acquire){Err("The fixture's fresh list did not answer.".into())}
+        else{Ok(vec!["m_d_removed".into(),"m_d_other".into()])}
+    }
     fn waiting(&self)->Vec<locust_core::approval::Request>{vec![]}
     fn decide(&self,_:&str,_:locust_core::approval::Decision,_:Option<String>)->Result<(),String>{panic!("not Decide")}
     fn answer(&self,_:&str,_:Vec<(String,Vec<String>)>)->Result<(),String>{panic!("not Answer")}
@@ -43,7 +48,7 @@ fn job221_d_browser_remove_stops_only_its_runs_and_uses_the_real_cascade() {
     locust_core::teammate_skills::add(&store,"t_first",&locust_core::tune::TuneSkill{
         name:"fixture-skill".into(),description:"When reading".into(),body:"Check.".into()},Some("cmp_fixture")).unwrap();
     let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
-    let engine=Arc::new(DRemoveEngine{calls:Mutex::default(),store:store.clone()});
+    let engine=Arc::new(DRemoveEngine{calls:Mutex::default(),store:store.clone(),unknown_running:std::sync::atomic::AtomicBool::new(false)});
     rt.update(|s,_|{
         s.home.folder_path=Some(project.to_string_lossy().into_owned());
         s.teammates=crate::native::parse_roster(&team.to_string()).unwrap();
@@ -61,7 +66,17 @@ fn job221_d_browser_remove_stops_only_its_runs_and_uses_the_real_cascade() {
     assert!(engine.calls.lock().unwrap().is_empty());
     desk_frame(&relay,&browser,2,json!([{"kind":"take","id":"take-removal"}]));
     pump_until(&mut rt,"active",|s|s.elsewhere_cover.covered&&job219_desk_answer(&relay,&browser,"take-removal").is_some());
-    desk_frame(&relay,&browser,3,json!([call("remove","teammates:remove",json!("t_first"))]));
+    let team_path=store.root().join("teammates.json");
+    let original=std::fs::read(&team_path).unwrap();
+    engine.unknown_running.store(true,Ordering::Release);
+    desk_frame(&relay,&browser,3,json!([call("unknown-running","teammates:remove",json!("t_first"))]));
+    pump_until(&mut rt,"unknown live list refused",|_|job219_desk_answer(&relay,&browser,"unknown-running").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"unknown-running")["ok"],false);
+    assert_eq!(std::fs::read(&team_path).unwrap(),original,"unknown is not a known empty running list");
+    assert!(engine.calls.lock().unwrap().is_empty());
+    assert_eq!(locust_core::room_store::get(&store,&room.room_id).unwrap().unwrap().teammate_ids,vec!["t_first".to_owned(),"t_second".to_owned()]);
+    engine.unknown_running.store(false,Ordering::Release);
+    desk_frame(&relay,&browser,4,json!([call("remove","teammates:remove",json!("t_first"))]));
     pump_until(&mut rt,"removal lands and Stop issued",|s|
         job219_desk_answer(&relay,&browser,"remove").is_some()&&
         !engine.calls.lock().unwrap().is_empty()&&!s.teammates.iter().any(|t|t.id=="t_first"));
@@ -74,13 +89,13 @@ fn job221_d_browser_remove_stops_only_its_runs_and_uses_the_real_cascade() {
     assert!(locust_core::routines::list(&store).unwrap()["routines"].as_array().unwrap().is_empty());
     assert!(locust_core::tune_lesson_store::list_checked(&store,Some("t_first")).unwrap().is_empty());
     assert!(locust_core::teammate_skills::list_checked(&store,Some("t_first")).unwrap().is_empty());
-    desk_frame(&relay,&browser,4,json!([call("again","teammates:remove",json!("t_first"))]));
+    desk_frame(&relay,&browser,5,json!([call("again","teammates:remove",json!("t_first"))]));
     pump_until(&mut rt,"duplicate refused",|_|job219_desk_answer(&relay,&browser,"again").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"again")["ok"],false);
     assert_eq!(engine.calls.lock().unwrap().len(),1);
     let path=store.root().join("teammates.json");
     std::fs::write(&path,b"damaged").unwrap();
-    desk_frame(&relay,&browser,5,json!([call("damaged","teammates:remove",json!("t_second"))]));
+    desk_frame(&relay,&browser,6,json!([call("damaged","teammates:remove",json!("t_second"))]));
     pump_until(&mut rt,"damaged roster refused",|_|job219_desk_answer(&relay,&browser,"damaged").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"damaged")["ok"],false);
     assert_eq!(std::fs::read(path).unwrap(),b"damaged");
