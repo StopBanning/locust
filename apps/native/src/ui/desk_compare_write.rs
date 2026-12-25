@@ -87,7 +87,7 @@ fn kept(cmp:&Compare)->Result<(),String>{
     if cmp.kept.is_some(){Err("You kept one already; this conversation carries on with it.".into())}else{Ok(())}
 }
 
-fn judge_spoken(store:&crate::store::Store,cmp:&Compare,engine:&dyn EngineApi)->Result<HashMap<String,(String,Option<ColumnCheck>)>,String>{
+pub(super) fn judge_spoken(store:&crate::store::Store,cmp:&Compare,engine:&dyn EngineApi)->Result<HashMap<String,(String,Option<ColumnCheck>)>,String>{
     let until=std::time::Instant::now()+Duration::from_secs(30);
     // Electron checkOf waits for the post-turn slot briefly (index.ts:8211–8218).
     // Never infer "no check" from an unanswered engine read.

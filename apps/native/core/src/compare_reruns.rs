@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::compare::{
-    Compare, CompareRoute, CompareSlotId, CompareStore, CreateCompareInput, RERUN_TIMES,
+    Compare, CompareOperation, CompareRoute, CompareSlotId, CompareStore, CreateCompareInput, RERUN_TIMES,
     RerunProgress, RerunStep, newest_judge_mission_ids, rerun_refusal_of,
 };
 
@@ -31,6 +31,25 @@ pub trait CompareRerunsHost: Send + Sync + 'static {
     fn stop_mission(&self, mission_id: &str);
     fn tidy(&self, compare: &Compare);
     fn tell(&self, compares: Vec<Compare>, progress: Vec<RerunProgress>);
+    // The native owner must distinguish a lost answer from an empty
+    // running list. Existing in-process stand-ins can say what they own.
+    fn live_checked(&self, ids: &[String]) -> Result<Vec<String>, String> {
+        Ok(ids.iter().filter(|id| self.live(id)).cloned().collect())
+    }
+    fn stop_checked(&self, id:&str)->Result<(),String>{ self.stop_mission(id); Ok(()) }
+    fn phase_checked(&self,id:&str)->Result<Option<String>,String>{Ok(self.phase_of(id))}
+    fn begin_checked(&self, compare:&Compare, _operation:Option<&mut CompareOperation>, _stopped:&dyn Fn()->bool)->Result<(),String>{
+        self.begin(compare); Ok(())
+    }
+    fn retry_checked(&self, compare:&Compare, slot:CompareSlotId, _operation:Option<&mut CompareOperation>)->Result<(),String>{
+        let _=self.retry(compare,slot); Ok(())
+    }
+    fn judge_checked(&self,compare:&Compare,route:&CompareRoute,criteria:Option<&str>,panel:&[CompareRoute],
+        _operation:Option<&mut CompareOperation>,_stopped:&dyn Fn()->bool)->Result<Option<String>,String>{
+        Ok(self.judge(compare,route,criteria,panel))
+    }
+    fn tidy_checked(&self, compare:&Compare, _held:bool)->Result<(),String>{self.tidy(compare);Ok(())}
+    fn problem(&self, _origin:&str, _why:&str){}
     fn poll_ms(&self) -> u64 {
         3_000
     }
@@ -90,12 +109,21 @@ impl CompareReruns {
         if !RERUN_TIMES.contains(&times) {
             return Err("Run it again once, or three times.".into());
         }
-        let origin = self
-            .store
-            .get(origin_id)
-            .ok()
-            .flatten()
+        let origin = self.store.get(origin_id)?
             .ok_or_else(|| "That comparison is no longer here.".to_string())?;
+        self.start_using(origin,times,wait_for_checks,Arc::clone(&self.host),None)
+    }
+
+    /// The actual desktop/browser worker has already checked the current
+    /// project under the same operation used by other comparison writes.
+    pub fn start_checked(&self, origin:Compare, times:usize, wait_for_checks:bool,
+        host:Arc<dyn CompareRerunsHost>, operation:CompareOperation)->Result<Compare,String>{
+        self.start_using(origin,times,wait_for_checks,host,Some(operation))
+    }
+
+    fn start_using(&self,origin:Compare,times:usize,wait_for_checks:bool,
+        host:Arc<dyn CompareRerunsHost>,operation:Option<CompareOperation>)->Result<Compare,String>{
+        if !RERUN_TIMES.contains(&times) { return Err("Run it again once, or three times.".into()); }
         if let Some(why) = rerun_refusal_of(&origin) {
             return Err(why.to_owned());
         }
@@ -142,17 +170,17 @@ impl CompareReruns {
         }
         let batch_guard = BatchGuard {
             batches: Arc::clone(&self.batches),
-            host: Arc::clone(&self.host),
+            host: Arc::clone(&host),
             origin_id: origin.compare_id.clone(),
         };
-        self.tell(Vec::new());
+        host.tell(Vec::new(),self.progress());
 
         let store = self.store.clone();
-        let host = Arc::clone(&self.host);
         let batches = Arc::clone(&self.batches);
         let origin_clone = origin.clone();
         thread::spawn(move || {
             let _guard = batch_guard;
+            let _origin_operation=operation;
             for run in 1..=times {
                 let stopped = batches
                     .map
@@ -163,14 +191,12 @@ impl CompareReruns {
                 if stopped {
                     break;
                 }
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_once(&store, &*host, &batches, &origin_clone, run, times);
-                }))
-                .is_err()
-                {
-                    // A panic may have happened after starting a model turn: stop this batch
-                    // without retrying, and let `_guard` clear it.
-                    break;
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_once(&store,&*host,&batches,&origin_clone,run,times,_origin_operation.is_some())
+                })) {
+                    Ok(Ok(()))=>{},
+                    Ok(Err(why))=>{host.problem(&origin_clone.compare_id,&why);break;},
+                    Err(_)=>{host.problem(&origin_clone.compare_id,crate::compare::UNKNOWN_COMPARISON);break;},
                 }
             }
         });
@@ -228,10 +254,10 @@ impl CompareReruns {
                 ids.extend(j.mission_ids.iter().cloned());
                 ids.extend(j.panel_mission_ids.iter().cloned());
             }
-            if ids.iter().any(|id| self.host.live(id)) {
+            if !self.host.live_checked(&ids).is_ok_and(|live|live.is_empty()) {
                 continue;
             }
-            self.host.tidy(&compare);
+            if self.host.tidy_checked(&compare,false).is_err(){continue;}
             if let Ok(over) = self.store.settle(&compare.compare_id) {
                 self.tell(vec![over]);
             }
@@ -307,22 +333,27 @@ fn settled(
     host: &dyn CompareRerunsHost,
     batches: &Arc<Batches>,
     origin_id: &str,
-    ids: impl Fn() -> Vec<String>,
+    ids: impl Fn() -> Result<Vec<String>,String>,
     deadline: Instant,
-) -> bool {
+) -> Result<bool,String> {
     let poll = Duration::from_millis(host.poll_ms().max(1));
+    let mut stop_sent=false;
     loop {
-        let running: Vec<String> = ids().into_iter().filter(|id| host.live(id)).collect();
-        if running.is_empty() {
-            return true;
+        let running=host.live_checked(&ids()?)?;
+        if running.is_empty(){return Ok(!stop_sent);}
+        let stopping=is_stopped(batches,origin_id)||Instant::now()>=deadline;
+        if stopping && !stop_sent{
+            for id in &running{host.stop_checked(id)?;}
+            stop_sent=true;
+            continue;
         }
-        if is_stopped(batches, origin_id) || Instant::now() > deadline {
-            for id in running {
-                host.stop_mission(&id);
-            }
-            return false;
-        }
-        wait_settled_step(batches, origin_id, poll, deadline);
+        if stop_sent {
+            // Never remove a copy whose exact child may still write in it.
+            // Recheck after Stop; an unanswered fresh read keeps the copy.
+            let remaining=deadline.checked_duration_since(Instant::now()).unwrap_or_default();
+            if remaining.is_zero(){return Err(crate::compare::UNKNOWN_COMPARISON.into());}
+            std::thread::sleep(poll.min(remaining));
+        }else{wait_settled_step(batches,origin_id,poll,deadline);}
     }
 }
 
@@ -333,8 +364,9 @@ fn run_once(
     origin: &Compare,
     run: usize,
     times: usize,
-) {
-    let Ok(rerun) = store.create(CreateCompareInput {
+    checked:bool,
+) -> Result<(),String> {
+    let input=CreateCompareInput {
         teammate_id: origin.teammate_id.clone(),
         prompt: origin.prompt.clone(),
         routes: origin.slots.iter().map(|c| c.route.clone()).collect(),
@@ -343,16 +375,15 @@ fn run_once(
         blind: false,
         base: origin.base.clone(),
         rerun_of: Some(origin.compare_id.clone()),
-    }) else {
-        return;
     };
-    let gathered = store
-        .add_rerun(&origin.compare_id, &rerun.compare_id)
-        .unwrap_or_else(|_| origin.clone());
+    let (rerun,mut operation)=if checked{let (row,gate)=store.create_guarded(input)?;(row,Some(gate))}
+        else{(store.create(input)?,None)};
+    // No run starts if its parent link could not be recorded.
+    let gathered=store.add_rerun(&origin.compare_id,&rerun.compare_id)?;
     let wait_for_checks = {
         let mut guard = batches.map.lock().unwrap_or_else(|e| e.into_inner());
         let Some(batch) = guard.get_mut(&origin.compare_id) else {
-            return;
+            return Ok(());
         };
         batch.progress = RerunProgress {
             origin_id: origin.compare_id.clone(),
@@ -366,42 +397,31 @@ fn run_once(
     host.tell(vec![gathered, rerun.clone()], current_progress(batches));
 
     let deadline = Instant::now() + Duration::from_millis(host.run_timeout_ms());
-    let current = || {
-        store
-            .get(&rerun.compare_id)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| rerun.clone())
-    };
-
-    host.begin(&rerun);
-    host.tell(vec![current()], current_progress(batches));
+    let current = || store.get(&rerun.compare_id)?.ok_or_else(|| "That comparison is no longer here.".to_owned());
+    let stopped=||is_stopped(batches,&origin.compare_id);
+    host.begin_checked(&rerun,operation.as_mut(),&stopped)?;
+    host.tell(vec![current()?],current_progress(batches));
 
     let newest = || {
-        current()
-            .slots
-            .iter()
-            .filter_map(|c| c.mission_ids.last().cloned())
-            .collect::<Vec<_>>()
+        Ok(current()?.slots.iter().filter_map(|c| c.mission_ids.last().cloned()).collect::<Vec<_>>())
     };
-    let mut answered = settled(host, batches, &origin.compare_id, newest, deadline);
+    let mut answered = settled(host, batches, &origin.compare_id, newest, deadline)?;
 
     if answered && !is_stopped(batches, &origin.compare_id) && !wait_for_checks {
-        let cur = current();
-        let failed: Vec<CompareSlotId> = cur
-            .slots
-            .iter()
-            .filter_map(|c| {
-                let id = c.mission_ids.last()?;
-                (host.phase_of(id).as_deref() == Some("failed")).then_some(c.slot)
-            })
-            .collect();
+        let cur = current()?;
+        let mut failed=Vec::new();
+        for col in &cur.slots {
+            if let Some(id)=col.mission_ids.last() && host.phase_checked(id)?.as_deref()==Some("failed"){
+                failed.push(col.slot);
+            }
+        }
         for &slot in &failed {
-            let cur_now = current();
-            let _ = host.retry(&cur_now, slot);
+            if stopped(){break;}
+            let cur_now = current()?;
+            host.retry_checked(&cur_now,slot,operation.as_mut())?;
         }
         if !failed.is_empty() {
-            answered = settled(host, batches, &origin.compare_id, newest, deadline);
+            answered = settled(host, batches, &origin.compare_id, newest, deadline)?;
         }
     }
 
@@ -413,7 +433,7 @@ fn run_once(
                 batch.progress.step = RerunStep::Checking;
             }
         }
-        host.tell(vec![current()], current_progress(batches));
+        host.tell(vec![current()?], current_progress(batches));
         answered = wait_for_checks_done(batches, &origin.compare_id, deadline);
     }
 
@@ -427,27 +447,28 @@ fn run_once(
                 batch.progress.step = RerunStep::Judging;
             }
         }
-        host.tell(vec![current()], current_progress(batches));
+        host.tell(vec![current()?], current_progress(batches));
         let panel_routes: Vec<CompareRoute> =
             judge.panel.iter().map(|m| m.route.clone()).collect();
-        let cur_now = current();
-        let why = host.judge(
-            &cur_now,
-            &judge.route,
-            judge.criteria.as_deref(),
-            &panel_routes,
-        );
+        let cur_now = current()?;
+        let why=host.judge_checked(&cur_now,&judge.route,judge.criteria.as_deref(),&panel_routes,operation.as_mut(),&stopped)?;
         if why.is_none() {
-            host.tell(vec![current()], current_progress(batches));
-            let judge_ids = || newest_judge_mission_ids(current().judge.as_ref());
-            settled(host, batches, &origin.compare_id, judge_ids, deadline);
+            host.tell(vec![current()?], current_progress(batches));
+            let judge_ids = || Ok(newest_judge_mission_ids(current()?.judge.as_ref()));
+            settled(host,batches,&origin.compare_id,judge_ids,deadline)?;
         }
     }
 
-    let over = current();
-    host.tidy(&over);
-    let settled_cmp = store.settle(&rerun.compare_id).unwrap_or(over);
-    host.tell(vec![settled_cmp], current_progress(batches));
+    let over=current()?;
+    // Check every recorded run, including previous attempts and judges.
+    let ids:Vec<_>=over.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
+        .chain(over.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
+    if !host.live_checked(&ids)?.is_empty(){return Err(crate::compare::UNKNOWN_COMPARISON.into());}
+    for id in &ids{host.phase_checked(id)?;}
+    host.tidy_checked(&over,checked)?;
+    let settled_cmp=store.settle(&rerun.compare_id)?;
+    host.tell(vec![settled_cmp],current_progress(batches));
+    Ok(())
 }
 
 #[cfg(test)]

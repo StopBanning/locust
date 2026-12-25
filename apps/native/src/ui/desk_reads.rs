@@ -21,6 +21,7 @@ pub(super) struct View {
     generation: u64,
     engine: Option<Arc<PresentationReads>>,
     held: Held,
+    rerun_owner:Option<crate::compare_view::RerunOwner>,
     #[cfg(test)]
     pub(super) before_read: Option<Arc<dyn Fn(&str)+Send+Sync>>,
     #[cfg(test)]
@@ -263,6 +264,7 @@ pub(super) fn publish(s: &State, shared: &Shared) {
 
     view.scope = scope;
     view.engine = engine;
+    view.rerun_owner=crate::compare_view::desk_rerun_owner(s);
 }
 
 fn owned(view: &View, store: &Store) -> Result<Scope,String> {
@@ -453,6 +455,19 @@ pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,sha
 /// draft. No scope lock survives an engine call; the resulting receipt is
 /// returned to that call id even if a new project is shown meanwhile.
 pub(super) fn register_actions(handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
+    for &channel in crate::compare_view::DESK_RERUN_CHANNELS{
+        let store=store.clone();let shared=shared.clone();
+        handlers.insert(channel.into(),Arc::new(move|_,args|{
+            let (scope,owner,engine)={
+                let view=shared.lock().unwrap_or_else(|e|e.into_inner());
+                let scope=owned(&view,&store)?;
+                #[cfg(test)] let engine=view.action_engine.clone();
+                #[cfg(not(test))] let engine=None;
+                (scope,view.rerun_owner.clone(),engine)
+            };
+            crate::compare_view::desk_rerun(&store,scope.workspace.as_deref(),owner,engine,channel,args)
+        }));
+    }
     {
         let store=store.clone();let shared=shared.clone();
         handlers.insert(locust_core::commit_draft::DESK_CHANNEL.to_owned(),Arc::new(move|_,args|{
