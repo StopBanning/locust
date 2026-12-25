@@ -83,6 +83,15 @@ fn job220_d3_routines_create_edit_pause_resume_and_remove_use_the_one_owner() {
     assert!(locust_core::routines::progress::all(&store).unwrap().is_empty());
     desk_frame(&relay,&browser,2,json!([{"kind":"take","id":"routine-take"}]));
     pump_until(&mut rt,"browser takes routine window",|s| s.elsewhere_cover.covered);
+    // Set the actual window waker after the link is open; the old fake
+    // relay callbacks do not have this sender, and no poll follows the
+    // browser's create before we hear its own completion wake.
+    let (wake_send,wake) = std::sync::mpsc::channel();
+    rt.update(|s,_| {
+        setup(s,Arc::new(move||{let _=wake_send.send(());}));
+        mirror_desk(s);
+    });
+    while wake.try_recv().is_ok() {}
     let call = |seq,id,channel,args| {
         let wire = job220_routine_call(&relay,&browser,seq,id,channel,args);
         assert_eq!(wire["ok"],true,"{wire}");
@@ -90,6 +99,7 @@ fn job220_d3_routines_create_edit_pause_resume_and_remove_use_the_one_owner() {
     };
     let made = call(3,"create","routines:create",json!([create.clone()]));
     assert_eq!(made["ok"],true,"{made}");
+    wake.try_recv().expect("the routine action wakes the actual mounted window before answering");
     let row = &made["data"]["routine"];
     let id = row["routineId"].as_str().unwrap().to_owned();
     assert_ne!(id,"rt_forged");
@@ -127,6 +137,10 @@ fn job220_d3_routines_create_edit_pause_resume_and_remove_use_the_one_owner() {
     assert!(locust_core::routines::progress::all(&store).unwrap().is_empty());
     pump_until(&mut rt,"the shared routine owner refreshes its shelf",|s|
         s.routines.file["routines"].as_array().is_some_and(Vec::is_empty));
+    std::fs::write(store.root().join("routines.json"),"{damaged").unwrap();
+    let unknown = call(10,"damaged-pause","routines:pause",json!([id,true]));
+    assert_eq!(unknown,json!({"ok":false,"error":{"code":"ROUTINE_REJECTED","message":"That routine could not be changed."}}));
+    assert_eq!(std::fs::read_to_string(store.root().join("routines.json")).unwrap(),"{damaged");
 }
 
 struct Job220RoutineDriver {
@@ -254,4 +268,30 @@ fn job220_d3_routines_settle_keeps_and_discards_only_the_staged_copy() {
     assert_eq!(std::fs::read_to_string(source).unwrap(),"kept words");
     assert!(!copy.exists());
     assert!(locust_core::routines::progress::get(&store,&discarded).unwrap().unwrap().get("staged").is_none());
+}
+
+#[test]
+fn job220_d3_routines_wait_for_the_same_project_receipt_before_admitting() {
+    use serde_json::json;
+    let (root,store,_project,relay,mut rt,browser) = job220_routine_window("desk-routine-owner-scope");
+    let other = root.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let other = other.canonicalize().unwrap();
+    take_window(&mut rt,&relay,&browser);
+    rt.update(|s,_| {
+        s.home.folder_path = Some(other.to_string_lossy().into_owned());
+        // Hold the routine owner's receipt, while the new general view
+        // has already arrived. The worker may call exactly in this gap.
+        crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    });
+    let create = json!([{"name":"New place","teammateId":"t_fixture",
+        "route":{"runtime":"codex","model":"account-default","mode":"ask"},"steps":["Read"],"learnedFrom":[]}]);
+    let denied = job220_routine_call(&relay,&browser,2,"old-owner","routines:create",create.clone());
+    assert_eq!(denied["ok"],false,"{denied}");
+    assert!(locust_core::routines::progress::all(&store).unwrap().is_empty());
+    rt.update(|s,_| mirror_desk(s));
+    let answer = job220_routine_call(&relay,&browser,3,"current-owner","routines:create",create);
+    assert_eq!(answer["ok"],true,"{answer}");
+    let receipt = job219_read_value(&relay,&browser,"current-owner");
+    assert_eq!(receipt["data"]["routine"]["workspaceId"],locust_core::people::workspace_id(&other));
 }
