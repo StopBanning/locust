@@ -250,3 +250,56 @@ fn job227_comparison_spark_does_not_wake_when_window_hidden_or_motion_reduced(){
     assert!(rt.wake_audit_deadlines()[2].is_none());
     let still=compare_spark(&rt);rt.frame(0.12);assert_eq!(compare_spark(&rt),still);
 }
+
+#[inline(never)]
+fn cover_window(with_watch:bool)->Box<Runtime<State>>{
+    let mut s=State::default();home_cover_scene(&mut s);
+    s.demo=true;s.browser.initialized=true;
+    s.settings_panel.settings.tube="off".into();
+    if with_watch {
+        use locust_core::scout::types::{ScoutSettings,ScoutState};
+        s.scout.state=Some(ScoutState{settings:ScoutSettings{on:true,teammate_id:Some("scout".into()),..Default::default()},cards:vec![],look_ids:vec![],last_look_at:Some((chrono::Utc::now()-chrono::Duration::minutes(2)).to_rfc3339()),model_said:None,today:None,notes:vec![]});
+    }
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,1600.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.poll=Some(crate::poll);rt.on_key=Some(crate::on_key);
+    rt.set_system_reduced_motion(with_watch);rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    rt
+}
+fn source_count(requests:&[(&str,u32,bool,std::time::Duration)],file:&str)->usize {
+    requests.iter().filter(|(source,_,_,_)|source.ends_with(file)).count()
+}
+fn keyboard_modal(rt:&mut Runtime<State>){
+    rt.key(rune::KeyEvent{key:rune::Key::Command('/'),mods:rune::Mods{cmd:true,..Default::default()}});
+    rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);
+    assert!(rt.find("keyboard-sheet").is_some());
+}
+#[test]
+fn job227_home_cover_asks_no_own_frames_when_the_real_sheet_covers_it_or_window_is_hidden(){
+    let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
+    let mut rt=cover_window(false);
+    assert!(rt.find("home-cover").is_some());
+    let (_,awake)=frame(&mut rt,0.1);
+    assert!(source_count(&awake,"home_panel.rs")>0,"visible awake cover has a real cadence");
+    keyboard_modal(&mut rt);
+    let (_,covered)=frame(&mut rt,0.1);
+    assert_eq!(source_count(&covered,"home_panel.rs"),0,"covered Home should not ask its own frame");
+    let (x,y)=rt.find("keyboard-close").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let (_,uncovered)=frame(&mut rt,0.1);
+    assert!(source_count(&uncovered,"home_panel.rs")>0,"same visible Home resumes");
+    rt.set_live_visible(false);let (_,hidden)=frame(&mut rt,0.1);
+    assert_eq!(source_count(&hidden,"home_panel.rs"),0,"hidden Home should not ask its own frame");
+}
+
+#[test]
+fn job227_visible_scout_receipts_share_one_minute_wake_and_modal_stops_it(){
+    let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
+    let mut rt=cover_window(true);
+    assert!(rt.find("scout-watching-receipt").is_some()||rt.find("home-card-watch").is_some(),"actual timed receipt on Home");
+    // Normal interval continues under reduced animation motion because these
+    // are words about time, not animation. One owner, not one per label.
+    let (_,minute)=frame(&mut rt,60.0);
+    assert_eq!(source_count(&minute,"scout_cards.rs"),1,"visible receipt clock asks exactly once in a minute");
+    keyboard_modal(&mut rt);
+    let (_,covered)=frame(&mut rt,60.0);
+    assert_eq!(source_count(&covered,"scout_cards.rs"),0,"a covered receipt does not keep reading time");
+}
