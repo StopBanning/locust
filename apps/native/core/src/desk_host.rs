@@ -14,7 +14,7 @@ use crate::desk_snapshot::{
 use crate::voice_desk::{self, DeskVoice};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, OnceLock, mpsc, atomic::{AtomicBool, Ordering}};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MISSION_APPROVAL_CHANNEL: &str = "mission-approval:request";
@@ -232,15 +232,19 @@ pub struct DeskHostDeps {
     pub changed: Option<Arc<dyn Fn(Option<&str>) + Send + Sync>>,
 }
 
-// The three non-idempotent actions retain admitted request IDs for the
+// Every admitted browser action retains its request ID for the
 // lifetime of a pairing. Never evict the oldest then allow it to be replayed
 // in a new, otherwise-valid sealed frame after the first reply was lost.
 const MOST_ADMITTED_ACTIONS: usize = 16_384;
 struct DeskHostState {
     active: Option<String>,
+    // A forgotten or displaced browser cannot receive an answer from a
+    // job accepted under its former authority, even if it opens again.
+    epochs: HashMap<String, Arc<()>>,
     admitted_actions: HashSet<(String, String)>,
     queues: HashMap<String, Vec<QueuedTell>>,
     queue_order: Vec<String>,
+    flushing: bool,
     snapshot: Option<DeskSnapshot>,
     voice_job: Option<BrowserVoiceJob>,
 }
@@ -252,6 +256,7 @@ enum QueuedTell {
 
 struct BrowserVoiceJob {
     device: String,
+    epoch: Arc<()>,
     cancel: Arc<AtomicBool>,
     cancel_replies: Vec<String>,
 }
@@ -261,10 +266,71 @@ struct VoiceDesk {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+// Desk-host.ts:152–153: calls in a frame run side by side. The phone
+// has a frame worker already, so one pool per host is enough. Read jobs
+// never hold up the independent, ordered action lane. Bounded queues
+// refuse a flood rather than creating one worker per browser call.
+const READ_WORKERS: usize = 4;
+const CALL_QUEUE: usize = 200;
+type Job = Box<dyn FnOnce() + Send>;
+struct Work {
+    run: Job,
+    done: mpsc::Sender<()>,
+}
+struct CallWorkers {
+    read: mpsc::SyncSender<Work>,
+    act: mpsc::SyncSender<Work>,
+}
+impl CallWorkers {
+    fn lane(name: &str, count: usize) -> mpsc::SyncSender<Work> {
+        let (send, receive) = mpsc::sync_channel::<Work>(CALL_QUEUE);
+        let receive = Arc::new(Mutex::new(receive));
+        for _ in 0..count {
+            let jobs = receive.clone();
+            let _ = std::thread::Builder::new().name(name.into()).spawn(move || loop {
+                let next = crate::invariants::lock(&jobs).recv();
+                let Ok(Work { run, done }) = next else { break; };
+                // A panicking injected worker must not consume a pool slot
+                // forever or strand the frame's completion.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+                let _ = done.send(());
+            });
+        }
+        send
+    }
+    fn new() -> Self {
+        Self { read: Self::lane("locust-desk-read", READ_WORKERS), act: Self::lane("locust-desk-act", 1) }
+    }
+    fn submit(&self, access: DeskAccess, work: Work) -> bool {
+        let lane = match access { DeskAccess::Read => &self.read, DeskAccess::Act => &self.act };
+        lane.try_send(work).is_ok()
+    }
+}
+
+type TellFn = Arc<dyn Fn(&str, &[DeskTell]) -> bool + Send + Sync>;
+struct CallContext {
+    state: Arc<Mutex<DeskHostState>>,
+    tell: TellFn,
+    voice: Option<Arc<dyn DeskVoice>>,
+    window: Arc<dyn Fn() -> Option<DeskWindow> + Send + Sync>,
+}
+struct PreparedCall {
+    device: String,
+    id: String,
+    channel: String,
+    access: DeskAccess,
+    epoch: Arc<()>,
+    window: DeskWindow,
+    event: DeskEvent,
+    args: Vec<DeskValue>,
+    handler: DeskHandler,
+}
+
 pub struct DeskHost {
     deps: DeskHostDeps,
     state: Arc<Mutex<DeskHostState>>,
     voice: Option<VoiceDesk>,
+    workers: OnceLock<CallWorkers>,
 }
 
 fn error_words(err: &str) -> String {
@@ -282,13 +348,16 @@ impl DeskHost {
             deps,
             state: Arc::new(Mutex::new(DeskHostState {
                 active: None,
+                epochs: HashMap::new(),
                 admitted_actions: HashSet::new(),
                 queues: HashMap::new(),
                 queue_order: Vec::new(),
+                flushing: false,
                 snapshot: None,
                 voice_job: None,
             })),
             voice: None,
+            workers: OnceLock::new(),
         }
     }
 
@@ -316,6 +385,7 @@ impl DeskHost {
     }
 
     fn enqueue_item(st: &mut DeskHostState, device: &str, item: QueuedTell) {
+        st.epochs.entry(device.to_owned()).or_insert_with(|| Arc::new(()));
         if !st.queues.contains_key(device) {
             st.queue_order.push(device.to_owned());
         }
@@ -324,16 +394,6 @@ impl DeskHost {
 
     fn queue(&self, device: &str, item: DeskTell) {
         Self::enqueue(&mut self.state.lock().unwrap(), device, item);
-    }
-
-    fn answer(&self, device: &str, id: &str, value: &DeskValue) {
-        self.queue(
-            device,
-            DeskTell::ResOk {
-                id: id.to_owned(),
-                value: desk_encode(value),
-            },
-        );
     }
 
     fn refuse(&self, device: &str, id: &str, message: &str, refused: bool) {
@@ -347,19 +407,51 @@ impl DeskHost {
         );
     }
 
-    fn set_active(&self, next: Option<String>) {
-        {
+    fn answer_for(&self, device: &str, epoch: &Arc<()>, id: &str, value: &DeskValue) {
+        let item = DeskTell::ResOk { id: id.to_owned(), value: desk_encode(value) };
+        let mut st = self.state.lock().unwrap();
+        if Self::current(&st, device, epoch) { Self::enqueue(&mut st, device, item); }
+    }
+    fn refuse_for(&self, device: &str, epoch: &Arc<()>, id: &str, message: &str, refused: bool) {
+        let mut st = self.state.lock().unwrap();
+        if Self::current(&st, device, epoch) {
+            Self::enqueue(&mut st, device, DeskTell::ResErr { id: id.to_owned(), message: message.to_owned(), refused });
+        }
+    }
+
+    fn epoch(&self, device: &str) -> Arc<()> {
+        self.state.lock().unwrap().epochs.entry(device.to_owned()).or_insert_with(|| Arc::new(())).clone()
+    }
+
+    fn current(st: &DeskHostState, device: &str, epoch: &Arc<()>) -> bool {
+        st.epochs.get(device).is_some_and(|known| Arc::ptr_eq(known, epoch))
+    }
+
+    fn invalidate(st: &mut DeskHostState, device: &str) {
+        st.epochs.remove(device);
+        st.queues.remove(device);
+        st.queue_order.retain(|d| d != device);
+    }
+
+    fn set_active(&self, next: &str, epoch: &Arc<()>) -> bool {
+        let was = {
             let mut st = self.state.lock().unwrap();
-            if let Some(job) = &st.voice_job
-                && next.as_deref() != Some(job.device.as_str())
+            if !Self::current(&st, next, epoch) { return false; }
+            let was = st.active.replace(next.to_owned());
+            if let Some(previous) = &was
+                && previous != next
             {
+                Self::invalidate(&mut st, previous);
+                Self::enqueue(&mut st, previous, DeskTell::Taken { by: "browser".into() });
+            }
+            if let Some(job) = &st.voice_job && job.device != next {
                 job.cancel.store(true, Ordering::Release);
             }
-            st.active = next.clone();
-        }
-        if let Some(cb) = &self.deps.changed {
-            cb(next.as_deref());
-        }
+            was
+        };
+        if let Some(cb) = &self.deps.changed { cb(Some(next)); }
+        if was.is_none() { (self.deps.cover)(true); }
+        true
     }
 
     pub fn active(&self) -> Option<String> {
@@ -394,136 +486,115 @@ impl DeskHost {
         Some(snapshot_when(snap.at as i64, now_ms))
     }
 
-    pub fn flush(&self) {
-        let batches: Vec<(String, Vec<QueuedTell>)> = {
-            let mut st = self.state.lock().unwrap();
-            let order = std::mem::take(&mut st.queue_order);
-            order
-                .into_iter()
-                .filter_map(|dev| st.queues.remove(&dev).map(|items| (dev, items)))
-                .collect()
-        };
-        for (device, items) in batches {
-            let items: Vec<_> = items.into_iter().map(|item| match item {
-                QueuedTell::Ordinary(tell) => tell,
-                QueuedTell::VoiceTranscript { id, mut value, generation } => {
-                    // A save, stop, or disposal can win after the worker
-                    // queued these words but before the owner's poll sends them.
-                    if self.voice.as_ref().is_none_or(|voice| voice.host.capture_generation() != generation)
-                        || self.active().as_deref() != Some(&device)
-                    {
-                        value = desk_encode(&voice_desk::transcription_result(Err(voice_desk::CANCELLED.into())));
-                    }
-                    DeskTell::ResOk { id, value }
-                }
-            }).collect();
-            let _ = (self.deps.tell)(&device, &items);
+    fn call_context(&self) -> CallContext {
+        CallContext {
+            state: self.state.clone(), tell: self.deps.tell.clone(),
+            voice: self.voice.as_ref().map(|v| v.host.clone()), window: self.deps.window.clone(),
         }
     }
 
-    fn handle_call(&self, device: &str, id: &str, channel: &str, args_raw: &str) {
-        let voice_wire_limit = if channel == voice_desk::TRANSCRIBE {
-            voice_desk::MAX_WIRE_ARGS
-        } else {
-            128
-        };
+    pub fn flush(&self) {
+        self.call_context().flush();
+    }
+
+    fn handle_call(&self, device: &str, id: &str, channel: &str, args_raw: &str,
+        epoch: &Arc<()>, done: &mpsc::Sender<()>, flush_on_answer: bool) -> bool {
+        let voice_wire_limit = if channel == voice_desk::TRANSCRIBE { voice_desk::MAX_WIRE_ARGS } else { 128 };
         if voice_desk::handles(channel) && args_raw.len() > voice_wire_limit {
             self.refuse(device, id, "That call could not be read.", false);
-            return;
+            return false;
         }
         let parsed: Value = match serde_json::from_str(args_raw) {
             Ok(v) => v,
-            Err(_) => {
-                self.refuse(device, id, "That call could not be read.", false);
-                return;
-            }
+            Err(_) => { self.refuse(device, id, "That call could not be read.", false); return false; }
         };
         let Some(arr) = parsed.as_array() else {
             self.refuse(device, id, "That call could not be read.", false);
-            return;
+            return false;
         };
         if let Some(refusal) = on_the_computer(true, channel, arr) {
             self.refuse(device, id, refusal, true);
-            return;
+            return false;
         }
         let access = desk_access(channel, arr).unwrap_or(DeskAccess::Read);
         if access == DeskAccess::Act && self.active().as_deref() != Some(device) {
-            self.refuse(
-                device,
-                id,
-                "Locust is open somewhere else now. Open it here again to do that.",
-                true,
-            );
-            return;
+            self.refuse(device, id, "Locust is open somewhere else now. Open it here again to do that.", true);
+            return false;
         }
         let voice = self.voice.as_ref().filter(|_| voice_desk::handles(channel));
         let handler = self.deps.handlers.lock().unwrap().get(channel).cloned();
         if voice.is_none() && handler.is_none() {
             self.refuse(device, id, "Locust on your computer does not know that call.", false);
-            return;
+            return false;
         }
         let Some(win) = (self.deps.window)() else {
-            self.refuse(
-                device,
-                id,
-                "Locust’s window on your computer is closed. Open Locust there again.",
-                false,
-            );
-            return;
+            self.refuse(device, id, "Locust’s window on your computer is closed. Open Locust there again.", false);
+            return false;
         };
         if win.destroyed || win.web_contents.destroyed {
-            self.refuse(
-                device,
-                id,
-                "Locust’s window on your computer is closed. Open Locust there again.",
-                false,
-            );
-            return;
+            self.refuse(device, id, "Locust’s window on your computer is closed. Open Locust there again.", false);
+            return false;
         }
-        let event = DeskEvent {
-            sender_id: win.web_contents.id,
-            sender_frame_id: win.web_contents.main_frame_id,
-            process_id: win.web_contents.process_id,
-        };
+        let event = DeskEvent { sender_id: win.web_contents.id,
+            sender_frame_id: win.web_contents.main_frame_id, process_id: win.web_contents.process_id };
         let decoded_args: Vec<DeskValue> = arr.iter().cloned().map(decode_value).collect();
+        // This is the existing special voice controller. Its cancel must
+        // remain able to latch the recording, not wait for transcription.
+        // Voice actions take their place in the same action lane, using a
+        // short turn there while the controller admits/cancels its own job.
+        let voice_turn = voice.is_some() && access == DeskAccess::Act;
+        let mut st = self.state.lock().unwrap();
+        let why = if access == DeskAccess::Act && st.active.as_deref() != Some(device) {
+            Some("Locust is open somewhere else now. Open it here again to do that.")
+        } else if !Self::current(&st, device, epoch) {
+            // A displaced or forgotten browser cannot admit this request.
+            return false;
+        } else if access == DeskAccess::Act && st.admitted_actions.contains(&(device.to_owned(), id.to_owned())) {
+            Some("That request was already received. Check what happened before asking again.")
+        } else if access == DeskAccess::Act && st.admitted_actions.len() >= MOST_ADMITTED_ACTIONS {
+            Some("Locust cannot safely take another action from this browser. Use Locust on your computer.")
+        } else {
+            if access == DeskAccess::Act { st.admitted_actions.insert((device.to_owned(), id.to_owned())); }
+            None
+        };
+        if let Some(why) = why { drop(st); self.refuse(device, id, why, true); return false; }
+        let workers = self.workers.get_or_init(CallWorkers::new);
         if let Some(voice) = voice {
-            self.handle_voice(voice, device, id, channel, win, decoded_args);
-            return;
-        }
-        let Some(handler) = handler else { return };
-        if crate::desk_actions::CHANNELS.contains(&channel) {
-            let mut st = self.state.lock().unwrap();
-            // One acceptance edge after the handler/window exist. No lock
-            // held while the engine runs, or when a reply is queued.
-            let why = if st.active.as_deref() != Some(device) {
-                Some("Locust is open somewhere else now. Open it here again to do that.")
-            } else if st.admitted_actions.contains(&(device.to_owned(), id.to_owned())) {
-                Some("That request was already received. Check what happened before asking again.")
-            } else if st.admitted_actions.len() >= MOST_ADMITTED_ACTIONS {
-                Some("Locust cannot safely take another action from this browser. Use Locust on your computer.")
+            // The special controller still handles its own readiness and
+            // recording worker. For an action reserve a FIFO turn atomically
+            // with admission, then release it after handle_voice returns.
+            if voice_turn {
+                let (go, turn) = mpsc::channel();
+                let (release, released) = mpsc::channel();
+                let (noted, _) = mpsc::channel();
+                let queued = workers.submit(access, Work { done: noted, run: Box::new(move || {
+                    if go.send(()).is_ok() { let _ = released.recv(); }
+                }) });
+                drop(st);
+                if !queued { self.refuse(device, id, "Locust on your computer could not do that.", false); return false; }
+                if turn.recv().is_ok()
+                    && { let st = self.state.lock().unwrap(); Self::current(&st, device, epoch) && st.active.as_deref() == Some(device) }
+                { self.handle_voice(voice, device, id, channel, win, decoded_args, epoch); }
+                let _ = release.send(());
             } else {
-                st.admitted_actions.insert((device.to_owned(), id.to_owned()));
-                None
-            };
-            drop(st);
-            if let Some(why) = why { self.refuse(device, id, why, true); return; }
-        }
-        match handler(&event, &decoded_args) {
-            Ok(val) => {
-                if access == DeskAccess::Read {
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    let key = snapshot_key(channel, &decoded_args);
-                    let mut st = self.state.lock().unwrap();
-                    let next = snapshot_with(st.snapshot.as_ref(), &key, val.to_json_lossy(), now_ms);
-                    st.snapshot = Some(next);
-                }
-                self.answer(device, id, &val);
+                drop(st);
+                self.handle_voice(voice, device, id, channel, win, decoded_args, epoch);
             }
-            Err(err) => self.refuse(device, id, &error_words(&err), false),
+            return false;
         }
+        let Some(handler) = handler else { return false; };
+        let call = PreparedCall { device: device.into(), id: id.into(), channel: channel.into(),
+            access, epoch: epoch.clone(), window: win, event, args: decoded_args, handler };
+        let context = self.call_context();
+        // The nonblocking enqueue and admission share the lock: concurrent
+        // frames cannot reverse two accepted mutations before the FIFO.
+        let queued = workers.submit(access, Work { done: done.clone(), run: Box::new(move || {
+            context.run(call);
+            if flush_on_answer { context.flush(); }
+        }) });
+        drop(st);
+        if !queued { self.refuse(device, id, "Locust on your computer could not do that.", false); }
+        queued
     }
 
     fn handle_voice(
@@ -534,24 +605,25 @@ impl DeskHost {
         channel: &str,
         window: DeskWindow,
         args: Vec<DeskValue>,
+        epoch: &Arc<()>,
     ) {
         use voice_desk::{CANCEL, READY, SETTINGS, TRANSCRIBE, public_settings, transcription_result};
         match channel {
             // These are live conditions, not authority to record while the
             // computer is offline. Do not cache key presence or consent here.
             SETTINGS if !args.is_empty() => {
-                self.refuse(device, id, "That call could not be read.", false);
+                self.refuse_for(device, epoch, id, "That call could not be read.", false);
             }
             SETTINGS => match voice.host.settings() {
-                Ok(settings) => self.answer(device, id, &public_settings(settings)),
-                Err(why) => self.refuse(device, id, &error_words(&why), false),
+                Ok(settings) => self.answer_for(device, epoch, id, &public_settings(settings)),
+                Err(why) => self.refuse_for(device, epoch, id, &error_words(&why), false),
             },
-            READY => self.answer(device, id, &voice_desk::ready(voice.host.as_ref(), &args)),
+            READY => self.answer_for(device, epoch, id, &voice_desk::ready(voice.host.as_ref(), &args)),
             CANCEL => {
                 let mut st = self.state.lock().unwrap();
                 let active_here = st.active.as_deref() == Some(device);
                 if let Some(job) = &mut st.voice_job
-                    && active_here && job.device == device
+                    && active_here && job.device == device && Arc::ptr_eq(&job.epoch, epoch)
                 {
                     // This latch is shared with the exact recording, even if
                     // its worker has not reached the computer's voice host.
@@ -562,34 +634,34 @@ impl DeskHost {
                         return;
                     }
                     drop(st);
-                    self.refuse(device, id, "Voice typing is already stopping.", false);
+                    self.refuse_for(device, epoch, id, "Voice typing is already stopping.", false);
                     return;
                 }
                 drop(st);
-                self.answer(device, id, &DeskValue::Undefined);
+                self.answer_for(device, epoch, id, &DeskValue::Undefined);
             }
             TRANSCRIBE => {
                 let (wav, mode) = match voice_desk::capture(args) {
                     Ok(capture) => capture,
-                    Err(answer) => { self.answer(device, id, &answer); return; }
+                    Err(answer) => { self.answer_for(device, epoch, id, &answer); return; }
                 };
                 let generation = voice.host.capture_generation();
                 let cancel = Arc::new(AtomicBool::new(false));
                 {
                     let mut st = self.state.lock().unwrap();
-                    if st.active.as_deref() != Some(device) {
+                    if st.active.as_deref() != Some(device) || !Self::current(&st, device, epoch) {
                         drop(st);
-                        self.refuse(device, id, "Locust is open somewhere else now. Open it here again to do that.", true);
+                        self.refuse_for(device, epoch, id, "Locust is open somewhere else now. Open it here again to do that.", true);
                         return;
                     }
                     if st.voice_job.is_some() {
                         drop(st);
-                        self.answer(device, id, &transcription_result(Err(
+                        self.answer_for(device, epoch, id, &transcription_result(Err(
                             "Voice typing is already working. Your message is unchanged.".into()
                         )));
                         return;
                     }
-                    st.voice_job = Some(BrowserVoiceJob { device: device.into(), cancel: cancel.clone(), cancel_replies: Vec::new() });
+                    st.voice_job = Some(BrowserVoiceJob { device: device.into(), epoch: epoch.clone(), cancel: cancel.clone(), cancel_replies: Vec::new() });
                 }
                 let state = self.state.clone();
                 let host = voice.host.clone();
@@ -598,6 +670,7 @@ impl DeskHost {
                 let owner = device.to_owned();
                 let answer_id = id.to_owned();
                 let worker_cancel = cancel.clone();
+                let worker_epoch = epoch.clone();
                 let spawned = std::thread::Builder::new().name("locust-desk-voice".into()).spawn(move || {
                     // Recheck the originating window before forwarding the recording.
                     if current_window().as_ref() != Some(&window) {
@@ -618,7 +691,7 @@ impl DeskHost {
                     let mut st = state.lock().unwrap();
                     if st.voice_job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.cancel, &worker_cancel)) {
                         let job = st.voice_job.take().expect("matched job");
-                        if st.active.as_deref() == Some(owner.as_str()) {
+                        if st.active.as_deref() == Some(owner.as_str()) && Self::current(&st, &owner, &worker_epoch) {
                             let result = if window_still_here && capture_still_current && !worker_cancel.load(Ordering::Acquire) {
                                 result
                             } else {
@@ -648,10 +721,10 @@ impl DeskHost {
                     let job = self.state.lock().unwrap().voice_job.take();
                     if let Some(job) = job {
                         for id in job.cancel_replies {
-                            self.answer(device, &id, &DeskValue::Undefined);
+                            self.answer_for(device, epoch, &id, &DeskValue::Undefined);
                         }
                     }
-                    self.answer(device, id, &transcription_result(Err(
+                    self.answer_for(device, epoch, id, &transcription_result(Err(
                         "Voice typing could not start here. Your message is unchanged.".into()
                     )));
                 }
@@ -669,12 +742,30 @@ impl DeskHost {
     }
 
     pub fn handle(&self, device: &str, asks: &[DeskAsk]) {
+        self.handle_frame(device, asks, false);
+    }
+
+    fn handle_frame(&self, device: &str, asks: &[DeskAsk], send_ready: bool) {
+        let epoch = self.epoch(device);
+        // A frame with just one actual callback keeps the established
+        // hello/take/reply/refusal batch. A batch of calls, such as boot,
+        // hands every call to its lane without waiting on the first one.
+        let calls = {
+            let registry = self.deps.handlers.lock().unwrap();
+            asks.iter().filter(|ask| matches!(ask, DeskAsk::Call{channel,..}
+                if registry.contains_key(channel) || (self.voice.is_some() && voice_desk::handles(channel)))).count()
+        };
+        let parallel = calls > 1;
+        let (done, finished) = mpsc::channel();
+        let mut pending = 0;
         for ask in asks {
+            if !Self::current(&self.state.lock().unwrap(), device, &epoch) { break; }
             match ask {
                 DeskAsk::Hello { id } => match (self.deps.hello)() {
                     Err(_) => {
-                        self.refuse(
+                        self.refuse_for(
                             device,
+                            &epoch,
                             id,
                             "Locust on your computer could not say what it is.",
                             false,
@@ -692,96 +783,180 @@ impl DeskHost {
                         obj.insert("computer".into(), json!(info.computer));
                         obj.insert("theme".into(), json!(info.theme));
                         obj.insert("active".into(), json!(active_str));
-                        self.answer(device, id, &DeskValue::Json(Value::Object(obj)));
+                        self.answer_for(device, &epoch, id, &DeskValue::Json(Value::Object(obj)));
                     }
                 },
                 DeskAsk::Take { id } => {
-                    let was = self.active();
-                    self.set_active(Some(device.to_owned()));
-                    if let Some(prev) = &was
-                        && prev != device
-                    {
-                        self.queue(prev, DeskTell::Taken { by: "browser".into() });
+                    if self.set_active(device, &epoch) {
+                        self.answer_for(device, &epoch, id, &DeskValue::Json(json!(true)));
                     }
-                    if was.is_none() {
-                        (self.deps.cover)(true);
-                    }
-                    self.answer(device, id, &DeskValue::Json(json!(true)));
-                }
+                },
                 DeskAsk::Replay { id, what } => {
                     if what == "approvals" && self.active().as_deref() == Some(device) {
-                        for req in (self.deps.waiting)() {
-                            self.queue(
-                                device,
-                                DeskTell::Ev {
+                        let waiting = (self.deps.waiting)();
+                        let mut st = self.state.lock().unwrap();
+                        if Self::current(&st, device, &epoch) && st.active.as_deref() == Some(device) {
+                            for req in waiting {
+                                Self::enqueue(&mut st, device, DeskTell::Ev {
                                     channel: MISSION_APPROVAL_CHANNEL.into(),
                                     args: desk_encode_args(&[DeskValue::Json(req)]),
-                                },
-                            );
+                                });
+                            }
                         }
                     }
-                    self.answer(device, id, &DeskValue::Json(json!(true)));
+                    self.answer_for(device, &epoch, id, &DeskValue::Json(json!(true)));
                 }
                 DeskAsk::Call { id, channel, args } => {
-                    self.handle_call(device, id, channel, args);
+                    if self.handle_call(device, id, channel, args, &epoch, &done, send_ready && parallel) {
+                        if parallel { pending += 1; } else { let _ = finished.recv(); }
+                    }
                 }
             }
+        }
+        if !send_ready {
+            // Direct callers need a completed response/snapshot. The phone
+            // callback does not wait for parallel reads: those workers tell
+            // ready answers and the next sealed frame can be admitted.
+            for _ in 0..pending { let _ = finished.recv(); }
         }
     }
 
     pub fn mirror(&self, channel: &str, args: &[DeskValue]) {
-        let Some(dev) = self.active() else {
-            return;
-        };
-        if !is_desk_event(channel) {
-            return;
+        if !is_desk_event(channel) { return; }
+        let mut st = self.state.lock().unwrap();
+        if let Some(dev) = st.active.clone() {
+            Self::enqueue(&mut st, &dev, DeskTell::Ev {
+                channel: channel.to_owned(), args: desk_encode_args(args),
+            });
         }
-        self.queue(
-            &dev,
-            DeskTell::Ev {
-                channel: channel.to_owned(),
-                args: desk_encode_args(args),
-            },
-        );
     }
 
     pub fn take_back(&self) {
-        let Some(was) = self.active() else {
-            return;
-        };
-        self.set_active(None);
-        self.queue(&was, DeskTell::Taken { by: "computer".into() });
+        {
+            let mut st = self.state.lock().unwrap();
+            let Some(was) = st.active.take() else { return; };
+            if let Some(job) = &st.voice_job { job.cancel.store(true, Ordering::Release); }
+            Self::invalidate(&mut st, &was);
+            Self::enqueue(&mut st, &was, DeskTell::Taken { by: "computer".into() });
+        }
+        if let Some(cb) = &self.deps.changed { cb(None); }
         (self.deps.cover)(false);
     }
 
     pub fn forget(&self, device: &str) {
-        {
+        let was_active = {
             let mut st = self.state.lock().unwrap();
-            // Revoke voice before clearing any queued words, under one lock.
-            if let Some(job) = &st.voice_job
-                && job.device == device
-            {
+            if let Some(job) = &st.voice_job && job.device == device {
                 job.cancel.store(true, Ordering::Release);
             }
-            st.queues.remove(device);
-            st.queue_order.retain(|d| d != device);
+            Self::invalidate(&mut st, device);
             st.admitted_actions.retain(|(owner, _)| owner != device);
-        }
-        if self.active().as_deref() == Some(device) {
-            self.take_back();
+            if st.active.as_deref() == Some(device) {
+                st.active = None;
+                Self::enqueue(&mut st, device, DeskTell::Taken { by: "computer".into() });
+                true
+            } else { false }
+        };
+        if was_active {
+            if let Some(cb) = &self.deps.changed { cb(None); }
+            (self.deps.cover)(false);
         }
     }
 }
 
 impl Drop for DeskHost {
     fn drop(&mut self) {
-        if self.voice.is_some() {
+        let mut st = self.state.lock().unwrap();
+        if let Some(job) = st.voice_job.take() { job.cancel.store(true, Ordering::Release); }
+        // Queued callbacks are not entitled to a result from a closed host.
+        st.active = None;
+        st.epochs.clear();
+        st.queues.clear();
+        st.queue_order.clear();
+    }
+}
+
+impl CallContext {
+    fn run(&self, call: PreparedCall) {
+        {
+            let st = self.state.lock().unwrap();
+            if !DeskHost::current(&st, &call.device, &call.epoch)
+                || (call.access == DeskAccess::Act && st.active.as_deref() != Some(&call.device))
+            { return; }
+        }
+        // Acceptance of a call belongs to the sender it resolved. A
+        // callback that was queued while the window closed does not run
+        // against a newly opened one.
+        let same_window = (self.window)().as_ref() == Some(&call.window);
+        {
+            let st = self.state.lock().unwrap();
+            if !DeskHost::current(&st, &call.device, &call.epoch)
+                || (call.access == DeskAccess::Act && st.active.as_deref() != Some(&call.device))
+            { return; }
+        }
+        let result = if same_window {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (call.handler)(&call.event, &call.args)))
+                .unwrap_or_else(|_| Err(String::new()))
+        } else { Err("Locust’s window on your computer is closed. Open Locust there again.".into()) };
+        let mut st = self.state.lock().unwrap();
+        if !DeskHost::current(&st, &call.device, &call.epoch) { return; }
+        let item = match result {
+            Ok(val) => {
+                if call.access == DeskAccess::Read {
+                    let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+                    let key = snapshot_key(&call.channel, &call.args);
+                    st.snapshot = Some(snapshot_with(st.snapshot.as_ref(), &key, val.to_json_lossy(), at));
+                }
+                DeskTell::ResOk { id: call.id, value: desk_encode(&val) }
+            }
+            Err(err) => DeskTell::ResErr { id: call.id, message: error_words(&err), refused: false },
+        };
+        DeskHost::enqueue(&mut st, &call.device, item);
+    }
+
+    fn flush(&self) {
+        // Electron serializes batches (desk-host.ts:90–91). A caller never
+        // waits behind a flusher on the line: it will also drain what was
+        // queued during its tell, then give up ownership under that same
+        // lock. No timer, no lost wake at the empty-to-idle boundary.
+        {
             let mut st = self.state.lock().unwrap();
-            if let Some(job) = st.voice_job.take() {
-                job.cancel.store(true, Ordering::Release);
+            if st.flushing { return; }
+            st.flushing = true;
+        }
+        loop {
+            let batches: Vec<(String, Arc<()>, Vec<QueuedTell>)> = {
+                let mut st = self.state.lock().unwrap();
+                if st.queue_order.is_empty() {
+                    st.flushing = false;
+                    return;
+                }
+                let order = std::mem::take(&mut st.queue_order);
+                order.into_iter().filter_map(|dev| {
+                    let epoch = st.epochs.get(&dev)?.clone();
+                    st.queues.remove(&dev).map(|items| (dev, epoch, items))
+                }).collect()
+            };
+            for (device, epoch, items) in batches {
+                let items: Vec<_> = items.into_iter().map(|item| match item {
+                    QueuedTell::Ordinary(tell) => tell,
+                    QueuedTell::VoiceTranscript { id, mut value, generation } => {
+                        if self.voice.as_ref().is_none_or(|voice| voice.capture_generation() != generation)
+                            || self.state.lock().unwrap().active.as_deref() != Some(&device)
+                        { value = desk_encode(&voice_desk::transcription_result(Err(voice_desk::CANCELLED.into()))); }
+                        DeskTell::ResOk { id, value }
+                    }
+                }).collect();
+                // This is delivery admission. A batch that is already on
+                // the wire cannot be recalled, but revoked queued work is
+                // never admitted again. No state lock across the tell.
+                if DeskHost::current(&self.state.lock().unwrap(), &device, &epoch) {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tell)(&device, &items)));
+                }
             }
         }
     }
+
 }
 
 // ---- On the phone link (index.ts `desk: { frame, forget }`) -----------------------------------------------------------
@@ -831,7 +1006,7 @@ pub fn desk_tell_json(tell: &DeskTell) -> Value {
 impl crate::phone_anywhere::DeskCallbacks for DeskHost {
     fn frame(&self, device: &str, asks: Vec<Value>) {
         let asks: Vec<DeskAsk> = asks.iter().filter_map(desk_ask_of).collect();
-        self.handle(device, &asks);
+        self.handle_frame(device, &asks, true);
         self.flush();
     }
 
