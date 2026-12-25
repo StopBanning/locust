@@ -13,7 +13,7 @@ pub const CHANNELS: &[&str] = &[
     "workspace-settings:read", "teammates:list", "groups:list", "rooms:list",
     "folder:list", "routines:list", "memory:list", "runtime:commands", "compare:list",
     "teammate:tune-lesson-list", "teammate:skills-list", "conversation:references",
-    "mission:storage", "panel-runs:list",
+    "mission:storage", "panel-runs:list", "own-commands:list",
 ];
 
 const UNREADABLE: &str = "The saved record could not be read.";
@@ -335,6 +335,70 @@ fn skills(store: &Store) -> Result<Value,String> {
     }).collect::<Vec<_>>()}))
 }
 
+/// main/index.ts:5449–5462; main/own-command-ipc.ts:18–53;
+/// main/terminal-folder.ts:5–27. A browser can name the conversation or
+/// teammate, never the command directory. No worktree lookup is launched.
+fn own_commands_list(store: &Store, workspace: Option<&Path>, args: &[DeskValue]) -> Result<Value, String> {
+    const BAD: &str = "The command request was refused.";
+    let empty = json!({});
+    let input = match args {
+        [] | [DeskValue::Undefined] | [DeskValue::Json(Value::Null)] => &empty,
+        [DeskValue::Json(v)] if v.is_object() => v,
+        _ => return Err(BAD.into()),
+    };
+    let obj = input.as_object().expect("command context");
+    if obj.keys().any(|key| !matches!(key.as_str(),"missionId"|"teammateId")) { return Err(BAD.into()); }
+    let id = |key: &str| -> Result<Option<&str>,String> {
+        match obj.get(key) {
+            None => Ok(None),
+            Some(Value::String(id)) if crate::ledger::safe_id(id) => Ok(Some(id)),
+            _ => Err(BAD.into()),
+        }
+    };
+    let requested_owner = id("teammateId")?;
+    let mission = id("missionId")?;
+    let roster = teammates(store)?;
+    let mut folder = workspace.map(Path::to_path_buf);
+    let owner = if let Some(mission) = mission {
+        let metadata = crate::references::desk_mission_metadata(store, mission)?;
+        folder = match metadata.workspace_id.as_deref() {
+            Some(workspace_id) if workspace.is_some_and(|path| crate::people::workspace_id(path)==workspace_id) =>
+                workspace.map(Path::to_path_buf),
+            Some(workspace_id) if workspace_id != "native" => {
+                let list = folders(store, workspace)?;
+                list["folders"].as_array().into_iter().flatten().find(|row| row["id"] == workspace_id)
+                    .and_then(|row| row["path"].as_str()).map(std::path::PathBuf::from)
+            }
+            _ => None,
+        };
+        roster["missionOwners"][mission].as_str()
+    } else { requested_owner };
+    if let Some(owner) = owner {
+        let teammate = roster["teammates"].as_array().into_iter().flatten().find(|row| row["teammateId"] == owner)
+            .ok_or("That teammate is no longer on the roster.")?;
+        if teammate["worktree"] == true {
+            // Electron resolves a validated live worktree via git. This read
+            // must not launch git or silently name its parent folder instead.
+            return Err("The teammate's working copy could not be read.".into());
+        }
+        if let Some(path) = teammate["folder"].as_str() { folder = Some(path.into()); }
+    }
+    if mission.is_some() && folder.is_none() { return Err("That conversation's folder could not be read.".into()); }
+    if let Some(ref mut chosen) = folder {
+        if !chosen.is_absolute() || !chosen.is_dir() { return Err("That folder could not be read.".into()); }
+        *chosen=chosen.canonicalize().map_err(|_| "That folder could not be read.")?;
+    }
+    let commands = crate::own_commands::commands_checked(store.electron(),folder.as_deref())?
+        .into_iter().map(|command| {
+            let mut public=json!({"name":command.name,"source":command.source.as_str()});
+            if let Some(description)=command.description { public["description"]=json!(description); }
+            if let Some(teammate)=command.teammate { public["teammate"]=json!(teammate); }
+            if let Some(mode)=command.mode { public["mode"]=json!(mode); }
+            public
+        }).collect::<Vec<_>>();
+    Ok(json!({"ok":true,"commands":commands}))
+}
+
 fn panel_runs(store: &Store) -> Result<Value,String> {
     let file = read_json(&store.electron().join("panel-runs.json"))?.unwrap_or_else(|| json!({"missionIds":[]}));
     let ids = file["missionIds"].as_array().ok_or(UNREADABLE)?;
@@ -379,6 +443,8 @@ pub fn read(store: &Store, workspace: Option<&Path>, channel:&str,args:&[DeskVal
             };
             crate::references::desk_list(store, mission).unwrap_or_else(|message|json!({"ok":false,"message":message}))
         }
+        "own-commands:list" => own_commands_list(store,workspace,args)
+            .unwrap_or_else(|message|json!({"ok":false,"message":message})),
         _ if !no_args => return Err(REFUSED.into()),
         "workspace-settings:read" => workspace_settings(store,workspace)?,
         "teammates:list" => wrap(teammates(store),"TEAMMATES_UNAVAILABLE","The local teammate roster could not be read."),
@@ -608,6 +674,68 @@ mod tests {
             assert_eq!(request(&store,None,"teammates:list",&[]),
                 json!({"ok":false,"error":{"code":"TEAMMATES_UNAVAILABLE","message":"The local teammate roster could not be read."}}),"{value}");
         }
+    }
+
+    #[test]
+    fn job219_own_commands_list_names_only_the_host_folder_and_public_command_metadata() {
+        let (temp,store)=fixture();
+        let current=temp.path().join("current");
+        let chosen=temp.path().join("chosen");
+        let global=crate::own_commands::global_dir(store.electron());
+        let first=crate::own_commands::project_dir(&current);
+        let second=crate::own_commands::project_dir(&chosen);
+        for dir in [&global,&first,&second] { std::fs::create_dir_all(dir).unwrap(); }
+        std::fs::write(global.join("global.md"),"private global body").unwrap();
+        std::fs::write(first.join("current.md"),"private current body").unwrap();
+        std::fs::write(second.join("chosen.md"),"---\ndescription: Inspect the diff\nmode: ask\n---\nprivate command body !`echo no`").unwrap();
+        put(store.root(), "teammates.json", json!({"schemaVersion":1,"teammates":[{
+            "teammateId":"t_owner","name":"Teammate","hue":crate::native::HUES[0],"role":crate::native::ROLES[0],
+            "createdAt":"2026-01-01T00:00:00Z","folder":chosen
+        }],"missionOwners":{"m_known":"t_owner"}}));
+        let ledger=store.ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let metadata=json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+            "missionId":"m_known","prompt":"read","runtime":"codex","model":"fixture",
+            "createdAt":"2026-01-01T00:00:00Z","workspaceId":crate::people::workspace_id(&current)
+        }});
+        std::fs::write(ledger.join("m_known.jsonl"),format!("{metadata}\n")).unwrap();
+        let args=[DeskValue::Json(json!({"missionId":"m_known"}))];
+        let expected=json!({"ok":true,"commands":[{"name":"global","source":"global"},
+            {"name":"chosen","source":"project","description":"Inspect the diff","mode":"ask"}]});
+        assert_eq!(request(&store,Some(&current),"own-commands:list",&args),expected);
+        assert_eq!(request(&store,Some(&current),"own-commands:list",&[DeskValue::Json(json!({"teammateId":"t_owner"}))]),expected);
+        assert_eq!(request(&store,Some(&current),"own-commands:list",&[])["commands"][1]["name"],"current");
+        for bad in [json!({"folder":chosen}),json!({"teammateId":"t_unknown"}),json!({"missionId":"m_unknown"})] {
+            assert_eq!(request(&store,Some(&current),"own-commands:list",&[DeskValue::Json(bad)])["ok"],false);
+        }
+    }
+
+    #[test]
+    fn job219_own_commands_list_refuses_an_unreadable_directory_and_roster() {
+        let (temp,store)=fixture();
+        let folder=temp.path().join("current");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(folder.join(".locust")).unwrap();
+        let root=crate::own_commands::project_dir(&folder);
+        std::fs::write(&root,"not a directory").unwrap();
+        assert_eq!(request(&store,Some(&folder),"own-commands:list",&[])["ok"],false);
+        std::fs::remove_file(&root).unwrap();
+        assert_eq!(request(&store,Some(&folder),"own-commands:list",&[]),json!({"ok":true,"commands":[]}));
+        std::fs::write(store.root().join("teammates.json"),"{broken").unwrap();
+        assert_eq!(request(&store,Some(&folder),"own-commands:list",&[])["ok"],false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job219_own_commands_list_never_follows_the_project_command_root_outside_it() {
+        let (temp,store)=fixture();
+        let folder=temp.path().join("current");
+        let outside=temp.path().join("outside");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(outside.join("commands")).unwrap();
+        std::fs::write(outside.join("commands/outside.md"),"private").unwrap();
+        std::os::unix::fs::symlink(&outside,folder.join(".locust")).unwrap();
+        assert_eq!(request(&store,Some(&folder),"own-commands:list",&[])["ok"],false);
     }
 
 }

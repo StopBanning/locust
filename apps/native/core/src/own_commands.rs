@@ -101,39 +101,55 @@ pub fn parse_own_command(markdown: &str, name: &str, source: Source) -> StoredCo
 /// missing or cannot be read gives none. Entries are read in name order, so the menu keeps one order on every disk.
 pub fn read_tree(root: &Path, source: Source) -> Vec<StoredCommand> {
     let mut found = Vec::new();
-    walk(root, "", source, &mut found);
+    let _ = walk(root, "", source, &mut found, false);
     found
 }
 
-fn walk(dir: &Path, prefix: &str, source: Source, found: &mut Vec<StoredCommand>) {
+const READ_FAILED: &str = "The command list could not be read.";
+
+fn walk(dir: &Path, prefix: &str, source: Source, found: &mut Vec<StoredCommand>, checked: bool) -> Result<(), String> {
     if found.len() >= MAX_COMMANDS {
-        return;
+        return Ok(());
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) if !checked => return Ok(()),
+        Err(_) => return Err(READ_FAILED.into()),
     };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|entry| entry.file_name());
+    let mut sorted = Vec::new();
     for entry in entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if found.len() >= MAX_COMMANDS || name.starts_with('.') || kind.is_symlink() {
-            continue;
+        match entry {
+            Ok(entry) => sorted.push(entry),
+            Err(_) if checked => return Err(READ_FAILED.into()),
+            Err(_) => {},
         }
+    }
+    sorted.sort_by_key(|entry| entry.file_name());
+    for entry in sorted {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if found.len() >= MAX_COMMANDS || name.starts_with('.') { continue; }
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(_) if checked => return Err(READ_FAILED.into()),
+            Err(_) => continue,
+        };
+        if kind.is_symlink() { continue; }
         let relative = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         if kind.is_dir() {
             if relative.split('/').count() <= MAX_DEPTH {
-                walk(&entry.path(), &relative, source, found);
+                walk(&entry.path(), &relative, source, found, checked)?;
             }
         } else if kind.is_file() && name.to_lowercase().ends_with(".md") {
             // A file of more than three bytes a unit is longer than MAX_FILE units however it reads; not read at all.
-            if entry.metadata().is_ok_and(|m| m.len() > 3 * MAX_FILE as u64) {
-                continue;
+            match entry.metadata() {
+                Ok(m) if m.len() > 3 * MAX_FILE as u64 => continue,
+                Err(_) if checked => return Err(READ_FAILED.into()),
+                _ => {}
             }
-            let Ok(bytes) = std::fs::read(entry.path()) else {
-                continue;
+            let bytes = match std::fs::read(entry.path()) {
+                Ok(bytes) => bytes,
+                Err(_) if checked => return Err(READ_FAILED.into()),
+                Err(_) => continue,
             };
             let text = String::from_utf8_lossy(&bytes);
             if text.encode_utf16().count() > MAX_FILE {
@@ -142,6 +158,34 @@ fn walk(dir: &Path, prefix: &str, source: Source, found: &mut Vec<StoredCommand>
             found.push(parse_own_command(&text, &command_name_from_path(&relative), source));
         }
     }
+    Ok(())
+}
+
+/// The paired desk may list only directories established by the host. Never
+/// follow a command-root symlink out of that profile or project. Missing is
+/// an empty list; a directory which exists but cannot be read is a refusal.
+fn checked_tree(root: &Path, boundary: &Path, source: Source) -> Result<Vec<StoredCommand>, String> {
+    match std::fs::symlink_metadata(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(meta) if meta.is_dir() => {},
+        _ => return Err(READ_FAILED.into()),
+    }
+    let concrete = root.canonicalize().map_err(|_| READ_FAILED)?;
+    let boundary = boundary.canonicalize().map_err(|_| READ_FAILED)?;
+    if !concrete.starts_with(&boundary) { return Err(READ_FAILED.into()); }
+    let mut found = Vec::new();
+    walk(&concrete, "", source, &mut found, true)?;
+    Ok(found)
+}
+
+/// Own-command-host.ts:102–106. Only already authorized project/profile data;
+/// no permission file, prompt expansion, shell, or command process.
+pub(crate) fn commands_checked(profile: &Path, folder: Option<&Path>) -> Result<Vec<StoredCommand>, String> {
+    let mut all = checked_tree(&global_dir(profile), profile, Source::Global)?;
+    if let Some(folder) = folder {
+        all.extend(checked_tree(&project_dir(folder), folder, Source::Project)?);
+    }
+    Ok(all)
 }
 
 /// The person's commands folder on this computer: `<profile>/commands`.

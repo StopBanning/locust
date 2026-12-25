@@ -600,6 +600,24 @@ pub fn list(store: &Store, copies: &Copies, mission: Option<&str>) -> Result<Vec
     Ok(out)
 }
 
+/// A paired browser names a turn, never a path to a ledger.
+pub(crate) fn desk_mission_metadata(store: &Store, id: &str) -> Result<crate::ledger::Metadata, String> {
+    const REFUSED: &str = "That conversation is not available.";
+    if id.len() > 128 || !crate::ledger::safe_id(id) { return Err(REFUSED.into()); }
+    let own = store.ledger_dir().map_err(|_| REFUSED)?;
+    for dir in [own, store.electron().join("mission-ledger")] {
+        let path = dir.join(format!("{id}.jsonl"));
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(m) if m.is_file() => {
+                return crate::ledger::read_metadata(&path).filter(|m| m.mission_id == id).ok_or_else(|| REFUSED.into());
+            }
+            _ => return Err(REFUSED.into()),
+        }
+    }
+    Err(REFUSED.into())
+}
+
 /// A browser's list is a read-only view of the saved references, not a
 /// refresh, download, grant, or change of the reference set. Its ancestry
 /// and cwd come from this particular profile. The caller's path never does.
@@ -613,21 +631,7 @@ pub(crate) fn desk_list(store: &Store, mission: Option<&str>) -> Result<Value, S
     }
     // Find the scoped ledger before following a saved alias; a forgotten or
     // unknown mission is never permission to select somebody else's references.
-    let meta = |id: &str| -> Result<crate::ledger::Metadata, String> {
-        if id.len() > 128 || !crate::ledger::safe_id(id) { return Err(REFUSED.into()); }
-        let own = store.ledger_dir().map_err(|_| REFUSED)?;
-        for dir in [own, store.electron().join("mission-ledger")] {
-            let path = dir.join(format!("{id}.jsonl"));
-            match std::fs::symlink_metadata(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Ok(m) if m.is_file() => {
-                    return crate::ledger::read_metadata(&path).filter(|m| m.mission_id == id).ok_or_else(|| REFUSED.into());
-                }
-                _ => return Err(REFUSED.into()),
-            }
-        }
-        Err(REFUSED.into())
-    };
+    let meta = |id: &str| desk_mission_metadata(store, id).map_err(|_| REFUSED.to_owned());
     let Some(mission) = mission else { return Ok(json!({"ok":true,"references":[]})); };
     let mut head = meta(mission)?;
     let mut root=mission.to_owned();
