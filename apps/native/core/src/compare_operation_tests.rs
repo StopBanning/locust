@@ -324,3 +324,33 @@ fn job223_acknowledgement_revokes_before_the_delayed_engine_can_enter(){
     assert!(acknowledge_unknown(&f.store,&compare.compare_id).is_ok());
     assert!(begin_operation(&f.store,&compare.compare_id).is_ok());
 }
+
+#[test]
+fn job223_rerun_reconciles_only_its_linked_exact_column_and_keeps_aggregate_unknown(){
+    let f=Fixture::new();
+    let store=CompareStore::from_store(&f.store).unwrap();
+    let origin=store.create(input()).unwrap();
+    let child_input=||CreateCompareInput{rerun_of:Some(origin.compare_id.clone()),..input()};
+    let (child,mut op)=store.create_guarded(child_input()).unwrap();
+    store.add_rerun(&origin.compare_id,&child.compare_id).unwrap();
+    let admitted=|marker:&str,mission:&str|{
+        with_marked_admission(&f.store,marker,||{
+            let _writer=crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,mission,"First","model","fixture","codex",&[],None,
+                &json!({"windowSendId":marker})).unwrap();
+            Ok(crate::engine::Started{conversation_id:mission.to_owned(),mode:"ask".into(),turn:Some(mission.to_owned())})
+        }).unwrap();
+    };
+    let marker=op.begin_send("start-a").unwrap();admitted(&marker,"m_rerun_exact");drop(op);
+    assert!(matches!(begin_operation(&f.store,&child.compare_id),Err(e) if e.contains("earlier send was found")));
+    let mut op=begin_operation(&f.store,&child.compare_id).unwrap();
+    assert_eq!(store.get(&child.compare_id).unwrap().unwrap().slots[0].mission_ids,["m_rerun_exact"]);
+    let marker=op.begin_send("judge-1").unwrap();admitted(&marker,"m_rerun_judge");drop(op);
+    assert!(matches!(begin_operation(&f.store,&child.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    assert!(store.get(&child.compare_id).unwrap().unwrap().judge.is_none());
+    assert!(acknowledge_unknown(&f.store,&child.compare_id).is_err());
+
+    let (unlinked,mut op)=store.create_guarded(child_input()).unwrap();
+    let marker=op.begin_send("start-a").unwrap();admitted(&marker,"m_unlinked");drop(op);
+    assert!(matches!(begin_operation(&f.store,&unlinked.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    assert!(store.get(&unlinked.compare_id).unwrap().unwrap().slots[0].mission_ids.is_empty());
+}

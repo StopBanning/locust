@@ -1026,6 +1026,16 @@ impl CompareOperation {
         let mut settled=None;
         let pending=self.pending.clone();
         let comparisons=CompareStore::from_store(store)?;
+        // A benchmark child is not an ordinary comparison mutation. Its
+        // own v2 column admission can be repaired only when the durable
+        // parent still names this exact child.
+        let measurement=comparisons.get(id)?.filter(|row|row.rerun_of.is_some());
+        if let Some(child)=&measurement {
+            let parent=comparisons.get(child.rerun_of.as_deref().unwrap())?.ok_or(UNKNOWN_COMPARISON)?;
+            if child.settled||child.kept.is_some()||parent.rerun_of.is_some()||!parent.reruns.iter().any(|r|r==id){
+                return Err(UNKNOWN_COMPARISON.into());
+            }
+        }
         for (key,marker) in pending {
             let column=key.split_once('-').filter(|(kind,_)|matches!(*kind,"start"|"ask"|"retry"|"add"))
                 .and_then(|(kind,slot)|Some((kind,CompareSlotId::parse(slot)?)));
@@ -1039,6 +1049,16 @@ impl CompareOperation {
             let state=admission.as_ref().and_then(|gate|gate.states.get(&marker)).cloned();
             let never_entered=matches!(state,Some(AdmissionState::Permitted|AdmissionState::Refused));
             let exact=exact_sent_mission(store,&marker,never_entered);
+            if measurement.is_some() {
+                // A judge's aggregate result cannot be inferred: an
+                // admitted but unrecorded run is not authority to delete
+                // the child's copies. Missing/trashed started history also
+                // stays held. Only a known never-entered permission clears.
+                let exact_column=comparison_marker(&marker)&&column.is_some_and(|(kind,_)|matches!(kind,"start"|"retry"));
+                let known_exact=matches!(&exact,Ok(Some((_,true))));
+                let positive=matches!(state,Some(AdmissionState::Started(_)))||matches!(&exact,Ok(Some(_)));
+                if positive&&!(exact_column&&known_exact){return Err(UNKNOWN_COMPARISON.into());}
+            }
             // A durable Started answer is positive admission evidence even
             // if the person later erased or trashed its ledger. Do NOT put
             // a missing history back in a comparison by guessing.
@@ -1076,7 +1096,9 @@ impl CompareOperation {
                 continue;
             };
             let cmp=comparisons.get(id)?.ok_or(UNKNOWN_COMPARISON)?;
-            if cmp.rerun_of.is_some()||cmp.kept.is_some(){return Err(UNKNOWN_COMPARISON.into());}
+            if cmp.kept.is_some() || cmp.rerun_of.is_some() && measurement.as_ref().is_none_or(|child|child.rerun_of!=cmp.rerun_of){
+                return Err(UNKNOWN_COMPARISON.into());
+            }
             let col=cmp.slots.iter().find(|c|c.slot==slot).ok_or(UNKNOWN_COMPARISON)?;
             if !col.mission_ids.contains(&mission){
                 if kind=="retry"{comparisons.retry(id,slot,&mission)?;}
