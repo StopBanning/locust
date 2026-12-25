@@ -952,8 +952,14 @@ pub(super) fn submit_post(s: &mut State) {
     // as a message that had not gone (RoomScreen.tsx:555-564).
     s.rooms.draft.replace_text("");
     s.rooms.sending = Some(text.clone());
+    #[cfg(test)]
+    let stand_in=s.phone_anywhere_link.desk_reads.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone();
     s.rooms.action_job.request((), move |()| {
-        let outcome = locust_core::engine_api::api().room_post(&store,&room_id,&text,to.as_deref())?;
+        #[cfg(test)]
+        let engine:&dyn locust_core::engine_api::EngineApi=match &stand_in{Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api()};
+        #[cfg(not(test))]
+        let engine=locust_core::engine_api::api();
+        let outcome = engine.room_post(&store,&room_id,&text,to.as_deref())?;
         let snapshot = load_snapshot_for(&store,&live_ids,&peer_links).map_err(|_|rooms::POST_UNCONFIRMED.to_owned())?;
         Ok(RoomActionOutcome::Posted { outcome, snapshot })
     });

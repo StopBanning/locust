@@ -154,3 +154,93 @@ fn job221_d_browser_scout_edits_the_existing_local_host_without_a_look() {
     assert_eq!(std::fs::read(&path).unwrap(),b"damaged");
     assert_eq!(host.scout.state().notes,["new note","another"]);
 }
+
+struct Job222DeskRoomEngine{
+    store:locust_core::store::Store,
+    posts:Mutex<Vec<String>>,
+    sends:Mutex<Vec<String>>,
+}
+impl locust_core::engine_api::EngineApi for Job222DeskRoomEngine{
+    fn send(&self,job:locust_core::native::Send,origin:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{
+        let origin=origin.started_by.unwrap();
+        let room=origin["roomId"].as_str().unwrap();let post=origin["postId"].as_str().unwrap();
+        let held=locust_core::room_store::get(&self.store,room).unwrap().unwrap().posts.into_iter().find(|row|row.post_id==post).unwrap();
+        assert!(held.starting.contains(&job.teammate.id));
+        assert!(!held.queued.contains(&job.teammate.id));
+        self.sends.lock().unwrap().push(job.teammate.id);
+        Err("Locust's engine did not answer: fixture".into())
+    }
+    fn room_post(&self,store:&locust_core::store::Store,room:&str,text:&str,to:Option<&[String]>)->Result<locust_core::rooms::RoomPostOutcome,String>{
+        self.posts.lock().unwrap().push(text.into());
+        locust_core::rooms::post_to_room_for_test(self,store,room,text,to)
+    }
+    fn stop(&self,_:&str)->Result<String,String>{panic!("not a Stop")}
+    fn owns(&self,_:&str)->bool{false}
+    fn running(&self)->Vec<String>{vec![]}
+    fn waiting(&self)->Vec<locust_core::approval::Request>{vec![]}
+    fn decide(&self,_:&str,_:locust_core::approval::Decision,_:Option<String>)->Result<(),String>{panic!("not Decide")}
+    fn answer(&self,_:&str,_:Vec<(String,Vec<String>)>)->Result<(),String>{panic!("not Answer")}
+    fn save_rule_and_decide(&self,_:&locust_core::approval::Request,_:locust_core::approval_rules::RuleEffect)->Result<(),String>{panic!("not a rule")}
+    fn carry(&self,_:&str,_:&str,_:Option<&str>)->Result<(String,Option<String>,String),String>{panic!("not carry")}
+    fn shut_down(&self){}
+    fn wait_for_shutdown(&self){}
+    fn room_notices(&self)->Vec<locust_core::room_tasks::RoomNotice>{vec![]}
+}
+#[test]
+fn job222_browser_and_desktop_room_post_share_the_engine_road(){
+    use serde_json::json;
+    let(root,store)=temp_store("desk-room-post");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
+    let team=json!({"schemaVersion":1,"teammates":[
+        {"teammateId":"t_first","name":"First","hue":"lime","role":"Code & Migrations","createdAt":"2026-01-01T00:00:00Z",
+         "route":{"runtime":"codex","model":"account-default","mode":"ask"}}],"missionOwners":{},"settings":{}});
+    store.save_json("teammates.json",&team).unwrap();
+    let room=locust_core::room_store::create(&store,"Fixture",&["t_first".into()]).unwrap();
+    let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
+    let engine=Arc::new(Job222DeskRoomEngine{store:store.clone(),posts:Mutex::default(),sends:Mutex::default()});
+    rt.update(|s,_|{
+        s.home.folder_path=Some(project.to_string_lossy().into_owned());
+        s.teammates=crate::native::parse_roster(&team.to_string()).unwrap();
+        s.phone_anywhere_link.desk_reads.lock().unwrap().action_engine=Some(engine.clone());
+    });
+    click_key(&mut rt,"phone-switch");
+    pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
+    rt.update(|s,_|{poll_desk(s);});
+    let browser=pair_desk_browser(&mut rt,&relay);let call=job219_request;
+    let request=json!({"roomId":room.room_id,"text":"Browser question"});
+    desk_frame(&relay,&browser,1,json!([call("inactive","rooms:post",request.clone())]));
+    pump_until(&mut rt,"inactive post refused",|_|job219_desk_answer(&relay,&browser,"inactive").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"inactive").unwrap()["refused"],true);
+    assert!(engine.posts.lock().unwrap().is_empty());
+    desk_frame(&relay,&browser,2,json!([{"kind":"take","id":"take-room"}]));
+    pump_until(&mut rt,"active",|s|s.elsewhere_cover.covered&&job219_desk_answer(&relay,&browser,"take-room").is_some());
+    desk_frame(&relay,&browser,3,json!([call("post","rooms:post",request)]));
+    pump_until(&mut rt,"room receipt",|_|job219_desk_answer(&relay,&browser,"post").is_some());
+    let answer=job219_read_value(&relay,&browser,"post");
+    assert_eq!(answer["ok"],true);
+    assert_eq!(answer["data"]["post"]["refused"]["t_first"],locust_core::room_store::START_UNCONFIRMED);
+    assert_eq!(answer["data"]["refused"],json!([]));
+    assert_eq!(&*engine.posts.lock().unwrap(),&["Browser question"]);
+    drop(rt);
+    // Second mounted window, actual desktop room button and same engine.
+    let mut state=State::default();
+    state.data=Some(store.clone());state.browser.initialized=true;
+    state.teammates=crate::native::parse_roster(&team.to_string()).unwrap();
+    state.rooms.active=crate::room_screen::RoomView::Room(room.room_id.clone());
+    state.rooms.rooms=locust_core::room_store::list(&store).unwrap();
+    state.rooms.draft.replace_text("Desktop question");
+    crate::pages::show(&mut state,crate::pages::Page::Rooms);
+    state.phone_anywhere_link.desk_reads.lock().unwrap().action_engine=Some(engine.clone());
+    let mut rt=Box::new(rune::Runtime::new(state,|s,_|crate::room_screen::view(s,&Palette::new(true)),(1100.0,820.0),rune::Env::new(true,1.0)));
+    rt.frame(0.05);press_key(&mut rt,"room-send");
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    loop{
+        rt.update(|s,tx|{crate::room_screen::poll(s,tx);});rt.frame(0.05);
+        if !rt.state.rooms.action_job.is_pending()&&rt.state.rooms.rooms[0].posts.len()==2{break;}
+        assert!(std::time::Instant::now()<until,"desktop post did not arrive");
+        std::thread::yield_now();
+    }
+    assert_eq!(&*engine.posts.lock().unwrap(),&["Browser question","Desktop question"]);
+    assert_eq!(&*engine.sends.lock().unwrap(),&["t_first","t_first"]);
+    assert!(locust_core::room_store::get(&store,&room.room_id).unwrap().unwrap().posts.iter().all(|post|post.starting==["t_first"]&&post.queued.is_empty()));
+}
