@@ -108,6 +108,7 @@ pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
                     .grow(1.0)
                     .min_h(0.0)
                     // As the middle's thread: opened at its newest words, and it follows them while it is left there.
+                    .key(format!("beside-scroll/{}", beside.mission_id))
                     .scroll(ScrollSpec {
                         stick_bottom: true,
                     })
@@ -116,127 +117,52 @@ pub(super) fn beside_panel(s: &State, p: &Palette) -> Option<El> {
     )
 }
 
-/// The conversation itself, as far as it has come (BesideConversation.tsx:77-103 draws the same `Thread` as the middle):
-/// what was asked, the teammate's replies as formatted text under its face, each run of steps as its one line, and what
-/// it is doing now. It is read only: a request, a question or a file is opened in the middle, so nothing here is given
-/// the middle conversation's folder or its controls.
+/// BesideConversation.tsx:77–103 mounts the same Thread, without a composer
+/// or approval-answering callbacks. Give that renderer the other record,
+/// not the currently selected conversation's State.
 fn beside_thread(s: &State, beside: &BesideState, owner: Option<&Teammate>, p: &Palette) -> El {
-    use locust_core::steps_fold::{Piece, thread_pieces};
-    let l = crate::look::controls::Look::of(p);
-    let scope = format!("beside/{}", beside.mission_id);
-    let items = beside.items.as_slice();
-    // `.lc-beside__thread .lc-thread` (shell.css:21086): 16 above and below, 12 at the right. The left is the narrow
-    // middle's own margin, so the face that hangs beside the words is whole.
-    let mut thread = col().key("beside-thread").w_full().gap(crate::messages::COLUMN_GAP)
-        .pt(l.t.px("space-6")).pb(l.t.px("space-6")).pr(l.t.px("space-5")).pl(l.t.px("space-7"));
-    let budget = beside.earlier_rows.unwrap_or(locust_core::thread_view::EARLIER_ROWS_SHOWN);
-    let (first, hidden) = locust_core::thread_view::newest_turn_window(items, budget);
-    if hidden > 0 {
-        thread = thread.child(
-            text(format!("Show {hidden} earlier turn{}", if hidden == 1 { "" } else { "s" }))
-                .key("beside-earlier").font(type_::LABEL).color(p.secondary).role("button")
-                .on_press(move |s: &mut State| if let Some(beside) = s.beside.as_mut() {
-                    beside.earlier_rows = Some(budget.saturating_add(locust_core::thread_view::EARLIER_ROWS_SHOWN));
-                }),
-        );
-    }
-    let said = |i: usize| matches!(&items[i], ledger::Item::Assistant { text, .. } if !locust_core::protocol_tags::shown_text_shared(text).is_empty());
-    let face = |index: usize| {
-        let owner = owner.filter(|_| !locust_core::speech_runs::continues_speech(items, index, said))?;
-        // One slot for every reply of this owner here, apart from the middle's.
-        Some(crate::look::faces::worn_face(s, &format!("beside-said-{}", owner.id), &owner.id, "", s.looks.get(&owner.id), 24.0, &l)
-            .key(format!("beside-said-face-{index}")))
-    };
-    let mut asked = hidden;
-    for piece in thread_pieces(items, beside.running) {
-        let (index, item) = match piece {
-            Piece::Item(at) => (at, &items[at]),
-            Piece::Steps { run, group } => {
-                if run >= first {
-                    let steps: Vec<ledger::Item> = group.items.iter().map(|&at| items[at].clone()).collect();
-                    thread = thread.child(crate::messages::agentline(None, crate::activity_drawers::steps_said(&steps, &scope, p)));
-                }
-                continue;
-            }
-        };
-        if index < first {
-            continue;
-        }
-        let drawn = match item {
-            ledger::Item::User(words) => {
-                let meta = crate::messages::person_turn_at(&beside.metas, asked).and_then(|at| beside.metas.get(at));
-                asked += 1;
-                if meta.is_some_and(|m| locust_core::conversation_turns::turn_line(m).is_none()) {
-                    continue;
-                }
-                let kind = meta.and_then(|m| m.started_by_kind.as_deref());
-                let words = if kind.is_none() { locust_core::conversation_turns::tagged_words(words) } else { words };
-                let (words, _) = locust_core::attachments::split_attachments(words);
-                let (words, _) = locust_core::diff_notes::split_diff_notes(&words);
-                if words.trim().is_empty() {
-                    continue;
-                }
-                row().w_full().justify_end().child(row().w_frac(crate::messages::BUBBLE_MAX).justify_end().child(
-                    pull_request_chip::linked_words_with_states(s, &words, type_::prose(&s.settings_panel.settings.reply_size), p)
-                        .key(format!("beside-asked-{index}")).py(12.0).px(16.0)
-                        .radius(crate::look::shape::MESSAGES_MESSAGE_COLUMN_CORNER).fill(p.your_bubble),
-                ))
-            }
-            ledger::Item::SaidMidTurn { text: said, from, app } => crate::messages::said_mid_turn(said, from, app.as_deref(), s, p),
-            ledger::Item::Assistant { text: body, r#final, .. } => {
-                let shown = locust_core::protocol_tags::shown_text_shared(body);
-                if shown.trim().is_empty() {
-                    continue;
-                }
-                let live = locust_core::thread_view::streaming(*r#final, beside.running);
-                crate::messages::agentline(face(index), reply_words(s, &shown, live, p).key(format!("beside-reply-{index}")))
-            }
-            ledger::Item::Plan { steps, .. } => match crate::activity_drawers::plan_answer(steps, &scope, p) {
-                Some(list) => crate::messages::agentline(None, list),
-                None => continue,
-            },
-            ledger::Item::Handoff { from, to } => match handoff_divider::view(Some(from), to, p) {
-                Some(line) => line,
-                None => continue,
-            },
-            ledger::Item::Note { level, text: body } if !level.is_empty() => crate::failed_turn_cards::diagnostic(level, body, p),
-            ledger::Item::Note { text: body, .. } | ledger::Item::Limit { text: body, .. } => crate::messages::thread_note(body, p),
-            _ => continue,
-        };
-        thread = thread.child(drawn);
-    }
-    if let Some(live) = beside.live.as_ref().filter(|_| beside.running) {
-        let doing = live.action.clone().unwrap_or_else(|| locust_core::thread_view::sweep_text(&live.label));
-        thread = thread.child(crate::messages::agentline(None,
-            text(doing).key("beside-live").font(type_::BODY).color(l.c("text-muted")).truncate().min_w(0.0)));
-    }
-    let problem = beside.problem.as_deref().filter(|error| !locust_core::thread_view::error_already_shown(items, error));
-    thread.children(problem.map(|error| {
-        text(error.to_owned()).key("beside-problem").font(l.ty.body).color(l.c("red-text")).role("alert").wrap_anywhere()
-    }))
+    crate::messages::message_column_beside(s, beside, owner, p).key("beside-thread")
 }
 
-/// A reply's words, drawn as the thread draws them. A file it names is shown and not pressed: the press would look for
-/// it in the middle conversation's folder (`column_answer` in compare_view.rs keeps the same rule).
-fn reply_words(s: &State, shown: &str, live: bool, p: &Palette) -> El {
-    let (dark, secondary) = (p.dark, p.secondary);
-    let style = crate::reply_actions::reply_style(p, &s.settings_panel.settings.reply_size);
-    col().w_full().min_w(0.0).child(
-        rune_kit::Markdown::new(shown)
-            .prose_lines().prose_paragraph_gaps()
-            .streaming(live).selectable(true)
-            .passive_links(move |url, base| crate::reply_actions::file_label(url, base, secondary))
-            .on_link(|s: &mut State, url| {
-                if url.starts_with("https://") || url.starts_with("http://") {
-                    crate::published_cards::open_web_link(s, url);
-                }
-            })
-            .link_help(crate::markdown_prep::link_host)
-            .link_note(crate::markdown_prep::link_host_note)
-            .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
-            .highlight(move |language, code| crate::reply_actions::highlight_reply_code(live, language, code))
-            .omit_unavailable_images().render(&style),
-    )
+/// A file action belongs to a particular open side transcript and admitted
+/// working directory, never to the middle's selected folder or draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BesideFiles {
+    anchor: String,
+    mission: Option<String>,
+    folder: Option<std::path::PathBuf>,
+    profile: Option<std::path::PathBuf>,
+    pub(super) running: bool,
+}
+impl BesideFiles {
+    pub(super) fn drawn(s: &State, beside: &BesideState, mission: Option<&str>) -> Self {
+        let meta = match mission {Some(id)=>beside.metas.iter().find(|m|m.mission_id==id),None=>beside.metas.last()};
+        let folder = meta.filter(|m| crate::messages::cloud_files_here(s,&m.mission_id)!=Some(false)).and_then(|m|m.cwd.as_deref()).map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute());
+        Self { anchor: beside.mission_id.clone(), mission: meta.map(|m|m.mission_id.clone()), folder,
+            profile:s.data.as_ref().map(|store|store.root().to_owned()), running:beside.running }
+    }
+    pub(super) fn key_prefix(&self)->String{format!("beside/{}/{}",self.anchor,self.mission.as_deref().unwrap_or(""))}
+    pub(super) fn folder(&self)->Option<&std::path::Path>{self.folder.as_deref()}
+    pub(super) fn active(&self,s:&State)->bool{
+        s.data.as_ref().map(|store|store.root())==self.profile.as_deref()
+            && s.beside.as_ref().is_some_and(|beside|beside.mission_id==self.anchor
+                && {let current=Self::drawn(s,beside,self.mission.as_deref());current.mission==self.mission&&current.folder==self.folder})
+    }
+    pub(super) fn open(&self,s:&mut State,target:crate::reply_actions::FileTarget){
+        if self.active(s) { crate::reply_actions::open_file_for_beside(s,target,self.clone()); }
+    }
+    pub(super) fn resolve(&self,s:&State,path:&str)->Option<std::path::PathBuf>{
+        if !self.active(s){return None;}
+        let root=self.folder.as_ref()?.canonicalize().ok()?;
+        let path=root.join(path).canonicalize().ok()?;
+        (path.is_file()&&path.starts_with(&root)).then_some(path)
+    }
+    pub(super) fn reveal(&self,s:&mut State,path:&str){
+        if let Some(file)=self.resolve(s,path){
+            if let Err(why)=crate::activity_drawers::reveal_finished_file(&file){s.status=why;s.status_tone=StatusTone::Amber;}
+        }
+    }
 }
 
 /// How often a conversation still going is read again: the middle's own pace (main.rs, `pane.due`).
@@ -263,15 +189,16 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed = true;
             beside.reader = Some(session);
             match snapshot {
-                Some(snapshot) => {
+                Some(mut snapshot) => {
                     beside.problem = match &snapshot.run_end {
                         Some(ledger::RunEnd::Failed { message, .. }) if !message.is_empty() => Some(locust_core::secrets::redact_secrets(message)),
                         _ => None,
                     };
-                    beside.items = snapshot.items;
-                    beside.metas = snapshot.turn_metas;
-                    beside.live = snapshot.live;
+                    beside.items = std::mem::take(&mut snapshot.items);
+                    beside.metas = snapshot.turn_metas.clone();
+                    beside.live = snapshot.live.clone();
                     beside.running = snapshot.running;
+                    beside.snapshot = Some(snapshot);
                     (beside.read, beside.wait) = (true, READ_AGAIN);
                 }
                 None => {
@@ -330,6 +257,9 @@ pub struct BesideState {
     /// The conversation as it was last read.
     pub items: Vec<ledger::Item>,
     pub metas: Vec<ledger::Metadata>,
+    /// The reader's own timings, terminal receipt and other thread facts.
+    /// Items are moved to the displayed slice rather than copied.
+    pub snapshot: Option<ledger::Snapshot>,
     pub live: Option<locust_core::thread_view::LiveLine>,
     pub running: bool,
     /// Why its last turn failed, or why it could not be read.

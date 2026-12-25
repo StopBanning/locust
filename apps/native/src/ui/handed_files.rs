@@ -58,6 +58,10 @@ impl HandedRoute {
         folders.extend(folder);
         Ok(Self { on_disk, roots, folders })
     }
+    fn capture_beside(s:&State,side:&crate::beside::BesideFiles,path:&str)->Option<Self>{
+        let on_disk=side.resolve(s,path)?;
+        Some(Self{on_disk:on_disk.to_string_lossy().into_owned(),roots:vec![side.folder()?.to_owned()],folders:Vec::new()})
+    }
     fn resolve(&self, asked: Asked) -> Result<(PathBuf, Vec<PathBuf>), String> {
         let named = |file: &Path| locust_core::named_files::named_by_a_teammate(
             &locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &self.folders);
@@ -446,6 +450,12 @@ pub(super) fn view(
     scope: &str,
     p: &Palette,
 ) -> Option<El> {
+    view_at(s,files,refused,scope,p,None)
+}
+pub(super) fn view_beside(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:&Palette,side:&crate::beside::BesideFiles)->Option<El>{
+    view_at(s,files,refused,scope,p,Some(side))
+}
+fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:&Palette,side:Option<&crate::beside::BesideFiles>)->Option<El>{
     if files.is_empty() && refused.is_empty() {
         return None;
     }
@@ -501,6 +511,7 @@ pub(super) fn view(
             }
             let path = file.path.clone();
             let scope_owned = scope.to_owned();
+            let side_reveal=side.cloned();
             let pill = inner
                 .shrink()
                 .key(format!("handed-file-{scope}-{idx}"))
@@ -511,7 +522,7 @@ pub(super) fn view(
                 .role("button")
                 .label(format!("Show {} in the file manager", file.path))
                 .on_press(move |s: &mut State| {
-                    reveal_handed_file(s, &scope_owned, &path);
+                    if let Some(side)=&side_reveal{side.reveal(s,&path)}else{reveal_handed_file(s, &scope_owned, &path);}
                 });
             // THE NOTE IS IN THE HOVER (Thread.tsx HandedFiles), because the note is what truncates: the teammate's
             // own words about the file, then what a press does, so the cut-off half is never lost.
@@ -540,12 +551,18 @@ pub(super) fn view(
             };
             let copy_icon = if word == "Copied" { &crate::look::icons::CHECK } else { &crate::look::icons::COPY };
             let ease = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
+            let side_copy=side.cloned();
+            let side_save=side.cloned();
             let copy = small(copy_icon, format!("handed-file-copy-{scope}-{idx}"), crate::reply_actions::copy_accessible_name(word, &file.path), true)
                 .hover_group().hover_motion(ease, ease)
                 .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"))
                 .help(help.to_owned())
                 .children((word != "Copy").then(|| crate::reply_actions::copy_receipt(&l, word, l.c("text-primary"))))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| copy_handed_file(s, tx, &copy_scope, &copy_path));
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(side)=&side_copy {
+                        if let Some(route)=HandedRoute::capture_beside(s,side,&copy_path){ask_file_action(s,&copy_scope,FileAction::Copy(route,copy_path.clone()));}
+                    }else{copy_handed_file(s,tx,&copy_scope,&copy_path)}
+                });
             pills = pills.child(
                 row()
                     .items_stretch()
@@ -557,7 +574,11 @@ pub(super) fn view(
                     .key(format!("handed-group-{scope}-{idx}"))
                     .child(pill)
                     .child(copy)
-                    .child(small(&crate::look::icons::DOWNLOAD, format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path), false).focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring")).help("Save a copy…").on_press_tx(move |s: &mut State, tx: &mut Tx| save_handed_copy(s, tx, &save_scope, &save_path))),
+                    .child(small(&crate::look::icons::DOWNLOAD, format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path), false).focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring")).help("Save a copy…").on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(side)=&side_save {
+                            if let Some(route)=HandedRoute::capture_beside(s,side,&save_path){check_before_save(s,&save_scope,SaveAuthority::Handed(route));}
+                        }else{save_handed_copy(s,tx,&save_scope,&save_path)}
+                    })),
             );
         }
         container = container.child(pills);

@@ -659,7 +659,10 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
 /// reads it (`text_files::read_for_copy`); a file that cannot be read says why.
 fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFileAuthority, key: &str) {
     let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
-    let file = if let Some(column) = &authority.column {
+    let file = if let Some(side)=&authority.beside {
+        let Some(file)=side.resolve(s,path)else{return refuse_foot_copy(s,tx,key,"That file could not be read in the conversation beside.");};
+        file
+    }else if let Some(column) = &authority.column {
         match column.file_for_copy(s, path) {
             Ok(file) => file,
             Err(Some(why)) => return refuse_foot_copy(s, tx, key, why),
@@ -676,7 +679,7 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
     };
     match locust_core::text_files::read_for_copy(path, &file) {
         Ok(text) => crate::reply_actions::request_copy(tx, text),
-        Err(why) if authority.column.is_some() => refuse_foot_copy(s, tx, key, &why),
+        Err(why) if authority.column.is_some()||authority.beside.is_some() => refuse_foot_copy(s, tx, key, &why),
         Err(why) => {
             s.status = why;
             s.status_tone = StatusTone::Amber;
@@ -761,9 +764,9 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         if open {
             card = card.child(match locust_core::changes::new_document(&entry.file) {
                 Some(locust_core::changes::NewDocument::Markdown) => doc_preview_with_disk(s, &key, entry, p, DocKind::Document, authority),
-                Some(locust_core::changes::NewDocument::Page) if authority.column.is_none() && authority.show_disk_actions() => doc_preview_as(s, &key, entry, p, DocKind::Page),
+                Some(locust_core::changes::NewDocument::Page) if authority.column.is_none() && authority.beside.is_none() && authority.show_disk_actions() => doc_preview_as(s, &key, entry, p, DocKind::Page),
                 Some(locust_core::changes::NewDocument::Table) => doc_preview_with_disk(s, &key, entry, p, DocKind::Table, authority),
-                _ if authority.column.is_some() => super::review_changes::file_diff_in_column(s, &key, folder.as_deref(), &entry.file, entry.truncated, entry.reported, p),
+                _ if authority.column.is_some()||authority.beside.is_some() => super::review_changes::file_diff_in_column(s, &key, folder.as_deref(), &entry.file, entry.truncated, entry.reported, p),
                 _ => super::review_changes::file_diff_reported(s, None, false, &entry.file, entry.truncated, entry.reported, p),
             });
         }
@@ -950,14 +953,14 @@ pub(super) fn activity_plan_for_column(item: &ledger::Item, p: &Palette, s: &Sta
 }
 
 fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>, authority: &CloudFileAuthority, in_steps: bool, helper_call: bool) -> El {
-    let finished = authority.column.as_ref().map_or_else(
-        || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running), |col| !col.running);
+    let finished = authority.beside.as_ref().map_or_else(||authority.column.as_ref().map_or_else(
+        || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running), |col| !col.running),|side|!side.running);
     if let ledger::Item::Plan { id, steps, finished: ended, stopped, .. } = item
         && !steps.is_empty()
     {
         // Thread.tsx `underway={runningOrb !== undefined}`: whether the live line is up, and nothing about it.
-        let underway = authority.column.as_ref().map_or_else(|| super::messages::live_sweeping(s), |col| col.running);
-        let scoped = authority.column.as_ref().map(|_| format!("{scope}/{id}"));
+        let underway = authority.beside.as_ref().map_or_else(||authority.column.as_ref().map_or_else(|| super::messages::live_sweeping(s), |col| col.running),|side|side.running);
+        let scoped = (authority.beside.is_some()||authority.column.is_some()).then(|| format!("{scope}/{id}"));
         return plan_card(s, scoped.as_deref().unwrap_or(id), steps, finished || *ended, *stopped, underway, p);
     }
     if files.is_empty() && !locust_core::activity_entries::files(item).is_empty() {
@@ -1279,7 +1282,9 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
     let t = l.t;
     let name = entry.file.path.replace('\\', "/").rsplit('/').next().unwrap_or(&entry.file.path).to_owned();
     if s.activity_open.get(&format!("{key}/as-change")).copied().unwrap_or(false) {
-        let diff = if let Some(column) = &authority.column {
+        let diff = if let Some(side)=&authority.beside {
+            super::review_changes::file_diff_in_column(s,key,side.folder().and_then(|path|path.to_str()),&entry.file,entry.truncated,entry.reported,p)
+        }else if let Some(column) = &authority.column {
             let folder = column.folder().and_then(|root| root.to_str());
             super::review_changes::file_diff_in_column(s, key, folder, &entry.file, entry.truncated, entry.reported, p)
         } else {
@@ -1303,7 +1308,9 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
             // `scrollHeight > clientHeight + 1` after layout; the window reads the written page's height the same way.
             let pad = (t.px("space-5"), t.px("space-6"), t.px("space-3"));
             let document = locust_core::changes::document_text_of(&entry.file);
-            let written = if authority.column.is_some() {
+            let written = if let Some(side)=&authority.beside {
+                super::reply_actions::reply_beside(s,&document,false,p,side)
+            }else if authority.column.is_some() {
                 // Column documentation is recorded text. It cannot borrow inline file controls from the thread.
                 Markdown::new(&document).omit_unavailable_images().selectable(true)
                     .render(&super::reply_actions::reply_style(p, &s.settings_panel.settings.reply_size))
@@ -1382,6 +1389,7 @@ struct CloudFileAuthority {
     mission: Option<String>,
     here: Option<bool>,
     column: Option<super::compare_view::ColumnFiles>,
+    beside: Option<super::beside::BesideFiles>,
 }
 
 impl CloudFileAuthority {
@@ -1389,7 +1397,11 @@ impl CloudFileAuthority {
         Self { column: Some(column.clone()), ..Default::default() }
     }
 
+    fn beside(side:&super::beside::BesideFiles)->Self {
+        Self{beside:Some(side.clone()),..Default::default()}
+    }
     fn folder(&self, s: &State) -> Option<String> {
+        if let Some(side)=&self.beside{return side.folder().map(|path|path.to_string_lossy().into_owned());}
         match &self.column {
             Some(column) => column.folder().map(|p| p.to_string_lossy().into_owned()),
             None => selected_conversation(s).and_then(|(t, _)| t.folder.clone()),
@@ -1397,7 +1409,9 @@ impl CloudFileAuthority {
     }
 
     fn open(&self, s: &mut State, path: &str) {
-        if let Some(column) = &self.column {
+        if let Some(side)=&self.beside {
+            side.open(s,super::reply_actions::FileTarget{path:path.into(),start:0,end:0});
+        } else if let Some(column) = &self.column {
             column.open(s, path);
         } else if self.files_on_disk_now(s) {
             super::reply_actions::open_file(s, super::reply_actions::FileTarget { path: path.to_owned(), start: 0, end: 0 });
@@ -1405,7 +1419,8 @@ impl CloudFileAuthority {
     }
 
     fn reveal(&self, s: &mut State, key: &str, path: &str) {
-        if let Some(column) = &self.column {
+        if let Some(side)=&self.beside {side.reveal(s,path);}
+        else if let Some(column) = &self.column {
             column.reveal(s, key, path);
         } else if self.files_on_disk_now(s) {
             super::handed_files::reveal_handed_file(s, key, path);
@@ -1413,10 +1428,11 @@ impl CloudFileAuthority {
     }
 
     fn file_menu(&self, s: &State, path: &str, item: El) -> El {
-        super::reply_actions::activity_file_menu(item, s, path, self.mission.as_deref(), self.column.as_ref())
+        if self.beside.is_some(){item}else{super::reply_actions::activity_file_menu(item, s, path, self.mission.as_deref(), self.column.as_ref())}
     }
 
     fn picture(&self, s: &State, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
+        if self.beside.is_some(){return None;}
         if let Some(column) = &self.column {
             super::step_pictures::column_activity_picture(s, column, path, after_preview, p)
         } else {
@@ -1426,15 +1442,17 @@ impl CloudFileAuthority {
 
     fn of(s: &State, mission: Option<&str>) -> Self {
         let here = mission.and_then(|id| super::messages::cloud_files_here(s, id));
-        Self { mission: mission.map(str::to_owned), here, column: None }
+        Self { mission: mission.map(str::to_owned), here, ..Default::default() }
     }
 
     fn show_disk_actions(&self) -> bool {
         self.here != Some(false) && self.column.as_ref().is_none_or(|column| column.folder().is_some())
+            && self.beside.as_ref().is_none_or(|side|side.folder().is_some())
     }
 
     fn files_on_disk_now(&self, s: &State) -> bool {
-        self.column.as_ref().is_none_or(|column| column.folder().is_some_and(std::path::Path::is_dir))
+        self.beside.as_ref().is_none_or(|side|side.active(s)&&side.folder().is_some_and(std::path::Path::is_dir))
+            && self.column.as_ref().is_none_or(|column| column.folder().is_some_and(std::path::Path::is_dir))
             && self.mission.as_deref().and_then(|id| super::messages::cloud_files_here(s, id)) != Some(false)
     }
 }
@@ -2008,6 +2026,7 @@ const STEP_LINE_PICTURES: usize = 3;
 /// three, and how many older ones there are. A refused or missing picture takes no place.
 fn step_line_pictures(key: &str, paths: &[String], s: &State, authority: &CloudFileAuthority, l: &crate::look::controls::Look) -> Option<El> {
     use super::step_pictures::Small;
+    if authority.beside.is_some(){return None;}
     let mut shown = Vec::new();
     let (mut places, mut older) = (STEP_LINE_PICTURES, paths.len());
     for path in paths.iter().rev() {
@@ -2047,17 +2066,13 @@ pub(super) fn activity_group_for_column(
     activity_group_with_authority(items, p, s, scope, position, &CloudFileAuthority::column(column))
 }
 
-/// A run of steps as its one line, with nothing to open: the conversation beside is only watched (`beside_thread`).
-pub(super) fn steps_said(items: &[ledger::Item], scope: &str, p: &Palette) -> El {
-    let l = crate::look::controls::Look::of(p);
-    let key = format!("{scope}/group/{}", activity_id(&items[0]));
-    let finished = items.iter().all(|i| !matches!(i, ledger::Item::Tool { detail, .. } if !detail.finished));
-    let (_, line, _) = group_facts(&key, items, finished, None, false);
-    let rest: Vec<&locust_core::steps_line::Segment> = line.segments[1..].iter().collect();
-    let amber = line.segments[0].amber.then(|| l.c("amber-text"));
-    row().key(format!("fold/{key}")).self_start().max_w_frac(1.0).center_y().gap(STEP_LINE_GAP).py(STEP_LINE_PAD_Y)
-        .child(step_words(&key, line.segments[0].text.clone(), amber, p).first_line_that_fits(line.shorter.clone(), Some(line.title.clone())))
-        .children(step_extras(&key, &rest, &l))
+pub(super) fn activity_group_beside(items:&[ledger::Item],p:&Palette,s:&State,scope:&str,
+    position:locust_core::steps_fold::GroupPosition,side:&super::beside::BesideFiles)->El {
+    activity_group_with_authority(items,p,s,scope,position,&CloudFileAuthority::beside(side))
+}
+
+pub(super) fn activity_item_beside(item:&ledger::Item,p:&Palette,s:&State,scope:&str,side:&super::beside::BesideFiles)->El {
+    activity_item_with_files(item,p,s,scope,locust_core::activity_entries::files(item),&CloudFileAuthority::beside(side),false,false)
 }
 
 fn activity_group_with_authority(
