@@ -325,6 +325,7 @@ pub(super) struct State {
     pub(super) usage_line_job: Latest<Option<locust_core::usage::UsageSummary>>,
     /// Every account's latest usage reading (`usage_ledger::usage_windows`), for the model chip's card.
     pub(super) usage_readings: HashMap<String, String>,
+    pub(super) late_usage_revision: u64,
     pub(super) usage_readings_job: Latest<HashMap<String, String>>,
     /// Which runtimes are at their usage limit, read from every ledger off the window's thread at launch (setup's
     /// `load_composer_store`), set into `limited_runtimes` by poll (main.rs `take_limits`).
@@ -924,6 +925,7 @@ impl Default for State {
             usage_line: None,
             usage_line_job: Latest::default(),
             usage_readings: HashMap::new(),
+            late_usage_revision: 0,
             usage_readings_job: Latest::default(),
             limits_job: Latest::default(),
             picker_usage_job: Latest::default(),

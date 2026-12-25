@@ -17,9 +17,21 @@ pub(super) fn request(s: &mut State) {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let Some(readings) = s.usage_readings_job.take() else { return false };
-    s.usage_readings = readings;
-    true
+    let landed = if let Some(readings) = s.usage_readings_job.take() {
+        s.usage_readings = readings;
+        true
+    } else { false };
+    let revision = locust_core::antigravity_usage::late_usage_revision();
+    let fresh = s.late_usage_revision != revision;
+    s.late_usage_revision = revision;
+    if (fresh || (landed && revision != 0))
+        && let Some(reading) = locust_core::antigravity_usage::cached_usage_text()
+        && s.usage_readings.get("antigravity") != Some(&reading)
+    {
+        s.usage_readings.insert("antigravity".into(), reading);
+        return true;
+    }
+    landed
 }
 
 /// The card over the model chip, or None: no reading for this account, or the picker is open (it opens in the same

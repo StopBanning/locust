@@ -49,3 +49,60 @@ fn the_usage_dialog_shows_the_catalogs_antigravity_reading() {
     );
     assert!(!said.iter().any(|t| t == locust_core::usage::USAGE_LIMITS_EMPTY), "{said:?}");
 }
+
+// The catalog has already answered with no Antigravity usage. The fake is
+// held until the real open panel rests, then the late answer should wake it
+// through the window's usual setup (model-catalog.ts:642, index.ts:3367).
+#[test]
+fn job231_a_late_antigravity_answer_wakes_the_open_usage_dialog_without_a_press() {
+    use locust_core::antigravity_usage::{AgyFound, UsageExecSpec, catalog_reading, late_usage_revision, usage_cache};
+    use std::time::{Duration, Instant};
+    let root = std::env::temp_dir().join(format!("locust-late-usage-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+    let _dirs = Dirs(root.clone());
+    std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+    *crate::invariants::lock(usage_cache()) = None;
+    let (wake, woke) = std::sync::mpsc::channel();
+    let mut s = State { demo: true, ..State::default() };
+    crate::setup_presentation(&mut s, std::sync::Arc::new(move || { let _ = wake.send(()); }), false);
+    s.data = Some(store);
+    super::usage_panel::open(&mut s);
+    let mut rt = Box::new(Runtime::new(s, |s, _| super::usage_panel::view(s, &Palette::new(true)), (900.0, 3000.0), Env::new(true, 1.0)));
+    rt.poll = Some(|s, _| super::usage_panel::poll(s) | super::agent_card_ui::poll(s));
+    rt.frame(0.0);
+    let until = Instant::now() + Duration::from_secs(30);
+    while rt.state.usage_panel.loading {
+        assert!(Instant::now() < until, "the usage read never answered");
+        let _ = woke.recv_timeout(Duration::from_millis(15));
+        rt.frame(0.0);
+    }
+    while woke.try_recv().is_ok() {}
+    let words = |rt: &Runtime<State>| rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>();
+    assert!(!words(&rt).iter().any(|word| word == "67% left"));
+    let before = late_usage_revision();
+    let found = AgyFound {
+        command_name: "agy".into(), ready: true,
+        spec: UsageExecSpec { executable_path: "made-up-agy".into(), prefix_args: Vec::new(), env: Default::default() },
+        version: locust_core::runtime::version::parse("1.1.11"),
+    };
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let early = catalog_reading(usage_cache(), Some(&found), Duration::ZERO, move |_, _, _| {
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        Some(serde_json::json!({"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.67,"reset_time":"2099-10-10T20:49:36Z"}]}]}}}).to_string())
+    });
+    assert!(early.is_none(), "the catalog did not wait for the held usage");
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        woke.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the late usage receipt wakes the resting window");
+        rt.frame(0.0);
+        if late_usage_revision() != before && words(&rt).iter().any(|word| word == "67% left") { break; }
+        assert!(Instant::now() < deadline, "the wake did not reveal the real reading");
+    }
+    assert!(rt.state.usage_readings.get("antigravity").is_some_and(|said| said.contains("67% left")),
+        "the agent card gets this same held reading");
+    let settled = late_usage_revision();
+    rt.frame(0.0);
+    assert_eq!(late_usage_revision(), settled, "no new probe or timer");
+}

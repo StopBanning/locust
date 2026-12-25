@@ -1376,6 +1376,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.sending.set_waker(waker.clone());
     named_project_send::set_waker(s,waker.clone());
     s.send_waker = Some(waker.clone());
+    locust_core::antigravity_usage::set_late_usage_waker(waker.clone());
     s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
