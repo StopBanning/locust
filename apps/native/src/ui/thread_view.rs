@@ -47,6 +47,8 @@ fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str
 struct ComposerRoute<'a> {
     runtime: &'a str,
     model: &'a str,
+    picked: Option<&'a TurnPick>,
+    fresh_model: Option<&'a str>,
     account: Option<&'a str>,
     effort: Option<&'a str>,
     shown_effort: Option<String>,
@@ -112,7 +114,7 @@ fn composer_route<'a>(s: &'a State, target: &ComposerTarget<'a>) -> ComposerRout
     let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
     let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
     let active_account = account_on_route(s, &target, runtime, picked);
-    ComposerRoute { runtime, model, account: active_account, effort, shown_effort, family, reading }
+    ComposerRoute { runtime, model, picked, fresh_model, account: active_account, effort, shown_effort, family, reading }
 }
 
 pub(super) fn resume_route(s: &State, mission: String) -> Option<native::ResumeRequest> {
@@ -544,7 +546,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         });
 
         let id = teammate.id.clone();
-        let ComposerRoute { runtime, model, account: active_account, effort, shown_effort, family, reading } = composer_route(s, &target);
+        let ComposerRoute { runtime, model, picked, fresh_model, account: active_account, effort, shown_effort, family, reading } = composer_route(s, &target);
         let current = s.models.get(&id).and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
         let resolved_id = s.resolved_model_names.get(&format!("{runtime}:{model}")).map(String::as_str);
         let default_model_name = (model == locust_core::models::ACCOUNT_DEFAULT)
