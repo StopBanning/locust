@@ -2635,6 +2635,15 @@ struct Reader {
     edits: Option<Vec<crate::changes::File>>,
 }
 
+/// Only the newest run's recorded facts. The conversation's aggregate
+/// cost is not evidence of what this one run spent.
+#[derive(Clone,Debug,Default,PartialEq)]
+pub struct TipReceiptFacts {
+    pub events: usize,
+    pub truncated: bool,
+    pub cost: Option<crate::benchmark::RunCost>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub started_label: Option<String>,
@@ -2653,6 +2662,7 @@ pub struct Snapshot {
     pub turn_edits: BTreeMap<String, Option<Vec<crate::changes::File>>>,
     pub cost: Option<crate::benchmark::RunCost>,
     pub tip: String,
+    pub tip_receipt: Option<TipReceiptFacts>,
     /// The latest turn's own question, before folding or combining the thread. Outer None
     /// means there is no projected ledger tip (for example a synthetic or legacy transcript).
     pub tip_decision: Option<Option<crate::protocol_tags::DecisionRequest>>,
@@ -3526,6 +3536,11 @@ impl Session {
                 else { prefix.by_id.remove(&id); }
             }
             snapshot.tip = reader.id.clone();
+            snapshot.tip_receipt=Some(TipReceiptFacts{
+                events:reader.transcript.event_count(),
+                truncated:reader.transcript.trimmed,
+                cost:reader.transcript.cost.clone(),
+            });
             snapshot.running = running;
             snapshot.interrupted = !running && reader.transcript.running;
             snapshot.live = if snapshot.running { reader.transcript.live.clone() } else { None };
