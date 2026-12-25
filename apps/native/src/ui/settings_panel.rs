@@ -435,7 +435,7 @@ fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, firs
     let lede = match chosen {
         "largest" => "Largest. For reading at a distance, or a long reply you want to sit with.",
         "large" => "Large. A step up without turning the thread into a slide.",
-        _ => "Standard. The size a reply has always been set at.",
+        _ => "Standard. The size a reply starts at.",
     };
     let choices = [("standard", "Standard"), ("large", "Large"), ("largest", "Largest")].into_iter().map(|(option, label)| {
         let on = chosen == option || (option == "standard" && !matches!(chosen, "large" | "largest"));

@@ -88,12 +88,12 @@ fn reply_text_size_is_chosen_in_appearance_said_for_each_choice_and_kept() {
     let mut rt = settings_window(Some(store.clone()));
     let said = words(&rt);
     assert!(said.contains("Reply text size"), "{said}");
-    assert!(said.contains("Standard. The size a reply has always been set at."), "{said}");
+    assert!(said.contains("Standard. The size a reply starts at."), "{said}");
     assert!(said.contains("How big to set a reply"), "{said}");
     for (key, size, lede) in [
         ("settings-reply-size-largest", "largest", "Largest. For reading at a distance, or a long reply you want to sit with."),
         ("settings-reply-size-large", "large", "Large. A step up without turning the thread into a slide."),
-        ("settings-reply-size-standard", "standard", "Standard. The size a reply has always been set at."),
+        ("settings-reply-size-standard", "standard", "Standard. The size a reply starts at."),
     ] {
         press(&mut rt, key);
         assert_eq!(rt.state.settings_panel.settings.reply_size, size);
