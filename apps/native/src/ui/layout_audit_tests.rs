@@ -40,7 +40,6 @@ fn reviewed_exception(kind:&str,e:&ElementInfo,owner:&str,name:&str)->bool {
             || (["Oct","Nov","Dec"].contains(&words) && owner.contains("/usage-heatmap/"))
             || (key=="routines-login-words" && owner.ends_with("/routines-tail")),
         "COLUMN_Y"|"WINDOW_Y" => name.starts_with("kit") && words.starts_with("The window is taking shape. Teammates live on the left"),
-        "WORDS" => words=="1." && e.path.contains("/messages-scroll-area/") && e.path.contains("/i0/"),
         "CENTRE_HIT" => {
             let behind_model=owner.ends_with("/model-picker")||owner.contains("/model-picker/model-menu/");
             let behind_folder=owner.ends_with("/folder-menu/folder-menu-choose");
