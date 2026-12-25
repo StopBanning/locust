@@ -1,6 +1,7 @@
 #[derive(Default)]
 struct CloudReadEngine {
     reads:Mutex<Vec<locust_core::cloud_service::DeskRead>>,
+    hold:Mutex<Option<(std::sync::mpsc::Sender<()>,std::sync::mpsc::Receiver<()>)>>,
 }
 impl locust_core::engine_api::EngineApi for CloudReadEngine {
     fn cloud_request(&self,request:locust_core::cloud_service::Request)->Result<locust_core::cloud_service::Ticket,String>{
@@ -8,6 +9,9 @@ impl locust_core::engine_api::EngineApi for CloudReadEngine {
         use locust_core::cloud_turns::*;
         let Request::DeskRead(read)=request else{panic!("only scoped cloud reads");};
         self.reads.lock().unwrap().push(read.clone());
+        if let Some((entered,release))=self.hold.lock().unwrap().take(){
+            entered.send(()).unwrap();release.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        }
         let computer=CloudComputerReading{computer:Codespace{name:"owned-space".into(),display_name:"not public".into(),
             state:"Available".into(),repository:"example/fixture".into(),last_used_at:Some("2026-01-01T00:00:00Z".into())},
             agents:[("codex".into(),CloudAgentState::SignedIn)].into_iter().collect(),hours_this_month:Some(1.25)};
@@ -68,9 +72,10 @@ fn job223_f_paired_cloud_reads_are_off_first_then_use_only_the_exact_project(){
     desk_frame(&relay,&browser,2,json!([
         call("folder","cloud-computer:folder",json!([])),call("list","cloud-computer:list",json!([])),
         call("turns","cloud-turn:list",json!([[id]])),call("patch","cloud-turn:patch",json!([id])),
-        call("outside","cloud-turn:patch",json!([other]))
+        call("outside","cloud-turn:patch",json!([other])),
+        call("invalid-id","cloud-turn:patch",json!(["m_not_a_cloud_id"]))
     ]));
-    pump_until(&mut rt,"scoped cloud reads",|_|["folder","list","turns","patch","outside"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
+    pump_until(&mut rt,"scoped cloud reads",|_|["folder","list","turns","patch","outside","invalid-id"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
     let shown=json!({"name":"owned-space","repo":"example/fixture","state":"available","lastUsedAt":"2026-01-01T00:00:00Z","agents":{"codex":"signed-in"},"hoursThisMonth":1.25});
     assert_eq!(job219_read_value(&relay,&browser,"folder"),json!({"ok":true,"repo":"example/fixture","branch":"main","computer":shown}));
     assert_eq!(job219_read_value(&relay,&browser,"list"),json!({"ok":true,"computers":[shown],"use":{"hours":1.25}}));
@@ -79,9 +84,22 @@ fn job223_f_paired_cloud_reads_are_off_first_then_use_only_the_exact_project(){
     assert!(patch.as_str().unwrap().contains("A patch"));
     assert!(!patch.as_str().unwrap().contains("invented-secret-fixture"));
     assert_eq!(job219_desk_answer(&relay,&browser,"outside").unwrap()["ok"],false);
+    assert_eq!(job219_read_value(&relay,&browser,"invalid-id"),json!({"$undefined":true}));
     let reads=fake.reads.lock().unwrap();
     assert_eq!(reads.len(),4);
     assert!(reads.iter().any(|r|r==&DeskRead::Folder(folder.clone())));
     assert!(reads.iter().any(|r|r==&DeskRead::Turns{folder:folder.clone(),ids:vec![id.into()]}));
     assert!(reads.iter().any(|r|r==&DeskRead::Patch{folder:folder.clone(),id:id.into()}));
+    drop(reads);
+
+    let (entered,waiting)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    *fake.hold.lock().unwrap()=Some((entered,held));
+    desk_frame(&relay,&browser,3,json!([call("stale","cloud-computer:folder",json!([]))]));
+    let mut started=false;
+    pump_until(&mut rt,"cloud read held",|_|{started|=waiting.try_recv().is_ok();started});
+    rt.update(|s,_|{s.home.folder_path=None;mirror_desk(s);});
+    release.send(()).unwrap();
+    pump_until(&mut rt,"stale cloud read refused",|_|job219_desk_answer(&relay,&browser,"stale").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"stale").unwrap()["ok"],false);
 }

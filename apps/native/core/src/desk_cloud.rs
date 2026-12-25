@@ -186,3 +186,22 @@ pub fn answer(on:bool,store:&Store,workspace:Option<&Path>,made:bool,engine:&dyn
     }
     projected(channel,received,&ids)
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::cloud_turns::{CloudTurnState,CloudChangeFile};
+    fn sample()->PublicCloudTurn{
+        PublicCloudTurn{mission_id:"mission_fixture".into(),codespace:"owned-space".into(),repo:"example/fixture".into(),
+            task_id:"t_abcdef".into(),state:CloudTurnState::There,branch:None,files:None,applied_at:None,problem:None,
+            pull_request:None,open_pull_request:None,outcome:None}
+    }
+    #[test]
+    fn job223_f_cloud_projection_refuses_unasked_turns_private_paths_and_authenticated_urls(){
+        assert!(projected("cloud-turn:list",Ok(Reply::Turns(vec![sample()])),&["mission_other".into()]).is_err());
+        let mut t=sample();t.files=Some(vec![CloudChangeFile{path:"/home/fixture/private".into(),added:0,removed:0,binary:false}]);
+        assert!(turn(t).is_err());
+        let mut t=sample();t.open_pull_request=Some(CloudPullRequest{number:12,url:"https://github.com/example/fixture/pull/12?token=invented".into(),into:None}); // public-guard: allow
+        assert!(turn(t).is_err());
+    }
+}

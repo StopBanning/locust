@@ -1132,3 +1132,19 @@ fn a_carried_attachment_link_cannot_read_a_local_guard_or_an_outside_file() {
             ["carry:.locust/attachments/picked.txt"]);
     });
 }
+
+#[cfg(any(target_os="linux",target_os="macos"))]
+#[test]
+fn job223_f_cloud_read_refuses_a_replaced_receipts_parent_after_check(){
+    let t=TempDir::new("cloud-view");
+    let dir=t.path.join("native");fs::create_dir(&dir).unwrap();
+    let elsewhere=t.path.join("elsewhere");fs::create_dir(&elsewhere).unwrap();
+    let file=dir.join("cloud-turns.json");
+    fs::write(&file,r#"{"turns":{},"tasks":{}}"#).unwrap();
+    fs::write(elsewhere.join("cloud-turns.json"),r#"{"turns":{},"tasks":{}}"#).unwrap();
+    let old=t.path.join("old");
+    assert!(read_for_view_before_open(&file,||{
+        fs::rename(&dir,&old).unwrap();
+        std::os::unix::fs::symlink(&elsewhere,&dir).unwrap();
+    }).is_err());
+}

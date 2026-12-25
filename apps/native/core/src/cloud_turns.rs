@@ -724,7 +724,8 @@ fn parse_admission(text:&str)->Result<CloudStore,String>{
 // as no computers/turns/usage. Read the exact checked receipt descriptor;
 // leave the established admission and mutation parsers unchanged.
 const VIEW_RECEIPT_FAILED:&str="Locust could not read the cloud computer's saved changes.";
-fn read_for_view(file:&Path)->Result<CloudStore,String>{
+fn read_for_view(file:&Path)->Result<CloudStore,String>{read_for_view_before_open(file,||{})}
+fn read_for_view_before_open(file:&Path,before_open:impl FnOnce())->Result<CloudStore,String>{
     use std::io::Read;
     const LIMIT:u64=16*1024*1024;
     match fs::symlink_metadata(file){
@@ -739,6 +740,7 @@ fn read_for_view(file:&Path)->Result<CloudStore,String>{
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK);
     }
+    before_open();
     let opened=options.open(file).map_err(|_|VIEW_RECEIPT_FAILED)?;
     if !opened.metadata().map_err(|_|VIEW_RECEIPT_FAILED)?.is_file()
         || !crate::file_authority::opened_here(&opened,&expected,&[directory]).map_err(|_|VIEW_RECEIPT_FAILED)?
