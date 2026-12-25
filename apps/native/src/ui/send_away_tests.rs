@@ -2026,19 +2026,54 @@ fn job229_parked_refused_stop(answered_before_leaving:bool){
     job229_until(&mut rt,"the actual Stop button",|s|shows_running(s,"m_stop_parked")&&can_stop(s));
     press(&mut rt,"send");
     job229_until(&mut rt,"the held Stop",|_|turns.stops()==["m_stop_parked"]);
+    assert_eq!(rt.state.stopping_turn.as_deref(),Some("m_stop_parked"));
+    assert_eq!(rt.state.stopping_person_turn.as_deref(),Some("m_stop_parked"));
+    assert!(rt.state.stopping_receipt_pending && rt.state.stopping.is_pending());
+    assert!(rt.state.stopped_by_you.contains("m_stop_parked"));
+    assert!(rt.state.away_stops.is_empty());
+
+    // Home deliberately covers an ordinary running flight without
+    // detaching it. A real conversation-row press always swaps the reader,
+    // and therefore parks its Stop. Supply a real second local record and
+    // the list reader's corresponding published row, not a fake callback.
+    completed(recorded(&rt,"m_stop_other",None));
+    let owner=rt.state.ledger.as_ref().unwrap().header.id.clone();
+    rt.update(|s,_|{
+        s.recent.retain(|row|row.id!="m_stop_other");
+        s.recent.push(ConversationRow{id:"m_stop_other".into(),teammate:"Codec".into(),
+            title:"Another conversation".into(),started_by:"native".into(),
+            state:"completed".into(),updated:"2026-12-13T00:00:00Z".into()});
+        s.ledger_summaries.insert("m_stop_other".into(),ledger::Summary {
+            mission_id:"m_stop_other".into(),title:"Another conversation".into(),
+            words:"Another conversation".into(),runtime:"codex".into(),..Default::default()
+        });
+        s.mission_owners.insert("m_stop_other".into(),owner);
+    });
+    rt.frame(0.05);
+    assert!(rt.find("conversation-open-m_stop_other").is_some(),"another actual conversation row is drawn");
     if answered_before_leaving{
         release.send(()).unwrap();
         let deadline=std::time::Instant::now()+Duration::from_secs(30);
         while rt.state.stopping.is_pending(){
             assert!(std::time::Instant::now()<deadline,"the refusal never arrived");std::thread::yield_now();
         }
-        // Do not poll. The actual Home press parks the already answered
-        // Stop and must process the definitive refusal itself.
-        press(&mut rt,"sidebar-home-button");
+        // No app poll between the answer and this real row press:
+        // park_stop consumes the settled response itself.
+        assert!(rt.state.stopping_receipt_pending);
+        assert!(rt.state.stopped_by_you.contains("m_stop_parked"));
+        press(&mut rt,"conversation-open-m_stop_other");
+        assert!(rt.state.away_stops.is_empty(),"the settled refusal is consumed at the handoff");
     }else{
-        press(&mut rt,"sidebar-home-button");
+        press(&mut rt,"conversation-open-m_stop_other");
+        assert_eq!(rt.state.away_stops.len(),1,"the original receipt moved into the parked slot");
+        assert!(rt.state.away_stops[0].unanswered(),"the held answer was not discarded");
+        assert!(rt.state.stopped_by_you.contains("m_stop_parked"));
         release.send(()).unwrap();
     }
+    assert!(pages::is(&rt.state,pages::Page::Conversation));
+    assert_eq!(rt.state.ledger.as_ref().and_then(|pane|pane.conversation.conversation_id.as_deref()),Some("m_stop_other"));
+    assert!(rt.state.stopping_turn.is_none()&&!rt.state.stopping_receipt_pending&&!rt.state.stopping.is_pending(),
+        "the replacement conversation has a fresh Stop slot");
     settle_stops(&mut rt);
     assert!(rt.state.stopped_by_you.is_empty());
     turns.end("m_stop_parked");job229_cancel(writer);
