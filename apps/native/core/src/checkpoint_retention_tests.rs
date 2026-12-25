@@ -54,6 +54,10 @@ fn job226_retires_only_old_copies_beyond_sixty_and_keeps_every_undo_receipt(){
     let legacy=super::super::hash(b"legacy orphan");
     save(&f.store,&f.dir.join("blobs"),&legacy,b"legacy orphan").unwrap();
     f.age(&f.blob(&legacy),f.old(0));
+    // A newer turn reading an existing legacy blob must not silently
+    // adopt its bytes as eligible for collection.
+    save_blob(&f.store,&f.dir,&legacy,b"legacy orphan").unwrap();
+    assert!(!f.dir.join("managed-blobs").join(&legacy).exists());
     let claimed=f.born("unknown claim before");
     let done=f.born("resolved receipt before");
     f.row("unknown",&claimed,&claimed,f.old(0));
@@ -185,7 +189,7 @@ fn job226_checkpoint_child(){
 
 #[test]
 fn job226_second_process_and_death_respect_each_capture_boundary(){
-    for point in ["before-pending","before-held","after-pending","after-held","record-written"]{
+    for point in ["before-pending","before-held","after-pending","after-held","before-record","record-written"]{
         let f=Fixture::new();let (before,after,obsolete)=f.seed();
         let child=HeldChild::spawn(&f,point);
         assert_eq!(f.collect().unwrap(),Collected::default(),"a live second process owns the checkpoint lease at {point}");
@@ -240,4 +244,23 @@ fn job226_actual_diff_reader_leases_bytes_until_its_process_dies(){
     assert_eq!(f.collect().unwrap().turns,2);
     assert!(!f.blob(&before).exists());
     assert!(checkpoints::turn_recorded(&f.store,&f.work,"old_before"));
+}
+
+
+#[test]
+fn job226_a_lost_checkpoint_read_is_not_cached_as_a_completed_empty_diff(){
+    let f=Fixture::new();
+    let (before,_,_)=f.seed();
+    let mut writer=crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"old_before","Question","model","fixture","codex",&[],None,&json!({})).unwrap();
+    writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+    drop(writer);
+    let mut session=crate::ledger::Session::new(f.store.ledger_dir().unwrap(),"old_before".into())
+        .with_folder(f.work.to_str()).with_checkpoints(f.store.clone(),f.work.clone());
+    let copy=f.blob(&before);
+    let content=fs::read(&copy).unwrap();
+    fs::remove_file(&copy).unwrap();
+    assert!(checkpoints::turn_recorded(&f.store,&f.work,"old_before"));
+    assert_eq!(session.poll().unwrap().turn_edits.get("old_before"),Some(&None),"an unreadable completed checkpoint is still unknown");
+    fs::write(&copy,content).unwrap();
+    assert!(session.poll().unwrap().turn_edits.get("old_before").and_then(Option::as_ref).is_some(),"no new ledger event was needed to recover the real edits");
 }

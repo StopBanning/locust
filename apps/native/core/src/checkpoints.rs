@@ -442,6 +442,7 @@ impl Turn {
         not.sort();
         not.dedup();
         let value = json!({"workspace":self.workspace,"before":before.files,"after":after.files,"notKept":not,"shared":self.shared.load(Ordering::SeqCst),"holdId":hold.token()});
+        #[cfg(test)] retention::pause_at("before-record");
         retention::durable_save(
             store,
             &base(store, &self.workspace)?.join("turns"),

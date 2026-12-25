@@ -181,3 +181,19 @@ fn undo_press_shows_the_refusal_under_its_files_card_and_keeps_the_files() {
         assert!(!work.join("report.md").exists() && !work.join("notes.md").exists());
     }
 }
+
+#[test]
+fn job226_unconfirmed_undo_is_drawn_without_a_second_undo_button(){
+    let (_t,store,work)=turn_that_wrote("mission_claimed");
+    let checkpoint=std::fs::read_dir(store.root().join("checkpoints")).unwrap().next().unwrap().unwrap().path();
+    let claims=checkpoint.join("claims");
+    std::fs::create_dir_all(&claims).unwrap();
+    std::fs::write(claims.join("mission_claimed.json"),b"Undo started; do not retry").unwrap();
+    let _hook=locust_core::native::hooks::install(store,None);
+    let mut rt=Box::new(window(&work,"mission_claimed",items(&["report.md","notes.md"])));
+    pump(&mut rt,"the actual claimed Undo read",|s|matches!(s.turn_undo.states.get("mission_claimed"),Some(UndoState::Unknown(_))));
+    let words=said(&rt);
+    assert!(words.contains("Undo was started but its answer was not confirmed. Check the files before asking again."),"{words}");
+    assert!(!words.contains("Undo these changes"),"{words}");
+    assert_eq!(std::fs::read(work.join("report.md")).unwrap(),b"x\n");
+}
