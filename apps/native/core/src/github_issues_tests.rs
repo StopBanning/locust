@@ -276,5 +276,10 @@ fn job221_browser_issues_refuse_unreadable_and_wrong_repository_and_return_exact
     }).unwrap().to_json_lossy();
     assert_eq!(answer["images"],json!([{"name":"issue-5-1.png","base64":"AQIDBA=="}]));
     assert!(desk_issues(&open,expected,Some(6),|_|panic!("wrong issue")).is_err());
-    assert!(desk_issues(&open,expected,Some(1_000_000_000),|_|panic!("out of range")).is_err());
+    let outside=|args:&[&str],_:&Path|{assert_eq!(args[0],"repo","invalid number cannot reach the issue read");Ok(repo("fixture/project"))};
+    assert!(desk_issues(&outside,expected,Some(1_000_000_000),|_|panic!("out of range")).is_err());
+    let wrong_repository=|args:&[&str],_:&Path|Ok(if args[0]=="repo"{repo("fixture/project")}else{
+        json!({"title":"Fixture","url":"https://github.com/other/project/issues/5","body":"","comments":[],"labels":[]}).to_string()
+    });
+    assert!(desk_issues(&wrong_repository,expected,Some(5),|_|panic!("other repository")).is_err());
 }
