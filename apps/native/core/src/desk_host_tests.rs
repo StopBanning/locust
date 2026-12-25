@@ -571,7 +571,7 @@ fn job224_a_a_displaced_panicking_action_has_no_late_browser_answer() {
     let captured=told.clone();
     let host=Arc::new(DeskHost::new(DeskHostDeps{
         handlers:Arc::new(Mutex::new(HashMap::from([
-            ("appearance:set".into(),Arc::new(move|_:&DeskEvent,_:&[DeskValue]|{
+            ("appearance:set".into(),Arc::new(move|_:&DeskEvent,_:&[DeskValue]| -> Result<DeskValue,String> {
                 entered.send(()).unwrap();
                 waiting.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
                 panic!("fixture lost response after browser displaced")
