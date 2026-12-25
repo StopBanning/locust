@@ -1143,7 +1143,7 @@ fn job223_f_cloud_read_refuses_a_replaced_receipts_parent_after_check(){
     fs::write(&file,r#"{"turns":{},"tasks":{}}"#).unwrap();
     fs::write(elsewhere.join("cloud-turns.json"),r#"{"turns":{},"tasks":{}}"#).unwrap();
     let old=t.path.join("old");
-    assert!(read_for_view_before_open(&file,||{
+    assert!(super::read_for_view_before_open(&file,||{
         fs::rename(&dir,&old).unwrap();
         std::os::unix::fs::symlink(&elsewhere,&dir).unwrap();
     }).is_err());
