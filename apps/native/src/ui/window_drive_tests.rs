@@ -3795,7 +3795,10 @@ fn job224_quit_asks_when_an_outside_admission_has_not_reached_the_running_list()
     assert_eq!(rt.state.quit_guard.message,"Codec is still working.");
     assert!(rt.find("quit-guard-cancel").is_some());
     assert!(!rt.state.quit_guard.quit_requested);
-    locust_core::engine_api::api().stop(&started.conversation_id).unwrap();
+    // As in the other outside-turn quit witness, the mounted window
+    // tears down its own resources; the native fixture guard drains its
+    // outside turn if it has not already finished.
+    on_quit(&mut rt.state,&mut Tx::default());
 }
 
 /// ConnectorHealth (W8): Settings › Connectors lists what the person's Claude Code reaches, each state in words with
