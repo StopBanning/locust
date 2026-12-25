@@ -747,7 +747,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
                     .role("img").label(locust_core::inspector::runtime_display_name(runtime))));
         // `.lc-conv__nobody`: a 16 box, 2 either side, centred in the face's 20.
         title = title.child(mark.unwrap_or_else(|| el().size(16.0, 16.0).mx((OWNER_FACE - 16.0) / 2.0).radius(crate::look::shape::SIDEBAR_MISSION_ROW_CONVERSATION_RUNTIME)
-            .border(1.0, l.c("border-hairline")).a11y_hidden()
+            .border(1.0, l.c("border-hairline")).border_dash(3.0, 2.0).a11y_hidden()
             .key(format!("conversation-nobody-{}", item.mission_id))));
     }
     // A routine's run wears the Routines clock before its title, said to a screen reader; the conversation it was
@@ -1958,30 +1958,26 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     }
     if s.recent_error.is_some() && missions.is_empty() {
         // The words above are all there is to say.
-    } else if missions.is_empty() && s.recent.is_empty() && !groups_shown {
-        recent = recent.child(
-            text(if s.recents.is_pending() {
-                "Loading…"
-            } else if !s.sidebar_query.text.trim().is_empty() {
-                NO_MATCH
-            } else {
-                "No recent conversations."
-            })
-            .font(type_::LABEL)
-            .color(p.muted)
-            .w_full()
-            .px(12.0)
-            .wrap(),
-        );
-    } else if missions.is_empty() {
-        recent = recent.child(
-            text(if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH })
-                .font(type_::LABEL)
-                .color(p.muted)
-                .w_full()
-                .px(12.0)
-                .wrap(),
-        );
+    } else if missions.is_empty() && !groups_shown {
+        // Sidebar.tsx:1928–1963. "Below" means the composer, never a page without it.
+        let words = if s.recents.is_pending() && s.recent.is_empty() {
+            "Loading…".to_owned()
+        } else if !s.sidebar_query.text.trim().is_empty() {
+            NO_MATCH.to_owned()
+        } else if !s.recent.is_empty() {
+            // A face/source filter can hide every held row; its narrowing already says why.
+            "Nothing in here yet.".to_owned()
+        } else if !crate::pages::is(s, crate::pages::Page::Conversation) && !crate::pages::is(s, crate::pages::Page::Home) {
+            "No conversations yet. They are kept here as they happen.".to_owned()
+        } else if s.teammates.is_empty() {
+            "No conversations yet. Write below and it is kept on this machine as it happens.".to_owned()
+        } else if let Some(mate) = s.teammates.get(s.selected) {
+            format!("No conversations yet. Write below and {} picks it up.", mate.name)
+        } else {
+            "No conversations yet. Pick a teammate, or write below and give it to one later.".to_owned()
+        };
+        recent = recent.child(text(words).key("sidebar-empty-list").font(type_::LABEL)
+            .color(p.muted).w_full().px(10.0).pb(l.t.px("space-4")).pretty_lines());
     } else {
         let is_picked = |item: &SidebarMission| {
             let keys = conversation_keys(item);
@@ -2209,8 +2205,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                 .font(type_::LABEL)
                                 .color(p.muted)
                                 .w_full()
-                                .px(14.0)
-                                .py(4.0),
+                                .pl(28.0).pr(l.t.px("space-3"))
+                                .pt(l.t.px("space-2")).pb(l.t.px("space-3"))
+                                .key(format!("group-empty-{gid}")).pretty_lines(),
                         );
                     } else {
                         recent = append_rows(recent, &in_group);
@@ -3095,6 +3092,9 @@ mod renderer_model_mark_tests {
     fn keeps_the_empty_place_for_a_model_of_your_own_or_a_runtime_not_yet_known() {
         let rt = draw("mission_own", Some(("opencode", "own-0a1b2c3d/llama-local")));
         assert!(rt.find("conversation-nobody-mission_own").is_some());
+        let nobody = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("conversation-nobody-mission_own")).unwrap();
+        assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
+            i.rect.iter().zip(nobody.rect).all(|(a,b)| (*a-b).abs()<0.6)));
         assert!(rt.find("conversation-runtime-mission_own").is_none());
         let rt = draw("mission_starting", None);
         assert!(rt.find("conversation-nobody-mission_starting").is_some());

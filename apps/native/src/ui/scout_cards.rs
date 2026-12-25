@@ -2313,6 +2313,8 @@ pub(super) mod tests {
         assert!((seat[0]+seat[2]-dismiss[0]-dismiss[2]-6.0).abs() < 0.6);
         assert!((dismiss[1]-seat[1]-6.0).abs() < 0.6);
         assert!(elements[card("scout-invite-go")].opacity < 0.01);
+        assert!(home.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
+            i.rect.iter().zip(seat).all(|(a,b)| (*a-b).abs()<0.6)), "invitation's painted dashed outline");
 
         click_key(&mut home, "scout-invite-card");
         assert!(home.state.scout.invite_open);

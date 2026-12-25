@@ -37,3 +37,18 @@ fn a_search_that_matches_nothing_says_so_in_the_same_noun() {
     assert!(!drawn(2, "release").iter().any(|w| w == "No conversations match that."));
     assert!(!drawn(2, "").iter().any(|w| w == "No conversations match that."));
 }
+
+#[test]
+fn job231_empty_sidebar_guides_the_reader_only_toward_a_visible_composer() {
+    let mut s = State::default();
+    s.demo = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| sidebar(s, &Palette::new(true)),
+        (280.0, 800.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let entry = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-empty-list")).unwrap();
+    assert_eq!(entry(&rt).text.as_deref(), Some("No conversations yet. They are kept here as they happen."));
+    rt.update(|s,_| crate::pages::show(s, crate::pages::Page::Conversation));
+    rt.frame(0.016);
+    assert_eq!(entry(&rt).text.as_deref(), Some("No conversations yet. Write below and it is kept on this machine as it happens."));
+}

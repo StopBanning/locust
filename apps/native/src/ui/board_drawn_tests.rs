@@ -84,7 +84,12 @@ fn a_quiet_board_says_so_and_still_lists_what_is_done() {
 fn job231_unowned_board_card_has_the_small_placeholder_and_body_title() {
     let mut unowned = conversation("unowned", "A finished reply", "completed", 30);
     unowned.teammate.clear();
-    let (_, els) = board(vec![unowned], |_| {});
+    let mut s = State::default();
+    s.recent.push(unowned);
+    crate::pages::show(&mut s, crate::pages::Page::Board);
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| board_view(s, &Palette::new(true)), (1200.0, 900.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let els = rt.elements();
     let key = |name: &str| els.iter().find(|e| e.key.as_deref() == Some(name)).unwrap();
     let title = key("board-card-title-unowned");
     assert_eq!(title.text_style.unwrap().size, 13.5);
@@ -95,4 +100,6 @@ fn job231_unowned_board_card_has_the_small_placeholder_and_body_title() {
     let seat = &els[nobody.parent.unwrap()];
     assert_eq!([seat.rect[2], seat.rect[3]], [20.0, 20.0]);
     assert_eq!(nobody.rect[0] - seat.rect[0], 2.0);
+    assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
+        i.rect.iter().zip(nobody.rect).all(|(a,b)| (*a-b).abs()<0.6)), "actual painted dashed placeholder");
 }
