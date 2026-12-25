@@ -176,6 +176,7 @@ fn its_steps_open_without_changing_the_middle_fold() {
     record.event("run.completed", json!({}));
     let (mut rt, woke) = window(&record);
     landed(&mut rt, &woke);
+    rt.settle_all();rt.frame(0.016);
     let els = rt.elements();
     let line = els.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("fold/beside/{ID}/group/")))).expect("the steps line");
     assert!(els.iter().any(|e| e.path.starts_with(&line.path) && e.text.as_deref().is_some_and(|t| !t.is_empty())), "the line says what was done");
@@ -183,7 +184,9 @@ fn its_steps_open_without_changing_the_middle_fold() {
     let key = line.key.clone().unwrap();
     let middle_key=key.strip_prefix("fold/beside/").unwrap().to_owned();
     rt.state.activity_open.insert(middle_key.clone(),false);
-    let (x,y)=rt.find(&key).unwrap();
+    let [x,y,w,h]=line.visible;
+    assert!(w>0.&&h>0.,"the step disclosure is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
     rt.pointer_down(x,y);
     rt.pointer_up(x,y);
     rt.frame(0.016);
@@ -209,10 +212,11 @@ fn beside_reply_link_reads_only_its_recorded_folder() {
     let (mut rt,woke)=window(&record);
     rt.state.teammates[0].folder=Some(middle.to_string_lossy().into_owned());
     landed(&mut rt,&woke);
-    let link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn reply link");
-    let (x,y)=(link.rect[0]+link.rect[2]/2.0,link.rect[1]+link.rect[3]/2.0);
+    rt.settle_all();rt.frame(0.016);
+    let _link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn reply link");
+    let (x,y)=rt.find("notes.md").expect("the drawn link hit box");
     rt.pointer_down(x,y);
-    rt.pointer_up(x,y);
+    rt.pointer_up(x,y);rt.frame(0.016);
     crate::reply_actions::wait_for_file_open_test(&mut rt.state);
     let (target,words)=rt.state.file_view.as_ref().expect("the actual reply link opens a viewer");
     assert_eq!(target.path,"notes.md");
@@ -233,21 +237,22 @@ fn beside_closed_and_reopened_drops_its_old_file_answer() {
     record.event("run.completed",json!({}));
     let (mut rt,woke)=window(&record);
     landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
     let (entered,started)=std::sync::mpsc::channel();
     let (release,held)=std::sync::mpsc::channel();
     rt.state.file_open_hold=Some(Box::new(move||{
         entered.send(()).unwrap();
         held.recv_timeout(Duration::from_secs(30)).unwrap();
     }));
-    let link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn link");
-    let (x,y)=(link.rect[0]+link.rect[2]/2.,link.rect[1]+link.rect[3]/2.);
-    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    let _link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn link");
+    let (x,y)=rt.find("notes.md").expect("the drawn link hit box");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
     started.recv_timeout(Duration::from_secs(30)).expect("the actual link's read is held");
     let old=rt.state.beside.as_ref().unwrap();
     let new=BesideState {mission_id:old.mission_id.clone(),title:old.title.clone(),owner_name:old.owner_name.clone(),
         items:old.items.clone(),metas:old.metas.clone(),..Default::default()};
     let (x,y)=rt.find("beside-close").expect("real close button");
-    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
     assert!(rt.state.beside.is_none());
     rt.update(|s,_|s.beside=Some(new));
     release.send(()).unwrap();
@@ -270,10 +275,11 @@ fn beside_cloud_source_is_not_a_local_file_without_a_carry_receipt() {
     record.event("run.completed",json!({}));
     let (mut rt,woke)=window(&record);
     landed(&mut rt,&woke);
-    let link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn link");
+    rt.settle_all();rt.frame(0.016);
+    let _link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn link");
     rt.state.file_open_hold=Some(Box::new(|| panic!("a missing cloud carry receipt cannot start a local read")));
-    let (x,y)=(link.rect[0]+link.rect[2]/2.,link.rect[1]+link.rect[3]/2.);
-    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    let (x,y)=rt.find("notes.md").expect("the drawn link hit box");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
     assert!(rt.state.file_open_hold.is_some(),"no read was requested");
     assert!(rt.state.file_view.is_none());
 }
@@ -295,10 +301,13 @@ fn beside_finished_files_card_opens_its_own_working_copy() {
     let (mut rt,woke)=window(&record);
     rt.state.teammates[0].folder=Some(middle.to_string_lossy().into_owned());
     landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
     let open=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="button"&&e.label.as_deref()==Some("Open notes.md")
         && e.key.as_deref().is_some_and(|key|key.contains("/foot/"))).expect("actual finished file card's Open");
-    let (x,y)=(open.rect[0]+open.rect[2]/2.,open.rect[1]+open.rect[3]/2.);
-    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    let [x,y,w,h]=open.visible;
+    assert!(w>0.&&h>0.,"the named Open is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
     crate::reply_actions::wait_for_file_open_test(&mut rt.state);
     let (target,body)=rt.state.file_view.as_ref().expect("the file card opened its viewer");
     assert_eq!(target.path,"notes.md");
@@ -323,14 +332,18 @@ fn beside_finished_files_card_cannot_act_after_its_exact_receipt_changed() {
     let (mut rt,woke)=window(&record);
     rt.state.teammates[0].folder=Some(middle.to_string_lossy().into_owned());
     landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
     let open=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="button"&&e.label.as_deref()==Some("Open notes.md")
         && e.key.as_deref().is_some_and(|key|key.contains("/foot/"))).expect("actual finished file card's Open");
-    let (x,y)=(open.rect[0]+open.rect[2]/2.,open.rect[1]+open.rect[3]/2.);
+    let [x,y,w,h]=open.visible;
+    assert!(w>0.&&h>0.,"the named Open is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
     // The pointer's held surface still has the old file row, but its
     // authoritative ledger slice was replaced by a newly landed read.
+    rt.pointer_down(x,y);
     rt.state.beside.as_mut().unwrap().items.retain(|i|!matches!(i,ledger::Item::Tool{..}));
     rt.state.file_open_hold=Some(Box::new(||panic!("stale file card started a read")));
-    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    rt.pointer_up(x,y);rt.frame(0.016);
     assert!(rt.state.file_open_hold.is_some(),"the held old file row must not start a worker");
     assert!(rt.state.file_view.is_none());
 }
@@ -341,8 +354,11 @@ fn beside_live_plan_opens_its_own_steps_without_a_middle_plan_change() {
     record.event("plan.updated",json!({"plan":{"plan":[{"step":"Find the cause","status":"completed"},{"step":"Fix the note","status":"in_progress"},{"step":"Check the result","status":"pending"}]}}));
     let (mut rt,woke)=window(&record);
     landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
     let button=rt.elements().into_iter().find(|e|!e.exiting&&e.label.as_deref()==Some("Show the plan, step 2 of 3")).expect("side live plan button");
-    let (x,y)=(button.rect[0]+button.rect[2]/2.,button.rect[1]+button.rect[3]/2.);
+    let [x,y,w,h]=button.visible;
+    assert!(w>0.&&h>0.,"the plan control is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
     rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.02);
     let card=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("live-plan-card")).expect("actual plan card");
     assert!(rt.elements().iter().any(|e|e.path.starts_with(&card.path)&&e.label.as_deref()==Some("Fix the note")));
@@ -353,17 +369,20 @@ fn beside_live_plan_opens_its_own_steps_without_a_middle_plan_change() {
 fn beside_reads_its_own_peer_links_and_opens_only_its_peer_fold() {
     let mut record=Record::new();
     for n in 0..3{
-        record.lines.push(json!({"recordType":"mission.peer","link":{"direction":"received","messageId":format!("made-up-{n}"),
+        record.lines.push(json!({"schemaVersion":27,"recordType":"mission.peer","ledgerSequence":n+3,"link":{"direction":"received","messageId":format!("made-up-{n}"),
             "peerTeammateId":"tm_peer","occurredAt":"2026-12-10T20:00:00Z"}}));
     }
     record.says("A note for them.",true);
     record.event("run.completed",json!({}));
     let (mut rt,woke)=window(&record);
     landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
     let toggle=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref().is_some_and(|key|key.starts_with("peer-toggle-beside/"))).expect("peer card from the side record");
     assert_eq!(toggle.expanded,Some(false));
     rt.state.peer_thread_open.insert(format!("{ID}:tm_peer"),false);
-    let (x,y)=(toggle.rect[0]+toggle.rect[2]/2.,toggle.rect[1]+toggle.rect[3]/2.);
+    let [x,y,w,h]=toggle.visible;
+    assert!(w>0.&&h>0.,"the peer fold is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
     rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
     assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("This message is no longer in the workroom.")));
     assert_eq!(rt.state.peer_thread_open.get(&format!("{ID}:tm_peer")),Some(&false));
