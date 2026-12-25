@@ -98,7 +98,14 @@ pub fn awaits_review(r: &Value) -> bool {
     r.get("execution")
         .is_some_and(|e| progress::parsed_execution(e, &r["steps"], &r["route"])["status"] != "abandoned")
 }
-pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
+pub fn save(store: &Store, r: Value) -> Result<(), String> {
+    save_with_receipt(store, r).map(|_| ())
+}
+
+/// The ordinary checked writer also returns precisely its own committed
+/// row, while the same shared file lock is held. A browser must not guess
+/// the created routine from the last row of a later, concurrent read.
+pub fn save_with_receipt(store: &Store, mut r: Value) -> Result<Value, String> {
     let _guard = crate::shared_write::lock(store, "routines.json")?;
     let name = r["name"].as_str().unwrap_or("").trim();
     if !valid_name(&r["name"]) {
@@ -151,7 +158,7 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
     }
     let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
-    if let Some(at) = rows
+    let saved = if let Some(at) = rows
         .iter()
         .position(|held| held["routineId"] == r["routineId"] && r["routineId"].is_string())
     {
@@ -202,6 +209,7 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         if let Some(m) = r.get("mode") {
             held.entry("route").or_insert_with(|| json!({}))["mode"] = m.clone();
         }
+        rows[at].clone()
     } else if r.get("routineId").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
         return Err("Routine not found".into());
     } else {
@@ -282,9 +290,11 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         if o.get("inCopy").is_some_and(|c| c != true) { o.remove("inCopy"); }
         if o.get("untilCheck").is_some_and(Value::is_null) { o.remove("untilCheck"); }
         if let Some(m) = o.remove("mode") { o.entry("route").or_insert_with(|| json!({}))["mode"] = m; }
-        rows.push(r);
-    }
-    store.save_json("routines.json", &file)
+        rows.push(r.clone());
+        r
+    };
+    store.save_json("routines.json", &file)?;
+    Ok(saved)
 }
 fn comma(n: usize) -> String {
     if n < 1000 {
@@ -295,12 +305,16 @@ fn comma(n: usize) -> String {
 }
 /// Pause or resume. On resume, `at` (RFC3339) becomes `resumedAt` so the clock counts from then.
 pub fn pause(store: &Store, id: &str, paused: bool, at: &str) -> Result<(), String> {
+    pause_with_receipt(store, id, paused, at).map(|_| ())
+}
+
+pub fn pause_with_receipt(store: &Store, id: &str, paused: bool, at: &str) -> Result<Value, String> {
     if !paused
         && chrono::DateTime::parse_from_rfc3339(at).is_err()
     {
         return Err("Resume time is invalid".into());
     }
-    mutate(store, id, |r| {
+    mutate_with_receipt(store, id, |r| {
         if paused {
             r["paused"] = json!(true);
         } else {
@@ -351,6 +365,14 @@ fn mutate(
     id: &str,
     f: impl FnOnce(&mut Value) -> Result<(), String>,
 ) -> Result<(), String> {
+    mutate_with_receipt(store, id, f).map(|_| ())
+}
+
+fn mutate_with_receipt(
+    store: &Store,
+    id: &str,
+    f: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> Result<Value, String> {
     let _guard = crate::shared_write::lock(store, "routines.json")?;
     let mut file = list_locked(store)?;
     let r = file["routines"]
@@ -358,7 +380,9 @@ fn mutate(
         .and_then(|rs| rs.iter_mut().find(|r| r["routineId"] == id))
         .ok_or("Routine not found")?;
     f(r)?;
-    store.save_json("routines.json", &file)
+    let receipt = r.clone();
+    store.save_json("routines.json", &file)?;
+    Ok(receipt)
 }
 /// Record calls a private routine link could not run (expired or dropped past 200 letters).
 pub fn record_hook_loss(store: &Store, id: &str, count: u64, at: &str) -> Result<(), String> {

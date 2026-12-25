@@ -232,7 +232,7 @@ fn folders(store: &Store, workspace: Option<&Path>) -> Result<Value, String> {
 /// Routines' public fields: no native launch receipt paths/settings, private
 /// hook code or a newer unknown store field. The routine parser validates
 /// the row first; the reader doesn't repair it or reconcile a run.
-fn routine(value: &Value) -> Value {
+pub fn routine(value: &Value) -> Value {
     let mut r = scalars(value, &["routineId","name","teammateId","createdAt","runs","lastRunAt","workspaceId","inCopy",
         "lastFailed","missedAt","paused","resumedAt"]);
     r["route"] = route(&value["route"]);
