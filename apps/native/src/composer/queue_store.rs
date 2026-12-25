@@ -253,6 +253,7 @@ pub(crate) fn recover_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
 
 /// Write the rows which remain and their removed originals together, before
 /// dispatch. No intermediate durable file can lose the original words.
+#[cfg(test)]
 pub(crate) fn write_dispatch(store: &Store, rows: &[QueuedRow], originals: &[QueuedRow]) -> Result<(), String> {
     let _write = store.hold_queue_writes(true)?;
     let (_, mut pending) = read_file(store)?;
