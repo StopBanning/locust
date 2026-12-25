@@ -2487,14 +2487,17 @@ fn view_answer_card(
         ))
         .child(
             col()
-                .grow(1.0)
+                .grow(1.0).min_w(0.0)
                 .gap(1.0)
                 .child(
+                    // .lc-roomanswer__who (shell.css:4655–4660):
+                    // centre the line, wrap the route under the name when
+                    // its column is narrow, and let a phrase wrap normally.
                     row()
                         .gap(8.0)
-                        .center_y()
-                        .child(text(ans.name.clone()).font(type_::TITLE).color(p.text))
-                        .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted)),
+                        .center_y().flex_wrap()
+                        .child(text(ans.name.clone()).font(type_::TITLE).color(p.text).shrink().min_w(0.0).wrap())
+                        .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted).shrink().min_w(0.0).wrap()),
                 )
                 .child(text(phase_label)
                     .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
