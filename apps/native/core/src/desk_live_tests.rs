@@ -325,7 +325,7 @@ fn the_feeds_reader_hands_its_events_over_while_the_line_is_held(){
     let gate=Mutex::new(Some(wait));
     let host=Arc::new(host_with_history(Arc::new(|_,_|Ok(page_at(0))),move|_,items|{
         if !event_sequence(items).is_empty()&&let Some(wait)=gate.lock().unwrap().take(){
-            entered.send(()).unwrap();
+            entered.send(std::thread::current().id()).unwrap();
             wait.recv_timeout(Duration::from_secs(30)).unwrap();
         }
         sent.send(event_sequence(items)).unwrap();
@@ -335,8 +335,14 @@ fn the_feeds_reader_hands_its_events_over_while_the_line_is_held(){
     host.handle("browser",&[call("history")]);host.flush();
     while heard.try_recv().is_ok(){}
     let send=DeskHost::sender(&host).unwrap();
-    host.mirror_persisted_event("browser",epoch,Some(update(1)));send();
-    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    host.mirror_persisted_event("browser",epoch,Some(update(1)));
+    let first_ask=send.clone();
+    let (first_returned,returned)=mpsc::channel();
+    let first=std::thread::spawn(move||{first_ask();first_returned.send(()).unwrap();});
+    let flusher=held.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_ne!(flusher,first.thread().id(),"the first feed reader must hand the event to its sender worker");
+    returned.recv_timeout(Duration::from_secs(30)).expect("the first feed reader does not wait for its held line");
+    first.join().unwrap();
     // The reader is one thread and holds FEED_ITEMS events: far more than that arrive while the first is on the wire.
     let last=FEED_ITEMS as u64*4;
     let reader=host.clone();
