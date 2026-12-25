@@ -53,6 +53,8 @@ pub(crate) fn checked_receipt(path: &Path, max: u64) -> io::Result<Option<Value>
     if !crate::file_authority::opened_here(&file,&real,&[root])? {
         return Err(io::Error::other("Scout receipt moved"));
     }
+    #[cfg(test)]
+    CHECKED_BEFORE_READ.with(|slot| if let Some(hook)=slot.borrow_mut().take(){hook();});
     let mut bytes=Vec::new();
     file.take(max+1).read_to_end(&mut bytes)?;
     if bytes.len() as u64>max{return Err(io::Error::other("Scout receipt is too large"));}
@@ -62,6 +64,7 @@ pub(crate) fn checked_receipt(path: &Path, max: u64) -> io::Result<Option<Value>
 #[cfg(test)]
 thread_local!{
     pub(crate) static CHECKED_BEFORE_OPEN:std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {std::cell::RefCell::new(None)};
+    pub(crate) static CHECKED_BEFORE_READ:std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {std::cell::RefCell::new(None)};
 }
 
 pub const SCOUT_FILE: &str = "scout.json";

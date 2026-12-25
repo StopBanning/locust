@@ -1532,8 +1532,27 @@ fn job223_checked_scout_refuses_a_swapped_receipt_and_a_growing_one(){
     assert!(h.scout.state_checked().is_err(),"must refuse a file changed to a symlink before open");
     fs::remove_file(&file).unwrap();fs::write(&file,b"{}").unwrap();
     let grow=file.clone();
-    super::store::CHECKED_BEFORE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
-        let output=fs::OpenOptions::new().write(true).open(&grow).unwrap();output.set_len(8*1024*1024+1).unwrap();
+    super::store::CHECKED_BEFORE_READ.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        use std::io::Write;
+        let mut output=fs::OpenOptions::new().append(true).open(&grow).unwrap();output.write_all(&vec![b' ';8*1024*1024]).unwrap();
     })));
-    assert!(h.scout.state_checked().is_err(),"a file that grows before opening cannot exceed the read limit");
+    assert!(h.scout.state_checked().is_err(),"an opened file that grows during use cannot exceed the read limit");
+}
+
+#[cfg(any(target_os="linux",target_os="macos"))]
+#[test]
+fn job223_checked_scout_refuses_a_swapped_receipt_parent(){
+    use std::os::unix::fs::symlink;
+    let h=Harness::new("checked-parent",local_dt(2026,10,22,14,0,0));
+    let another=Harness::new("checked-elsewhere",local_dt(2026,10,22,14,0,0));
+    fs::write(h.dir.0.join("scout.json"),b"{}").unwrap();
+    fs::write(another.dir.0.join("scout.json"),b"{}").unwrap();
+    let chosen=h.dir.0.clone();let held=chosen.with_extension("held");let original=chosen.clone();
+    let moved=held.clone();let outside=another.dir.0.clone();
+    super::store::CHECKED_BEFORE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move||{
+        fs::rename(&original,&moved).unwrap();symlink(&outside,&original).unwrap();
+    })));
+    let result=h.scout.state_checked();
+    fs::remove_file(&chosen).unwrap();fs::rename(&held,&chosen).unwrap();
+    assert!(result.is_err(),"a replaced parent must not widen the opened receipt");
 }
