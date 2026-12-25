@@ -1156,7 +1156,7 @@ fn marked_send(
     let answer=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||send(marker)));
     let Ok(answer)=answer else{return Err(locust_core::compare::UNKNOWN_COMPARISON.into())};
     match answer{
-        Err(error) if crate::send_away::unconfirmed(&error)=>Err(locust_core::compare::UNKNOWN_COMPARISON.into()),
+        Err(error) if unknown_comparison(&error)||crate::send_away::unconfirmed(&error)=>Err(locust_core::compare::UNKNOWN_COMPARISON.into()),
         Err(error)=>{operation.finish_send(key)?;Err(error)},
         Ok(started)=>Ok(started),
     }

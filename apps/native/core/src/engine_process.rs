@@ -495,8 +495,12 @@ fn attach_cloud_revision(reads: &mut Value, revision: Option<u64>) {
 
 fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
-        "send" => {
-            let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
+        "send" | "compare-send" => {
+            let origin=origin_from(&request["origin"])?;
+            if request["op"]=="compare-send" && !origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){
+                return Err(crate::compare::UNKNOWN_COMPARISON.into());
+            }
+            let started = engine.send(send_from(&request["job"])?, origin)?;
             Ok(json!({"conversationId": started.conversation_id, "missionId": started.turn, "mode": started.mode}))
         }
         "room-post" => {
@@ -1633,7 +1637,10 @@ impl EngineApi for Client {
         { let _ = request; Err(crate::cloud_service::OFF_REASON.into()) }
     }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
-        let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
+        // An older owner must refuse by operation name, not ignore the
+        // new admission marker and launch an unguarded comparison.
+        let op=if origin.window_send_id.as_deref().is_some_and(crate::compare::comparison_marker){"compare-send"}else{"send"};
+        let v = self.changing(self.call(json!({"op":op, "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })
     }
     fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)

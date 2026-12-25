@@ -344,6 +344,10 @@ impl EngineApi for InProcess {
         crate::cloud_service::owner_request(request)
     }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
+        if let Some(marker)=origin.window_send_id.clone().filter(|marker|crate::compare::comparison_marker(marker)){
+            let store=native::store().ok_or(crate::compare::UNKNOWN_COMPARISON)?;
+            return crate::compare::with_marked_admission(&store,&marker,||native::send_from(job,origin));
+        }
         native::send_from(job, origin)
     }
     fn room_post(&self,store:&crate::store::Store,room:&str,text:&str,to:Option<&[String]>,workspace:Option<&std::path::Path>)

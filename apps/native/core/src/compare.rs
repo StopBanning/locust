@@ -850,16 +850,62 @@ pub struct CompareStore {
 pub struct CompareOperation {
     gate:crate::shared_write::Locked,
     pending:HashMap<String,String>,
+    store:Store,
+    id:String,
 }
 pub const UNKNOWN_COMPARISON: &str = "Send not confirmed. Check the comparison's conversations before sending again.";
 pub const NEVER_STARTED: &str = "The earlier ask never started. Ask again if you still want it.";
-/// A run writes its ledger header, with the marker, before the engine answers the send. With no such header this long
-/// after the press, the send never became a run, and the comparison must not stay closed over it.
-const NEVER_STARTED_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-fn marker_age(marker:&str)->std::time::Duration{
-    let made=marker.rsplit('_').next().and_then(|hex|u128::from_str_radix(hex,16).ok());
-    let nanos=made.map_or(0,|made|crate::invariants::unique_nanos().saturating_sub(made));
-    std::time::Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+/// v2 markers grant one admission under a separate, stable OS lock.
+/// The engine must consume this permission before doing anything that could
+/// admit a run. A recovering window can revoke a never-used permission
+/// while holding the same lock, so no delayed engine request can start
+/// after it. Wall time and a missing ledger are not authority on their own.
+const ADMISSION_PREFIX:&str="compare_send_v2_";
+pub(crate) fn comparison_marker(marker:&str)->bool{marker.starts_with(ADMISSION_PREFIX)}
+fn marker_compare(marker:&str)->Option<&str>{
+    let (id,nonce)=marker.strip_prefix(ADMISSION_PREFIX)?.rsplit_once('_')?;
+    (valid_compare_id(id)&&!nonce.is_empty()&&nonce.bytes().all(|b|b.is_ascii_hexdigit())).then_some(id)
+}
+fn valid_compare_id(id:&str)->bool{
+    id.strip_prefix("cmp_").is_some_and(|s|(1..=40).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_alphanumeric()))
+}
+struct AdmissionGate{file:crate::shared_write::Locked,allowed:HashSet<String>}
+impl AdmissionGate{
+    fn open(store:&Store,id:&str)->Result<Self,String>{
+        if !valid_compare_id(id){return Err(UNKNOWN_COMPARISON.into());}
+        let mut file=crate::shared_write::try_lock_at(store,&store.root().join(OPERATIONS),&format!("admit-{id}"))
+            .map_err(|_|UNKNOWN_COMPARISON)?;
+        let mut text=String::new();
+        file.seek(SeekFrom::Start(0)).and_then(|_|(&mut *file).take(16_385).read_to_string(&mut text)).map_err(|_|UNKNOWN_COMPARISON)?;
+        if text.len()>16_384||(!text.is_empty()&&!text.ends_with('\n')){return Err(UNKNOWN_COMPARISON.into());}
+        let mut allowed=HashSet::new();
+        for marker in text.lines(){
+            if marker_compare(marker)!=Some(id)||!allowed.insert(marker.to_owned()){return Err(UNKNOWN_COMPARISON.into());}
+        }
+        Ok(Self{file,allowed})
+    }
+    fn save(&mut self)->Result<(),String>{
+        let mut markers=self.allowed.iter().collect::<Vec<_>>();markers.sort();
+        let mut text=String::new();
+        for marker in markers{text.push_str(marker);text.push('\n');}
+        if text.len()>16_384{return Err(UNKNOWN_COMPARISON.into());}
+        self.file.seek(SeekFrom::Start(0)).and_then(|_|self.file.write_all(text.as_bytes()))
+            .and_then(|_|self.file.set_len(text.len() as u64)).and_then(|_|self.file.sync_all()).map_err(|_|UNKNOWN_COMPARISON.into())
+    }
+    fn revoke(&mut self,marker:&str)->Result<(),String>{
+        if self.allowed.remove(marker){self.save()?;}Ok(())
+    }
+}
+/// Called by the real engine admission (including in-process mode).
+/// Permission is consumed durably before native::send_from; the OS gate
+/// remains held until admission returns or unwinds. An old-capability wire
+/// must not forward a v2 marker through its ordinary send operation.
+pub(crate) fn with_marked_admission<T>(store:&Store,marker:&str,send:impl FnOnce()->Result<T,String>)->Result<T,String>{
+    let id=marker_compare(marker).ok_or(UNKNOWN_COMPARISON)?;
+    let mut gate=AdmissionGate::open(store,id)?;
+    if !gate.allowed.contains(marker){return Err(UNKNOWN_COMPARISON.into());}
+    gate.revoke(marker)?;
+    send()
 }
 enum Settled { Found, FoundElsewhere, NeverStarted }
 
@@ -868,7 +914,7 @@ enum Settled { Found, FoundElsewhere, NeverStarted }
 /// missing receipt or killed worker leaves the marker. Truncation is
 /// permitted only once every recorded operation has a definite result.
 impl CompareOperation {
-    fn opened(mut gate:crate::shared_write::Locked)->Result<Self,String>{
+    fn opened(mut gate:crate::shared_write::Locked,store:&Store,id:&str)->Result<Self,String>{
         let mut text=String::new();
         gate.seek(SeekFrom::Start(0)).map_err(|_|UNKNOWN_COMPARISON)?;
         (&mut *gate).take(16_385).read_to_string(&mut text).map_err(|_|UNKNOWN_COMPARISON)?;
@@ -893,7 +939,7 @@ impl CompareOperation {
                 _=>return Err(UNKNOWN_COMPARISON.into()),
             }
         }
-        Ok(Self{gate,pending})
+        Ok(Self{gate,pending,store:store.clone(),id:id.to_owned()})
     }
     fn key_ok(key:&str)->bool{
         !key.is_empty()&&key.len()<=80&&key.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')
@@ -907,14 +953,23 @@ impl CompareOperation {
     /// Never start a command until its marker is on disk.
     pub fn begin_send(&mut self,key:&str)->Result<String,String>{
         if !Self::key_ok(key)||self.pending.contains_key(key){return Err(UNKNOWN_COMPARISON.into());}
-        let marker=format!("compare_send_{}_{:x}",std::process::id(),crate::invariants::unique_nanos());
+        let marker=format!("{ADMISSION_PREFIX}{}_{:x}",self.id,crate::invariants::unique_nanos());
+        // The operation journal precedes authorization; a worker killed
+        // before authorization was saved cannot have sent the request.
         self.mark("begin",key,Some(&marker))?;
         self.pending.insert(key.to_owned(),marker.clone());
+        let mut admission=AdmissionGate::open(&self.store,&self.id)?;
+        admission.allowed.insert(marker.clone());
+        admission.save()?;
         Ok(marker)
     }
     /// Only after a known reply and its compare receipt have been written.
     pub fn finish_send(&mut self,key:&str)->Result<(),String>{
-        if !self.pending.contains_key(key){return Err(UNKNOWN_COMPARISON.into());}
+        let marker=self.pending.get(key).ok_or(UNKNOWN_COMPARISON)?;
+        if comparison_marker(marker){
+            if marker_compare(marker)!=Some(&self.id){return Err(UNKNOWN_COMPARISON.into());}
+            AdmissionGate::open(&self.store,&self.id)?.revoke(marker)?;
+        }
         self.mark("done",key,None)?;
         self.pending.remove(key);
         if self.pending.is_empty(){
@@ -927,8 +982,9 @@ impl CompareOperation {
 
     /// Reopen only on what the ledgers say, never a guessed missing process. An exact column receipt repairs a lost
     /// reply and a lost index write. A judge's or a draft's run is not put in the comparison (its criteria and panel
-    /// are not known here): it is only known to have started. A marker no ledger carries is held until
-    /// NEVER_STARTED_AFTER.
+    /// are not known here): it is only known to have started. A new marker
+    /// can prove no admission under its engine's gate; legacy unknown marks
+    /// cannot acquire that proof and remain held, with no automatic retry.
     fn reconcile(&mut self,store:&Store,id:&str)->Result<Option<Settled>,String>{
         if self.pending.is_empty(){return Ok(None);}
         let mut settled=None;
@@ -937,8 +993,19 @@ impl CompareOperation {
         for (key,marker) in pending {
             let column=key.split_once('-').filter(|(kind,_)|matches!(*kind,"start"|"ask"|"retry"|"add"))
                 .and_then(|(kind,slot)|Some((kind,CompareSlotId::parse(slot)?)));
-            let Some(mission)=exact_sent_mission(store,&marker)? else{
-                if marker_age(&marker)<NEVER_STARTED_AFTER{continue;}
+            // If the engine is still admitting, even a long-held or
+            // clock-shifted request stays unknown. Revoke while holding the
+            // same gate; a delayed request can no longer enter afterward.
+            let mut admission=if comparison_marker(&marker){
+                if marker_compare(&marker)!=Some(id){return Err(UNKNOWN_COMPARISON.into());}
+                Some(AdmissionGate::open(store,id)?)
+            }else{None};
+            let never_entered=admission.as_ref().is_some_and(|gate|gate.allowed.contains(&marker));
+            let exact=exact_sent_mission(store,&marker,never_entered)?;
+            if let Some(gate)=admission.as_mut(){gate.revoke(&marker)?;}
+            drop(admission);
+            let Some(mission)=exact else{
+                if !comparison_marker(&marker){continue;}
                 // The column says so too, as after any other ask that did not start. A column already taken off, or a
                 // comparison already removed, has nowhere to say it.
                 if let Some((_,slot))=column{let _=comparisons.refuse(id,slot,NEVER_STARTED);}
@@ -964,15 +1031,34 @@ impl CompareOperation {
         if self.pending.is_empty(){Ok(settled)}else{Err(UNKNOWN_COMPARISON.into())}
     }
 }
-fn exact_sent_mission(store:&Store,marker:&str)->Result<Option<String>,String>{
+fn exact_sent_mission(store:&Store,marker:&str,never_entered:bool)->Result<Option<String>,String>{
     let mut found=None;
     let dir=store.ledger_dir().map_err(|_|UNKNOWN_COMPARISON)?;
-    for entry in std::fs::read_dir(&dir).map_err(|_|UNKNOWN_COMPARISON)?{
+    let entries=match std::fs::read_dir(&dir){
+        Ok(entries)=>entries,
+        Err(error) if never_entered&&error.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(_)=>return Err(UNKNOWN_COMPARISON.into()),
+    };
+    for entry in entries{
         let entry=entry.map_err(|_|UNKNOWN_COMPARISON)?;
         let path=entry.path();
-        if !entry.file_type().map_err(|_|UNKNOWN_COMPARISON)?.is_file()||path.extension().is_none_or(|e|e!="jsonl"){continue;}
-        let Some(id)=path.file_stem().and_then(|s|s.to_str()).filter(|s|crate::ledger::safe_id(s)) else{continue};
-        if crate::ledger::read_ledger_for_handoff_start(&path,id).is_some_and(|row|row["windowSendId"]==marker){
+        if path.extension().is_none_or(|e|e!="jsonl"){continue;}
+        if !entry.file_type().map_err(|_|UNKNOWN_COMPARISON)?.is_file(){return Err(UNKNOWN_COMPARISON.into());}
+        let id=path.file_stem().and_then(|s|s.to_str()).filter(|s|crate::ledger::safe_id(s)).ok_or(UNKNOWN_COMPARISON)?;
+        // Presence or absence has to be a complete, valid first record.
+        // The usual handoff helper recovers a readable prefix and treats
+        // unreadable as None; that is not negative admission evidence.
+        use std::io::BufRead;
+        let file=fs::File::open(&path).map_err(|_|UNKNOWN_COMPARISON)?;
+        let mut first=Vec::new();
+        std::io::BufReader::new(file).take(crate::ledger::MAX_RECORD_BYTES as u64+2)
+            .read_until(b'\n',&mut first).map_err(|_|UNKNOWN_COMPARISON)?;
+        if first.last()!=Some(&b'\n')||first.len()>crate::ledger::MAX_RECORD_BYTES+1{return Err(UNKNOWN_COMPARISON.into());}
+        let row:Value=serde_json::from_slice(&first).map_err(|_|UNKNOWN_COMPARISON)?;
+        if row["recordType"]!="mission.created"||row["metadata"]["missionId"]!=id{return Err(UNKNOWN_COMPARISON.into());}
+        let metadata=&row["metadata"];
+        if metadata.get("windowSendId").is_some_and(|m|!m.is_null()&&!m.is_string()){return Err(UNKNOWN_COMPARISON.into());}
+        if metadata["windowSendId"]==marker{
             if found.is_some(){return Err(UNKNOWN_COMPARISON.into());}
             found=Some(id.to_owned());
         }
@@ -984,12 +1070,12 @@ const OPERATIONS: &str = "compare-operations";
 pub const OPERATION_BUSY: &str = "This comparison is busy with another request. Try again when it has finished.";
 
 pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
-    if !id.strip_prefix("cmp_").is_some_and(|s|(1..=40).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_alphanumeric())){
+    if !valid_compare_id(id){
         return Err("That comparison is no longer here.".into());
     }
     let dir=store.root().join(OPERATIONS);
     let gate=crate::shared_write::try_lock_at(store,&dir,id).map_err(|_|OPERATION_BUSY.to_owned())?;
-    let mut operation=CompareOperation::opened(gate)?;
+    let mut operation=CompareOperation::opened(gate,store,id)?;
     // The press that found the earlier admission is not another send.
     // Return to the refreshed comparison before allowing a deliberate retry.
     match operation.reconcile(store,id)?{
