@@ -1611,7 +1611,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         let d_send = draft.clone();
         let id_send = card.card_id.clone();
         actions.push(
-            controls::primary_button(l, &send_label, false)
+            controls::primary_button_wrapped(l, &send_label, false)
                 .role("button")
                 .label(send_label)
                 .key(format!("board-scout-send-{}", card.card_id))
@@ -1639,7 +1639,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
 
     let id_dismiss = card.card_id.clone();
     actions.push(
-        controls::ghost_button(l, "Dismiss")
+        controls::ghost_button_wrapped(l, "Dismiss")
             .role("button")
             .label("Dismiss")
             .key(format!("board-scout-dismiss-{}", card.card_id))
@@ -2956,6 +2956,20 @@ pub(super) mod tests {
             });
         }
         card
+    }
+
+    #[test]
+    fn job231_d_board_scout_long_action_wraps_inside_card() {
+        let mut card=board_wait_card_now(true);
+        card.fact.draft.as_mut().unwrap().name="A rather long made-up teammate name".into();
+        let s=board_test_state(vec![card.clone()],false);
+        let mut rt=Runtime::new(s,move|s,_| col().w_full().child(board_wait_card(s,&card,&Look::new(true))),
+            (180.0,800.0),Env::new(true,1.0));
+        rt.frame(0.0);
+        let send=scout_element(&rt,"board-scout-send-card_now");
+        let panel=scout_element(&rt,"board-scout-panel-card_now");
+        assert!(send.target[3]>32.0, "{:?}",send.target);
+        assert!(send.target[0]+send.target[2]<=panel.target[0]+panel.target[2]+0.5);
     }
 
     // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:55

@@ -1414,3 +1414,15 @@ fn job231_d_teammate_title_uses_the_dialog_tracking() {
     let close=info(&rt,"team-dialog-close");
     assert!(subtitle.target[0]+subtitle.target[2]<=close.target[0]);
 }
+
+#[test]
+fn job231_d_own_copy_off_track_does_not_take_a_hover_wash() {
+    let mut s=state(None);
+    s.people_panel.entry["worktree"]=serde_json::json!(false);
+    let mut rt=draw(s);
+    let r=info(&rt,"team-own-copy").rect;
+    rt.pointer_move(r[0]+r[2]/2.0,r[1]+r[3]/2.0);
+    rt.frame(0.05);rt.settle_all();rt.frame(0.2);
+    assert_eq!(info(&rt,"team-own-copy").fill,look().c("switch-off"));
+    assert_eq!(info(&rt,"team-own-copy").hover,1.0);
+}

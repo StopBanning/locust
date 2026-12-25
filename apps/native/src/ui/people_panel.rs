@@ -1872,7 +1872,7 @@ fn switch_field(l: &crate::look::controls::Look, key: &str, on: bool, name: &str
         .key(format!("{key}-field"))
         .w_full()
         .gap(l.t.px("space-3"))
-        .child(crate::look::controls::switch(l, on, name, false).key(key.to_owned()).mt(1.0).on_press(press))
+        .child(crate::look::controls::memory_switch(l, on, name, false).key(key.to_owned()).mt(1.0).on_press(press))
         .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(field_label(l, name)).child(field_hint(l, said)))
 }
 
@@ -3602,7 +3602,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
     } else {
         let id_toggle = id.clone();
         // `.lc-memory__switch` (shell.css:3820-3833): 32 by 18, 1 down.
-        crate::look::controls::switch(l, enabled, if enabled { "Switch this memory off" } else { "Switch this memory on" }, false)
+        crate::look::controls::memory_switch(l, enabled, if enabled { "Switch this memory off" } else { "Switch this memory on" }, false)
             .key(format!("memory-switch-{id}"))
             .help(if enabled { "On: teammates read this" } else { "Off: kept, but not read" })
             .mt(1.0)
