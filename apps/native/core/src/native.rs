@@ -6606,6 +6606,17 @@ mod job222_resume_tests{
         assert_eq!(std::fs::read(path).unwrap(),before);
     }
     #[test]
+    fn job229_resume_receipt_cannot_claim_a_runtime_other_than_the_one_chosen() {
+        let f=Fixture::new();
+        let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|job,origin,prepared|{
+            let _writer=LedgerWriter::create_runtime_with(&f.store,"m_resume_new",&job.prompt,job.model.as_deref().unwrap(),"fixture","codex",&[],None,
+                &json!({"mode":"plan","sandbox":"read-only","continuesFrom":prepared.link,"startedBy":origin.started_by,
+                    "resumeOmittedBriefing":prepared.omitted,"peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:"plan".into(),turn:Some("m_resume_new".into())})
+        });
+        assert_eq!(result.unwrap_err(),RESUME_UNKNOWN);
+    }
+    #[test]
     fn job229_resume_other_agent_receipt_must_name_a_switch_not_follow_up() {
         let f=Fixture::new();
         let result=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|job,origin,prepared|{
