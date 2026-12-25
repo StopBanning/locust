@@ -152,6 +152,28 @@ fn only_the_shrunk_pixels_are_kept_whatever_the_pictures_own_size() {
     assert!(read_small(&dir.0.join("strip.png")).unwrap().2.chunks_exact(4).all(|p| p == RED), "the middle of a wide strip");
 }
 
+// A phone's photo is stored on its side with a mark that says how to turn it: its preview stands as the photo does.
+#[test]
+fn a_photo_with_a_turn_mark_is_drawn_upright() {
+    let (_s, dir) = state_in_folder();
+    let mut sideways = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut sideways, 95)
+        .encode_image(&::image::RgbImage::from_fn(160, 80, |x, _| ::image::Rgb(if x < 80 { [220, 20, 20] } else { [20, 20, 220] })))
+        .unwrap();
+    // The EXIF block goes right after the start marker: one entry, orientation 6 (turn a quarter clockwise).
+    let tiff = [b"II*\0".as_slice(), &8u32.to_le_bytes(), &1u16.to_le_bytes(), &0x0112u16.to_le_bytes(), &3u16.to_le_bytes(),
+        &1u32.to_le_bytes(), &6u32.to_le_bytes(), &0u32.to_le_bytes()].concat();
+    let exif = [b"Exif\0\0".as_slice(), &tiff].concat();
+    let block = [&[0xFF, 0xE1], ((exif.len() + 2) as u16).to_be_bytes().as_slice(), &exif].concat();
+    let photo = dir.0.join("photo.jpg");
+    std::fs::write(&photo, [&sideways[..2], &block, &sideways[2..]].concat()).unwrap();
+    let (w, h, pixels) = read_small(&photo).unwrap();
+    assert_eq!((w, h), ((SMALL_WIDTHS.0 * SMALL_SCALE) as u32, (SMALL_HEIGHT * SMALL_SCALE) as u32), "tall, as the photo is");
+    let (top, foot) = (&pixels[..3], &pixels[((h - 1) * w * 4) as usize..][..3]);
+    assert!(top[0] > 150 && top[2] < 90, "the photo's red end is at the top: {top:?}");
+    assert!(foot[2] > 150 && foot[0] < 90, "and its blue end at the foot: {foot:?}");
+}
+
 #[test]
 fn a_live_window_reads_two_at_a_time_off_its_own_thread_and_ends_with_all_three() {
     let (mut s, dir) = state_in_folder();
