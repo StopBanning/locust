@@ -147,7 +147,7 @@ fn read_copy(path: &Path) -> io::Result<(Vec<u8>,fs::Metadata,fs::Metadata)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let mut file = options.open(path)?;
     let before=file.metadata()?;
