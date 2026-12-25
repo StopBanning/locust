@@ -302,6 +302,7 @@ const IO_READ: &[&str] = &[
     "workspace:files", "workspace:text", "workspace:image", "pdf:pages",
     "teammate:setup", "teammates:spend", "usage:read", "connectors:list",
     "locust-mcp:get", "locust-mcp:claude-app", "agent-accounts:call", "turn-undo:state",
+    "scout:log", "scout:away-status",
 ];
 const IO_READ_WORKERS: usize = 2;
 
@@ -314,6 +315,8 @@ const ORDERED_WAIT: &[&str] = &[
     "compare:start", "folder:commit", "worktrees:land", "worktrees:resolve",
     "routines:create", "routines:update", "routines:remove", "routines:run",
     "routines:settle", "routine:recovery", "rooms:post", "teammates:tag", "side:ask",
+    "scout:set", "scout:look", "scout:tune", "scout:post", "scout:fix-apply",
+    "scout:fix-again", "scout:fix-skip", "scout:dismiss",
     "teammates:remove", "mission:delete", "mission:restore", "turn-undo:undo",
     "queued-messages:write", "workspace:paste", "workspace:download", "folder:switch",
 ];

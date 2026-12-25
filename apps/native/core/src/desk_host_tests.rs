@@ -876,6 +876,50 @@ mod job223_lanes {
         rig.answer("side");
     }
 
+    // C registers these two read callbacks through the same Scout owner.
+    // Prove each one cannot fill the four ordinary presentation slots.
+    #[test]
+    fn job223_c_scout_slow_read_does_not_hold_the_browser_window() {
+        for channel in ["scout:log","scout:away-status"] {
+            let (entered,heard)=mpsc::channel();
+            let (release,handler)=held("scout",entered);
+            let rig=Rig::new(HashMap::from([
+                (channel.into(),handler),
+                ("appearance:get".into(),immediate()),
+                ("codex-mission:cancel".into(),immediate()),
+            ]));
+            let mut asks=vec![json!({"kind":"take","id":"take"})];
+            for n in 0..4 {
+                asks.push(Rig::call(&format!("scout-{n}"),channel,json!([])));
+            }
+            rig.frame(asks);
+            assert_eq!(heard.recv_timeout(WAIT),Ok("scout"));
+            assert_eq!(heard.recv_timeout(WAIT),Ok("scout"));
+            rig.frame(vec![Rig::call("appearance","appearance:get",json!([]))]);
+            rig.answer("appearance");
+            rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+            rig.answer("stop");
+            for _ in 0..4 {release.send(()).unwrap();}
+        }
+    }
+
+    #[test]
+    fn job223_c_a_bundled_scout_post_does_not_hold_the_paired_reader() {
+        let (entered,heard)=mpsc::channel();
+        let (post,handler)=held("post",entered);
+        let rig=Rig::new(HashMap::from([
+            ("scout:post".into(),handler),
+            ("codex-mission:cancel".into(),immediate()),
+        ]));
+        rig.frame(vec![json!({"kind":"take","id":"take"}),
+            Rig::call("post","scout:post",json!(["card_fixture"]))]);
+        assert_eq!(heard.recv_timeout(WAIT),Ok("post"));
+        rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+        rig.answer("stop");
+        post.send(()).unwrap();
+        rig.answer("post");
+    }
+
     // Rerun confirmation targets the original comparison, not the new
     // measurement's id. Its Stop remains the exact urgent existing road.
     #[test]
