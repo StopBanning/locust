@@ -7,6 +7,7 @@
 //! GitHub's own two hosts) decides each hop on the real network as it does against the tests' fake.
 
 use super::*;
+use crate::look::controls::Look;
 use locust_core::chat_http::HttpClient;
 use locust_core::skill_library::{
     InstallRequest, KeptSource, POPULAR_SKILLS, POPULAR_SKILLS_AS_OF, Pack, Preview, PreviewSkill, SkillLibrary, TRENDING_SKILLS, TRENDING_SKILLS_AS_OF, files_that_run, preview_picks, runs_text,
