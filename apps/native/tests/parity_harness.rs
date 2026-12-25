@@ -791,6 +791,13 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "Big Brother, confirmed by Colin",
                 "2026-12-23"
             ],
+            [
+                "*",
+                "behaviour:five-diagram-kinds-stay-code",
+                "behaviour",
+                "Big Brother",
+                "2026-12-24"
+            ],
         ])
     );
     let text = std::fs::read_to_string(Path::new(NATIVE).join("parity/differences.tsv")).unwrap();
