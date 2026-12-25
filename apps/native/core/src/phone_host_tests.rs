@@ -957,10 +957,10 @@ fn job225_wrong_key_addresses_are_bounded_without_releasing_a_live_lockout() {
     // A different correctly paired phone is not shut out merely because the map is full.
     assert_eq!(request(new.clone(), &key), 200);
     let handler = listener.active_handler.lock().unwrap().clone().unwrap();
-    assert_eq!(handler.wrong.lock().unwrap().len(), MAX_WRONG_ADDRESSES);
+    assert_eq!(handler.wrong.lock().unwrap().by_address.len(), MAX_WRONG_ADDRESSES);
     clock.fetch_add(WRONG_WINDOW_MS, Ordering::Relaxed);
     assert_eq!(request(new.clone(), &wrong_key), 401);
-    assert_eq!(handler.wrong.lock().unwrap().len(), 1);
+    assert_eq!(handler.wrong.lock().unwrap().by_address.len(), 1);
     assert_eq!(request(blocked, &key), 200);
     host.dispose();
 }
