@@ -265,7 +265,7 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
     } else { &rest };
     // BackgroundBadge (ActivityCard.tsx:1312–1327) is a fact,
     // separate from the verdict; only the exact recorded suffix is a badge.
-    let mut suffix=suffix;
+    let mut suffix=suffix.to_owned();
     if let Some(fact)=background {
         let mut mark=el().key(format!("{key}/background")).radius(l.t.px("radius-control"))
             .px(l.t.px("space-2")).py(1.0).shrink_weight(0.0)
@@ -274,7 +274,12 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
             if let Some(help)=badge_help{mark=mark.help(help);}
         }
         details=details.child(mark);
-        suffix=suffix.strip_prefix(fact).unwrap_or(suffix).trim_start_matches(" · ");
+        // The established label may contain a progress sentence before
+        // the fact, and "no output" after it. Remove just the last
+        // exact fact that tool_row_label appended, retaining both.
+        let mut parts:Vec<_>=suffix.split(" · ").collect();
+        if let Some(at)=parts.iter().rposition(|part|*part==fact){parts.remove(at);}
+        suffix=parts.join(" · ");
     }
     if !suffix.is_empty() {
         details = details.child(text(suffix.to_owned()).font(mono).color(l.c("text-muted")).shrink_weight(0.0));
