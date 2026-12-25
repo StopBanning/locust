@@ -52,6 +52,19 @@ fn settle(rt: &mut Runtime<State>) {
     for _ in 0..14 { rt.frame(0.05); }
 }
 
+// A terminal ledger now starts one durable resolution worker. The
+// rendered points/refusal are published only after that worker writes its
+// final journal receipt. A completed ledger read alone is not completion.
+fn await_draft_result(s:&mut State){
+    await_display_ledgers(s);
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while s.compare.drafting{
+        assert!(std::time::Instant::now()<until,"the draft's final receipt did not arrive");
+        poll(s);std::thread::yield_now();
+    }
+}
+
+
 fn window_state(tune: bool) -> (Dirs, locust_core::compare::CompareStore, State) {
     let dir = Dirs(std::env::temp_dir().join(format!("locust-compare-rubric-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
     std::fs::create_dir_all(dir.0.join("electron/mission-ledger")).unwrap();
@@ -314,7 +327,7 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     rt.update(|s, _| {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(id.clone());
-        await_display_ledgers(s);
+        await_draft_result(s);
     });
     assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some(points));
     assert_eq!(rt.state.compare.criteria.get(&other).map(|e| e.text.as_str()), Some("Explains the cause."), "drafted points belong to the comparison that asked");
@@ -579,7 +592,7 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
             json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
         ];
         std::fs::write(ledger_dir.join(format!("{draft}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        rt.update(|s, _| { await_display_ledgers(s); });
+        rt.update(|s, _| { await_draft_result(s); });
         settle(rt);
     };
     press(&mut rt, "compare-draft-points");
