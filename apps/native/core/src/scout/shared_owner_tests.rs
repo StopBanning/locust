@@ -355,3 +355,47 @@ fn job225_scout_away_receipt_is_fresh_and_unknown_is_never_an_empty_letter(){
     fs::write(store.root().join(SCOUT_FILE),b"damaged latest receipt").unwrap();
     assert!(b.away_receipt_checked("example/fixture").is_err());
 }
+
+#[test]
+fn job225_scout_log_writer_never_replaces_a_held_shared_log(){
+    let(_tmp,store,_da,a,_db,b)=fixture();
+    a.absorb_saved(&[letter("fixture-before")]).unwrap();
+    let lock=crate::shared_write::try_lock(&store,SCOUT_LOG_FILE).unwrap();
+    let path=store.root().join(SCOUT_LOG_FILE);let bytes=fs::read(&path).unwrap();
+    // The relay card transaction may land but the distinct log writer must
+    // not race the desktop that currently has the log. This is a bounded
+    // real wait at the OS file lock, not a timing assumption.
+    b.absorb_saved(&[letter("fixture-held")]).unwrap();
+    assert_eq!(fs::read(&path).unwrap(),bytes);
+    drop(lock);
+    b.absorb_saved(&[letter("fixture-after")]).unwrap();
+    let log=a.log_checked().unwrap();
+    assert!(log.entries.iter().any(|e|e.raised.iter().any(|f|f.key=="fixture-after")));
+}
+
+#[test]
+fn job225_scout_post_answer_cannot_rewrite_a_replaced_card(){
+    let(_tmp,store,da,a,_db,b)=fixture();
+    let repair=store.clone();
+    *da.post_hook.lock().unwrap()=Some(Box::new(move||{
+        let path=repair.root().join(SCOUT_FILE);
+        let mut value:Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        value["cards"][0]["post"]["message"]=json!("A different made-up card.");
+        value["cards"][0]["post"]["attempted"]=json!(false);
+        repair.save_json(SCOUT_FILE,&value).unwrap();
+    }));
+    assert!(a.post_checked("post-fixture").is_err(),"the old post answer is for a different exact card");
+    let state=b.state_checked().unwrap();let post=state.cards[0].fact.post.as_ref().unwrap();
+    assert_eq!(post.message,"A different made-up card.");
+    assert!(post.posted_url.is_none());
+}
+
+#[test]
+fn job225_scout_scheduled_look_does_not_call_a_provider_from_unknown_state(){
+    let(_tmp,store,da,a,_db,_b)=fixture();
+    store.save_json(SCOUT_FILE,&json!({"settings":{"on":true,"teammateId":"tm_scout"}})).unwrap();
+    a.state_checked().unwrap();
+    fs::write(store.root().join(SCOUT_FILE),b"unknown current state").unwrap();
+    a.look_scheduled();
+    assert_eq!(da.looks.load(Ordering::SeqCst),0);
+}
