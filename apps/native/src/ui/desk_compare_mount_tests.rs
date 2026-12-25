@@ -426,6 +426,17 @@ fn job223_browser_rerun_unknown_live_or_admission_never_becomes_finished_or_retr
             assert_eq!(engine.sends.lock().unwrap().len(),4);
             assert!(matches!(locust_core::compare::begin_operation(&store,&child.compare_id),Err(e) if e==locust_core::compare::UNKNOWN_COMPARISON));
         }else{assert_eq!(engine.sends.lock().unwrap().len(),5);}
+        // An owner that says nothing is live is not a terminal receipt.
+        // Keep this scenario unknown even after the owner answers again.
+        // The deliberate recovery witness separately supplies a real end.
+        if !unknown_send {
+            let mission=child.slots[0].mission_ids.last().unwrap();
+            let path=store.write_path(mission).unwrap();
+            let mut records:Vec<serde_json::Value>=std::fs::read_to_string(&path).unwrap().lines().map(|l|serde_json::from_str(l).unwrap()).collect();
+            let end=records.iter().position(|r|r["event"]["type"]=="run.completed").unwrap();
+            records.remove(end);
+            std::fs::write(path,records.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
+        }
         *engine.live.lock().unwrap()=Ok(vec![]);
         let count=engine.sends.lock().unwrap().len();
         let repeat=compare_call(&mut rt,&relay,&browser,5,"compare:rerun",json!([origin,1,false]));
