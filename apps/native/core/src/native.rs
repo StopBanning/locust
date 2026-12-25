@@ -1175,7 +1175,7 @@ fn list(limit: usize, native_engine: bool, first: bool) -> Option<Listed> {
     let mut incomplete = HashSet::new();
     let mut cut_tail_only = HashSet::new();
     // A folder not there is empty; one there that cannot be listed is said, not taken for empty.
-    let (theirs, mut ours) = if first {
+    let (theirs, ours) = if first {
         let dirs: Vec<&Path> = [electron.as_deref(), native_dir.as_deref()].into_iter().flatten().collect();
         let mut lists = crate::history_cache::global().read_first_tracked(&dirs, limit).0.into_iter();
         let mut next = || match lists.next()? {
