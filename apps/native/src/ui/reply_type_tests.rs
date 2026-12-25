@@ -465,7 +465,7 @@ fn job229_code_actions_keep_one_number_through_formula_and_runtime_gap() {
         assert_eq!(tree.nodes.iter().filter(|(_,n)|n.author_id()==Some(key.as_str())&&n.label()==Some(said.as_str())).count(),1,
             "there is exactly one spoken action for {key}");
         let (x,y)=rt.find(&key).unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
-        assert_eq!(clipboard.text().as_deref().map(str::trim),Some(*body),"each actual button copies only its own code");
+        assert_eq!(clipboard.text().as_deref().map(|s| s.trim()),Some(*body),"each actual button copies only its own code");
     }
 }
 
@@ -542,7 +542,7 @@ fn code_corner(width:f32,dark:bool) {
     }
     assert_eq!(order,["reply-code-copy-0","reply-code-copy-1","reply-page-2","reply-code-copy-2"]);
     rt.key(rune::Key::Enter.into());rt.frame(0.016);
-    assert_eq!(clipboard.text().as_deref().map(str::trim),Some("<!DOCTYPE html><html><body>Page</body></html>"));
+    assert_eq!(clipboard.text().as_deref().map(|s| s.trim()),Some("<!DOCTYPE html><html><body>Page</body></html>"));
     // A new, still-arriving page remains code and never offers Open page.
     rt.update(|(_,body,live,_),_|{*body="\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>".into();*live=true;});
     rt.settle_all();rt.frame(0.016);rt.settle_all();rt.frame(0.016);
