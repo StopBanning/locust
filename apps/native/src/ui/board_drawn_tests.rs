@@ -79,3 +79,20 @@ fn a_quiet_board_says_so_and_still_lists_what_is_done() {
     assert!(!words.iter().any(|w| w == "Working"), "{words:?}");
     assert!(words.iter().any(|w| w == "Yesterday"), "{words:?}");
 }
+
+#[test]
+fn job231_unowned_board_card_has_the_small_placeholder_and_body_title() {
+    let mut unowned = conversation("unowned", "A finished reply", "completed", 30);
+    unowned.teammate.clear();
+    let (_, els) = board(vec![unowned], |_| {});
+    let key = |name: &str| els.iter().find(|e| e.key.as_deref() == Some(name)).unwrap();
+    let title = key("board-card-title-unowned");
+    assert_eq!(title.text_style.unwrap().size, 13.5);
+    let nobody = key("board-nobody-unowned");
+    assert_eq!([nobody.rect[2], nobody.rect[3]], [16.0, 16.0]);
+    assert_eq!(nobody.border_width, 1.0);
+    assert_eq!(nobody.radius, 4.0);
+    let seat = &els[nobody.parent.unwrap()];
+    assert_eq!([seat.rect[2], seat.rect[3]], [20.0, 20.0]);
+    assert_eq!(nobody.rect[0] - seat.rect[0], 2.0);
+}

@@ -353,8 +353,11 @@ pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face:
 /// beside the title and its meta, pressed as one button.
 fn card_lines(l: &Look, needs: bool, id: &str, face: Option<El>, title: &str, meta: (Option<&str>, Option<&str>, &str)) -> El {
     let mark = face.unwrap_or_else(|| {
-        // `.lc-conv__nobody`: an empty ring where a face would be.
-        el().size(20.0, 20.0).radius(crate::look::shape::CONVERSATION_BOARD_CONV_CARD_TILE).border(1.0, l.c("border-control")).a11y_hidden()
+        // shell.css:19956–19964: 16px dashed box centered in the face's 20px seat.
+        el().size(20.0, 20.0).center().a11y_hidden()
+            .child(el().size(16.0, 16.0).key(format!("board-nobody-{id}"))
+                .radius(crate::look::shape::CONVERSATION_BOARD_CONV_CARD_TILE)
+                .border(1.0, l.c("border-hairline")).border_dash(3.0, 2.0))
     });
     row()
         .w_full()

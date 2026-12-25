@@ -120,7 +120,7 @@ pub(crate) const CONTROLS_SWITCH_TRACK: f32 = 999.0;
 /// Empty-screen glyph tile (shell.css:11575–11584).
 pub(crate) const BOARD_EMPTY_TILE: f32 = 12.0;
 pub(crate) const CONVERSATION_BOARD_BOARD_COLUMN_TITLE: f32 = 3.5;
-pub(crate) const CONVERSATION_BOARD_CONV_CARD_TILE: f32 = 10.0;
+pub(crate) const CONVERSATION_BOARD_CONV_CARD_TILE: f32 = 4.0;
 pub(crate) const DECISION_CARD_CARD_CORNER: f32 = 5.0;
 pub(crate) const DIFF_NOTES_UI_ROW_EXTRAS_CORNER: f32 = 6.0;
 pub(crate) const DIFF_NOTES_UI_ROW_EXTRAS_DIFF_NOTE_ADD: f32 = 4.0;

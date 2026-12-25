@@ -2134,7 +2134,11 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
                 .child(text(s.teammates.len().to_string()).font(type_::HOME_SECTION_HEAD).color(l.c("text-muted")).ml(10.0).key("home-team-count")),
         )
         .child(rune::spacer())
-        .child(chip_button(l, &format!("+  {NEW_TEAMMATE}")).key("home-new-teammate").on_press(|s: &mut State| {
+        .child(chip_surface(l, NEW_TEAMMATE).key("home-new-teammate")
+            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))
+                .key("home-new-teammate-plus").a11y_hidden())
+            .child(text(NEW_TEAMMATE).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+            .on_press(|s: &mut State| {
             crate::people_panel::open(s);
             if crate::pages::is(s, crate::pages::Page::Home) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
@@ -2163,8 +2167,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
 /// `.lc-chipbutton` (shell.css:21846-21876): Home's New teammate, the composer's chip outside the composer -- 36 high,
 /// a pill on `--lc-chip-bg` with its inner ring and top highlight, the icon first (`padding: 0 14px 0 11px; gap: 6px`),
 /// `--lc-chip-text` at 12px on a 14px line, `--lc-chip-bg-hover` under the pointer, a 2px lime ring on focus.
-/// The plus is still typed into the words ("+  New teammate"), not Electron's 13px `plus` icon (HomeTeam.tsx:97):
-/// empty_home_team_tests pins those words on the team's head.
+/// The team's head uses its own 13px plus icon (HomeTeam.tsx:97).
 fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
     chip_surface(l, words)
         .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
