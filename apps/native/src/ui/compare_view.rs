@@ -4000,6 +4000,7 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
     let lead = crate::look::controls::glyph(l, glyph, 14.0, Some(ink));
     let chip = crate::look::controls::composer_footer_chip(l, Some(lead), words, true, 6.0, hovered)
         .key("compare-mode-chip")
+        .focusable(!locked)
         .expanded(s.compare.mode_menu)
         .on_hover_change(|s: &mut State, over, _| s.chat_mode_chip_hover = over)
         .role("button")

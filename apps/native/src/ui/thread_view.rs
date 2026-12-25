@@ -360,6 +360,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         };
         let field = apart(|| text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
+            .label("Message")
             .tab_index(1)
             .disabled(composer_running(s) && has_queued)
             .placeholder(placeholder, p.muted)
@@ -570,7 +571,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             ),
         }
             .key("model-chip")
-            .focusable(matches!(handoff, crate::live_handoff::Availability::Available(_)))
+            .focusable(!handoff.locked())
             .expanded(s.model_menu.as_deref() == Some(id.as_str()) || crate::compare_view::checklist_open(s))
             .on_hover_change(|s: &mut State, over, _| {
                 s.chip_hover = over;
@@ -1314,6 +1315,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let footer = apart(|| {
         let mut mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover && !mode_locked)
             .key("mode-chip")
+            .focusable(!mode_locked)
             .expanded(s.mode_menu)
             .on_hover_change(|s: &mut State, over, _| s.mode_chip_hover = over)
             .role("button")
@@ -1350,6 +1352,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         folder_chip(&l, folder, home.as_deref(), cfg!(windows), system.as_deref(), refusal.as_deref(),
                             new_folder.as_deref(), s.folder_chip_hover, narrow || comparing_slots)
                             .expanded(s.reference_menu)
+                            .focusable(true)
                             .on_hover_change(|s: &mut State, over, _| s.folder_chip_hover = over)
                             .on_press(|s: &mut State| {
                                 let open = s.reference_menu;
