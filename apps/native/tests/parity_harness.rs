@@ -798,6 +798,104 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "Big Brother",
                 "2026-12-24"
             ],
+            [
+                "settings,settings-light",
+                "region:content/region:content from Code font",
+                "stepped",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Reply font",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Figtree",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Geist",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Inter",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Atkinson",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/System",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/The face for messages, replies and documents.",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Paper",
+                "extra",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Geist Mono",
+                "words",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Paper Mono",
+                "words",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/The face for code, paths and commands. Replies and the rest of the app keep theirs.",
+                "resized",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/Send button",
+                "missing",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/On hover. Silver, still until you point at it.",
+                "missing",
+                "Big Brother, confirmed by Colin",
+                "2026-12-11"
+            ],
         ])
     );
     let text = std::fs::read_to_string(Path::new(NATIVE).join("parity/differences.tsv")).unwrap();
