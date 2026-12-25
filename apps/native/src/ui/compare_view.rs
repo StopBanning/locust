@@ -2934,6 +2934,11 @@ impl NativeRerunsHost {
                 .map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?;
             if live.iter().any(|id|ids.contains(id)){return Ok(None);}
             for id in &ids{self.phase_checked(id)?;}
+            if locust_core::desk_compare::checked_recovery_copies_absent(&self.store,&compare,self.folder.as_deref())?{
+                // Cleanup had already completed. This road does not call
+                // tidy or let an absent path authorize a new deletion.
+                return store.settle(&compare.compare_id).map(Some);
+            }
             for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,&compare,col)?;}
         }else if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
         self.tidy_copy(&compare,true);
