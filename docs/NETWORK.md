@@ -342,7 +342,9 @@ names the preview it came from (a random name, not your folder's).
   into the room, good for ten minutes, and brings GitHub's token, sealed, to
   this computer, which asks `api.github.com/user` once whose account it is and
   lets the browser in only for yours. The token is used for that one question
-  and kept nowhere. Sign out of GitHub in Settings and the relay forgets the
+  and kept nowhere. Native uses one ten-second HTTPS request with no redirects,
+  accepts at most 1 MiB of the answer, and accepts a local loopback stand-in only
+  when explicitly named by LOCUST_GITHUB_API. Sign out of GitHub in Settings and the relay forgets the
   account; browsers already in stay paired until you remove them.
 - **Your account** (Settings > General > Your account: Keep a copy on
   Locust's relay) sends this computer's backup set -- teammates, routines,

@@ -1360,7 +1360,7 @@ fn make_anywhere(s: &mut State) -> Option<PhoneAnywhere> {
     s.phone_anywhere_link.rx = Some(rx);
     let relay_override = s.phone_anywhere_link.relay_url.clone();
     let connect = s.phone_anywhere_link.connector.clone().unwrap_or_else(|| default_connector(&s.phone_anywhere_link));
-    let github_user = s.phone_anywhere_link.github_user.clone();
+    let github_user = Some(s.phone_anywhere_link.github_user.clone().unwrap_or_else(|| Arc::new(locust_core::phone_anywhere::github_user)));
     let computer_override = s.phone_anywhere_link.computer_name.clone();
     let computer: Arc<dyn Fn() -> Option<String> + Send + Sync> = Arc::new(move || {
         computer_override.clone().or_else(|| {
