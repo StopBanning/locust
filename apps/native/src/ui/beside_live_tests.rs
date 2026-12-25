@@ -255,3 +255,25 @@ fn beside_closed_and_reopened_drops_its_old_file_answer() {
     assert!(rt.state.file_view.is_none(),"the previous visit's file answer never takes the new pane");
     assert!(rt.state.beside.is_some());
 }
+
+/// Native cloud headers intentionally record the local source workspace,
+/// not the remote disk. A missing carry receipt gives no authority to read it.
+#[test]
+fn beside_cloud_source_is_not_a_local_file_without_a_carry_receipt() {
+    let mut record=Record::new();
+    let folder=record.dir.join("source");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"),"Local source, not the cloud result.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":folder});
+    record.lines[0]["metadata"]["cloudComputer"]=json!(true);
+    record.says("[Read the note](notes.md)",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    landed(&mut rt,&woke);
+    let link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn link");
+    rt.state.file_open_hold=Some(Box::new(|| panic!("a missing cloud carry receipt cannot start a local read")));
+    let (x,y)=(link.rect[0]+link.rect[2]/2.,link.rect[1]+link.rect[3]/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    assert!(rt.state.file_open_hold.is_some(),"no read was requested");
+    assert!(rt.state.file_view.is_none());
+}
