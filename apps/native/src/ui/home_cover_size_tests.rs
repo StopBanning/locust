@@ -317,3 +317,46 @@ fn reference_home_window(width:f32,height:f32)->Box<Runtime<State>> {
     for _ in 0..24 {rt.frame(0.1);}
     rt
 }
+
+// FirstLaunch.tsx:874 and shell.css:3342–3379,18074–18085,4987–5012.
+// A terminal is beside the same actual Home, not a fake narrow column.
+// In a constrained pane, the 16px padding and 10px stable track are
+// present at BOTH sides, even when growing the viewport removes overflow.
+#[test]
+fn job235_home_beside_terminal_keeps_its_symmetric_gutters_when_overflow_changes() {
+    let mut rt=reference_home_window(1600.0,720.0);
+    rt.update(|s,_| {
+        s.terminal.preview=Some(crate::terminal::parser(6,40));
+        s.terminal.open=true;
+        // A real roster large enough that 720px cannot fit, with no runs
+        // or external provider. The same data becomes roomy when resized.
+        for i in 0..12 {
+            s.teammates.push(crate::Teammate {
+                id:format!("tm_gutter_{i}"), name:format!("Teammate {i}"),role:"Custom".into(),
+                runtime:None,model:None,account:None,busy:false,runs_in:"ask".into(),folder:None,
+            });
+        }
+    });
+    for _ in 0..24 {rt.frame(0.1);}
+    assert!(rt.find("terminal-panel").is_some());
+    let (pane,column)=(rect(&rt,"home-pane"),rect(&rt,"home-column"));
+    assert!(pane[2]<840.0+52.0,"terminal actually constrains Home: {pane:?}");
+    let expected=pane[2]-2.0*(16.0+10.0);
+    assert!(expected>0.0);
+    assert!((column[2]-expected).abs()<0.75,"Home {:?} in {:?}; expected {expected}",column,pane);
+    assert!((column[0]-pane[0]-26.0).abs()<0.75);
+    assert!((pane[0]+pane[2]-column[0]-column[2]-26.0).abs()<0.75);
+    assert!(column[3]>pane[3],"the short Home actually overflows: {column:?} {pane:?}");
+    let before=column[1];
+    rt.wheel(pane[0]+pane[2]/2.0,pane[1]+pane[3]/2.0,-160.0);
+    for _ in 0..4 {rt.frame(0.1);}
+    assert!(rect(&rt,"home-column")[1]<before-1.0,"the actual Home scroll moved");
+    rt.set_viewport((1600.0,2000.0),1.0);
+    for _ in 0..24 {rt.frame(0.1);}
+    let (tall_pane,tall_col)=(rect(&rt,"home-pane"),rect(&rt,"home-column"));
+    assert!(tall_col[3]<=tall_pane[3]+0.75,"the tall Home fits: {tall_col:?} {tall_pane:?}");
+    assert!((tall_col[2]-column[2]).abs()<0.75,"width changed as overflow went away");
+    assert!((tall_col[0]-tall_pane[0]-26.0).abs()<0.75);
+    assert!((tall_pane[0]+tall_pane[2]-tall_col[0]-tall_col[2]-26.0).abs()<0.75);
+    eprintln!("Home beside terminal: short {column:?} in {pane:?}; tall {tall_col:?} in {tall_pane:?}");
+}
