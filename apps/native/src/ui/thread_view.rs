@@ -1163,128 +1163,6 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             composer_stack = composer_stack.child(banner);
         }
 
-        if !s.tagged.is_empty() { composer_stack = apart(|| {
-            // Composer.tsx:2144–2165; shell.css:13789–13814.
-            let mut tags = row().w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0).mb(-COMPOSER_ROW_GAP)
-                .flex_wrap().center_y().role("group").label("Tagged");
-            for id in &s.tagged {
-                let name = s
-                    .teammates
-                    .iter()
-                    .find(|t| t.id == *id)
-                    .map(|t| t.name.clone())
-                    .unwrap_or_else(|| "Someone".to_owned());
-                let tid = id.clone();
-                let drawn_target = conversation_draft_key(s);
-                let untag = format!("Untag {name}");
-                tags = tags.child(
-                    el().py(3.0).px(8.0)
-                        .radius(crate::look::shape::COMPOSER_TAGGED_CHIP)
-                        .fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).border_layout()
-                        .hover_border(l.c("lime-border-strong")).focus_ring(2.0, 2.0, l.c("lime-border-strong"))
-                        .role("button").focusable(true).label(untag.clone()).help(untag)
-                        .key(format!("untag-{id}"))
-                        .child(text(format!("@{name} ×")).font(type_::BODY.mono()).color(l.c("text-primary")))
-                        .on_press(move |s: &mut State| {
-                            if conversation_draft_key(s) == drawn_target {
-                                s.tagged.retain(|t| t != &tid);
-                            }
-                        }),
-                );
-            }
-            let note = if crate::pages::is(s, crate::pages::Page::Home) {
-                "this goes to them"
-            } else {
-                "they are sent this too, each in a conversation of their own"
-            };
-            composer_stack.child(tags.child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()))
-        }); }
-
-        // Composer.tsx:2175,2190–2218; shell.css:13816–13914. Each
-        // attachment wraps within the row and its own path yields before the
-        // action. Unlike Electron, as Claude and ChatGPT do (Big Brother, 26 Dec: yes): a press on
-        // the file opens it, a checked press of its own; only the x takes it out of the message. The x is pressed
-        // anywhere in the tile's last 24 points, as tall as the tile, and lights up alone.
-        if !s.attached.is_empty() { composer_stack = apart(|| {
-            let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
-                .px(l.t.px("space-2")).mb(l.t.px("space-2") - COMPOSER_ROW_GAP).key("composer-attachments").role("group")
-                .label(format!("{} attached", composer::attachment_label(s.attached.len())));
-            for (at, path) in s.attached.iter().enumerate() {
-                let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
-                let picked=path.clone();
-                let drawn_target=conversation_draft_key(s);
-                let drawn_workspace=crate::composer_wiring::attachment_workspace(s);
-                let picture_workspace=crate::activity_drawers::foot_workspace(s).map(std::path::PathBuf::from);
-                let thumbnail=(locust_core::image_files::is_image_path(path) && picture_workspace==drawn_workspace)
-                    .then(|| crate::step_pictures::thread_picture(s,path)).flatten()
-                    .and_then(|image| {
-                        let [w,h]=image.size()?;
-                        let (w,h)=(w.max(1) as f32,h.max(1) as f32);
-                        let scale=(40.0/w).max(40.0/h);
-                        let (w,h)=(w*scale,h*scale);
-                        let radius=crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP;
-                        Some(el().key(format!("attachment-image-{path}")).size(40.0,40.0).shrink_weight(0.0)
-                            .radius(radius).clip_rounded(radius)
-                            .child(el().absolute((40.0-w)/2.0,(40.0-h)/2.0).size(w,h).pixels(image.pixels())))
-                    });
-                let has_thumb=thumbnail.is_some();
-                let face=if crate::pdf::is_pdf_path(path) {
-                    crate::pdf_pages_ui::card(s,path,p)
-                } else {
-                    row().gap(l.t.px("space-2")).center_y().min_w(0.0).shrink()
-                        .child(thumbnail.unwrap_or_else(||crate::look::controls::glyph(&l,&crate::look::icons::FILE,13.0,Some(l.c("text-secondary")))))
-                        .child(text(name).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
-                            .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
-                };
-                let opening=path.clone();
-                let open_target=drawn_target.clone();
-                let open_workspace=drawn_workspace.clone();
-                // Composer.tsx:2191–2217; shell.css:13844–13866.
-                // A completed copy receipt, not the path's spelling, owns the fact.
-                let copied=drawn_target.as_deref().zip(drawn_workspace.as_deref())
-                    .is_some_and(|(key,folder)|s.drafts.copied_in(key,folder,path));
-                let why=if copied {format!("{path} — copied into {} so your teammate can read it.",locust_core::attachments::ATTACHMENT_DIR)}
-                    else {path.clone()};
-                let fact=copied.then(||row().key(format!("attachment-copied-{path}")).center_y().gap(4.0)
-                    .ml(2.0).pl(l.t.px("space-2")).shrink_weight(0.0)
-                    .border_sides([0.0,0.0,0.0,1.0],l.c("border-control")).border_layout()
-                    .child(crate::look::controls::glyph(&l,&crate::look::icons::COPY,10.0,Some(l.c("text-muted"))))
-                    .child(text("copied in").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).single_line()));
-                let show=move |s:&mut State,_:&mut Tx| {
-                    if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
-                        && crate::composer_wiring::attachment_workspace(s)==open_workspace {
-                        crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
-                    }
-                };
-                let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y().py(4.0)
-                    .gap(l.t.px("space-2")).hover_group()
-                    .role("button").label(format!("Open {path}")).help(why.clone()).focusable(true)
-                    .child(face).children(fact)
-                    .on_key(sidebar::enter_on_conversation_button(show.clone())).on_press_tx(show);
-                // Where the keyboard goes when this one is taken off: the file after it, else the one before, else the words.
-                let then=s.attached.get(at+1).or_else(||at.checked_sub(1).and_then(|before|s.attached.get(before)))
-                    .map_or_else(||"composer".to_owned(),|other|format!("remove-attachment-{other}"));
-                let take_off=move |s:&mut State,tx:&mut Tx| {
-                    if conversation_draft_key(s)==drawn_target && s.attached.contains(&picked) {
-                        s.attached.retain(|held|held!=&picked);
-                        if let Some(key)=&drawn_target{s.drafts.forget_copy(key,&picked);}
-                        tx.focus_key(then.clone());
-                    }
-                };
-                let remove=row().key(format!("remove-attachment-{path}")).center_y().w(ATTACHMENT_REMOVE_WIDTH).min_h(24.0).pl(2.5)
-                    .shrink_weight(0.0).hover_group()
-                    .role("button").focusable(true)
-                    .label(if copied {format!("Remove {path}, copied into the workspace")}else{format!("Remove {path}")})
-                    .help(if copied {format!("{why} Click to remove.")}else{format!("{path} — click to remove")})
-                    .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))).group_color(l.c("text-primary")))
-                    .on_key(sidebar::enter_on_conversation_button(take_off.clone())).on_press_tx(take_off);
-                chips=chips.child(row().key(format!("attachment-tile-{path}")).max_w(260.0).min_w(0.0).shrink()
-                    .gap(l.t.px("space-2")).items_stretch().pl(if has_thumb {4.0}else{8.0})
-                    .radius(l.t.px("radius-control")).fill(l.c("bg-raised-2")).border(1.0,l.c("border-control")).border_layout()
-                    .hover_border(l.c("border-strong")).child(open).child(remove));
-            }
-            composer_stack.child(chips)
-        }); }
 
         // The box, then the chips under it: the mode and the folder on the left, the model on the right (Electron's
         // `.lc-composer__box` and its footer row).
@@ -1371,20 +1249,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 ))
             .child(right)
         });
-        if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
-            composer_stack = composer_stack.child(chips);
-        }
         if let Some(note) = crate::link_open::note(s, &l) {
             composer_stack = composer_stack.child(note);
         }
         if let Some(list) = crate::issue_list::view(s, p) {
             composer_stack = composer_stack.child(list);
-        }
-        if let Some(points) = crate::page_points_ui::chips(s, p) {
-            composer_stack = composer_stack.child(points);
-        }
-        if let Some(tile) = crate::diff_notes_ui::tile(s, p) {
-            composer_stack = composer_stack.child(row().w_full().child(tile));
         }
         if let Some(form) = crate::claude_cloud_panel::start_form(s, p) {
             composer_stack = composer_stack.child(form);
@@ -1392,7 +1261,141 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         composer_stack = apart(|| composer_stack
             .children(crate::update_banner::view(s, p))
             .children(crate::handoff_divider::composer_omissions(s, teammate, p))
-            .children(target.ledger.and_then(|_| crate::edit_message::line(s, p)))
+            .children(target.ledger.and_then(|_| crate::edit_message::line(s, p))));
+        // Composer.tsx:2142–2224; the reference, tagged and page-point rows
+        // precede the one wrapping attached row. Give back the surrounding
+        // composer's 8pt gap: these trays have their own CSS margins.
+        if let Some(chips) = crate::reference_chips::view(s, &l, teammate) {
+            composer_stack = composer_stack.child(chips.mb(-COMPOSER_ROW_GAP));
+        }
+        if !s.tagged.is_empty() { composer_stack = apart(|| {
+            // Composer.tsx:2144–2165; shell.css:13789–13814.
+            let mut tags = row().key("composer-tagged").w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0).mb(-COMPOSER_ROW_GAP)
+                .flex_wrap().center_y().role("group").label("Tagged");
+            for id in &s.tagged {
+                let name = s
+                    .teammates
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "Someone".to_owned());
+                let tid = id.clone();
+                let drawn_target = conversation_draft_key(s);
+                let untag = format!("Untag {name}");
+                tags = tags.child(
+                    el().py(3.0).px(8.0)
+                        .radius(crate::look::shape::COMPOSER_TAGGED_CHIP)
+                        .fill(l.c("bg-raised-2")).border(1.0, l.c("border-strong")).border_layout()
+                        .hover_border(l.c("lime-border-strong")).focus_ring(2.0, 2.0, l.c("lime-border-strong"))
+                        .role("button").focusable(true).label(untag.clone()).help(untag)
+                        .key(format!("untag-{id}"))
+                        .child(text(format!("@{name} ×")).font(type_::BODY.mono()).color(l.c("text-primary")))
+                        .on_press(move |s: &mut State| {
+                            if conversation_draft_key(s) == drawn_target {
+                                s.tagged.retain(|t| t != &tid);
+                            }
+                        }),
+                );
+            }
+            let note = if crate::pages::is(s, crate::pages::Page::Home) {
+                "this goes to them"
+            } else {
+                "they are sent this too, each in a conversation of their own"
+            };
+            composer_stack.child(tags.child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()))
+        }); }
+
+        if let Some(points) = crate::page_points_ui::chips(s, p) {
+            composer_stack = composer_stack.child(points.mb(l.t.px("space-2") - COMPOSER_ROW_GAP));
+        }
+        // Composer.tsx:2175,2190–2218; shell.css:13816–13914. Each
+        // attachment wraps within the row and its own path yields before the
+        // action. Unlike Electron, as Claude and ChatGPT do (Big Brother, 26 Dec: yes): a press on
+        // the file opens it, a checked press of its own; only the x takes it out of the message. The x is pressed
+        // anywhere in the tile's last 24 points, as tall as the tile, and lights up alone.
+        if !s.attached.is_empty() || !s.diff_notes.waiting.is_empty() { composer_stack = apart(|| {
+            let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
+                .px(l.t.px("space-2")).mb(l.t.px("space-2") - COMPOSER_ROW_GAP).key("composer-attachments").role("group")
+                .label(format!("{} attached", composer::attachment_label(s.attached.len())))
+                .children(crate::diff_notes_ui::tile(s, p));
+            for (at, path) in s.attached.iter().enumerate() {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+                let picked=path.clone();
+                let drawn_target=conversation_draft_key(s);
+                let drawn_workspace=crate::composer_wiring::attachment_workspace(s);
+                let picture_workspace=crate::activity_drawers::foot_workspace(s).map(std::path::PathBuf::from);
+                let thumbnail=(locust_core::image_files::is_image_path(path) && picture_workspace==drawn_workspace)
+                    .then(|| crate::step_pictures::thread_picture(s,path)).flatten()
+                    .and_then(|image| {
+                        let [w,h]=image.size()?;
+                        let (w,h)=(w.max(1) as f32,h.max(1) as f32);
+                        let scale=(40.0/w).max(40.0/h);
+                        let (w,h)=(w*scale,h*scale);
+                        let radius=crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP;
+                        Some(el().key(format!("attachment-image-{path}")).size(40.0,40.0).shrink_weight(0.0)
+                            .radius(radius).clip_rounded(radius)
+                            .child(el().absolute((40.0-w)/2.0,(40.0-h)/2.0).size(w,h).pixels(image.pixels())))
+                    });
+                let has_thumb=thumbnail.is_some();
+                let face=if crate::pdf::is_pdf_path(path) {
+                    crate::pdf_pages_ui::card(s,path,p)
+                } else {
+                    row().gap(l.t.px("space-2")).center_y().min_w(0.0).shrink()
+                        .child(thumbnail.unwrap_or_else(||crate::look::controls::glyph(&l,&crate::look::icons::FILE,13.0,Some(l.c("text-secondary")))))
+                        .child(text(name).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
+                            .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
+                };
+                let opening=path.clone();
+                let open_target=drawn_target.clone();
+                let open_workspace=drawn_workspace.clone();
+                // Composer.tsx:2191–2217; shell.css:13844–13866.
+                // A completed copy receipt, not the path's spelling, owns the fact.
+                let copied=drawn_target.as_deref().zip(drawn_workspace.as_deref())
+                    .is_some_and(|(key,folder)|s.drafts.copied_in(key,folder,path));
+                let why=if copied {format!("{path} — copied into {} so your teammate can read it.",locust_core::attachments::ATTACHMENT_DIR)}
+                    else {path.clone()};
+                let fact=copied.then(||row().key(format!("attachment-copied-{path}")).center_y().gap(4.0)
+                    .ml(2.0).pl(l.t.px("space-2")).shrink_weight(0.0)
+                    .border_sides([0.0,0.0,0.0,1.0],l.c("border-control")).border_layout()
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::COPY,10.0,Some(l.c("text-muted"))))
+                    .child(text("copied in").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).single_line()));
+                let show=move |s:&mut State,_:&mut Tx| {
+                    if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
+                        && crate::composer_wiring::attachment_workspace(s)==open_workspace {
+                        crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
+                    }
+                };
+                let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y().py(4.0)
+                    .gap(l.t.px("space-2")).hover_group()
+                    .role("button").label(format!("Open {path}")).help(why.clone()).focusable(true)
+                    .child(face).children(fact)
+                    .on_key(sidebar::enter_on_conversation_button(show.clone())).on_press_tx(show);
+                // Where the keyboard goes when this one is taken off: the file after it, else the one before, else the words.
+                let then=s.attached.get(at+1).or_else(||at.checked_sub(1).and_then(|before|s.attached.get(before)))
+                    .map_or_else(||"composer".to_owned(),|other|format!("remove-attachment-{other}"));
+                let take_off=move |s:&mut State,tx:&mut Tx| {
+                    if conversation_draft_key(s)==drawn_target && s.attached.contains(&picked) {
+                        s.attached.retain(|held|held!=&picked);
+                        if let Some(key)=&drawn_target{s.drafts.forget_copy(key,&picked);}
+                        tx.focus_key(then.clone());
+                    }
+                };
+                let remove=row().key(format!("remove-attachment-{path}")).center_y().w(ATTACHMENT_REMOVE_WIDTH).min_h(24.0).pl(2.5)
+                    .shrink_weight(0.0).hover_group()
+                    .role("button").focusable(true)
+                    .label(if copied {format!("Remove {path}, copied into the workspace")}else{format!("Remove {path}")})
+                    .help(if copied {format!("{why} Click to remove.")}else{format!("{path} — click to remove")})
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+                    .on_key(sidebar::enter_on_conversation_button(take_off.clone())).on_press_tx(take_off);
+                chips=chips.child(row().key(format!("attachment-tile-{path}")).max_w(260.0).min_w(0.0).shrink()
+                    .gap(l.t.px("space-2")).items_stretch().pl(if has_thumb {4.0}else{8.0})
+                    .radius(l.t.px("radius-control")).fill(l.c("bg-raised-2")).border(1.0,l.c("border-control")).border_layout()
+                    .hover_border(l.c("border-strong")).child(open).child(remove));
+            }
+            composer_stack.child(chips)
+        }); }
+
+        composer_stack = apart(|| composer_stack
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
                 col().key("composer-form-layout").w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")

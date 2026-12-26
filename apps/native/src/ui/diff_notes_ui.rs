@@ -246,27 +246,34 @@ pub(super) fn tile(s: &State, p: &Palette) -> Option<El> {
     if count == 0 {
         return None;
     }
+    let l = crate::look::controls::Look::of(p);
+    // Composer.tsx:2178–2187, shell.css:13823–13842: an ordinary
+    // attachment tile, not a pill. The whole note tile removes the notes.
+    let name = diff_notes::diff_notes_tile(count);
+    let target = conversation_draft_key(s);
+    let clear = move |s: &mut State, _: &mut Tx| {
+        if conversation_draft_key(s) == target {
+            s.diff_notes.waiting.clear();
+        }
+    };
     Some(
-        row()
-            .gap(8.0)
-            .center_y()
-            .px(10.0)
-            .py(5.0)
-            .radius(crate::look::shape::DIFF_NOTES_UI_TILE_PILL)
-            .border(1.0, p.hairline)
-            .key("diff-notes-tile")
-            .help(format!("{} — they go with your next message.", diff_notes::diff_notes_tile(count)))
-            .child(text(diff_notes::diff_notes_tile(count)).font(type_::LABEL).color(p.text))
-            .child(
-                text("×")
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .key("diff-notes-clear")
-                    .role("button")
-                    .label("Take the notes back")
-                    .help("Click to remove them all.")
-                    .on_press(|s: &mut State| s.diff_notes.waiting.clear()),
-            ),
+        row().gap(l.t.px("space-2")).center_y()
+            .max_w(260.0).min_w(0.0).shrink()
+            .px(8.0).py(4.0)
+            .radius(l.t.px("radius-control"))
+            .fill(l.c("bg-raised-2")).border(1.0, l.c("border-control")).border_layout()
+            .hover_border(l.c("border-strong")).hover_group()
+            .key("diff-notes-tile").role("button").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .label(format!("Remove {name}"))
+            .help(format!("{name} — they go with your next message. Click to remove them all."))
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::MESSAGE, 13.0, Some(l.c("text-secondary")))
+                .key("diff-notes-mark").group_color(l.c("text-primary")).a11y_hidden())
+            .child(text(name).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary")).group_color(l.c("text-primary"))
+                .min_w(0.0).shrink().truncate())
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 11.0, Some(l.c("text-secondary")))
+                .key("diff-notes-clear").group_color(l.c("text-primary")).a11y_hidden())
+            .on_key(sidebar::enter_on_conversation_button(clear.clone())).on_press_tx(clear),
     )
 }
 

@@ -433,3 +433,118 @@ fn enter_on_the_x_moves_on_to_the_next_file_then_the_words() {
         assert_eq!(focused.key.as_deref(), Some(focus));
     }
 }
+
+// Composer.tsx:2142–2224; shell.css:13789–13842,24910.
+// A real draft with every kind of thing carried: reference, tag, point,
+// one notes tile and the file tiles. The note and first file share the same
+// wrap row, and the trays' margins, not the outer composer's gap, separate it.
+#[test]
+fn job237_b_every_carried_kind_is_in_order_and_notes_share_the_file_row() {
+    let mut rt = Box::new(window(Some(CA), "Keep my draft", &["one.md", "two.md"]));
+    let point = locust_core::browser_point::read_browser_point(&serde_json::json!({
+        "selector": "button#save", "html": "<button id=\"save\">Save</button>", "htmlLength": 31,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600},
+        "styles": {}
+    }), "http://127.0.0.1:9786/").expect("a made-up picker answer").point;
+    let notes = locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "See this.".into()
+    };
+    rt.update(|s, _| {
+        s.tagged = vec![B.into()];
+        s.reference_items = vec![locust_core::references::Item {
+            id: "r1".into(), name: "docs".into(), path: "/fixture/docs".into(), ..Default::default()
+        }];
+        s.page_points.chips = vec![locust_core::browser_point::PagePointChip { id: "point-1".into(), note: String::new(), attachment: None, point }];
+        s.diff_notes.waiting = vec![notes];
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    let rect = |key| node(&rt, key).rect;
+    let (reference, tag, page, files, note, first, shell) = (rect("conversation-reference-panel"),
+        rect("composer-tagged"), rect("page-points"), rect("composer-attachments"), rect("diff-notes-tile"),
+        rect("attachment-tile-one.md"), rect("composer-box"));
+    let bottom = |r: [f32; 4]| r[1] + r[3];
+    let right = |r: [f32; 4]| r[0] + r[2];
+    let near = |a: f32, b: f32, what: &str| assert!((a-b).abs() < 0.7, "{what}: {a} != {b}");
+    near(tag[1] - bottom(reference), 0.0, "reference has no outer margin");
+    near(page[1] - bottom(tag), 0.0, "tag row has no bottom margin");
+    near(files[1] - bottom(page), 4.0, "point tray's four point bottom margin");
+    near(shell[1] - bottom(files), 4.0, "attached row's four point bottom margin");
+    near(note[0] - files[0], 4.0, "left inset");
+    near(first[0] - right(note), 4.0, "notes precede files on one row");
+    // Files have the approved separate taller remove control, so the
+    // note/file top, not the heights of their action areas, is compared.
+    near(first[1], note[1], "notes and first file share the wrapping line");
+    let tile = node(&rt, "diff-notes-tile");
+    let look = crate::look::controls::Look::new(true);
+    assert_eq!(tile.border_width, 1.0);
+    assert_eq!(tile.border, look.c("border-control"));
+    assert_eq!(tile.radius, look.t.px("radius-control"));
+    assert_eq!(tile.fill, look.c("bg-raised-2"));
+    assert_eq!(tile.label.as_deref(), Some("Remove 1 note on the changes"));
+    let mark = node(&rt, "diff-notes-mark");
+    let close = node(&rt, "diff-notes-clear");
+    assert_eq!(&mark.rect[2..], &[13.0, 13.0]);
+    assert_eq!(&close.rect[2..], &[11.0, 11.0]);
+    near(mark.rect[0] - note[0], 9.0, "8pt padding + 1pt edge");
+    near(right(note) - right(close.rect), 9.0, "8pt padding + 1pt edge");
+    assert!(!close.focusable);
+    let written = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("1 note on the changes")).unwrap();
+    assert_eq!(written.text_style, Some(type_::SIDEBAR_MONO_CAPTION));
+    near(written.rect[0] - right(mark.rect), 4.0, "message icon gap");
+    near(close.rect[0] - right(written.rect), 4.0, "close icon gap");
+    // Press inside the message icon, not the x. The *whole* notes tile
+    // removes notes without changing the files, points, tag or typed words.
+    let (x,y) = rt.find("diff-notes-mark").unwrap();
+    at(&mut rt, x, y);
+    assert!(rt.state.diff_notes.waiting.is_empty());
+    assert!(rt.find("diff-notes-tile").is_none());
+    assert!(rt.find("open-attachment-one.md").is_some() && rt.find("remove-attachment-one.md").is_some());
+    assert_eq!(rt.state.attached, ["one.md", "two.md"]);
+    assert_eq!(rt.state.draft.text, "Keep my draft");
+    assert_eq!(rt.state.tagged, [B]);
+    assert!(rt.find("point-1/note").is_some());
+}
+
+// The wrap line shares the same 4pt row gap and side inset for notes and
+// files. A notes-only draft has the same attached tray, not an isolated pill.
+#[test]
+fn job237_b_notes_only_and_many_files_share_one_wrapping_tray() {
+    let long = (0..5).map(|i| format!("long-file-number-{i}-{}-ending.md", "a".repeat(48))).collect::<Vec<_>>();
+    let names = long.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut rt = Box::new(window(Some(CA), "", &names));
+    rt.update(|s, _| s.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "A note.".into()
+    }]);
+    rt.settle_all();
+    rt.frame(0.0);
+    let tray = node(&rt, "composer-attachments").rect;
+    let notes = node(&rt, "diff-notes-tile").rect;
+    let left = tray[0] + 4.0;
+    let right = tray[0] + tray[2] - 4.0;
+    let mut lines = vec![(notes[1], notes[1] + notes[3])];
+    for name in &long {
+        let r = node(&rt, &format!("attachment-tile-{name}")).rect;
+        assert!(r[0] >= left - 0.7 && r[0] + r[2] <= right + 0.7, "wrapped inside the row: {r:?}, {tray:?}");
+        if let Some(line) = lines.iter_mut().find(|line| (line.0-r[1]).abs() < 0.7) {
+            line.1 = line.1.max(r[1]+r[3]);
+        } else {
+            lines.push((r[1], r[1]+r[3]));
+        }
+    }
+    assert!(lines.len() >= 2, "long file tiles wrap into another line");
+    for w in lines.windows(2) {
+        assert!((w[1].0-w[0].1-4.0).abs() < 0.7, "each wrap line is four points apart: {lines:?}");
+    }
+    rt.update(|s, _| s.attached.clear());
+    rt.settle_all();
+    rt.frame(0.0);
+    let tray = node(&rt, "composer-attachments").rect;
+    let tile = node(&rt, "diff-notes-tile").rect;
+    let shell = node(&rt, "composer-box").rect;
+    assert!((tile[1]+tile[3]-tray[1]-tray[3]).abs() < 0.7);
+    assert!((shell[1]-tray[1]-tray[3]-4.0).abs() < 0.7);
+    assert!((tile[0]-tray[0]-4.0).abs() < 0.7);
+}
