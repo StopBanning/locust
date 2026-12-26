@@ -1831,7 +1831,7 @@ fn inline_name(s: &State, p: &Palette, id: &str, key: String, label: &str) -> El
         .key(key).label(label.to_owned()).grow(1.0).shrink().min_w(0.0)
         .single_line().color(p.text).placeholder(label.to_owned(), p.muted)
         .fill(p.field).on_edit(|s: &mut State| &mut s.rename_draft), id)
-        .on_focus_change(move |s: &mut State, focused, _| { if !focused { save_name(s, &on_blur); } })
+        .on_focus_change_before_next_input(move |s: &mut State, focused, _| { if !focused { save_name(s, &on_blur); } })
 }
 
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {

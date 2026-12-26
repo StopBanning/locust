@@ -884,12 +884,16 @@ fn job231_inline_rename_commits_on_blur_in_both_rows() {
     press(&mut rt,"row-menu-item-rename");
     job207_fill_name(&mut rt,"rename-draft","Conversation from blur");
     press(&mut rt,"sidebar-search");
+    for _ in 0..8 { rt.frame(0.05); }
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.focused && e.key.as_deref()==Some("sidebar-search")), "Search really took the keyboard");
     assert!(rt.find("rename-draft").is_none());
     assert_eq!(org::load_org(&store).titles.get("m_one").map(String::as_str),Some("Conversation from blur"));
     press(&mut rt,&format!("group-menu-{gid}"));
     press(&mut rt,&format!("group-rename-{gid}"));
     job207_fill_name(&mut rt,&format!("group-rename-input-{gid}"),"Project from blur");
     press(&mut rt,"sidebar-search");
+    for _ in 0..8 { rt.frame(0.05); }
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.focused && e.key.as_deref()==Some("sidebar-search")), "Search really took the keyboard");
     assert!(rt.find(&format!("group-rename-input-{gid}")).is_none());
     assert_eq!(org::load_org(&store).groups.iter().find(|g|g.group_id==gid).unwrap().name,"Project from blur");
 }
