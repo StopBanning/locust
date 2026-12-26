@@ -176,7 +176,7 @@ impl El {
             .map(|(start, end, id)| {
                 let st = inp.pill_style.as_ref().map(|f| f(id)).unwrap_or_default();
                 let icon = st.icon.or_else(|| inp.pill_icon.as_ref().and_then(|f| f(id)));
-                crate::text::PillChip { start, end, icon, bg: st.bg, fg: st.fg, bare: None }
+                crate::text::PillChip { start, end, icon, bg: st.bg, fg: st.fg, bare: None, status: None }
             })
             .collect();
     }

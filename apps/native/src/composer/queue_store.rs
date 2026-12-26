@@ -31,6 +31,13 @@ pub(crate) fn starting_key(origin: &str) -> String {
     format!("pending-start:{}:{origin}", new_queue_id())
 }
 
+/// Home's box belongs to nobody, whose key carries an `@`. The file's keys never do: Electron, and a Locust from
+/// before this, refuse the whole file for one. So it is written without, in words no teammate's id can be.
+const NOBODY: (&str, &str) = ("pending:@ledger", "pending::ledger");
+
+fn key_in_file(key: &str) -> String { key.replace(NOBODY.0, NOBODY.1) }
+fn key_from_file(key: &str) -> String { key.replace(NOBODY.1, NOBODY.0) }
+
 pub(crate) fn recover_starting_keys(rows: &mut [QueuedRow]) {
     for row in rows {
         let Some((nonce, origin)) = row.key.strip_prefix("pending-start:")
@@ -97,8 +104,8 @@ pub fn saved_queued_messages(value: &serde_json::Value) -> Result<Vec<QueuedRow>
                         && s.chars()
                             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':' || c == '-')
                 })
-                .ok_or_else(|| "Invalid queue row".to_string())?
-                .to_owned();
+                .map(key_from_file)
+                .ok_or_else(|| "Invalid queue row".to_string())?;
             let text = row
                 .get("text")
                 .and_then(|v| v.as_str())
@@ -137,7 +144,7 @@ pub fn saved_queued_messages(value: &serde_json::Value) -> Result<Vec<QueuedRow>
                 retry_at: None,
                 wait_for: row.get("waitFor").and_then(|v| v.as_str()).filter(|s| {
                     !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
-                }).map(str::to_owned),
+                }).map(key_from_file),
                 tries: None,
                 cloud_runtime: match row.get("cloudRuntime") {
                     None => None,
@@ -160,7 +167,7 @@ pub fn serialize_queued(rows: &[QueuedRow]) -> Result<String, String> {
         .map(|r| {
             let mut obj = serde_json::json!({
                 "id": r.id,
-                "key": r.key,
+                "key": key_in_file(&r.key),
                 "text": r.text,
             });
             if r.held.as_deref() == Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE) {
@@ -170,7 +177,7 @@ pub fn serialize_queued(rows: &[QueuedRow]) -> Result<String, String> {
             if let Some(runtime) = &r.cloud_runtime { obj["cloudRuntime"] = serde_json::json!(runtime); }
             if let Some(after) = &r.cloud_after { obj["cloudAfter"] = serde_json::json!(after); }
             if let Some(wait_for) = &r.wait_for {
-                obj["waitFor"] = serde_json::json!(wait_for);
+                obj["waitFor"] = serde_json::json!(key_in_file(wait_for));
             }
             if let Some(issue) = &r.issue {
                 obj["issue"] = issue.clone();
@@ -1021,4 +1028,21 @@ fn job224_edit_recovery_never_converts_an_actual_send_to_an_unsent_edit(){
     let prior_unknown=recover_queue(&store).unwrap();
     assert_eq!(prior_unknown[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A message queued behind a first one sent from Home was refused for the `@` in its key, and nothing said so.
+#[test]
+fn a_message_waiting_for_a_start_from_home_is_kept_in_a_file_every_reader_takes() {
+    let rows: Vec<_> = ["pending:@ledger", "pending-start:q-1-2-3:pending:@ledger"].into_iter().enumerate().map(|(n, key)| {
+        let mut row = saved_queued_messages(&serde_json::json!([{ "id": format!("q{n}"), "key": "mission", "text": "words" }])).unwrap().remove(0);
+        row.key = key.into();
+        row.wait_for = Some(key.into());
+        row
+    }).collect();
+    let written = serialize_queued(&rows).unwrap();
+    assert!(!written.contains('@'), "{written}");
+    let mut read = parse_queued_file(&written).unwrap();
+    assert_eq!(read, rows);
+    recover_starting_keys(&mut read);
+    assert_eq!(read[1].key, "pending:@ledger", "and after a restart it is offered back in Home's box");
 }

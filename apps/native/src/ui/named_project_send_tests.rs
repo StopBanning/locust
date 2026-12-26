@@ -498,6 +498,8 @@ fn a_briefs_folder_line_wins_over_a_worktree_its_words_mention(){
 fn a_teammate_with_a_folder_of_its_own_is_not_moved_by_a_path_in_the_words(){
     let w=world();let mut rt=window(&w,&w.repo);
     rt.state.teammates[0].folder=Some(w.other.to_string_lossy().into_owned());
+    // On their own page: Home is nobody's, so no teammate's folder holds it.
+    rt.update(|s,_|{s.selected=0;pages::show(s,pages::Page::Conversation);});
     assert_eq!(stays_with(&w,&mut rt,&words(&w)),[w.repo.clone()]);
     assert_eq!(rt.state.home.folder_path.as_deref(),w.repo.to_str());
 }

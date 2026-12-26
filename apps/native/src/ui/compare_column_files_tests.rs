@@ -315,9 +315,10 @@ fn job206_activity_file_menu_copies_the_second_columns_path_and_rejects_a_remove
     assert!(rt.state.attached.is_empty(), "the retained menu cannot act on a copy that was kept away");
 }
 
-/// With no conversation behind the comparison there is no message to add a file to, so the menu does not offer it.
+/// The box is there with no conversation behind the comparison too, nobody's, so the menu still offers it (file-menu.ts
+/// `fileMenuChoices` asks only whether the file is in the folder).
 #[test]
-fn a_columns_file_menu_offers_no_message_where_there_is_none() {
+fn a_columns_file_menu_offers_the_next_message_with_or_without_a_conversation() {
     let (_f, mut rt) = window();
     open_activity(&mut rt);
     for conversation in [true, false] {
@@ -325,14 +326,14 @@ fn a_columns_file_menu_offers_no_message_where_there_is_none() {
             rt.update(|s, _| { s.row_menu = None; s.ledger = None; s.teammates.clear(); });
             settle(&mut rt);
         }
-        assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).is_some(), conversation);
+        assert!(crate::composer_wiring::conversation_draft_key(&rt.state).is_some());
         let file = key(&rt, FILE).expect("disclosed file");
         let (x, y) = rt.find(&file).expect("actual file disclosure");
         rt.secondary_down(x, y);
         rt.secondary_up(x, y);
         settle(&mut rt);
         let menu = rt.state.row_menu.as_ref().expect("the file's menu");
-        assert_eq!(menu.items.iter().any(|item| item.label == "Add to my next message"), conversation);
+        assert!(menu.items.iter().any(|item| item.label == "Add to my next message"), "behind it a conversation: {conversation}");
     }
 }
 

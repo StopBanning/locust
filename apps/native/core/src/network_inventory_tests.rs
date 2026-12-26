@@ -173,6 +173,18 @@ fn the_html_file_viewer_runs_on_the_existing_local_preview_transport_only() {
     assert!(viewer.contains("sync_file_preview(host, ") && host.contains("sync_in(shared, &FILE_PREVIEW, hint)"));
     assert!(!viewer.contains("browser_tools::") && !viewer.contains(".navigate("));
     assert!(host.contains("WKWebsiteDataStore::nonPersistentDataStore"));
-    // The preview opens no new page: the browser's new-window handling only runs when it is not the preview.
-    assert!(host.contains("if !self.ivars().preview {\n                let url = unsafe { action.request().URL() }"));
+    // The preview opens no new page. Its delegate's mount must still be current,
+    // and only a non-preview may queue another load in the same tab.
+    let new_window = host.split_once("unsafe fn new_window(").unwrap().1
+        .split_once("unsafe fn alert(").unwrap().0;
+    let (ordinary, preview) = new_window.split_once("} else if current").unwrap();
+    assert!(ordinary.contains(".mount_matches(self.ivars().id, self.ivars().mount.as_deref())"));
+    assert!(ordinary.contains("if current && !self.ivars().preview {\n                let url = unsafe { action.request().URL() }"));
+    assert!(ordinary.contains("tab.commands.push_back(Command::Load("));
+    assert!(!preview.contains("Command::Load(") && preview.contains("dialogs::ask_to_open("));
+    // The scheme/resource and Save paths must take the same requesting mount,
+    // not the host's active tab or a token selected by the request URL.
+    assert!(host.contains("h.read_preview(self.ivars().id, mount, &address)"));
+    let save = include_str!("../../src/page_dialogs_mac.rs");
+    assert!(save.contains(".read_preview(id, mount, address)"));
 }

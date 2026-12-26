@@ -282,3 +282,75 @@ fn passes_every_install_line_the_app_can_actually_build_today() {
 fn no_install_runs_in_a_test() {
     assert_eq!(Npm.run("npm", &strings(&["install", "-g", "opencode-ai"]), &mut |_| {}), (None, "no install runs in a test".to_owned()));
 }
+
+// ---- a maker's own installer, where there is no npm ---------------------------------------------------------------
+
+#[cfg(not(windows))]
+mod makers {
+    use super::*;
+
+    fn by_maker(answer: Answer, lines: &[&str], found: bool) -> (Outcome, Vec<(String, Vec<String>)>, Vec<String>) {
+        let run = Fake::new(vec![answer], lines);
+        let mut said = vec![];
+        let outcome = installer(run.clone(), found, "macos", None).install_by_maker("claude", "Claude Code", &mut |line| said.push(line.to_owned()));
+        (outcome, run.asked(), said)
+    }
+
+    #[test]
+    fn runs_the_makers_line_whole_and_a_download_that_fails_fails_it() {
+        let (outcome, asked, _) = by_maker(ok(""), &[], true);
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(asked, [("bash".to_owned(), strings(&["-o", "pipefail", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]))]);
+        // What the option is for: without it the shell on the right, handed nothing, calls that a success.
+        let ends = |options: &[&str]| std::process::Command::new("bash").args(options).args(["-c", "false | bash"]).status().unwrap().success();
+        assert!(!ends(&["-o", "pipefail"]) && ends(&[]));
+    }
+
+    #[test]
+    fn only_the_three_with_one_and_only_where_npm_is_not() {
+        use crate::agents::{install_line, waits_for_npm};
+        for id in ["claude", "codex", "opencode"] {
+            assert!(install_line(id, true).unwrap().starts_with("npm install -g "), "{id}");
+            assert!(install_line(id, false).unwrap().starts_with("curl -fsSL https://"), "{id}");
+            assert!(!waits_for_npm(id, false) && !waits_for_npm(id, true));
+        }
+        for id in ["copilot", "kilo"] {
+            assert_eq!(install_line(id, false), install_line(id, true), "{id}");
+            assert!(waits_for_npm(id, false) && !waits_for_npm(id, true), "{id}");
+        }
+        assert!(!waits_for_npm("cursor", false), "its page has the installer, npm or not");
+        let run = Fake::new(vec![ok("")], &[]);
+        assert!(installer(run.clone(), true, "macos", None).install_by_maker("kilo", "Kilo", &mut |_| {}).is_err());
+        assert!(run.asked().is_empty());
+    }
+
+    #[test]
+    fn its_lines_are_shown_as_a_terminal_leaves_them() {
+        let (_, _, said) = by_maker(ok(""), &["\u{1b}[0;2mInstalling \u{1b}[0mopencode", "\u{1b}[?25l", "#   3%\r### 40%\r##### 100%"], true);
+        assert_eq!(said, ["Installing opencode", "##### 100%"]);
+    }
+
+    #[test]
+    fn says_what_went_wrong_and_leaves_the_line_to_try() {
+        let ended = |output: &str| by_maker((Some(1), output.into()), &[], false).0.unwrap_err();
+        let away = ended("curl: (6) Could not resolve host: claude.ai\n");
+        assert_eq!(away.what, "Claude Code\u{2019}s installer could not be reached.");
+        assert_eq!(ended("curl: (56) Received HTTP code 407 from proxy after CONNECT\n").what, "Claude Code\u{2019}s installer was refused the connection.");
+        let other = ended("==> Checking\n\u{1b}[31mChecksum verification failed\u{1b}[0m\n\n");
+        assert_eq!(other.what, "Claude Code\u{2019}s installer stopped with an error after 1s.");
+        assert_eq!(other.next, "Its last words were: Checksum verification failed");
+        for failure in [away, other] {
+            assert_eq!(failure.command.as_deref(), Some("curl -fsSL https://claude.ai/install.sh | bash"));
+        }
+        assert!(by_maker(ok(""), &[], false).0.unwrap_err().restart, "it ended well and there is nothing to run");
+    }
+
+    #[test]
+    fn only_a_makers_whole_line_gets_past_the_shell_check() {
+        let mine = |line: &str| Npm.run("bash", &strings(&["-o", "pipefail", "-c", line]), &mut |_| {}).1;
+        assert_eq!(mine("curl -fsSL https://claude.ai/install.sh | bash"), "no install runs in a test");
+        for other in ["curl -fsSL https://claude.ai/install.sh | bash; id", "curl -fsSL https://example.com/install.sh | bash"] {
+            assert!(mine(other).contains("would not run this install"), "{other}");
+        }
+    }
+}

@@ -47,6 +47,7 @@ fn panel(connected: usize, npm_missing: bool) -> rune::Runtime<State> {
         runtime("claude", "Claude Code", false),
         runtime("opencode", "OpenCode", false),
         runtime("cursor", "Cursor", false),
+        runtime("copilot", "GitHub Copilot", false),
     ];
     draw_home(runtimes, npm_missing)
 }
@@ -75,14 +76,24 @@ fn says_so_even_after_a_runtime_has_connected() {
     let rt = panel(1, true);
     let said = words(&rt);
     assert!(said.contains("Node.js is not on this machine"), "{said}");
-    assert!(said.contains("cannot run"), "{said}");
+    // Which ones: Electron's npm of its own runs them all (main/bundled-npm.ts), Native's makers' installers some.
+    let whole = if cfg!(windows) { "Claude Code, OpenCode and GitHub Copilot need it to install." } else { "GitHub Copilot needs it to install." };
+    assert!(said.contains(whole), "{said}");
 }
 
 #[test]
 fn still_says_so_when_nothing_at_all_has_connected() {
     // case: still says so when nothing at all has connected
-    let rt = panel(0, true);
-    assert!(words(&rt).contains("Node.js is not on this machine"), "{}", words(&rt));
+    // Electron's npm runs every Install, so it is said whenever there is none. Here it is said of the agents on screen
+    // that need it: with nothing connected that is OpenCode alone, whose own installer needs no Node.js.
+    let mut rt = panel(0, true);
+    assert!(!words(&rt).contains("Node.js is not on this machine"), "{}", words(&rt));
+    let opencode = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("agents-install-opencode")).expect("its Install");
+    assert!(opencode.focusable, "and it can be pressed");
+    // The rest are a press away, and one of them does need it.
+    rt.update(|s, _| s.home.others_open = true);
+    rt.frame(0.05);
+    assert!(words(&rt).contains("Node.js is not on this machine. GitHub Copilot needs it to install."), "{}", words(&rt));
 }
 
 #[test]
@@ -178,6 +189,7 @@ fn with_installed() -> rune::Runtime<State> {
         runtime("opencode", "OpenCode", false),
         codex,
         runtime("cursor", "Cursor", false),
+        runtime("copilot", "GitHub Copilot", false),
     ];
     draw_home(runtimes, false)
 }
@@ -201,7 +213,7 @@ fn still_defers_the_ones_that_are_only_products_you_could_buy() {
 fn counts_only_what_it_actually_deferred() {
     // case: counts only what it actually deferred
     let said = words(&with_installed());
-    assert!(said.contains("1 other Locust can drive"), "{said}");
+    assert!(said.contains("2 others Locust can drive"), "{said}");
 }
 
 #[test]
@@ -218,13 +230,13 @@ fn home_recommends_opencode_with_a_frame_and_keeps_other_installs_quiet() {
         };
         let (recommended, words) = drawn(&rt, "agents-install-opencode");
         let (quiet, quiet_words) = drawn(&rt, "agents-install-claude");
-        assert_eq!(recommended.border, look.c(if npm_missing { "border-control" } else { "lime-border" }));
+        assert_eq!(recommended.border, look.c("lime-border"));
         assert_eq!(recommended.fill, look.c("bg-control"));
-        assert_eq!(words.text_color, Some(look.c(if npm_missing { "text-muted" } else { "lime-text" })));
+        assert_eq!(words.text_color, Some(look.c("lime-text")));
         assert_eq!(quiet.border_width, 0.0);
         assert_eq!(quiet.fill.a, 0.0);
         assert!((quiet.rect[2] - quiet_words.rect[2]).abs() < 0.25);
-        assert_eq!(quiet.focusable, !npm_missing);
+        assert!(quiet.focusable, "both run their makers' own installers, npm or no npm");
         if !npm_missing {
             for _ in 0..20 { rt.frame(0.05); } // Home finds its own height first, which moves the row
             let (x, y) = rt.find("agents-install-claude").unwrap();

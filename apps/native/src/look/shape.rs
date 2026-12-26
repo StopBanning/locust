@@ -200,9 +200,13 @@ pub(crate) const PROJECT_FOLDER_SETTINGS_NUMERIC_CHOICE_CELL: f32 = 7.0;
 pub(crate) const PROJECT_FOLDER_SETTINGS_TAG_CORNER: f32 = 3.0;
 pub(crate) const PROMPT_RAIL_MARK: f32 = 7.0;
 pub(crate) const PULL_REQUEST_CHIP_CHIP_PR_CHIP_STATE: f32 = 3.0;
+#[cfg(test)]
 pub(crate) const PULL_REQUEST_CHIP_ISSUE_LINK_CHIP: f32 = 999.0;
+#[cfg(test)]
 pub(crate) const PULL_REQUEST_CHIP_ISSUE_LINK_CHIP_ISSUE_LINK_STATE: f32 = 3.0;
+#[cfg(test)]
 pub(crate) const PULL_REQUEST_CHIP_PULL_LINK_CHIP_PR_LINK_CHIP: f32 = 999.0;
+#[cfg(test)]
 pub(crate) const PULL_REQUEST_CHIP_PULL_LINK_CHIP_PR_LINK_MARK: f32 = 3.0;
 pub(crate) const QUESTION_CARD_QUESTION_FIELDS_LINE: f32 = 6.0;
 pub(crate) const QUICK_CORNER: f32 = 10.0;

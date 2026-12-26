@@ -80,3 +80,30 @@ fn a_failed_tip_on_the_providers_side_offers_continue_from_its_record() {
     assert!(!record("You've hit your usage limit.").busy_continue);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Pick-another button stands under the provider's newest busy answer, and under no other retry's words
+/// (missionView.ts:3928,4524).
+#[test]
+fn the_busy_note_is_the_newest_one_and_never_another_retrys() {
+    let dir = std::env::temp_dir().join(format!("locust-busy-note-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let note = |notes: &[(&str, &str)]| {
+        let event = |n: usize, kind: &str, payload: Value| json!({"schemaVersion": 27, "recordType": "mission.event", "event":
+            {"sequence": n, "occurredAt": format!("2026-01-01T00:00:{n:02}Z"), "type": kind, "payload": payload}});
+        let mut lines = vec![
+            json!({"schemaVersion": 27, "recordType": "mission.created", "metadata": {"missionId": "m1", "prompt": "Synthetic prompt", "runtime": "opencode", "model": "sample", "createdAt": "2026-01-01T00:00:00Z"}}),
+            event(1, "run.started", json!({})),
+        ];
+        for (n, (code, said)) in notes.iter().enumerate() {
+            lines.push(event(n + 2, "adapter.diagnostic", json!({"level": "warning", "code": code, "message":
+                format!("The model's provider answered \"{said}\", and OpenCode is trying again on its own. To go on now, press Stop and pick another model.")})));
+        }
+        std::fs::write(dir.join("m1.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        crate::ledger::Session::new(dir.clone(), "m1".into()).with_headless_replay(None, true).poll().unwrap().busy_note
+    };
+    let busy = "opencode.provider_busy.runtime_error";
+    let newest = note(&[(busy, "Rate limit exceeded"), (busy, "Too many requests")]).expect("it waits on the provider");
+    assert!(newest.contains("Too many requests"), "{newest}");
+    assert_eq!(note(&[("opencode.runtime_error", "Endpoint is unavailable")]), None, "another retry offers no other model here");
+    let _ = std::fs::remove_dir_all(&dir);
+}

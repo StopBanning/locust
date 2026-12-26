@@ -51,6 +51,13 @@ pub fn connect_text(name:&str)->(String,String){
 /// walking back through what each turn continued (500 at most, a loop stopped), the oldest one titled; else the first
 /// turn's words; else "Conversation". One line, 100 characters at most. `metadata_of` reads a turn's record.
 pub fn conversation_title(mission_id: &str, titles: &serde_json::Value, metadata_of: impl Fn(&str) -> Option<serde_json::Value>) -> String {
+    conversation_title_or(mission_id, titles, &Default::default(), metadata_of)
+}
+
+/// The same, with the short names Locust gave (conversation_names.rs) beneath every title the person did.
+pub fn conversation_title_or(mission_id: &str, titles: &serde_json::Value, named: &std::collections::HashMap<String, String>,
+    metadata_of: impl Fn(&str) -> Option<serde_json::Value>) -> String {
+    let mut root = mission_id.to_owned();
     let mut record = metadata_of(mission_id);
     let mut title = titles[mission_id].as_str().map(str::to_owned);
     let mut seen = std::collections::HashSet::new();
@@ -62,11 +69,11 @@ pub fn conversation_title(mission_id: &str, titles: &serde_json::Value, metadata
             title = Some(named.to_owned());
         }
         match metadata_of(&parent) {
-            Some(older) => record = Some(older),
+            Some(older) => { record = Some(older); root = parent; }
             None => break,
         }
     }
-    let said = title.or_else(|| record.as_ref().and_then(|m| m["prompt"].as_str().map(str::to_owned))).unwrap_or_else(|| "Conversation".into());
+    let said = title.or_else(|| named.get(&root).cloned()).or_else(|| record.as_ref().and_then(|m| m["prompt"].as_str().map(str::to_owned))).unwrap_or_else(|| "Conversation".into());
     said.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect()
 }
 

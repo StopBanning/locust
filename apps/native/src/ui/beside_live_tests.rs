@@ -166,9 +166,9 @@ fn nothing_is_read_while_it_is_not_drawn_and_a_late_answer_for_another_is_droppe
     assert!(beside.items.is_empty() && beside.reader.is_none(), "the other conversation keeps to itself");
 }
 
-/// A run of steps is its one line, and is not a button: there is nothing to open in a conversation that is only watched.
+/// BesideConversation.tsx:77–103 mounts Thread; ActivityCard.tsx:501 opens its step group.
 #[test]
-fn its_steps_are_one_line_with_nothing_to_press() {
+fn its_steps_open_without_changing_the_middle_fold() {
     let mut record = Record::new();
     record.event("tool.started", json!({"itemId": "look", "name": "shell", "toolKind": "command", "command": "git status", "title": "git status"}));
     record.event("tool.completed", json!({"itemId": "look", "name": "shell", "toolKind": "command", "exitCode": 0}));
@@ -176,11 +176,214 @@ fn its_steps_are_one_line_with_nothing_to_press() {
     record.event("run.completed", json!({}));
     let (mut rt, woke) = window(&record);
     landed(&mut rt, &woke);
+    rt.settle_all();rt.frame(0.016);
     let els = rt.elements();
     let line = els.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("fold/beside/{ID}/group/")))).expect("the steps line");
     assert!(els.iter().any(|e| e.path.starts_with(&line.path) && e.text.as_deref().is_some_and(|t| !t.is_empty())), "the line says what was done");
-    assert_ne!(line.role, "button");
-    let thread = els.iter().find(|e| e.key.as_deref() == Some("beside-thread")).expect("the thread").path.clone();
-    let pressed: Vec<_> = els.iter().filter(|e| e.path.starts_with(&thread) && e.role == "button").map(|e| e.label.clone().or(e.text.clone())).collect();
-    assert!(pressed.is_empty(), "{pressed:?}");
+    assert_eq!(line.role, "button");
+    let key = line.key.clone().unwrap();
+    let middle_key=key.strip_prefix("fold/beside/").unwrap().to_owned();
+    rt.state.activity_open.insert(middle_key.clone(),false);
+    let [x,y,w,h]=line.visible;
+    assert!(w>0.&&h>0.,"the step disclosure is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    assert!(rt.state.activity_open.get(key.strip_prefix("fold/").unwrap()).copied().unwrap_or(false));
+    assert_eq!(rt.state.activity_open.get(&middle_key),Some(&false));
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t|t.contains("git status"))),"the real command is shown under the step");
+}
+
+/// The same spelling in two folders is two files. A press beside reads
+/// that turn's own command.cwd, not the currently selected conversation.
+#[test]
+fn beside_reply_link_reads_only_its_recorded_folder() {
+    let mut record=Record::new();
+    let side=record.dir.join("side");
+    let middle=record.dir.join("middle");
+    std::fs::create_dir(&side).unwrap();
+    std::fs::create_dir(&middle).unwrap();
+    std::fs::write(side.join("notes.md"),"Words in the side conversation.").unwrap();
+    std::fs::write(middle.join("notes.md"),"Words in the middle conversation.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":side});
+    record.says("[Read the note](notes.md)",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    rt.state.teammates[0].folder=Some(middle.to_string_lossy().into_owned());
+    landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
+    let _link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn reply link");
+    let (x,y)=rt.find("notes.md").expect("the drawn link hit box");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);rt.frame(0.016);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    let (target,words)=rt.state.file_view.as_ref().expect("the actual reply link opens a viewer");
+    assert_eq!(target.path,"notes.md");
+    assert_eq!(words.as_ref().unwrap(),"Words in the side conversation.");
+    assert_eq!(rt.state.file_view_folder.as_ref().unwrap().canonicalize().unwrap(),side.canonicalize().unwrap());
+}
+
+/// A closed surface must never install its held file answer into a newly
+/// opened surface, even with the exact same mission and folder.
+#[test]
+fn beside_closed_and_reopened_drops_its_old_file_answer() {
+    let mut record=Record::new();
+    let folder=record.dir.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"),"The old requested words.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":folder});
+    record.says("[Read the note](notes.md)",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
+    let (entered,started)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.file_open_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let _link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn link");
+    let (x,y)=rt.find("notes.md").expect("the drawn link hit box");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    started.recv_timeout(Duration::from_secs(30)).expect("the actual link's read is held");
+    let old=rt.state.beside.as_ref().unwrap();
+    let new=BesideState {mission_id:old.mission_id.clone(),title:old.title.clone(),owner_name:old.owner_name.clone(),
+        items:old.items.clone(),metas:old.metas.clone(),..Default::default()};
+    let (x,y)=rt.find("beside-close").expect("real close button");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.state.beside.is_none());
+    rt.update(|s,_|s.beside=Some(new));
+    release.send(()).unwrap();
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    assert!(rt.state.file_view.is_none(),"the previous visit's file answer never takes the new pane");
+    assert!(rt.state.beside.is_some());
+}
+
+/// Native cloud headers intentionally record the local source workspace,
+/// not the remote disk. A missing carry receipt gives no authority to read it.
+#[test]
+fn beside_cloud_source_is_not_a_local_file_without_a_carry_receipt() {
+    let mut record=Record::new();
+    let folder=record.dir.join("source");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"),"Local source, not the cloud result.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":folder});
+    record.lines[0]["metadata"]["cloudComputer"]=json!(true);
+    record.says("[Read the note](notes.md)",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
+    let _link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn link");
+    rt.state.file_open_hold=Some(Box::new(|| panic!("a missing cloud carry receipt cannot start a local read")));
+    let (x,y)=rt.find("notes.md").expect("the drawn link hit box");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.state.file_open_hold.is_some(),"no read was requested");
+    assert!(rt.state.file_view.is_none());
+}
+
+#[test]
+fn beside_finished_files_card_opens_its_own_working_copy() {
+    let mut record=Record::new();
+    let folder=record.dir.join("copy");
+    let middle=record.dir.join("middle");
+    std::fs::create_dir(&folder).unwrap();std::fs::create_dir(&middle).unwrap();
+    std::fs::write(folder.join("notes.md"),"Only the side copy.").unwrap();
+    std::fs::write(middle.join("notes.md"),"Not the side copy.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":folder});
+    record.event("tool.started",json!({"itemId":"edit","name":"Edit","command":"notes.md","toolKind":"file_change"}));
+    record.event("tool.completed",json!({"itemId":"edit","name":"Edit","command":"notes.md","toolKind":"file_change",
+        "patch":{"text":"diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-before\n+after\n","truncated":false,"added":1,"removed":1}}));
+    record.says("Changed the note.",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    rt.state.teammates[0].folder=Some(middle.to_string_lossy().into_owned());
+    landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
+    let open=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="button"&&e.label.as_deref()==Some("Open notes.md")
+        && e.key.as_deref().is_some_and(|key|key.contains("/foot/"))).expect("actual finished file card's Open");
+    let [x,y,w,h]=open.visible;
+    assert!(w>0.&&h>0.,"the named Open is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    let (target,body)=rt.state.file_view.as_ref().expect("the file card opened its viewer");
+    assert_eq!(target.path,"notes.md");
+    assert_eq!(body.as_deref(),Ok("Only the side copy."));
+    assert_eq!(rt.state.file_view_folder.as_ref().unwrap().canonicalize().unwrap(),folder.canonicalize().unwrap());
+}
+
+#[test]
+fn beside_finished_files_card_cannot_act_after_its_exact_receipt_changed() {
+    let mut record=Record::new();
+    let folder=record.dir.join("copy");
+    let middle=record.dir.join("middle");
+    std::fs::create_dir(&folder).unwrap();std::fs::create_dir(&middle).unwrap();
+    std::fs::write(folder.join("notes.md"),"Only the side copy.").unwrap();
+    std::fs::write(middle.join("notes.md"),"Not the side copy.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":folder});
+    record.event("tool.started",json!({"itemId":"edit","name":"Edit","command":"notes.md","toolKind":"file_change"}));
+    record.event("tool.completed",json!({"itemId":"edit","name":"Edit","command":"notes.md","toolKind":"file_change",
+        "patch":{"text":"diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-before\n+after\n","truncated":false,"added":1,"removed":1}}));
+    record.says("Changed the note.",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    rt.state.teammates[0].folder=Some(middle.to_string_lossy().into_owned());
+    landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
+    let open=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="button"&&e.label.as_deref()==Some("Open notes.md")
+        && e.key.as_deref().is_some_and(|key|key.contains("/foot/"))).expect("actual finished file card's Open");
+    let [x,y,w,h]=open.visible;
+    assert!(w>0.&&h>0.,"the named Open is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
+    // The pointer's held surface still has the old file row, but its
+    // authoritative ledger slice was replaced by a newly landed read.
+    rt.pointer_down(x,y);
+    rt.state.beside.as_mut().unwrap().items.retain(|i|!matches!(i,ledger::Item::Tool{..}));
+    rt.state.file_open_hold=Some(Box::new(||panic!("stale file card started a read")));
+    rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.state.file_open_hold.is_some(),"the held old file row must not start a worker");
+    assert!(rt.state.file_view.is_none());
+}
+
+#[test]
+fn beside_live_plan_opens_its_own_steps_without_a_middle_plan_change() {
+    let mut record=Record::new();
+    record.event("plan.updated",json!({"plan":{"plan":[{"step":"Find the cause","status":"completed"},{"step":"Fix the note","status":"in_progress"},{"step":"Check the result","status":"pending"}]}}));
+    let (mut rt,woke)=window(&record);
+    landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
+    let button=rt.elements().into_iter().find(|e|!e.exiting&&e.label.as_deref()==Some("Show the plan, step 2 of 3")).expect("side live plan button");
+    let [x,y,w,h]=button.visible;
+    assert!(w>0.&&h>0.,"the plan control is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.02);
+    let card=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("live-plan-card")).expect("actual plan card");
+    assert!(rt.elements().iter().any(|e|e.path.starts_with(&card.path)&&e.label.as_deref()==Some("Fix the note")));
+    assert!(!rt.state.activity_open.keys().any(|key|key.starts_with("live-plan/")),"main's live-plan state is untouched");
+}
+
+#[test]
+fn beside_reads_its_own_peer_links_and_opens_only_its_peer_fold() {
+    let mut record=Record::new();
+    for n in 0..3{
+        record.lines.push(json!({"schemaVersion":27,"recordType":"mission.peer","ledgerSequence":n+3,"link":{"direction":"received","messageId":format!("made-up-{n}"),
+            "peerTeammateId":"tm_peer","occurredAt":"2026-12-10T20:00:00Z"}}));
+    }
+    record.says("A note for them.",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    landed(&mut rt,&woke);
+    rt.settle_all();rt.frame(0.016);
+    let toggle=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref().is_some_and(|key|key.starts_with("peer-toggle-beside/"))).expect("peer card from the side record");
+    assert_eq!(toggle.expanded,Some(false));
+    rt.state.peer_thread_open.insert(format!("{ID}:tm_peer"),false);
+    let [x,y,w,h]=toggle.visible;
+    assert!(w>0.&&h>0.,"the peer fold is visible");
+    let (x,y)=(x+w/2.,y+h/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("This message is no longer in the workroom.")));
+    assert_eq!(rt.state.peer_thread_open.get(&format!("{ID}:tm_peer")),Some(&false));
 }

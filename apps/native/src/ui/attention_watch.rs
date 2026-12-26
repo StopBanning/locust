@@ -178,7 +178,8 @@ fn classify_end(
     let notice = attention::ended_notice(id, &turn.events, turn.metadata["runtime"].as_str().unwrap_or(""), name, || {
         let titles = store.and_then(|store| locust_core::people::team(store).ok())
             .map(|file| file["missionTitles"].clone()).unwrap_or_default();
-        attention::conversation_title(id, &titles, |mission| {
+        let named = store.map(locust_core::conversation_names::names).unwrap_or_default();
+        attention::conversation_title_or(id, &titles, &named, |mission| {
             if mission == id { Some(turn.metadata.clone()) }
             else { read(mission).filter(|turn| turn.metadata["missionId"].as_str() == Some(mission)).map(|turn| turn.metadata) }
         })
@@ -327,7 +328,8 @@ fn owner_name(s: &State, mission: &str) -> Option<String> {
 /// conversationAttentionTitle: the conversation a notification names, from the sidebar's titles and the records.
 fn title_of(s: &State, mission: &str) -> String {
     let titles = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok()).map(|file| file["missionTitles"].clone()).unwrap_or_default();
-    attention::conversation_title(mission, &titles, |id| native::turn_records(id).map(|turn| turn.metadata))
+    let named = s.data.as_ref().map(locust_core::conversation_names::names).unwrap_or_default();
+    attention::conversation_title_or(mission, &titles, &named, |id| native::turn_records(id).map(|turn| turn.metadata))
 }
 
 /// approvalArrived: a card waiting for the person, its teammate and conversation named; a click opens its turn.

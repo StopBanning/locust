@@ -194,6 +194,29 @@ pub fn available() -> bool {
     matches!(probe(), Probe::Available { .. })
 }
 
+/// One short question to the model outside any conversation: its whole answer, or none when it gave none within
+/// `limit` (the helper is ended then) or said it could not.
+pub(crate) fn ask_once(helper: &Path, instructions: &str, prompt: &str, limit: Duration) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let line = format!("{}\n", json!({ "instructions": instructions, "prompt": prompt }));
+    // Dropped at the end of the statement: the helper reads to the end of its input.
+    let sent = child.stdin.take().is_some_and(|mut input| input.write_all(line.as_bytes()).is_ok());
+    let mut output = child.stdout.take()?;
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = String::new();
+        let _ = std::io::Read::read_to_string(&mut output, &mut all);
+        let _ = tell.send(all);
+    });
+    let all = if sent { told.recv_timeout(limit).ok() } else { None };
+    let _ = child.kill();
+    let _ = child.wait();
+    all?.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["type"] == "done")
+        .and_then(|v| v["text"].as_str().map(str::to_owned))
+}
+
 /// The modes this runtime runs in: it has no tools, so Ask, and Plan, which runs wherever Ask does (`modeRunsOn`).
 pub fn refuse_mode(mode: Mode) -> Option<&'static str> {
     (!matches!(mode, Mode::Ask | Mode::Plan)).then_some(

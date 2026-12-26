@@ -198,6 +198,29 @@ pub(super) fn count_framed_blocks(text: &str) -> usize {
     count(&rune_kit::markdown::parse_cached(text))
 }
 
+/// The code blocks of `text` that are `wanted`, each with its place among the framed ones as `count_framed_blocks`
+/// counts them. Only those are copied: this runs on every build of a reply.
+pub(super) fn framed_code(text: &str, wanted: impl Fn(&str) -> bool) -> Vec<(usize, std::sync::Arc<str>)> {
+    use rune_kit::markdown::Block;
+    fn walk(blocks: &[Block], next: &mut usize, wanted: &dyn Fn(&str) -> bool, out: &mut Vec<(usize, std::sync::Arc<str>)>) {
+        for block in blocks {
+            match block {
+                Block::Code(code) => {
+                    if wanted(code) { out.push((*next, (**code).into())); }
+                    *next += 1;
+                }
+                Block::Mermaid(_) => *next += 1,
+                Block::Quote(children) => walk(children, next, wanted, out),
+                Block::List { items, .. } => for item in items.iter() { walk(item, next, wanted, out); },
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&rune_kit::markdown::parse_cached(text), &mut 0, &wanted, &mut out);
+    out
+}
+
 struct FenceOpen {
     byte: usize,
     ticks: usize,

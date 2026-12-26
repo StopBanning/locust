@@ -229,6 +229,18 @@ pub fn content_widths(text: &str, spans: &[Span], style: TextStyle) -> (f32, f32
     })
 }
 
+/// The actual min/max content widths of an authored text element with
+/// inline status plates, through the same shaped inline boxes as painting.
+/// Returns None for a non-text element.
+pub fn inline_content_widths(el: &crate::El) -> Option<(f32,f32)> {
+    let spec=el.text.as_ref()?;
+    Some(with_text(|t| {
+        let min=t.layout_for_spec(spec,1.0,Some(0.0),parley::Alignment::Start).width();
+        let max=t.layout_for_spec(spec,1.0,None,parley::Alignment::Start).width();
+        (min,max)
+    }))
+}
+
 /// The room below the baseline of a line in this style, in points. A view
 /// aligning the last baselines of wrapped, same-style runs can reserve this
 /// room at the bottom of each run without knowing how many lines it holds.

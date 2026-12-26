@@ -107,7 +107,7 @@ pub use el::Cycle;
 pub use el::Drag;
 pub use el::El;
 pub use el::GrowthSpec;
-pub use el::InlineIcon;
+pub use el::{InlineIcon, InlineStatusStyle};
 pub use el::LiveRegion;
 pub use el::Outline;
 pub use el::Phase;

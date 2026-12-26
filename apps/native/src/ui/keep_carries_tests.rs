@@ -90,7 +90,15 @@ impl Drop for Dirs {
 }
 
 /// A finished two-column comparison of Haiku at Low and at High, both run in Auto, for Codec, on screen.
-fn window(keep_b_already: bool) -> (Dirs, Store, String, Runtime<State>) {
+fn window(keep_b_already: bool) -> (Dirs, Store, String, Box<Runtime<State>>) {
+    let mut made = unsettled(keep_b_already);
+    settle(&mut made.3);
+    made
+}
+
+/// Built in a call of its own, so its state is not on the stack while the window is drawn.
+#[inline(never)]
+fn unsettled(keep_b_already: bool) -> (Dirs, Store, String, Box<Runtime<State>>) {
     let root = std::env::temp_dir().join(format!("locust-keep-carries-{}", locust_core::invariants::unique_nanos()));
     std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
     std::fs::create_dir_all(root.join("work")).unwrap();
@@ -158,8 +166,7 @@ fn window(keep_b_already: bool) -> (Dirs, Store, String, Runtime<State>) {
     s.compare.active_id = Some(cmp.compare_id.clone());
     crate::compare_view::reload_compares(&mut s);
     crate::compare_view::wait_for_compares(&mut s);
-    let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
-    settle(&mut rt);
+    let rt = Box::new(Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0)));
     (Dirs(root), store, cmp.compare_id, rt)
 }
 

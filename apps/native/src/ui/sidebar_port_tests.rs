@@ -922,6 +922,7 @@ fn going_home_turns_off_the_last_teammate_face_while_the_turn_keeps_running() {
     assert_eq!(info(&rt, &key).fill, selected);
     rt.update(|s, _| crate::rail::go_home(s));
     settle(&mut rt);
-    assert!(rt.state.flight.is_some(), "Home leaves the running turn alone");
+    assert!(rt.state.flight.is_none(), "what is typed next is not a reply to it");
+    assert!(!rt.state.stopping.is_pending() && rt.state.stopping_turn.is_none(), "Home leaves the running turn alone");
     assert_ne!(info(&rt, &key).fill, selected, "Home clears the painted selection");
 }

@@ -175,6 +175,7 @@ fn teammates(store: &Store) -> Result<Value, String> {
             let title = crate::people::bounded(raw, 120);
             (crate::ledger::safe_id(id) && !title.is_empty()).then(|| (id.clone(), json!(title)))
         }).take(1000));
+    let titles = Value::Object(crate::conversation_names::beneath(titles.as_object().cloned().unwrap_or_default(), store));
     let mut seen = std::collections::HashSet::new();
     let pins: Vec<&str> = file["missionPins"].as_array().into_iter().flatten().filter_map(Value::as_str)
         .filter(|id| crate::ledger::safe_id(id) && seen.insert(*id)).take(50).collect();
@@ -561,6 +562,12 @@ mod tests {
         assert_eq!(answer["ok"],true);
         assert_eq!(answer["data"]["missionOwners"],json!({"m_old":"t_old","m_both":"t_new"}));
         assert_eq!(answer["data"]["missionTitles"],json!({"m_both":"New"}));
+        // A short name Locust gave is told where the person gave none, and never over theirs.
+        for id in ["m_both","m_named"] {
+            crate::conversation_names::keep(&store,id,&crate::conversation_names::Named { name: Some("Receipt tax rounding".into()), tried: 1 }).unwrap();
+        }
+        let named=request(&store,None,"teammates:list",&[]);
+        assert_eq!(named["data"]["missionTitles"],json!({"m_both":"New","m_named":"Receipt tax rounding"}));
         assert_eq!(answer["data"]["missionPins"],json!([]));
         assert_eq!(answer["data"]["teammates"][0]["teammateId"],"t_new");
         assert_eq!(answer["data"]["teammates"][0]["route"],json!({"runtime":"codex","model":"account-default","mode":"ask"}));

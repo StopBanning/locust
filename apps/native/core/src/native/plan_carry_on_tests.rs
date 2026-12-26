@@ -5,12 +5,12 @@ use super::provider_carry_on::{carried_from, stopped, stopped_in, team};
 use super::*;
 use crate::plan_carry_on_tests::{completed, quota};
 
-/// A roster whose one teammate names no model: native refuses to start it ("runs in Locust for now"), the way a start
-/// that fails does.
+/// A roster whose one teammate is on an agent native does not run ("runs in Locust for now"), refused the way a start
+/// that fails is.
 fn team_that_cannot_start(t: &Temp, plan: Value) {
     team(t, plan);
     let mut roster: Value = serde_json::from_str(&fs::read_to_string(t.store().root().join("teammates.json")).unwrap()).unwrap();
-    roster["teammates"][0]["route"].as_object_mut().unwrap().remove("model");
+    roster["teammates"][0]["route"]["runtime"] = json!("gemini");
     t.store().save_json("teammates.json", &roster).unwrap();
 }
 

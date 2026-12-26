@@ -75,7 +75,7 @@ pub(crate) fn pill_chips(
         }
         let line_end = m.inline_min_coord + m.offset + m.advance - m.hanging_advance;
         for (i, lead) in starts {
-            let Some(pill) = pills.get(i).filter(|p| p.bare.is_none()) else { continue };
+            let Some(pill) = pills.get(i).filter(|p| p.bare.is_none() && p.status.is_none()) else { continue };
             let id = PILL_BOX | (i as u64) << 1;
             let trail = boxes.iter().find(|b| b.id == id | 1);
             let (mut asc, mut desc, mut gr_x0, mut gr_x1) = (0.0f32, 0.0f32, f32::INFINITY, f32::NEG_INFINITY);
@@ -146,4 +146,52 @@ pub(crate) fn pill_chips(
             }
         }
     }
+    for (i,rect) in status_rects(layout,pills,scale,origin) {
+        let status=pills[i].status.expect("status rectangle");
+        out.push(PaintedDeco::new(Deco {rect,color:status.bg,radius:rect[3]*0.5},None,0));
+        if let Some((size,_,color))=status.dot {
+            let side=size*scale;
+            let dot=[rect[0]+rect[2]-status.padding*scale-side,rect[1]+(rect[3]-side)*0.5,side,side];
+            out.push(PaintedDeco::new(Deco{rect:dot,color,radius:side*0.5},None,0));
+        }
+    }
+}
+
+/// Status rects use the two same actual inline boxes as shaping. Reuse for
+/// painting, tooltips and accessibility, so a decorative badge cannot get
+/// a keyboard seat, hit area or name elsewhere than where it is drawn.
+pub(crate) fn status_rects(layout:&Layout<Ink>,pills:&[PillChip],scale:f32,origin:[f32;2])->Vec<(usize,[f32;4])> {
+    if pills.iter().all(|p|p.status.is_none()){return Vec::new();}
+    let mut out=Vec::new();
+    for line in layout.lines() {
+        let boxes:Vec<_>=line.items().filter_map(|it|match it {
+            PositionedLayoutItem::InlineBox(b) if b.id&PILL_BOX!=0=>Some(b),_=>None
+        }).collect();
+        let m=line.metrics();
+        for lead in boxes.iter().filter(|b|b.id&1==0) {
+            let i=((lead.id&!PILL_BOX)>>1) as usize;
+            let Some(b)=pills.get(i).and_then(|p|p.status) else {continue;};
+            let Some(trail)=boxes.iter().find(|r|r.id==lead.id|1) else {continue;};
+            let rtl=lead.x>trail.x;
+            let x0=if rtl {trail.x}else{lead.x+b.margin_before*scale};
+            let x1=if rtl {lead.x+lead.width-b.margin_before*scale}else{trail.x+trail.width};
+            // The label run and paragraph share the shaped baseline;
+            // position the 1.6em status line box around its font metrics.
+            let range=(pills[i].start as usize)..(pills[i].end as usize);
+            let mut asc=0.0f32;let mut desc=0.0f32;
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(run)=item {
+                    let r=run.run().text_range();
+                    if r.start<range.end&&range.start<r.end {
+                        let fm=run.run().font_metrics();
+                        asc=asc.max(fm.ascent);desc=desc.max(fm.descent.abs());
+                    }
+                }
+            }
+            let h=b.height*scale;
+            let y=origin[1]+m.baseline+(desc-asc)*0.5-h*0.5-b.rise*scale;
+            out.push((i,[(origin[0]+x0).round(),y.round(),(x1-x0).max(0.0).round(),h.round()]));
+        }
+    }
+    out
 }

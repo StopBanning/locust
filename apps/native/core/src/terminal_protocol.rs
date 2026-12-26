@@ -5,7 +5,7 @@ use super::terminal_mouse::{ModeScan,MouseMode,MouseProtocol,MouseEncoding};
 use std::{io::Write, sync::{Arc,Mutex,mpsc::{self,SyncSender,TrySendError},atomic::{AtomicBool,Ordering}}};
 
 pub(super) const MAX_PENDING_INPUT: usize = 128;
-const MAX_USER_INPUT: usize = 1024 * 1024;
+pub(super) const MAX_USER_INPUT: usize = 1024 * 1024;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct TerminalColors {
@@ -23,7 +23,7 @@ pub(super) struct InputPipe {
     closed: Arc<AtomicBool>,
 }
 impl InputPipe {
-    fn channel()->(Self,mpsc::Receiver<Vec<u8>>){
+    pub(super) fn channel()->(Self,mpsc::Receiver<Vec<u8>>){
         let(tx,rx)=mpsc::sync_channel(MAX_PENDING_INPUT);
         (Self{tx,closed:Arc::new(AtomicBool::new(false))},rx)
     }

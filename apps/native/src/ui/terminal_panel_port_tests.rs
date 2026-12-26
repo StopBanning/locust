@@ -620,3 +620,87 @@ fn job228_mouse_release_outside_the_grid_reaches_the_program_at_the_clamped_corn
     assert!(rt.state.terminal.selection.is_none());
     drop(rt);let _=std::fs::remove_dir_all(dir);
 }
+
+/// MouseService.ts:29-40 holds both far edges too: a release past the right and bottom is the last cell, not one the
+/// program does not have.
+#[cfg(unix)]
+#[test]
+fn a_mouse_release_past_the_far_corner_reaches_the_program_as_the_last_cell() {
+    let (t, dir) = shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; dd bs=1 count=9 >/dev/null 2>&1; r=; while :; do c=$(dd bs=1 count=1 2>/dev/null); r=$r$c; [ \"$c\" = m ] && break; done; printf '\\033[2J\\033[HGOT %s END' \"${r#?}\"");
+    let screen = t.screen.clone();
+    wait_for(&screen, "READY");
+    let mut rt = Box::new(panel(1219., true, |s| s.terminal.tabs.push(t.into())));
+    for _ in 0..4 { rt.frame(0.016); }
+    let (cw, ch) = cell_size();
+    let [x, y] = rt.state.terminal.origin;
+    let (rows, cols) = { let p = crate::invariants::lock(&screen); let (r, c) = p.screen().size(); (r.get(), c.get()) };
+    let past = (x + f32::from(cols) * cw + 40., y + f32::from(rows) * ch + 40.);
+    rt.pointer_down(x + 2.5 * cw, y + 3.5 * ch);
+    rt.frame(0.016);
+    rt.pointer_move(past.0, past.1);
+    rt.frame(0.016);
+    rt.pointer_up(past.0, past.1);
+    rt.frame(0.016);
+    wait_for(&screen, "END");
+    let got = crate::invariants::lock(&screen).screen().contents();
+    assert!(got.contains(&format!("GOT [<0;{cols};{rows}m END")), "{got}");
+    drop(rt);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A button held in one terminal while another comes to the front: the one now shown never hears it let go.
+#[cfg(unix)]
+#[test]
+fn a_mouse_release_is_never_sent_to_another_terminal() {
+    let (first, first_dir) = shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; sleep 30");
+    let (second, second_dir) = shell("stty raw -echo; printf '\\033[?1000;1006hREADY'; r=$(dd bs=1 count=1 2>/dev/null); [ \"$r\" = x ] && printf 'ONLY KEY' || printf 'SOMETHING ELSE'; sleep 30");
+    let (one, two) = (first.screen.clone(), second.screen.clone());
+    wait_for(&one, "READY");
+    wait_for(&two, "READY");
+    let mut rt = Box::new(panel(1219., true, |s| {
+        for t in [first, second] {
+            s.terminal.tabs.push(t.into());
+            s.terminal.meta.push(crate::terminal_panel::TabMeta { shell: "sh".into(), exit_written: false });
+        }
+        s.terminal.active = 0;
+    }));
+    for _ in 0..4 { rt.frame(0.016); }
+    let (cw, ch) = cell_size();
+    let [x, y] = rt.state.terminal.origin;
+    rt.pointer_down(x + 2.5 * cw, y + 3.5 * ch);
+    rt.frame(0.016);
+    assert!(rt.state.terminal.mouse_capture.is_some(), "the first terminal has the button");
+    rt.update(|s, _| s.terminal.active = 1);
+    rt.frame(0.016);
+    rt.pointer_up(x + 2.5 * cw, y + 3.5 * ch);
+    rt.frame(0.016);
+    assert!(rt.state.terminal.mouse_capture.is_none(), "and it is let go");
+    rt.state.terminal.tabs[1].term.as_mut().unwrap().input(b"x").unwrap();
+    wait_for(&two, "ONLY KEY");
+    rt.state.terminal.tabs.clear();
+    drop(rt);
+    for dir in [first_dir, second_dir] { let _ = std::fs::remove_dir_all(dir); }
+}
+
+/// A click on an address belongs to the program while it reads the mouse, and opens the address otherwise.
+#[cfg(unix)]
+#[test]
+fn a_link_opens_only_where_the_program_is_not_reading_the_mouse() {
+    for reporting in [false, true] {
+        let mouse = if reporting { "\\033[?1000;1006h" } else { "" };
+        let (t, dir) = shell(&format!("stty raw -echo; printf '{mouse}https://example.com/a READY'; sleep 30"));
+        let screen = t.screen.clone();
+        wait_for(&screen, "READY");
+        let mut rt = Box::new(panel(1219.0, true, |s| s.terminal.tabs.push(t.into())));
+        for _ in 0..4 { rt.frame(0.016); }
+        let ((cw, ch), [x, y]) = (cell_size(), rt.state.terminal.origin);
+        rt.pointer_down(x + 4.5 * cw, y + 0.5 * ch);
+        rt.frame(0.016);
+        rt.pointer_up(x + 4.5 * cw, y + 0.5 * ch);
+        rt.frame(0.016);
+        let opened: &[&str] = if reporting { &[] } else { &["https://example.com/a"] };
+        assert_eq!(rt.take_url_requests(), opened, "reporting {reporting}");
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

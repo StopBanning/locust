@@ -713,41 +713,46 @@ enum VendorVisit {
 
 pub(super) type InstallAnswer = (String, locust_core::agent_install::Outcome);
 
-static STAND_IN: std::sync::Mutex<Option<&'static locust_core::agent_install::Installer>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    static INSTALL_STAND_IN: std::cell::Cell<Option<&'static locust_core::agent_install::Installer>> = const { std::cell::Cell::new(None) };
+}
 
 #[cfg(test)]
 pub(super) fn use_installer(installer: &'static locust_core::agent_install::Installer) {
-    *STAND_IN.lock().unwrap_or_else(|e| e.into_inner()) = Some(installer);
+    INSTALL_STAND_IN.with(|c| c.set(Some(installer)));
 }
 
 /// Install from the row (runtime-installer.ts): the row's own line, off the window's thread, one at a time. The window's
 /// tests never run npm: without a stand-in of their own, nothing is installed.
 fn install(s: &mut State, id: String, name: String) {
     // A greyed button still takes a press: while npm cannot be run, Install starts nothing.
-    if s.agents_install.started.is_some() || s.agents_install_job.is_pending() || npm_missing() {
+    if s.agents_install.started.is_some() || s.agents_install_job.is_pending() || agents::waits_for_npm(&id, !npm_missing()) {
         return;
     }
-    let stand_in = *STAND_IN.lock().unwrap_or_else(|e| e.into_inner());
-    let installer = match stand_in {
-        Some(i) => Some(i),
-        None if cfg!(test) => None,
-        None => Some(locust_core::agent_install::for_this_machine()),
-    };
-    let line = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    #[cfg(test)]
+    let installer = INSTALL_STAND_IN.with(|c| c.get());
+    #[cfg(not(test))]
+    let installer = Some(locust_core::agent_install::for_this_machine());
+    // As the button said when it was pressed.
+    let by_maker = npm_missing();
+    let first = if by_maker { "fetching the installer\u{2026}" } else { "" };
+    let line = std::sync::Arc::new(std::sync::Mutex::new(first.to_owned()));
     s.agents_install.id = Some(id.clone());
     s.agents_install.line = line.clone();
-    s.agents_install.shown.clear();
+    s.agents_install.shown = first.to_owned();
     s.agents_install.started = Some(std::time::Instant::now());
     s.agents_install.elapsed = 0;
     s.agents_install.arm_clock();
     s.agents_install.outcome = None;
-    s.agents_install_job.request((id, name, line, installer), |(id, name, line, installer)| {
+    s.agents_install_job.request((id, name, line, installer), move |(id, name, line, installer)| {
         let Some(installer) = installer else {
             return (id, Err(locust_core::agent_install::Failure { what: "No install runs in a test.".into(), next: "Nothing was changed.".into(), restart: false, command: None }));
         };
         // A fault is an answer too: without one the row would say Installing for good.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            installer.install(&id, &name, None, &mut |said| *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned())
+            let mut said = |said: &str| *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned();
+            if by_maker { installer.install_by_maker(&id, &name, &mut said) } else { installer.install(&id, &name, None, &mut said) }
         }))
         .unwrap_or_else(|_| Err(locust_core::agent_install::Failure {
             what: format!("{name} was not installed."),
@@ -808,14 +813,17 @@ fn home_need_detail(f: &Found) -> Option<String> {
 
 /// Panel-level explanation when Node.js is missing, shown regardless of whether another runtime is connected
 /// (FirstLaunch.tsx `lc-installnote`: "Node.js is not on this machine, so the Install buttons cannot run." + Get Node.js).
-fn nodejs_missing_note(l: &crate::look::controls::Look) -> El {
+///
+/// Native's own words: Electron's npm of its own runs every Install (main/bundled-npm.ts); here only the agents `waiting`
+/// for one cannot be.
+fn nodejs_missing_note(l: &crate::look::controls::Look, waiting: &[String]) -> El {
     row()
         .key("agents-nodejs-missing")
         .gap(8.0)
         .center_y()
         .flex_wrap()
         .child(
-            text("Node.js is not on this machine, so the Install buttons cannot run.")
+            text(format!("Node.js is not on this machine. {} need{} it to install.", crate::compare_view::joined_names(waiting), if waiting.len() == 1 { "s" } else { "" }))
                 .font(l.ty.body)
                 .color(l.c("amber-text"))
                 .wrap(),
@@ -847,7 +855,8 @@ fn forget_npm() {
 fn install_action(s: &State, l: &crate::look::controls::Look, f: &Found, for_home: bool) -> El {
     let mine = s.agents_install.id.as_deref() == Some(f.id.as_str());
     let running = s.agents_install.started.is_some() || s.agents_install_job.is_pending();
-    let npm_missing = npm_missing();
+    let npm = !npm_missing();
+    let npm_missing = agents::waits_for_npm(&f.id, npm);
     let (id, name) = (f.id.clone(), f.display_name.clone());
     let label = if running && mine { "Installing\u{2026}" } else { "Install" };
     let key = format!("agents-install-{}", f.id);
@@ -868,6 +877,9 @@ fn install_action(s: &State, l: &crate::look::controls::Look, f: &Found, for_hom
         button = button.help("Node.js is not on this machine, and this installs through npm.");
     } else if running && !mine && let Some(installing) = &s.agents_install.id {
         button = button.help(format!("Waiting for the {installing} install to finish"));
+    } else if !npm && !running && let Some(line) = agents::install_line(&f.id, npm) {
+        // Not npm's this time, so the line is shown before it runs.
+        button = button.help(format!("Runs {}\u{2019}s own installer: {line}", f.display_name));
     } else if for_home && !running {
         button = button.help(agents::install_sentence(&f.id, &f.display_name));
     }
@@ -877,7 +889,7 @@ fn install_action(s: &State, l: &crate::look::controls::Look, f: &Found, for_hom
 fn install_detail(s: &State, l: &crate::look::controls::Look, f: &Found, command: String, for_home: bool) -> El {
     let mine = s.agents_install.id.as_deref() == Some(f.id.as_str());
     let running = s.agents_install.started.is_some() || s.agents_install_job.is_pending();
-    let npm_missing = npm_missing();
+    let npm_missing = agents::waits_for_npm(&f.id, !npm_missing());
     let mut part = col().gap(6.0);
     if npm_missing {
         part = part.child(text(locust_core::npm_check::NPM_MISSING.to_owned()).font(l.ty.body).color(l.c("amber-text")).wrap().key(format!("agents-install-npm-{}", f.id)));
@@ -1396,6 +1408,9 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default()
             })
     };
+    let npm = !npm_missing();
+    let wait_for_npm: Vec<String> = drawn.iter().filter(|(f, status)| status.tag == "NOT INSTALLED" && agents::waits_for_npm(&f.id, npm))
+        .map(|(f, _)| f.display_name.clone()).collect();
     let mut home_first_cell = None;
     for (i, (f, status)) in drawn.into_iter().enumerate() {
         let stuck = gave_up && waiting(&f, &status);
@@ -1499,7 +1514,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             } else {
                 settings_install = Some(action);
             }
-            if for_home || npm_missing() || (s.agents_install.started.is_some() || s.agents_install_job.is_pending())
+            if for_home || agents::waits_for_npm(&f.id, !npm_missing()) || (s.agents_install.started.is_some() || s.agents_install_job.is_pending())
                 && s.agents_install.id.as_deref() == Some(f.id.as_str()) {
                 words = words.child(install_detail(s, &l, &f, command, for_home));
             }
@@ -1605,8 +1620,8 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 .on_press(|s: &mut State| s.home.others_open = true),
         );
     }
-    if npm_missing() {
-        body = body.child(nodejs_missing_note(&l));
+    if !wait_for_npm.is_empty() {
+        body = body.child(nodejs_missing_note(&l, &wait_for_npm));
     }
     if let Some(keep) = keep_current(s, &l) {
         body = body.child(keep);

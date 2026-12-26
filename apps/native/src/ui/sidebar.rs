@@ -151,7 +151,7 @@ fn append_open_conversations(
                     .and_then(|m| m.started_by_kind.as_deref())
                     == Some("mcp"),
             };
-            if let Some(named) = held_for(&mission, &s.org.titles) {
+            if let Some(named) = crate::auto_names::name_for(s, &mission) {
                 mission.title = named.clone();
             }
             rows.push(mission);
@@ -222,7 +222,7 @@ fn live_row(s: &State, id: String, flight: &Flight, prompt: &str) -> SidebarMiss
         needs_you: false,
         app_started: false,
     };
-    if let Some(named) = held_for(&mission, &s.org.titles) {
+    if let Some(named) = crate::auto_names::name_for(s, &mission) {
         mission.title = named.clone();
     }
     mission
@@ -356,7 +356,7 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
             needs_you: false,
             app_started: false,
         };
-        if let Some(title) = held_for(&mission, &s.org.titles) {
+        if let Some(title) = crate::auto_names::name_for(s, &mission) {
             mission.title = title.clone();
         }
         // Who started its first turn: the root's record, else the earliest turn listed, else this one.
@@ -826,6 +826,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let id = item.mission_id.clone();
     // Whose it is goes in the hover with the title, as a second line no longer says it (Sidebar.tsx `hover`).
     let hover = std::iter::once(item.title.clone())
+        .chain(crate::auto_names::first_line(s, item))
         .chain(by.filter(|_| !blind).map(|mate| mate.name.clone()))
         .chain(from_routine.clone())
         .collect::<Vec<_>>()

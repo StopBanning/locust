@@ -408,7 +408,7 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
             .px(l.t.px("space-4")).py(4.0).radius(l.t.px("radius-control"))
             .border(1.0, l.c("red-border"))
             .fill(if armed { l.c("red-tint") } else { Color::TRANSPARENT })
-            .role("button").label(delete_words.clone()).focusable(!s.conversation_delete_waiting).focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .role("button").label(delete_words.clone()).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(text(delete_words).font(caption).color(l.c("red-text")));
         let delete = if s.conversation_delete_waiting {
             delete.disabled(true).cursor(rune::Cursor::Default).hit()

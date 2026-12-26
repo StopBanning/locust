@@ -65,6 +65,7 @@ fn await_draft_result(s:&mut State){
 }
 
 
+#[inline(never)]
 fn window_state(tune: bool) -> (Dirs, locust_core::compare::CompareStore, State) {
     let dir = Dirs(std::env::temp_dir().join(format!("locust-compare-rubric-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
     std::fs::create_dir_all(dir.0.join("electron/mission-ledger")).unwrap();
@@ -82,14 +83,14 @@ fn window_state(tune: bool) -> (Dirs, locust_core::compare::CompareStore, State)
     s.compare.active_id = Some(add_compare(&compare_store, &mut s, tune));
     (dir,compare_store,s)
 }
-fn window(tune:bool)->(Dirs,locust_core::compare::CompareStore,Runtime<State>){
+/// The window and its state are built in a call of their own, so neither is on the stack while the window is drawn.
+#[inline(never)]
+fn unsettled(tune:bool)->(Dirs,locust_core::compare::CompareStore,Box<Runtime<State>>){
     let(dir,store,s)=window_state(tune);
-    let mut rt=Runtime::new(s,crate::view,(1450.,1500.),Env::new(true,1.));
-    settle(&mut rt);(dir,store,rt)
+    (dir,store,Box::new(Runtime::new(s,crate::view,(1450.,1500.),Env::new(true,1.))))
 }
-fn boxed_window(tune:bool)->(Dirs,locust_core::compare::CompareStore,Box<Runtime<State>>){
-    let(dir,store,s)=window_state(tune);
-    let mut rt=Box::new(Runtime::new(s,crate::view,(1450.,1500.),Env::new(true,1.)));
+fn window(tune:bool)->(Dirs,locust_core::compare::CompareStore,Box<Runtime<State>>){
+    let(dir,store,mut rt)=unsettled(tune);
     settle(&mut rt);(dir,store,rt)
 }
 
@@ -1200,7 +1201,7 @@ fn job224_mounted_draft_deadline_stops_once_holds_on_unknown_and_reopens_after_o
     }
     let engine=Arc::new(FakeEngine::default());
     locust_core::engine_api::install(engine.clone()).unwrap();
-    let (_dir,_store,mut rt)=boxed_window(false);
+    let (_dir,_store,mut rt)=window(false);
     rt.state.browser.initialized=true;
     let store=rt.state.data.clone().unwrap();
     *engine.7.lock().unwrap()=Some(store.clone());
@@ -1291,7 +1292,7 @@ fn job228_a_known_live_draft_after_a_failed_absence_check_can_be_released_by_a_l
     }
     let engine=Arc::new(FakeEngine::default());
     locust_core::engine_api::install(engine.clone()).unwrap();
-    let (_dir,_store,mut rt)=boxed_window(false);
+    let (_dir,_store,mut rt)=window(false);
     rt.state.browser.initialized=true;
     let store=rt.state.data.clone().unwrap();
     *engine.7.lock().unwrap()=Some(store.clone());

@@ -15,8 +15,8 @@
 //! ```
 //!
 //! **Languages.** The built-in scanners (no dependencies) know Rust, JavaScript and JSX,
-//! TypeScript and TSX, JSON, Python, Go, Swift, shell, SQL, HTML and XML, CSS, YAML and unified
-//! diffs, under their common fence names (see [`known`]). Anything else, and code with no
+//! TypeScript and TSX, JSON, Python, Go, Swift, C, C++, C#, Java, Kotlin,
+//! shell, PowerShell, raw Markdown, PHP, Ruby, Lua, batch, SQL, HTML and XML, CSS, YAML, TOML, INI, Dockerfiles and unified diffs, under their common fence names (see [`known`]). Anything else, and code with no
 //! language, stays plain: a fence without a language is as often program output or prose as
 //! code, so guessing would colour text that isn't code.
 //!
@@ -105,7 +105,11 @@ pub type Highlight = (Range<usize>, Paint);
 /// Whether the built-in scanners colour `lang`, a fence's language name (case-insensitive):
 /// `rust`/`rs`, `js`/`javascript`/`jsx`/`mjs`/`cjs`, `ts`/`typescript`/`mts`/`cts`, `tsx`,
 /// `json`/`jsonc`/`json5`, `python`/`py`/`python3`/`py3`/`pyi`, `go`/`golang`, `swift`,
-/// `sh`/`bash`/`zsh`/`shell`/`shellscript`, `sql`/`postgres`/`postgresql`/`mysql`/`sqlite`,
+/// `c`/`h`, `cpp`/`c++`/`cc`/`hpp`, `csharp`/`cs`/`c#`, `java`, `kotlin`/`kt`,
+/// `php`, `ruby`/`rb`, `lua`, `bat`/`cmd`/`batch`,
+/// `powershell`/`ps1`/`pwsh`/`ps`, `markdown`/`md`,
+/// `toml`, `ini`/`cfg`/`conf`, `dockerfile`/`docker`,
+/// `sh`/`bash`/`zsh`/`shell`/`shellscript`/`console`, `sql`/`postgres`/`postgresql`/`mysql`/`sqlite`,
 /// `html`/`htm`/`xhtml`/`xml`/`svg`, `css`, `yaml`/`yml` and `diff`/`patch`.
 pub fn known(lang: &str) -> bool {
     Lang::from_name(lang).is_some()

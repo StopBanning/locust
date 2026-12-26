@@ -1017,6 +1017,23 @@ mod job223_lanes {
         }
     }
 
+    /// Each of these asks a program, the network or a big folder, so it takes one of the slow readers, never one of
+    /// the four the window's own answers come from.
+    #[test]
+    fn reads_that_wait_on_something_outside_take_the_slow_readers() {
+        for channel in ["voice:ready", "usage:read", "connectors:list", "teammate:setup", "teammates:spend"] {
+            let (entered, heard) = mpsc::channel();
+            let handler: DeskHandler = Arc::new(move |_, _| {
+                entered.send(std::thread::current().name().unwrap_or_default().to_owned()).unwrap();
+                Ok(DeskValue::Json(json!(true)))
+            });
+            let rig = Rig::new(HashMap::from([(channel.into(), handler)]));
+            rig.frame(vec![json!({ "kind": "take", "id": "take" }), Rig::call("read", channel, json!([]))]);
+            assert_eq!(heard.recv_timeout(WAIT).unwrap(), "locust-desk-io-read", "{channel}");
+            rig.answer("read");
+        }
+    }
+
     // C registers these two read callbacks through the same Scout owner.
     // Prove each one cannot fill the four ordinary presentation slots.
     #[test]

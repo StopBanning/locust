@@ -5,7 +5,6 @@ use crate::context_menu::Item;
 use locust_core::{
     activity_summary::is_edit,
     approval::Mode,
-    command_outcomes::is_shell,
     inspector::runtime_display_name,
     path_words::relative_path,
     protocol_tags::shown_text,
@@ -203,8 +202,7 @@ pub(super) fn review_material_for(s: &State) -> Option<ReviewMaterial> {
     let mut commands = Vec::new();
     for item in this_turn_items {
         if let ledger::Item::Tool { name, summary, detail, .. } = item
-            && !is_edit(item)
-            && is_shell(name)
+            && locust_core::steps_line::kind_of(name, detail) == locust_core::steps_line::Kind::Shell
         {
             let raw = tool_target(name, summary, detail);
             let cleaned = shell_command_text(raw);

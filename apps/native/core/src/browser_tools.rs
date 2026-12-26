@@ -516,7 +516,7 @@ fn execute_in(
     // A shared profile deliberately sees the person's shared web tabs (Electron ownTab). A
     // local page is different: the engine's run folder is never taken from the selected window.
     if let Some(folder) = folder {
-        if tab.url.starts_with("locust-page:") && !h.preview.belongs_to(&tab.url, folder) {
+        if tab.url.starts_with("locust-page:") && !h.preview_belongs_to(id, &tab.url, folder) {
             return Err("That page is outside this conversation folder. Nothing was changed.".into());
         }
         if tab.url.starts_with("file:") { crate::browser::resolve(&tab.url, Some(folder))?; }

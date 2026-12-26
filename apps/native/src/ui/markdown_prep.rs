@@ -55,6 +55,39 @@ fn fence_of(line: &str) -> Option<(char, usize)> {
     (n >= 3).then_some((mark, n))
 }
 
+/// The code fence a reply's lines are in, in a quote (`> ```html`) or a list item as well as at the margin. A quoted
+/// fence ends with its quote, as CommonMark ends it.
+#[derive(Default)]
+pub(crate) struct Fenced {
+    open: Option<(char, usize, bool)>,
+}
+
+impl Fenced {
+    /// Whether `line` is code, or one of the two fences around it: words to leave as they are.
+    pub(crate) fn holds(&mut self, line: &str) -> bool {
+        let words = line.trim_end_matches(['\r', '\n']);
+        let inner = words.trim_start_matches([' ', '\t', '>']);
+        let quoted = words[..words.len() - inner.len()].contains('>');
+        if let Some((mark, n, in_quote)) = self.open {
+            if !in_quote || quoted {
+                let at = if in_quote { inner } else { words };
+                if fence_of(at).is_some_and(|(m, k)| m == mark && k >= n && at.trim_start().trim_start_matches(mark).trim().is_empty()) {
+                    self.open = None;
+                }
+                return true;
+            }
+            self.open = None;
+        }
+        // "- ```js" opens one inside its item.
+        let at = if is_item(inner) { inner.split_once([' ', '\t']).map_or("", |(_, rest)| rest) } else { inner };
+        self.open = fence_of(at)
+            // Backticks after the run: a code span on one line, not a fence.
+            .filter(|(mark, _)| *mark != '`' || !at.trim_start().trim_start_matches('`').contains('`'))
+            .map(|(mark, n)| (mark, n, quoted));
+        self.open.is_some()
+    }
+}
+
 /// Prose at the left margin straight after a list item ends the list (`a-wrapped-bullet-stays-one-bullet.test.ts`:
 /// "still ends the list at UNINDENTED prose, which a model usually means as prose"). CommonMark would take the line
 /// into the item as a lazy continuation, so a blank line goes in before it. An INDENTED line still wraps into its
@@ -105,19 +138,11 @@ pub fn electron_line_shapes(body: &str) -> String {
     let deep = locust_core::static_regex!(r"^( {0,3})#{4,6}([ \t])");
     let lone = locust_core::static_regex!(r"^( {0,3})(#{1,6}[ \t]*\r?)$");
     let mut out = String::with_capacity(body.len() + 8);
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence = Fenced::default();
     for line in body.split_inclusive('\n') {
         let words = line.trim_end_matches(['\r', '\n']);
         let end = &line[words.len()..];
-        if let Some((mark, n)) = fence {
-            if fence_of(words).is_some_and(|(m, k)| m == mark && k >= n && words.trim_start().trim_start_matches(mark).trim().is_empty()) {
-                fence = None;
-            }
-            out.push_str(line);
-            continue;
-        }
-        if let Some(opened) = fence_of(words) {
-            fence = Some(opened);
+        if fence.holds(line) {
             out.push_str(line);
             continue;
         }
@@ -137,18 +162,9 @@ pub fn electron_line_shapes(body: &str) -> String {
 /// autolink (`<https://…>`) stays one, and code (fenced, indented, or between backticks) is not touched.
 pub fn keep_html_as_words(body: &str) -> String {
     let mut out = String::with_capacity(body.len() + 8);
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence = Fenced::default();
     for line in body.split_inclusive('\n') {
-        let words = line.trim_end_matches(['\r', '\n']);
-        if let Some((mark, n)) = fence {
-            if fence_of(words).is_some_and(|(m, k)| m == mark && k >= n && words.trim_start().trim_start_matches(mark).trim().is_empty()) {
-                fence = None;
-            }
-            out.push_str(line);
-            continue;
-        }
-        if let Some(opened) = fence_of(words) {
-            fence = Some(opened);
+        if fence.holds(line) {
             out.push_str(line);
             continue;
         }
@@ -410,24 +426,15 @@ fn is_delimiter_row(row: &str) -> bool {
 pub fn mark_table_statuses(body: &str) -> String {
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
     let mut out = String::with_capacity(body.len() + 64);
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence = Fenced::default();
     let mut i = 0;
     while i < lines.len() {
+        if fence.holds(lines[i]) {
+            out.push_str(lines[i]);
+            i += 1;
+            continue;
+        }
         let words = lines[i].trim_end_matches(['\r', '\n']);
-        if let Some((mark, n)) = fence {
-            if fence_of(words).is_some_and(|(m, k)| m == mark && k >= n) {
-                fence = None;
-            }
-            out.push_str(lines[i]);
-            i += 1;
-            continue;
-        }
-        if let Some(opened) = fence_of(words) {
-            fence = Some(opened);
-            out.push_str(lines[i]);
-            i += 1;
-            continue;
-        }
         let header = table_cells(words);
         let rule = lines.get(i + 1).map(|l| l.trim_end_matches(['\r', '\n']));
         let (Some(header), Some(rule)) = (header, rule) else {
@@ -481,21 +488,13 @@ pub fn mark_colours(body: &str) -> String {
     let code = locust_core::static_regex!(r"(^|[^`])`(#[0-9a-fA-F]{6})`([^`]|$)");
     let item = locust_core::static_regex!(r"^(\s*(?:[-*+]|\d{1,9}[.)])\s+)(#[0-9a-fA-F]{6})\s*$");
     let mut out = String::with_capacity(body.len() + 64);
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence = Fenced::default();
     for line in body.split_inclusive('\n') {
+        if fence.holds(line) {
+            out.push_str(line);
+            continue;
+        }
         let words = line.trim_end_matches(['\r', '\n']);
-        if let Some((mark, n)) = fence {
-            if fence_of(words).is_some_and(|(m, k)| m == mark && k >= n) {
-                fence = None;
-            }
-            out.push_str(line);
-            continue;
-        }
-        if let Some(opened) = fence_of(words) {
-            fence = Some(opened);
-            out.push_str(line);
-            continue;
-        }
         let shaped = item.replace(words, |c: &regex::Captures| format!("{}{} {}", &c[1], swatch(&c[2]), &c[2]));
         let shaped = code.replace_all(&shaped, |c: &regex::Captures| format!("{}{} `{}`{}", &c[1], swatch(&c[2]), &c[2], &c[3]));
         out.push_str(&shaped);
@@ -529,6 +528,9 @@ pub fn is_own_mark(url: &str) -> bool {
     url.starts_with(STATUS_MARK) || url.starts_with(SWATCH_MARK)
 }
 
+#[cfg(test)]
+#[path = "markdown_prep_fence_tests.rs"]
+mod fence_tests;
 #[cfg(test)]
 #[path = "markdown_prep_regex_tests.rs"]
 mod regex_tests;

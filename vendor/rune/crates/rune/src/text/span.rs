@@ -112,6 +112,7 @@ pub(crate) struct PillChip {
     pub bg: Option<Color>,
     pub fg: Option<Color>,
     pub bare: Option<Box<BareIcon>>,
+    pub status: Option<crate::InlineStatusStyle>,
 }
 
 /// An inline icon's room and look in points (see [`InlineIcon`](crate::InlineIcon)).

@@ -155,3 +155,14 @@ fn close_drops_queued_writes_without_joining_a_writer_that_is_already_held(){
     done.recv_timeout(ceiling).expect("writer ends without writing the queued bytes");
     assert!(seen.try_recv().is_err());
 }
+
+/// A megabyte is the most one paste may be. One byte more is refused in words, and none of it is sent.
+#[test]
+fn a_paste_past_the_limit_is_refused_whole() {
+    use super::terminal_protocol::MAX_USER_INPUT;
+    let (pipe, rx) = InputPipe::channel();
+    assert_eq!(pipe.input(&vec![b'a'; MAX_USER_INPUT + 1]).unwrap_err(), "That terminal input is too large. It was not sent.");
+    assert!(rx.try_recv().is_err(), "nothing of it was sent");
+    pipe.input(&vec![b'a'; MAX_USER_INPUT]).unwrap();
+    assert_eq!(rx.try_recv().unwrap().len(), MAX_USER_INPUT);
+}

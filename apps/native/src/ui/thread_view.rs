@@ -22,6 +22,18 @@ pub(super) fn reply_rewraps(s: &State, width: Option<f32>) -> bool {
     was > 0.0 && width.is_some_and(|now| (now - was).abs() > 0.5)
 }
 
+/// The open conversation's reply is being written: its words land several times a second.
+fn words_arriving(s: &State) -> bool {
+    s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running
+        && pane.snapshot.live.as_ref().is_some_and(|live| live.register == "writing"))
+}
+
+/// Arriving words land where they belong at once, as Electron's do. Rune glides a box that grows, at the screen's own
+/// refresh; words ten times a second kept that glide going for the whole reply, 240 drawings a second on a fast screen.
+fn landing(at_once: bool, page: El) -> El {
+    if at_once { page.instant_changes() } else { page }
+}
+
 fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
     let teammate = target.teammate;
     if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
@@ -115,6 +127,13 @@ fn composer_route<'a>(s: &'a State, target: &ComposerTarget<'a>) -> ComposerRout
     let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
     let active_account = account_on_route(s, &target, runtime, picked);
     ComposerRoute { runtime, model, picked, fresh_model, account: active_account, effort, shown_effort, family, reading }
+}
+
+/// The agent, model, account and effort the chip under the box names for its next message. Everything that asks what
+/// the box would run on asks this, so the chip, Send and "Use current" never name different agents.
+pub(super) fn route_on_the_chip(s: &State, target: &ComposerTarget<'_>) -> (String, String, Option<String>, Option<String>) {
+    let route = composer_route(s, target);
+    (route.runtime.to_owned(), route.model.to_owned(), route.account.map(str::to_owned), route.effort.map(str::to_owned))
 }
 
 pub(super) fn resume_route(s: &State, mission: String) -> Option<native::ResumeRequest> {
@@ -373,7 +392,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     })
                     .on_layout_tx(note_reply_box)
                     .child(
-                        row().w_full().justify_center().child(
+                        landing(words_arriving(s), row().w_full().justify_center()).child(
                             searched(s, p, col()
                                 .w_full()
                                 .items_center()
@@ -1758,7 +1777,9 @@ pub(super) fn model_picker_for(
             None => teammate.account.as_deref(),
         }
     };
-    let every_agent = for_team || comparing.is_some() || handoff_source.is_some();
+    // A conversation nobody owns goes on with its own agent; one not started yet may start on any.
+    let every_agent = for_team || comparing.is_some() || handoff_source.is_some()
+        || composer_target(s).is_some_and(|target| target.ledger.is_none());
     // A route nobody chose marks no row; a compared model is always one that was.
     let marked = for_team || comparing.is_some() || picked.is_some() || active_account.is_some();
     // The record is news where models are ticked, and nowhere else (RoutePicker.tsx:535, App.tsx:4916).
@@ -3434,7 +3455,7 @@ mod home_composer_tests {
 
     // case: App.tsx composerRouteFor reads a fresh pick on Home independently of followRouteOf
     #[test]
-    fn the_home_model_chip_reads_its_own_pick_and_the_teammates_saved_route() {
+    fn the_home_model_chip_reads_its_own_pick_and_no_teammates_saved_route() {
         let mut s = State::default();
         scenes::team_scene(&mut s);
         scenes::seed_picture_agents(&mut s);
@@ -3454,8 +3475,8 @@ mod home_composer_tests {
                 .and_then(|el| el.label).expect("model chip")
         };
         let saved = chip(&rt);
-        assert!(saved.contains("DeepSeek") && !saved.contains("Neon"), "{saved}");
-        rt.update(|s, _| pick_composer_model(s, "scout", TurnPick {
+        assert!(!saved.contains("DeepSeek") && !saved.contains("Neon"), "Home is nobody's box: {saved}");
+        rt.update(|s, _| pick_composer_model(s, LEDGER_TARGET, TurnPick {
             model: "gpt-6.1-sol".into(), effort: None, runtime: Some("codex".into()), account: None,
         }));
         rt.frame(0.0);

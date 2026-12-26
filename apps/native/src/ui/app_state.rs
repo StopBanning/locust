@@ -560,6 +560,7 @@ pub(super) struct State {
     pub(super) opening_conversation: Option<String>,
     pub(super) waiting_target: Option<(String, String)>,
     pub(super) recents: crate::ledger_warming::RecentReads,
+    pub(super) auto_names: crate::auto_names::AutoNames,
     pub(super) recent_route_keys: Vec<String>,
     pub(super) resolved_model_names: HashMap<String, String>,
     pub(super) ledger_summaries: LedgerSummaries,
@@ -724,6 +725,8 @@ pub(super) struct State {
     pub(super) shell_output_copied: HashMap<String, crate::activity_drawers::ShellOutputCopy>,
     /// ReplyDiagram Code tab is selected when true; keyed by fence source hash.
     pub(super) diagram_code_tab: HashMap<u64, bool>,
+    /// The pages in replies whose Code tab is selected (ReplyPage.tsx `tab`), by their stage's key.
+    pub(super) reply_page_code: std::collections::HashSet<String>,
     /// Decodes math/PDF/attachment PNGs for Markdown images (set in setup).
     pub(super) image_cache: Option<std::sync::Arc<rune::ImageCache>>,
     /// Pictures a step or reply draws, by (conversation folder, path as written): the handle keeps the decode alive
@@ -1067,6 +1070,7 @@ impl Default for State {
             opening_conversation: None,
             waiting_target: None,
             recents: Default::default(),
+            auto_names: Default::default(),
             ledger_summaries: LedgerSummaries::default(),
             resolved_model_names: HashMap::new(),
             recent_route_keys: Vec::new(),
@@ -1193,6 +1197,7 @@ impl Default for State {
             copy_feedback: None,
             shell_output_copied: HashMap::new(),
             diagram_code_tab: HashMap::new(),
+            reply_page_code: Default::default(),
             image_cache: None,
             thread_pictures: std::cell::RefCell::new(HashMap::new()),
             link_pictures: LinkPictures::default(),

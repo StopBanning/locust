@@ -675,6 +675,13 @@ fn web_href(url: &str) -> bool {
 /// A bare `https://github.com/.../pull/n` or `.../issues/n` becomes a link and wears its chip.
 /// A URL inside `` `code` `` stays code.
 pub fn conversation_pieces(text: &str) -> Vec<ConversationPiece> {
+    conversation_pieces_with_ranges(text).into_iter().map(|(_,piece)|piece).collect()
+}
+
+/// The authored byte range alongside each drawn piece. The text renderer
+/// may show a label and derived link status without copying those instead
+/// of the person's original words.
+pub fn conversation_pieces_with_ranges(text: &str) -> Vec<(std::ops::Range<usize>, ConversationPiece)> {
     static CODE_RE: OnceLock<Regex> = OnceLock::new();
     static MD_LINK_RE: OnceLock<Regex> = OnceLock::new();
     static BARE_GH_RE: OnceLock<Regex> = OnceLock::new();
@@ -762,7 +769,7 @@ pub fn conversation_pieces(text: &str) -> Vec<ConversationPiece> {
 
     hits.sort_by_key(|h| h.at);
     if hits.is_empty() {
-        return vec![ConversationPiece::Text(text.to_owned())];
+        return vec![(0..text.len(),ConversationPiece::Text(text.to_owned()))];
     }
     let mut pieces = Vec::new();
     let mut cursor = 0usize;
@@ -771,13 +778,13 @@ pub fn conversation_pieces(text: &str) -> Vec<ConversationPiece> {
             continue;
         }
         if hit.at > cursor {
-            pieces.push(ConversationPiece::Text(text[cursor..hit.at].to_owned()));
+            pieces.push((cursor..hit.at,ConversationPiece::Text(text[cursor..hit.at].to_owned())));
         }
-        pieces.push(hit.piece);
+        pieces.push((hit.at..hit.at+hit.len,hit.piece));
         cursor = hit.at + hit.len;
     }
     if cursor < text.len() {
-        pieces.push(ConversationPiece::Text(text[cursor..].to_owned()));
+        pieces.push((cursor..text.len(),ConversationPiece::Text(text[cursor..].to_owned())));
     }
     pieces
 }

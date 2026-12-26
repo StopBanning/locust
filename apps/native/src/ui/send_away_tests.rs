@@ -708,6 +708,9 @@ fn a_starting_row_counts_as_the_new_conversation_however_often_it_is_opened_agai
 #[test]
 fn a_starting_row_opened_again_takes_its_answer_as_the_conversation_on_screen() {
     let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    // As in the app, where a started conversation opens from its record. Without one the window asks for its reply, and
+    // no engine to ask ends the turn as soon as that comes back.
+    rt.update(|s, _| s.ledger_available = true);
     press(&mut rt, &format!("conversation-open-{fresh}:1"));
     answer(&mut rt, &first, &landed, started("first-start"));
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
@@ -1583,8 +1586,14 @@ fn job189_detached_start_has_a_real_row_before_the_recent_read() {
     let rows = recent_as_missions(&rt.state);
     assert_eq!(rows.iter().filter(|row| row.title == WORDS).map(|row| row.mission_id.as_str()).collect::<Vec<_>>(), ["first-start"]);
     is_on_screen_after_receipt(&rt, SECOND);
-    let mate = rt.state.flight.as_ref().unwrap().teammate_id.clone();
-    rt.update(|s, _| s.sidebar_face_filter = Some(mate));
+    // Home starts nobody's conversations: make this one a teammate's, as one started on their own page is.
+    rt.update(|s, _| {
+        let mate = s.teammates[0].clone();
+        s.sidebar_face_filter = Some(mate.id.clone());
+        let admitted = s.send_admitted_rows.iter_mut().find(|row| row.conversation == "first-start").unwrap();
+        admitted.flight.teammate_id = mate.id.clone();
+        admitted.flight.header = Some(mate);
+    });
     // Three times on GitHub's Linux the row was in the list and never drawn: a read of the list had failed, and a failed
     // read hid every row (sidebar_unread_list_tests.rs). If it is not drawn again, say what the list held.
     for _ in 0..20 {
@@ -1954,7 +1963,18 @@ fn job229_stop_before_followup_receipt(away:bool,legacy:bool,ended:bool){
         s.draft.replace_text("Follow up");
     });
     press(&mut rt,"send");
-    assert_eq!(seen.recv_timeout(Duration::from_secs(30)).unwrap(),(Some("m_stop_earlier".into()),"Follow up".into()));
+    // The window may still count the ended turn as running at the press: the words then wait in the queue, and its next
+    // looks send them. So it goes on looking here, as a window does.
+    let (began,mut sent)=(std::time::Instant::now(),None);
+    while sent.is_none() {
+        assert!(began.elapsed()<Duration::from_secs(30),"never sent: box {:?}, queue {:?}, note {:?}, held {:?}",
+            rt.state.draft.text,rt.state.queue_rows,rt.state.composer_note,rt.state.queue_error);
+        let now=began.elapsed().as_secs_f64();
+        rt.update(|s,tx|{poll(s,now,tx);});
+        rt.frame(0.05);
+        sent=seen.recv_timeout(Duration::from_millis(5)).ok();
+    }
+    assert_eq!(sent.unwrap(),(Some("m_stop_earlier".into()),"Follow up".into()));
     press(&mut rt,"send");
     assert!(rt.state.stop_when_named.is_some());
     assert!(rt.state.stopped_by_you.is_empty(),"do not attribute a stop to the earlier mission while the new id is unknown");

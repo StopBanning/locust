@@ -107,16 +107,21 @@ impl<S: 'static> Runtime<S> {
             }
             if let Some(sel) = self.a11y_selection(i, &lines) { out[me].1.set_text_selection(sel); }
         }
-        if spec.links.is_empty() || spec.redacted { return; }
-        let boxes = self.link_boxes(i, self.drawn_box(i));
-        for (k, l) in spec.links.iter().enumerate() {
+        if spec.redacted || (spec.links.is_empty()&&!spec.secondary_spans.iter().any(|s|s.role=="status")) { return; }
+        let mut boxes = self.link_boxes(i, self.drawn_box(i));
+        if spec.secondary_spans.iter().any(|s|s.role=="status") {
+            boxes.extend(self.span_boxes(i,self.drawn_box(i),true));
+        }
+        for (k, l) in spec.links.iter().enumerate().chain(spec.secondary_spans.iter().enumerate()
+            .filter(|(_,s)|s.role=="status").map(|(k,s)|(k+spec.links.len(),s))) {
+            let status=k>=spec.links.len();
             let Some(r) = boxes.iter().filter(|(j, _)| *j == k).fold(None, |u: Option<[f32; 4]>, (_, r)| {
                 Some(u.map_or(*r, |u| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]))
             }) else { continue };
-            let role = crate::a11y::roles::map(l.role, &crate::a11y::roles::RoleCtx {
+            let role = if status {Role::Status} else {crate::a11y::roles::map(l.role, &crate::a11y::roles::RoleCtx {
                 pressable: true, input: false, multiline: false, secure: false, scrolls: false, modal: false,
                 default_button: false, labelled: true, keyed: true, has_text: true, image: false,
-            }).unwrap_or(Role::Link);
+            }).unwrap_or(Role::Link)};
             let mut link = AkNode::new(role);
             let words = spec.source_slice(l.start, l.end).unwrap_or("");
             link.set_label(l.label.as_deref().unwrap_or(words));
@@ -126,7 +131,7 @@ impl<S: 'static> Runtime<S> {
                 x0: round(r[0] + w.shift[0]), y0: round(r[1] + w.shift[1]),
                 x1: round(r[2] + w.shift[0]), y1: round(r[3] + w.shift[1]),
             });
-            if self.allowed(i) {
+            if !status&&self.allowed(i) {
                 if spec.on_link.is_some() { link.add_action(Ak::Click); }
                 if self.can_focus(i) { link.add_action(Ak::Focus); }
                 if spec.on_link_secondary.is_some() { link.add_action(Ak::ShowContextMenu); }
