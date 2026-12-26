@@ -46,10 +46,6 @@ pub const FACT_LABEL: TextStyle = TextStyle::new(12.0, 600.0);
 /// The optional omitted-output line, shell.css .lc-command__note, inherits the UI face.
 pub const COMMAND_NOTE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * LEADING);
 
-/// A first-level heading at 13 px running text: shell.css .lc-heading--1 is 1.15em at weight 600, line height 1.3. A
-/// reply's and a document's headings scale with the person's reply size instead (reply_actions.rs `document_reading_view`).
-pub const HEADING_1: TextStyle = TextStyle::new(13.0 * 1.15, 600.0).lh(13.0 * 1.15 * 1.3);
-
 /// Chromium’s default h1 at twice the 13.5px body size, in the idle greeting.
 pub const IDLE_GREETING: TextStyle = TextStyle::new(27.0, 700.0).lh(27.0 * LEADING);
 /// Text that sets no size of its own: Electron's `body { font-size: var(--lc-text-body) }` (shell.css:24-30 at

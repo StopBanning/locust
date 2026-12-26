@@ -177,16 +177,6 @@ fn poll_storage(s: &mut State) -> bool {
     true
 }
 
-fn action_button(label: &str, p: &Palette) -> El {
-    text(label.to_owned())
-        .font(type_::LABEL)
-        .color(p.text)
-        .px(10.0)
-        .py(6.0)
-        .fill(p.field)
-        .radius(crate::look::shape::BACKUP_SECTION_ACTION_BUTTON_CORNER)
-}
-
 fn request_retention(
     store: Option<&Store>,
     days: Option<f64>,

@@ -2521,7 +2521,9 @@ fn view_answer_card(
     // one who/route/phase line; the actions are one group, below that line in columns.
     let mut header = row()
         .key(format!("room-answer-head-{}-{}", post.post_id, ans.teammate_id))
-        .w_full().min_w(0.0).gap(l.t.px("space-2")).center_y().flex_wrap();
+        .w_full().min_w(0.0).gap(l.t.px("space-2")).center_y().flex_wrap()
+        // The seconds beside the buttons grow a digit wider at ten: the buttons step aside, they do not glide.
+        .instant_changes();
     if s.teammates.iter().any(|t|t.id==ans.teammate_id) {
         let seat=format!("room-answer-face-{}-{}",post.post_id,ans.teammate_id);
         let face=if ans.phase=="running" {

@@ -2051,7 +2051,9 @@ pub(super) mod tests {
         let close=scout_element(&rt,"scout-invite-close");
         let head=scout_element(&rt,"dialog-head");
         let foot=scout_element(&rt,"dialog-foot");
-        assert_eq!(foot.radius,crate::look::shape::CONTROLS_DIALOG_SURFACE-1.0,"the foot stays inside the frame's rounded edge");
+        let r=crate::look::shape::CONTROLS_DIALOG_SURFACE-1.0;
+        assert!(rt.instances.iter().any(|i|(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)&&i.radii==[0.0,0.0,r,r]),
+            "the foot stays inside the frame's rounded edge");
         let later=scout_element(&rt,"scout-invite-not-now");
         let on=scout_element(&rt,"scout-invite-turn-on");
         assert!((frame.target[2]-520.0).abs()<0.6);

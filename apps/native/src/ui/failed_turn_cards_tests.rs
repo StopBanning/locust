@@ -725,9 +725,8 @@ fn a_failure_on_locusts_own_side_is_a_card_and_the_agents_own_is_a_line() {
     let titles = |els: &[rune::ElementInfo]| els.iter().filter(|e| e.text.as_deref() == Some("The run could not continue")).count();
     let els = drawn(items(false), |snap| snap.host_card = Some(why.into()));
     let find = |said: &str| els.iter().find(|e| e.text.as_deref() == Some(said)).unwrap_or_else(|| panic!("{said} not drawn"));
-    let card = els.iter().find(|e| e.key.as_deref() == Some("run-could-not-continue")).expect("the card");
     let look = crate::look::tokens(true);
-    assert_eq!(card.fill, Some(look.color("red-tint")));
+    let card = els.iter().find(|e| e.fill == look.color("red-tint") && e.border == look.color("red-border")).expect("the card");
     assert_eq!(find("The run could not continue").text_color, Some(look.color("text-primary")));
     assert_eq!(find(why).text_color, Some(look.color("text-secondary")));
     assert_eq!(find("Codex stopped.").text_color, Some(look.color("red-text")));
