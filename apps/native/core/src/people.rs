@@ -1149,6 +1149,7 @@ pub(crate) fn record_started_owner(
                 if result.is_err() {
                     if let Some(notice) = crate::invariants::lock(&worker_failed).take() { notice(); }
                 }
+                drop(_repair);
                 #[cfg(test)]
                 if let Some(done) = after { done(); }
             });
@@ -3378,6 +3379,18 @@ mod tests {
         assert!(OwnerRepair::begin().is_none(), "the next pending write must be refused");
         drop(held);
         assert!(OwnerRepair::begin().is_some(), "capacity returned after work");
+    }
+    #[test]
+    fn job241_removal_refuses_an_unreadable_or_exhausted_ownership_epoch_without_removing_the_peer() {
+        for revision in [json!("unreadable"), json!(u64::MAX)] {
+            let (_dir, store) = fixture();
+            let original = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_peer","name":"Peer"}],
+                "missionOwners":{"m_peer":"tm_peer"},"ownerRemovalEpoch":revision,"settings":{}});
+            store.save_json("teammates.json",&original).unwrap();
+            let refused = remove_teammate_with_cleanup(&store,"tm_peer",|_| panic!("no cleanup before the profile changed"));
+            assert!(refused.is_err());
+            assert_eq!(team(&store).unwrap(),original);
+        }
     }
     #[test]
     fn each_conversation_is_named_for_its_teammate_from_either_app() {
