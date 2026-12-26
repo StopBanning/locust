@@ -238,6 +238,11 @@ fn job237_continuous_curve_and_real_fade_keep_display_frames_but_scaled_step_sle
     let mut sloped = Runtime::new((true, false, 1.0), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
     assert!(sloped.frame(0.0), "a curve with a slope stays on display frames even before its slope starts");
     assert!(sloped.wake_audit_animations().contains(&"loop"));
+    let mut capped = Runtime::new((), |_,_| el().key("actual-capped").size(20.0,20.0)
+        .fill(Color::WHITE).looping(crate::LoopSpec::rotation(2.0).max_fps(10.0)),
+        (100.0,100.0), Env::new(true,1.0));
+    assert!(!capped.frame(0.0), "an explicitly capped loop already had no display-frame owner");
+    assert!((capped.wake_deadline().unwrap() - 0.10).abs() < 1e-6);
     let mut slowed = Runtime::new((false, false, 0.5), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
     assert!(!slowed.frame(0.0));
     assert!((slowed.wake_deadline().unwrap() - 0.5).abs() < 1e-6, "the next local step uses the node's clock scale");

@@ -430,6 +430,8 @@ mod job237_step_clock_tests {
         let mut track = LoopTrack::new(spec, 0.0);
         assert_eq!(track.stepped_offset_wake_in(0.0), Some(0.25));
         assert_eq!(track.stepped_offset_wake_in(0.30), Some(0.70));
+        let delayed = LoopTrack::new(LoopSpec { delay: 0.50, ..spec }, 0.0);
+        assert_eq!(delayed.stepped_offset_wake_in(0.0), None);
         let capped = LoopTrack::new(spec.max_fps(10.0), 0.0);
         assert_eq!(capped.stepped_offset_wake_in(0.0), None);
         assert!(capped.frame_interval().is_some());
@@ -437,5 +439,17 @@ mod job237_step_clock_tests {
         assert!(track.active(0.31));
         assert_eq!(track.stepped_offset_wake_in(0.31), None);
         assert_ne!(track.offset(0.31, false), track.offset(0.40, false));
+    }
+
+    #[test]
+    fn job237_only_valid_staircases_can_offer_a_discrete_deadline() {
+        let curve = |points: &'static [[f32; 2]]| LoopTrack::new(
+            LoopSpec::slide(1.0, [0.0,0.0], [0.0,1.0]).easing(Easing::Piecewise(points)), 0.0);
+        // These all have a plausible first jump, but aren't a valid
+        // authored staircase across the complete period.
+        assert_eq!(curve(&[[0.1,0.0],[0.25,0.0],[0.25,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
+        assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[0.9,0.5]]).stepped_offset_wake_in(0.0), None);
+        assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[f32::NAN,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
+        assert_eq!(curve(&[[0.0,0.0],[0.25,0.0],[0.25,0.5],[0.2,0.5],[1.0,0.5]]).stepped_offset_wake_in(0.0), None);
     }
 }
