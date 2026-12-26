@@ -544,26 +544,6 @@ fn share_pretty_reference(
 }
 
 #[test]
-fn job235_share_claim_uses_pretty_breaks_at_a_constrained_dialog_width() {
-    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
-    let mut rt=share_pretty_window();
-    let mut reference=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
-    // The dialog itself has max640; the same mounted frame can be narrower
-    // in a constrained test viewport. The words and art are the real dialog.
-    for width in (420..=720).rev().step_by(4) {
-        rt.set_viewport((width as f32,1000.0),1.0);
-        for _ in 0..4 {rt.frame(0.05);}
-        if let Some((greedy,pretty,rect))=share_pretty_reference(&rt,"team-card-claim",&mut reference) {
-            let drawn=shared_paragraph_last_ink(&rt,rect);
-            assert!((drawn-pretty).abs()<(drawn-greedy).abs(),"claim at {width}: ink {drawn}, pretty {pretty}, plain {greedy}");
-            eprintln!("share claim {width}: measured {:?}, last line ink {drawn}, pretty {pretty}, plain {greedy}",rect);
-            return;
-        }
-    }
-    panic!("no width at which the claim's orphan can move");
-}
-
-#[test]
 fn job235_share_status_uses_pretty_breaks_at_the_normal_dialog_width() {
     let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
     let mut rt=share_pretty_window();

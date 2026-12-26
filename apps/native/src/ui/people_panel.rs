@@ -3916,7 +3916,7 @@ fn share_card_view(s: &State, p: &Palette) -> El {
     let generation = s.people_panel.share_card_generation;
     let mut body = col().w_full().gap(l.t.px("space-4"))
         .child(share_card_art(s, &picture, &l).self_center())
-        .child(text(TEAM_CARD_CLAIM).key("team-card-claim").font(type_::BODY).color(l.c("text-muted")).pretty_lines());
+        .child(text(TEAM_CARD_CLAIM).key("team-card-claim").font(type_::BODY).color(l.c("text-muted")).wrap());
     if let Some(said) = &s.people_panel.share_card_said {
         body = body.child(text(said.clone()).key("team-card-said").font(type_::BODY)
             .color(l.c("text-secondary")).role("status").pretty_lines());
