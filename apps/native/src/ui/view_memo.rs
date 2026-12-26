@@ -127,7 +127,7 @@ impl ViewMemo {
         let border=Cell::new(held);
         let deferred=RefCell::new((None,None));
         let built=Cell::new(false);
-        let root=rune::memo::cached(version,|| {
+        let root=rune::memo::cached_prefix(version,|| {
             built.set(true);
             let (root,next,stopped,carry)=build();
             border.set(next);
