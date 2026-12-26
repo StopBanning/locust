@@ -79,6 +79,10 @@ fn has_gemini_flash(listed: &Listed) -> bool {
 /// and exits with `code`.
 struct FakeAgy {
     dir: PathBuf,
+    // Deterministically keep the Linux executable-writer window open.
+    // The script is a protocol fixture, not the executable being tested.
+    #[cfg(target_os = "linux")]
+    _writer: std::fs::File,
 }
 
 impl FakeAgy {
@@ -95,11 +99,18 @@ impl FakeAgy {
         std::fs::write(&path, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        FakeAgy { dir }
+        #[cfg(target_os = "linux")]
+        let _writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        FakeAgy {
+            dir,
+            #[cfg(target_os = "linux")]
+            _writer,
+        }
     }
     fn found(&self, prefix: &[&str]) -> AgyFound {
         let mut f = found(prefix, Some("1.1.11"));
-        f.spec.executable_path = self.dir.join("agy").to_string_lossy().into_owned();
+        f.spec.executable_path = "/bin/sh".into();
+        f.spec.prefix_args.insert(0, self.dir.join("agy").to_string_lossy().into_owned());
         f
     }
     fn args(&self) -> Vec<String> {
