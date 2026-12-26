@@ -2770,11 +2770,11 @@ mod tests {
 
     #[test]
     fn job231_group_join_and_leave_share_note_geometry_with_a_two_point_dashed_rule(){
-        let joins=[locust_core::groups::GroupBoundary{group_name:"Made up".into(),instructions:"Do one thing.".into(),before_turn:0}];
-        let leaves=[locust_core::groups::GroupLeaving{group_name:"Old".into(),before_turn:0}];
-        let mut rt=Box::new(rune::Runtime::new(State::default(),move |s,_|emit_group_lines_at(
-            col().w_full().gap(12.0),&joins,&leaves,None,|_|true,&Palette::new(true),s
-        ),(900.0,400.0),rune::Env::new(true,1.0)));
+        let mut rt=Box::new(rune::Runtime::new(State::default(),|s,_|{
+            let joins=[locust_core::groups::GroupBoundary{group_name:"Made up".into(),instructions:"Do one thing.".into(),before_turn:0}];
+            let leaves=[locust_core::groups::GroupLeaving{group_name:"Old".into(),before_turn:0}];
+            emit_group_lines_at(col().w_full().gap(12.0),&joins,&leaves,None,|_|true,&Palette::new(true),s)
+        },(900.0,400.0),rune::Env::new(true,1.0)));
         rt.frame(0.016);rt.settle_all();rt.frame(0.016);
         let nodes=rt.elements();
         let select=|key:&str|nodes.iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
