@@ -808,3 +808,43 @@ fn job236_failed_window(persistence:bool)->Box<rune::Runtime<State>> {
     rt.frame(0.0);
     rt
 }
+
+// Thread.tsx:2121–2132: provider, process and plan are different sentences,
+// one suggested route, held during another run. The approved 26 Nov
+// limit consolidation only moves the plan action into its amber card;
+// the additional agent chooser is also a decided Native difference.
+#[test]
+fn job237_carry_on_renders_each_reason_and_its_one_suggested_action() {
+    for (why,expected) in [
+        ("provider","Claude Code stopped on an error before it did anything, so another agent can do the task from the start."),
+        ("process","Claude Code stopped because its process failed. The next agent is told to reconcile unfinished actions before carrying on."),
+        ("plan","What it did is kept, and the next agent is told what was done and what is left."),
+    ] {job237_measure_carry_reason(why,expected);}
+}
+
+#[inline(never)]
+fn job237_measure_carry_reason(why:&str,expected:&str) {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let items=if why=="plan" {limited_items()}else{vec![
+        Item::User("Do the looks pass".into()),
+        Item::Note{level:"error".into(),text:"Claude Code stopped".into()},
+        Item::CarryOn{conversation_id:"mission_8f3a91c2d4".into(),from:"claude".into(),why:why.into()}
+    ]};
+    let mut rt=window(items,|_,s|with_offer(s));
+    rt.frame(0.1);
+    let l=crate::look::controls::Look::new(true);
+    let nodes=rt.elements();
+    let note=nodes.iter().find(|e|e.text.as_deref()==Some(expected)).expect("the reason's precise words");
+    let press=find(&nodes,"carry-on-button");
+    assert_eq!(nodes.iter().filter(|e|e.key.as_deref()==Some("carry-on-button")).count(),1);
+    assert_eq!((press.label.as_deref(),press.role),(Some("Carry on with Codex CLI"),"button"));
+    assert_eq!((press.rect[3],press.fill,press.border),(28.0,l.c("lime-tint"),l.c("lime-border")));
+    assert_eq!((note.text_style.unwrap().size,note.text_color),(13.0,Some(l.c("text-muted"))));
+    assert!(note.rect[0]+note.rect[2]<=press.rect[0]-12.0+0.75);
+    assert!((note.rect[1]+note.rect[3]/2.0-press.rect[1]-press.rect[3]/2.0).abs()<0.75);
+    if why=="plan" {assert!(inside(press,card_of(&nodes)),"the approved single amber card");}
+    eprintln!("carry {why}: reason {:?}, actual suggested button {:?}",note.rect,press.rect);
+    rt.update(|s,_|s.ledger.as_mut().unwrap().snapshot.running=true);
+    rt.frame(0.1);
+    assert!(rt.find("carry-on-button").is_none(),"no suggested action while another turn is in progress");
+}
