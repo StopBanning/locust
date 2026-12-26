@@ -740,7 +740,7 @@ fn helper_result_ink(status: ledger::Status, detail: &ledger::ToolDetail, _finis
         "amber-text"
     } else { "text-muted" }
 }
-fn helper_call_row(item: &ledger::Item, p: &Palette, s: &State, authority: &CloudFileAuthority, finished: bool) -> El {
+fn helper_call_row(item: &ledger::Item, p: &Palette, s: &State, scope: &str, authority: &CloudFileAuthority, finished: bool) -> El {
     use crate::look::icons;
     let l = crate::look::controls::Look::of(p);
     let ledger::Item::Tool { name, summary, status, detail } = item else { return col() };
@@ -781,7 +781,7 @@ fn helper_call_row(item: &ledger::Item, p: &Palette, s: &State, authority: &Clou
     } else if shell {
         let command = if detail.arguments.trim().is_empty() { summary } else { &detail.arguments };
         let title = locust_core::shell_words::displayed_command(&target);
-        row = row.child(icon(&icons::TERMINAL, "violet")).child(activity_path(&l, title).help(locust_core::shell_words::displayed_command(command)));
+        row = row.child(icon(&icons::TERMINAL, "violet")).child(activity_path(&l, title).key(format!("{}/command", activity_drawer_key(scope, item))).help(locust_core::shell_words::displayed_command(command)));
     } else {
         let shown = locust_core::path_words::display_path(&target, folder.as_deref());
         let path = activity_path(&l, shown).help(target.clone());
@@ -790,7 +790,12 @@ fn helper_call_row(item: &ledger::Item, p: &Palette, s: &State, authority: &Clou
         let tag = locust_core::activity_entries::file_tool_word(name);
         if !tag.is_empty() { row = row.child(activity_tag(&l, tag.to_owned(), "text-muted")); }
     }
-    row.child(activity_result(&l, word.into(), ink).key(format!("helper-call-result/{}", activity_id(item))))
+    let mut outcome = activity_result(&l, word.into(), ink).key(format!("helper-call-result/{}", activity_id(item)));
+    if shell && matches!(detail.runtime_status.as_str(), "refused" | "declined") {
+        outcome = outcome.help(if detail.output.is_empty() { "Refused before it ran".to_owned() }
+            else { format!("Refused before it ran: {}", detail.output) });
+    }
+    row.child(outcome)
 }
 fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option<&str>, p: &Palette, s: &State, scope: &str, authority: &CloudFileAuthority, helper_call: bool) -> El {
     let mut rows = col().w_full().gap(4.0);
@@ -1295,7 +1300,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                         let mut calls = col().w_full().role("list").label("What the helper did")
                             .key(format!("{key}/helper-calls")).ml(14.0 + l.t.px("space-5"))
                             .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout();
-                        for child in &d.children { calls = calls.child(helper_call_row(child, p, s, authority, finished || d.finished)); }
+                        for child in &d.children { calls = calls.child(helper_call_row(child, p, s, &key, authority, finished || d.finished)); }
                         body = body.child(calls);
                     } else {
                         for child in &d.children { body = body.child(activity_item_with_files(child, p, s, &key,
