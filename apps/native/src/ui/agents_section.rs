@@ -645,10 +645,18 @@ fn turn_automatic(s: &mut State) {
     start(s, Job::Automatic(on));
 }
 
-/// The sole .lc-settingrow in each flat .lc-settingrows group (Screens.tsx:2514–2552,
-/// shell.css:12584–12596 and 25775–25798).
-fn agent_setting_receipt(key: &str) -> El {
-    row().key(key.to_owned()).w_full().min_h(44.0).mt(4.0).py(11.0).gap(16.0).center_y()
+/// The sole .lc-settingrow in each .lc-settingrows group (Screens.tsx:2514–2552,
+/// shell.css:12584–12596,25775–25798). In the page's first section the group
+/// gets the late inset-box treatment (25880–25895): 2px top/bottom, 16px sides,
+/// 10px below. Leave the row's 44px minimum and 11px vertical padding inside.
+fn agent_setting_receipt(l: &crate::look::controls::Look, key: &str, content: El) -> El {
+    let row = row().key(key.to_owned()).w_full().min_h(44.0).py(11.0).center_y()
+        // The area between the two 11px paddings is at least 22px high.
+        // A zero-width strut keeps that measure even with a short line or switch;
+        // the actual content can still grow when its words wrap.
+        .child(el().size(0.0,22.0).a11y_hidden())
+        .child(content.grow(1.0).shrink().min_w(0.0));
+    crate::settings_panel::components::settings_box(l, &format!("{key}-box"), row).py(2.0).mb(10.0)
 }
 
 /// Below the rows: the switch with its sentence, or -- in a copy that is not the installed Locust -- why there is none.
@@ -658,17 +666,17 @@ fn keep_current(s: &State, l: &crate::look::controls::Look) -> Option<El> {
         return None;
     }
     if k.held_here {
-        return Some(agent_setting_receipt("agents-held-row")
-            .child(text(updates::HELD_HERE_NOTE.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap().key("agents-held-here")));
+        return Some(agent_setting_receipt(l, "agents-held-row", row().gap(16.0).center_y()
+            .child(text(updates::HELD_HERE_NOTE.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap().grow(1.0).shrink().key("agents-held-here"))));
     }
     if !k.read {
         return None;
     }
     let on = k.state.automatic;
     Some(
-        agent_setting_receipt("agents-keep-current-row")
+        agent_setting_receipt(l, "agents-keep-current-row", row().gap(16.0).center_y()
             .child(text(updates::keep_current_note(on).to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap().grow(1.0).shrink().key("agents-keep-current-note"))
-            .child(crate::look::controls::switch(l, on, "Update Codex CLI and Copilot CLI on their own", s.agent_updates_job.is_pending()).key("agents-keep-current").on_press(turn_automatic)),
+            .child(crate::look::controls::switch(l, on, "Update Codex CLI and Copilot CLI on their own", s.agent_updates_job.is_pending()).key("agents-keep-current").on_press(turn_automatic))),
     )
 }
 
@@ -1587,7 +1595,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     if !for_home && s.agents_install.started.is_none() && !s.agents_install_job.is_pending()
         && let Some((id, Err(failure))) = &s.agents_install.outcome
     {
-        body = body.child(agent_setting_receipt("agents-refusal-row").child(col().w_full().gap(l.t.px("space-2"))
+        body = body.child(agent_setting_receipt(&l, "agents-refusal-row", col().w_full().gap(l.t.px("space-2"))
             .child(text(format!("{} {}", failure.what, failure.next))
                 .font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap_anywhere()
                 .role("alert").key("agents-install-refusal"))

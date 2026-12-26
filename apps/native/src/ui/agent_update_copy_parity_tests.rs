@@ -54,7 +54,11 @@ fn job231_d_agent_update_receipts_keep_the_flat_setting_row() {
             let row=get(if held{"agents-held-row"}else{"agents-keep-current-row"});
             let words=get(if held{"agents-held-here"}else{"agents-keep-current-note"});
             let look=crate::look::controls::Look::new(dark);
-            assert!(row.target[3]>=44.0);
+            let frame=get(if held{"agents-held-row-box"}else{"agents-keep-current-row-box"});
+            assert!(row.target[3]>=44.0-0.01,"row {:?} frame {:?}",row.target,frame.target);
+            assert!((row.target[0]-frame.target[0]-16.0).abs()<0.5);
+            assert!((row.target[1]-frame.target[1]-2.0).abs()<0.5);
+            assert!((frame.target[3]-row.target[3]-4.0).abs()<0.5);
             assert!(words.target[1]-row.target[1]>=11.0-0.1);
             assert_eq!(words.text_color,Some(look.c("text-primary")));
             if !held {
@@ -77,7 +81,11 @@ fn job231_d_agent_install_refusal_is_a_settings_row() {
     let all=rt.elements();
     let row=all.iter().find(|e|e.key.as_deref()==Some("agents-refusal-row")).unwrap();
     let words=all.iter().find(|e|e.key.as_deref()==Some("agents-install-refusal")).unwrap();
-    assert!(row.target[3]>=44.0);
+    let frame=all.iter().find(|e|e.key.as_deref()==Some("agents-refusal-row-box")).unwrap();
+    assert!(row.target[3]>=44.0-0.01,"row {:?} frame {:?}",row.target,frame.target);
+    assert!((row.target[0]-frame.target[0]-16.0).abs()<0.5);
+    assert!((row.target[1]-frame.target[1]-2.0).abs()<0.5);
+    assert!((frame.target[3]-row.target[3]-4.0).abs()<0.5);
     assert!(words.target[1]-row.target[1]>=10.9);
     assert_eq!(words.text_color,Some(crate::look::controls::Look::new(true).c("text-primary")));
 }
