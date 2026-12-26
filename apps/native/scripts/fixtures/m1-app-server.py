@@ -377,7 +377,7 @@ for line in sys.stdin:
             time.sleep(0.3)  # Allow the CLI to record run.started and receive SIGINT.
             while True:  # Never read stdin again, including interrupt/approval replies.
                 notify('item/agentMessage/delta', itemId='answer', delta='x' * 4096)
-        if base == 'interrupt':
+        if base in ('interrupt', 'queue-hold'):
             continue
         if scenario in ('approve-edit-allow', 'approve-edit-deny'):
             # The real file-change approval arrives before any write. This
@@ -442,6 +442,14 @@ for line in sys.stdin:
         # A reopened thread asks after its standing goal; this one holds none.
         assert p == {'threadId':thread_id}, p
         send(dict(id=msg['id'], result={'goal': None}))
+    elif method == 'turn/steer' and scenario == 'queue-hold':
+        # Definitive response, not an ambiguous timeout or a second turn.
+        assert p['threadId'] == thread_id and p['expectedTurnId'] == 'turn_fake'
+        text = p['input'][0]['text']
+        assert text in ('First queued words.', 'Second queued words.'), p
+        with open('queue-steers.txt', 'a') as f:
+            f.write(text + '\n')
+        send(dict(id=msg['id'], error={'code':-32603, 'message':'This fixture cannot take another message while it works.'}))
     elif method == 'turn/interrupt':
         assert p == {'threadId':thread_id,'turnId':'turn_fake'}
         send(dict(id=msg['id'],result={}))

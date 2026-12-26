@@ -116,7 +116,7 @@ fn attachment(keyboard: bool) {
     assert!(rt.find("plus-menu").is_none() && !focused(&rt, "plus-attach"));
     assert_eq!(std::fs::read_to_string(dirs.0.join("work").join(PATH)).unwrap(), CONTENT);
     assert_eq!(std::fs::read_to_string(&picked).unwrap(), CONTENT);
-    assert!(first_records(&store).is_empty(), "attachment selection is not a send");
+    assert!(!store.ledger_dir().unwrap().exists() || first_records(&store).is_empty(), "attachment selection is not a send");
     enter_message(&mut rt, "Summarize it.", keyboard);
     pump(&mut rt, "the file turn ended", |s| idle(s, 1));
     assert!(has_answer(&rt.state, CONTENT.trim()));
@@ -268,30 +268,28 @@ fn job241_c1_file_edit_refuse_keyboard() { if in_child("job241_c1_file_edit_refu
 
 // Composer.tsx:1078 allows one queued follow-up per conversation. Walk two
 // distinct queue entries serially, including Edit handing one back and
-// Discard taking the other out. A file cannot become a live steer.
+// Discard taking the other out. The held fake declines a mid-turn write,
+// so each goes to the ordinary queue instead of being silently steered.
 fn queue_edit_discard(keyboard: bool) {
-    let (dirs, store, _hook, mut rt) = fixture("ask", "interrupt");
+    let (_dirs, store, _hook, mut rt) = fixture("ask", "queue-hold");
     rt.update(|s, _| crate::composer_wiring::begin_queue_for_test(s));
     pump(&mut rt, "queue initially read", |s| !s.queue_io.reading());
     enter_message(&mut rt, "Synthetic prompt", keyboard);
     pump(&mut rt, "the named run is live", |s| can_stop(s) && s.ledger.as_ref().is_some_and(|p|
         kinds(&store, &p.snapshot.tip).iter().any(|k| k == "run.started")));
     let first = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
-    let file = dirs.0.join("work/queue-note.txt");
-    std::fs::write(&file, "Only the made-up queued message reads this.").unwrap();
-    activate(&mut rt, "plus", keyboard);
-    activate(&mut rt, "plus-attach", keyboard);
-    assert_eq!(rt.file_dialog().unwrap().0, rune::FileDialogKind::Open);
-    rt.resolve_file_dialog(Some(file)).unwrap();
-    pump(&mut rt, "the attached queue file", |s| !s.attaching && !s.attached.is_empty());
+    // Electron Composer.tsx:2274 disables Plus while running. A queue can
+    // still take the ordinary message when the runtime declines to steer.
+    assert!(rt.accessibility_tree().nodes.into_iter().find(|(_,n)|n.author_id()==Some("plus")).unwrap().1.is_disabled());
     enter_message(&mut rt, "First queued words.", keyboard);
-    pump(&mut rt, "first queued receipt", |s| s.queue_rows.len() == 1 && !s.queue_io.blocked());
+    pump(&mut rt, "first queued receipt", |s| s.queue_rows.len() == 1 && !s.queue_io.blocked()
+        && !s.steering.is_pending() && std::fs::read_to_string(store.root().parent().unwrap().join("work/queue-steers.txt")).unwrap_or_default().lines().count() >= 1);
     settle(&mut rt);
     seen(&rt, "First queued words."); seen(&rt, "Sends when Codec finishes");
     let one = composer::read_queue(&store).unwrap();
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].text, "First queued words.");
-    assert_eq!(one[0].attachments, ["queue-note.txt"]);
+    assert!(one[0].attachments.is_empty());
     assert_eq!(first_records(&store).len(), 1, "queued is not admitted");
     let old_id = one[0].id.clone();
     activate(&mut rt, "queued-edit", keyboard);
@@ -303,7 +301,7 @@ fn queue_edit_discard(keyboard: bool) {
     assert!(!focused(&rt, "queued-edit"), "a removed action cannot hold focus");
     if keyboard { tab_to(&mut rt, "composer"); } else { click(&mut rt, "composer"); }
     assert!(focused(&rt, "composer"));
-    assert_eq!(rt.state.attached, ["queue-note.txt"]);
+    assert!(rt.state.attached.is_empty());
     assert!(composer::read_queue(&store).unwrap().is_empty());
     assert!(rt.find("queued-edit").is_none());
     // Actual Select All in the draft, not direct replacement.
@@ -313,7 +311,8 @@ fn queue_edit_discard(keyboard: bool) {
     rt.frame(0.016);
     assert_eq!(rt.state.draft.text, "Second queued words.");
     key(&mut rt, Key::Enter);
-    pump(&mut rt, "second queued receipt", |s| s.queue_rows.len() == 1 && !s.queue_io.blocked());
+    pump(&mut rt, "second queued receipt", |s| s.queue_rows.len() == 1 && !s.queue_io.blocked()
+        && !s.steering.is_pending() && std::fs::read_to_string(store.root().parent().unwrap().join("work/queue-steers.txt")).unwrap_or_default().lines().count() >= 2);
     settle(&mut rt);
     seen(&rt, "Second queued words.");
     let two = composer::read_queue(&store).unwrap();
@@ -351,7 +350,7 @@ fn organize_conversation(keyboard: bool) {
     let original = std::fs::read(&record_path).unwrap();
     let row = format!("recent-{mission}");
     let seat = format!("conversation-open-{mission}");
-    let choose = |rt: &mut Runtime<State>, action: &str, words: &str, shortcut: &str| {
+    let choose = |rt: &mut Runtime<State>, _action: &str, words: &str, shortcut: &str| {
         if keyboard {
             tab_to(rt, &seat);
             key(rt, Key::ContextMenu);
@@ -364,7 +363,8 @@ fn organize_conversation(keyboard: bool) {
             rt.secondary_down(x,y); rt.secondary_up(x,y);
             settle(rt);
             seen(rt, words);
-            click(rt, &format!("row-menu-item-{action}"));
+            let slug = words.to_ascii_lowercase().replace(' ', "-");
+            click(rt, &format!("row-menu-item-{slug}"));
         }
     };
     choose(&mut rt, "rename", "Rename", "r");
