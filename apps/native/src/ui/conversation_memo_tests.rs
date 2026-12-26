@@ -974,9 +974,9 @@ fn job240_real_running_prefix_respects_the_shared_cold_gates(){
         ("shell draft",|s|s.draft.replace_text("  !fixture")),
         ("scene popup",|s|s.scene_popup=ComposerScenePopup::Blocked),
         ("mention draft",|s|s.draft.replace_text("Hello @fixture")),
-        ("peer link",|s|s.ledger.as_mut().unwrap().snapshot.peer_links.push(ledger::PeerLink{
+        ("peer link",|s|s.ledger.as_mut().unwrap().snapshot.peer_links.push(("synthetic-turn".into(),ledger::PeerLink{
             direction:"out".into(),message_id:"synthetic-message".into(),peer_teammate_id:"synthetic-peer".into(),
-            occurred_at:"2026-12-01T12:00:00Z".into()})),
+            occurred_at:"2026-12-01T12:00:00Z".into()}))),
         ("workroom messages",|s|{
             let message=locust_core::workroom::Message{message_id:"synthetic-message".into(),sequence:1,
                 from:locust_core::workroom::Party{teammate_id:"synthetic-peer".into(),name:"Peer".into()},
