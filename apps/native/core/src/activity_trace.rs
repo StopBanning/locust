@@ -12,8 +12,10 @@ impl Trace { pub fn text(&self) -> String { self.segments.iter().map(|s|s.text.a
 /// is a measurement; both stay in the saved record and neither is drawn, so never a notice at a turn's foot
 /// (missionView.ts:1942, :3857). Claude Code restates its window as often as it reads it: one reply in a long thread
 /// wore 13 lines of "7-day window 43% used", one a minute (live drive, 3 Dec 2026).
+/// `acp.session` is this app's own (Electron writes no such record): the id an ACP agent's conversation resumes by,
+/// which stood under every answer as "OpenCode ACP session opened."
 pub fn kept_for_the_record(code: &str) -> bool {
-    code.ends_with(".usage_window") || code == "host.start-timing"
+    code.ends_with(".usage_window") || code == "host.start-timing" || code == "acp.session"
 }
 /// Where missionView's `buildThread` puts one of a turn's events, if it is a runtime's diagnostic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

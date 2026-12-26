@@ -185,6 +185,14 @@ mod tests {
         );
         assert_eq!(terminal.exit, Some(0));
     }
+    /// The writer waits for keys on a thread of its own, so a program that ended has to let it go: nothing else would
+    /// while its tab stays open.
+    #[test]
+    fn a_program_that_ends_lets_its_writer_go() {
+        let terminal = Terminal::open(&std::env::temp_dir(), Path::new("/bin/sh"), &["-c", "exit 0"]).unwrap();
+        crate::load_waits::wait_for("the program to end", || terminal.eof.load(Ordering::Acquire));
+        assert_eq!(terminal.writer.input(b"x").unwrap_err(), "The terminal is closed. Those keys were not sent.");
+    }
     #[test]
     fn ansi_overwrite_unicode_and_scrollback() {
         let mut p = parser(2, 10);

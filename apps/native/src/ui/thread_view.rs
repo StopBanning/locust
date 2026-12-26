@@ -22,6 +22,18 @@ pub(super) fn reply_rewraps(s: &State, width: Option<f32>) -> bool {
     was > 0.0 && width.is_some_and(|now| (now - was).abs() > 0.5)
 }
 
+/// The open conversation's reply is being written: its words land several times a second.
+fn words_arriving(s: &State) -> bool {
+    s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running
+        && pane.snapshot.live.as_ref().is_some_and(|live| live.register == "writing"))
+}
+
+/// Arriving words land where they belong at once, as Electron's do. Rune glides a box that grows, at the screen's own
+/// refresh; words ten times a second kept that glide going for the whole reply, 240 drawings a second on a fast screen.
+fn landing(at_once: bool, page: El) -> El {
+    if at_once { page.instant_changes() } else { page }
+}
+
 fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
     let teammate = target.teammate;
     if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
@@ -373,7 +385,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     })
                     .on_layout_tx(note_reply_box)
                     .child(
-                        row().w_full().justify_center().child(
+                        landing(words_arriving(s), row().w_full().justify_center()).child(
                             searched(s, p, col()
                                 .w_full()
                                 .items_center()
