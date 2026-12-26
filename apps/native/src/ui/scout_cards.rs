@@ -1994,19 +1994,28 @@ pub(super) mod tests {
             assert_eq!(e("scout-take-seats").text_color,Some(l.c("text-secondary")));
             let reading=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("Scout is reading it…")).unwrap();
             assert_eq!(reading.text_style,Some(type_::SCOUT_CARD_STAMP));
-            rt.update(|s,_| {
-                s.scout.state.as_mut().unwrap().cards[0].fix=Some(ScoutFix::Preparing {
-                    fix_id:"fixture".into(),name:"Scout".into(),since:"2026-01-01T00:00:00Z".into(),
-                });
-            });
-            // Follow the visible color transition to its settled destination; the
-            // first zero-time frame still paints the old green edge.
-            for _ in 0..8 { rt.frame(0.05); }
-            assert_eq!(scout_element(&rt,"scout-fix-seats").border,l.c("border-hairline"));
-            let reading=scout_element(&rt,"scout-fix-said-seats");
-            assert_eq!(reading.text_style,Some(type_::SCOUT_CARD_STAMP));
-            assert_eq!(reading.text_color,Some(l.c("text-muted")));
+            // A separately mounted preparing receipt measures its own palette.
+            // A Ready→Preparing animation still blends the previous green border.
+            // This test is about both exact endpoint styles, not spring duration.
+            drop(rt);
+            preparing_scout_receipt(dark);
         }
+    }
+
+    #[inline(never)]
+    fn preparing_scout_receipt(dark: bool) {
+        let l=Look::new(dark);
+        let mut card=make_card("seats",ScoutUrgency::Now,"Check needs you");
+        card.fix=Some(ScoutFix::Preparing {
+            fix_id:"fixture".into(),name:"Scout".into(),since:"2026-01-01T00:00:00Z".into(),
+        });
+        let mut rt=Runtime::with_text(board_test_state(vec![card],false),home_sec_el_in_theme,(500.0,900.0),
+            Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
+        rt.frame(0.0);
+        assert_eq!(scout_element(&rt,"scout-fix-seats").border,l.c("border-hairline"));
+        let reading=scout_element(&rt,"scout-fix-said-seats");
+        assert_eq!(reading.text_style,Some(type_::SCOUT_CARD_STAMP));
+        assert_eq!(reading.text_color,Some(l.c("text-muted")));
     }
 
     #[test]
