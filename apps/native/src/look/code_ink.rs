@@ -60,23 +60,49 @@ pub(crate) fn reply_scopes(language: Option<&str>, code: &str) -> Vec<rune_kit::
             spans
         }).highlight(language, code).to_vec();
     }
-    // An ordinary cached scanner still supplies the scopes. For diff, edit
-    // the output copy in-place: no second allocation or text scan.
-    let mut spans = rune_kit::syntax::highlight(language, code).to_vec();
     if is(&["diff", "patch"]) {
-        spans.retain_mut(|(range, paint)| {
-            if *paint != Paint::Kind(Syntax::Comment) { return true; }
-            let words = &code.as_bytes()[range.clone()];
-            if words.starts_with(b"+++ ") {
-                *paint = Paint::Kind(Syntax::Inserted);
-            } else if words.starts_with(b"--- ") {
-                *paint = Paint::Kind(Syntax::Deleted);
-            } else {
-                // Other diff metadata uses ordinary foreground.
-                return false;
-            }
-            true
-        });
+        // A diff's whole-line scopes need no semantic scan followed by an
+        // ink pass. Reuse the bounded highlighter cache and its 32 KiB
+        // line-end clipping, as for other sources.
+        return rune_kit::syntax::Highlighter::new(|_, code| diff_source(code))
+            .highlight(language, code).to_vec();
+    }
+    rune_kit::syntax::highlight(language, code).to_vec()
+}
+
+/// Pinned Shiki 4.4.3's diff grammar: whole added/deleted lines (including
+/// file headers), except bare separators and context hunk ranges. Lines
+/// describing metadata have no ink. Context-diff '<'/'>' and '#' use the
+/// same observed deletion/addition/comment tones. Keep original UTF-8
+/// offsets and omit CR/LF, never scan a second time.
+fn diff_source(code: &str) -> Vec<rune_kit::syntax::Highlight> {
+    use rune_kit::syntax::{Paint, Syntax};
+    // Match Rune Kit scan.rs MAX_TOKENS while collecting, not only after
+    // its Highlighter tidies the answer. The Highlighter also clips input.
+    const MAX_SCOPES: usize = 8192;
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for line in code.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        let bytes = body.as_bytes();
+        let kind = match bytes.first().copied() {
+            Some(b'+') => Some(Syntax::Inserted),
+            Some(b'-') if bytes == b"---"
+                || (bytes.len() >= 10 && bytes.starts_with(b"--- ") && bytes.ends_with(b" ----")) => None,
+            Some(b'-') => Some(Syntax::Deleted),
+            Some(b'>') if bytes.len() == 1 || bytes.get(1) == Some(&b' ') => Some(Syntax::Inserted),
+            Some(b'<') if bytes.len() == 1 || bytes.get(1) == Some(&b' ') => Some(Syntax::Deleted),
+            Some(b'*') if bytes.starts_with(b"*** ") && bytes.len() > 4
+                && !(bytes.len() >= 10 && bytes.ends_with(b" ****")) => Some(Syntax::Deleted),
+            Some(b'#') => Some(Syntax::Comment),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            spans.push((at..at + body.len(), Paint::Kind(kind)));
+            if spans.len() == MAX_SCOPES { break; }
+        }
+        at += line.len();
     }
     spans
 }

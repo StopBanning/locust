@@ -139,3 +139,41 @@ fn job239_diff_header_paths_have_the_change_inks_and_other_metadata_is_plain() {
         measured_scope(language,"+new","+new",Some(Inserted));
     }
 }
+
+#[test]
+fn job239_diff_context_separators_plain_comments_and_crlf_ranges() {
+    use rune_kit::syntax::{Paint,Syntax::*};
+    // Direct pinned Shiki diff grammar scope examples, including the
+    // hunk range that is not a deletion just because it begins with '-'.
+    let rows=[
+        ("---",None),("+++",Some(Inserted)),("--- 1,2 ----",None),
+        ("--- old path",Some(Deleted)),("+++ new path",Some(Inserted)),
+        ("-",Some(Deleted)),("+",Some(Inserted)),(" context",None),
+        ("< old",Some(Deleted)),("> new",Some(Inserted)),("# comment",Some(Comment)),
+        ("@@ -1 +1 @@",None),("\\ No newline at end of file",None),
+        ("*** 1,2 ****",None),("*** old path",Some(Deleted)),
+        ("+ café",Some(Inserted)),("--- café",Some(Deleted)),
+    ];
+    let text=rows.iter().map(|(line,_)|*line).collect::<Vec<_>>().join("\r\n");
+    for alias in ["diff","patch"] {
+        let actual=highlight_reply_code(false,Some(alias),&text);
+        let mut at=0;
+        let mut expected=Vec::new();
+        for (line,kind) in rows {
+            if let Some(kind)=kind {expected.push((at..at+line.len(),Paint::Kind(kind)));}
+            at+=line.len()+2;
+        }
+        assert_eq!(actual,expected,"{alias}: exact UTF-8 byte ranges; CR/LF plain");
+    }
+}
+#[test]
+fn job239_diff_source_keeps_both_existing_scanner_bounds() {
+    let dense="+\n".repeat(9000);
+    let spans=highlight_reply_code(false,Some("diff"),&dense);
+    assert_eq!(spans.len(),8192,"same token cap as other scanners");
+    let wide=format!("+{}\n","x".repeat(78)).repeat(500);
+    let spans=highlight_reply_code(false,Some("diff"),&wide);
+    assert!(!spans.is_empty());
+    assert_eq!(spans.last().unwrap().0.end,wide.as_bytes()[..32768].iter().rposition(|&b|b==b'\n').unwrap());
+    assert!(highlight_reply_code(false,Some("diff"),&"+\n".repeat(30001)).is_empty(),"same UTF-16 ceiling");
+}
