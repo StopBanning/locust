@@ -32,7 +32,11 @@ fn draw_home(found: Vec<Found>, npm_missing: bool) -> rune::Runtime<State> {
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
     let mut rt = rune::Runtime::with_text(
         s,
-        |s, _| crate::home_panel::home_view(s, &Palette::new(true)),
+        |s, cx| {
+            // The ordinary root observes this from Cx on every view (main.rs).
+            s.reduced_motion.set(cx.is_reduced_motion());
+            crate::home_panel::home_view(s, &Palette::new(true))
+        },
         (1215.0, 4000.0),
         rune::Env::new(true, 1.0),
         fonts,
@@ -289,7 +293,7 @@ fn job231_home_checking_and_missing_dots_keep_distinct_drawn_states() {
     let need=dot(&rt,"agents-home-need-opencode");
     assert_eq!(need.help.as_deref(),Some("ready to install · no account needed"));
     assert!(words(&rt).contains("ready to install"));
-    rt.update(|s,_|s.reduced_motion.set(true));
+    rt.set_system_reduced_motion(true);
     rt.frame(0.016);
     assert!(dot(&rt,"agents-checking-dot-codex").loop_phase.is_none());
 }
