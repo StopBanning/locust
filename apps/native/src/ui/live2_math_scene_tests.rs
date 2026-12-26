@@ -99,6 +99,9 @@ fn job232_long_display_math_scrolls_without_shrinking_or_moving_the_reply(){
     s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(||{}))));
     crate::scenes::math_scene(&mut s);
     let equation=format!("{}x","x + ".repeat(55));
+    let expected = s.image_cache.as_ref().unwrap().load(crate::math_tex::render_png(&equation,true,true).expect("valid display TeX"));
+    let _ = expected.wait();
+    let [pw,ph]=expected.size().expect("display pixels");
     s.ledger.as_mut().unwrap().items=vec![ledger::Item::Assistant{
         item_id:"fixture-wide-math".into(),r#final:true,text:format!("Before.\n\n$$ {equation} $$\n\nAfter.")
     }];
@@ -108,6 +111,7 @@ fn job232_long_display_math_scrolls_without_shrinking_or_moving_the_reply(){
     let img=all.iter().find(|e|e.role=="image"&&e.label.as_ref().is_some_and(|l|l.contains("x + x"))).unwrap();
     let port=&all[img.parent.unwrap()];
     assert!(img.rect[2]>port.rect[2]+50.,"equation retains its natural width");
+    assert_eq!([img.rect[2],img.rect[3]],[pw as f32/2.,ph as f32/2.],"the displayed glyphs never scale down");
     assert!(rt.layout_audit().iter().any(|node|node.path==port.path&&node.scroll_x));
     let before=img.rect;
     let [x,y,w,h]=port.visible;
