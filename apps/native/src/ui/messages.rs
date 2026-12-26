@@ -1894,7 +1894,16 @@ fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLi
     let provisional = || {
         let label = send_away::phase_id(s).and_then(|id| send_away::shown_start_label(s, id));
         let at = send_away::started_at(s).map(Cow::Borrowed)
-            .unwrap_or_else(|| Cow::Owned(chrono::Utc::now().to_rfc3339()));
+            .unwrap_or_else(|| {
+                // A provisional scene has no recorded start yet. Use the
+                // same explicitly pinned fixture clock as its caption.
+                #[cfg(test)]
+                if let Some(ms)=TEST_NOW_MS.get() {
+                    return Cow::Owned(chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+                        .expect("fixture wall time").to_rfc3339());
+                }
+                Cow::Owned(chrono::Utc::now().to_rfc3339())
+            });
         locust_core::thread_view::live_line_starting(
             &[], true, &at, false, label.as_deref(),
         ).map(Cow::Owned)

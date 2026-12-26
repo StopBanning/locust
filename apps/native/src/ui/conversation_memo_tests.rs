@@ -276,37 +276,53 @@ fn job237_every_mounted_conversation_scene_keeps_the_same_tree_paint_and_registe
         "context-menu","menu-","org-find","org-sidebar","replay","references","models","picker-names",
         "mode-menu","plus-menu","browser","terminal","changes","commit","undo","nobodys-conversation"];
     let mut typed=0;
+    let mut failures=Vec::new();
     for &(name,make) in crate::SCENES{
         if !prefixes.iter().any(|pre|name.starts_with(pre)){continue;}
-        let mut cold=named_window(make,true);
-        let accepted=has_composer_focus(&cold);
-        let original=cold.state.draft.text.clone();
-        let mut expected=vec![scene(&cold)];
-        if accepted{
-            for n in 0..20{
-                key(&mut cold,if n<10{rune::Key::Text("x".into())}else{rune::Key::Backspace});
-                expected.push(scene(&cold));
-            }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||compare_named_scene(name,make))){
+            Ok(accepted)=>{if accepted{typed+=1;}},
+            Err(_)=>failures.push(name),
         }
-        let final_draft=cold.state.draft.text.clone();
-        drop(cold);
-        let mut rt=named_window(make,false);
-        assert_eq!(has_composer_focus(&rt),accepted,"{name} same focus/disabled state");
-        assert_eq!(rt.state.draft.text,original,"{name} same starting draft");
-        for (n,was) in expected.into_iter().enumerate(){
-            if n>0{key(&mut rt,if n<=10{rune::Key::Text("x".into())}else{rune::Key::Backspace});}
-            let now=scene(&rt);
-            assert!(now.tree==was.tree,"{name} key {n}: exact drawn elements: {}",first_difference(&now.tree,&was.tree));
-            assert!(now.paint==was.paint,"{name} key {n}: exact paint instances: {}",first_difference(&now.paint,&was.paint));
-            assert_eq!(now.register,was.register,"{name} key {n}: live register");
-            assert_eq!(now.pages,was.pages,"{name} key {n}: drawn pages");
-        }
-        assert_eq!(rt.state.draft.text,final_draft,"{name} same actual typed/deleted words");
-        if accepted{typed+=1;eprintln!("JOB237 scene {name}: 20 key events, {} column hits",rt.state.view_memo.column_hits.get());}
-        else{eprintln!("JOB237 scene {name}: composer cannot take focus, mounted tree/paint only");}
     }
+    assert!(failures.is_empty(),"named scene failures: {failures:?}");
     assert!(typed>20,"the witness actually typed across the fixture register");
 }
+#[inline(never)]
+fn compare_named_scene(name:&str,make:fn(&mut State))->bool {
+    let mut cold=named_window(make,true);
+    let accepted=has_composer_focus(&cold);
+    let original=cold.state.draft.text.clone();
+    let mut expected=vec![scene(&cold)];
+    if accepted{
+        for n in 0..20{
+            key(&mut cold,if n<10{rune::Key::Text("x".into())}else{rune::Key::Backspace});
+            expected.push(scene(&cold));
+        }
+    }
+    let final_draft=cold.state.draft.text.clone();
+    drop(cold);
+    let mut rt=named_window(make,false);
+    assert_eq!(has_composer_focus(&rt),accepted,"{name} same focus/disabled state");
+    assert_eq!(rt.state.draft.text,original,"{name} same starting draft");
+    for (n,was) in expected.into_iter().enumerate(){
+        if n>0{key(&mut rt,if n<=10{rune::Key::Text("x".into())}else{rune::Key::Backspace});}
+        let now=scene(&rt);
+        assert!(now.tree==was.tree,"{name} key {n}: exact drawn elements: {}",first_difference(&now.tree,&was.tree));
+        assert!(now.paint==was.paint,"{name} key {n}: exact paint instances: {}",first_difference(&now.paint,&was.paint));
+        assert_eq!(now.register,was.register,"{name} key {n}: live register");
+        assert_eq!(now.pages,was.pages,"{name} key {n}: drawn pages");
+    }
+    if rt.state.ledger.as_ref().is_some_and(|p|p.snapshot.running)
+        || rt.state.flight.is_some() || rt.state.view_memo.live_register().0
+        || !rt.state.view_memo.drawn_pages().is_empty() {
+        assert_eq!(rt.state.view_memo.column_hits.get(),0,"{name}: actual running/page register is always cold");
+    }
+    assert_eq!(rt.state.draft.text,final_draft,"{name} same actual typed/deleted words");
+    if accepted{eprintln!("JOB237 scene {name}: 20 key events, {} column hits",rt.state.view_memo.column_hits.get());}
+    else{eprintln!("JOB237 scene {name}: composer cannot take focus, mounted tree/paint only");}
+    accepted
+}
+
 
 #[test]
 fn job237_empty_command_and_mention_boundaries_do_not_reuse_the_column(){
