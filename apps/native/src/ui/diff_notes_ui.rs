@@ -515,11 +515,15 @@ diff --git a/src/app.ts b/src/app.ts
         one.diff_notes.waiting = vec![diff_notes::diff_note_for("src/app.ts", &added, "a")];
         let one_rt = render_view(one, render_tile);
         assert!(one_rt.elements().iter().any(|e| e.text.as_deref() == Some("1 note on the changes")));
-        // Composer.tsx:2181, the notes tile's title. There the whole tile removes them; here only its × does, so it says so.
-        assert_eq!(one_rt.elements().into_iter().find(|e| e.key.as_deref() == Some("diff-notes-clear")).unwrap().help.as_deref(),
-            Some("Click to remove them all."));
-        assert_eq!(one_rt.elements().into_iter().find(|e| e.key.as_deref() == Some("diff-notes-tile")).unwrap().help.as_deref(),
-            Some("1 note on the changes — they go with your next message."));
+        // Composer.tsx:2178–2187: the entire button removes all notes;
+        // its title contains the instruction, and the close is only an icon.
+        let all = one_rt.elements();
+        let close = all.iter().find(|e| e.key.as_deref() == Some("diff-notes-clear")).unwrap();
+        assert!(!close.focusable, "the close mark is not a second control");
+        let tile = all.iter().find(|e| e.key.as_deref() == Some("diff-notes-tile")).unwrap();
+        assert_eq!(tile.help.as_deref(), Some("1 note on the changes — they go with your next message. Click to remove them all."));
+        assert_eq!(tile.label.as_deref(), Some("Remove 1 note on the changes"));
+        assert!(tile.focusable);
 
         let mut two = State::default();
         two.diff_notes.waiting = vec![
