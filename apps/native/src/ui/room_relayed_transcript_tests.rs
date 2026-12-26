@@ -363,10 +363,10 @@ fn job235_room_file_read_that_returns_after_leaving_does_not_land(){
     let mut rt=room_work_window(&store,&id,&roster,&snapshot,true,(1440.0,900.0),false);
     let (entered,wait_entered)=std::sync::mpsc::channel();
     let (release,wait_release)=std::sync::mpsc::channel();
-    let release=std::sync::Mutex::new(wait_release);
+    let wait_release=std::sync::Mutex::new(wait_release);
     let _standin=crate::handed_files::test_file_action(Some(std::sync::Arc::new(move || {
         entered.send(()).unwrap();
-        release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        wait_release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
     })),std::sync::Arc::new(|_|Err("made up late reveal refusal".into())));
     let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
     let show=rt.elements().into_iter().find(|e|e.role=="button"&&e.label.as_deref()==Some("Show shared.txt in the file manager")&&e.path.starts_with(&format!("{}/",own.path))).unwrap();
