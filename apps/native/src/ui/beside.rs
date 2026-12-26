@@ -172,6 +172,7 @@ impl BesideFiles {
         s.beside.as_ref().map(|p|p.items.as_slice())
     }
 
+    pub(super) fn is_room(&self)->bool{self.room.is_some()}
     pub(super) fn folder(&self)->Option<&std::path::Path>{self.folder.as_deref()}
     pub(super) fn mission(&self)->Option<&str>{self.mission.as_deref()}
     pub(super) fn active(&self,s:&State)->bool{
@@ -194,10 +195,8 @@ impl BesideFiles {
     }
     pub(super) fn open(&self,s:&mut State,target:crate::reply_actions::FileTarget){
         if self.active(s) {
-            if self.room.is_some() && self.folder.is_none(){
-                s.rooms.notice=Some("This conversation has no folder.".into());
-                return;
-            }
+            // RoomScreen mounts ThreadItems without onOpenFile.
+            if self.is_room(){return;}
             crate::reply_actions::open_file_for_beside(s,target,self.clone());
         }
     }
