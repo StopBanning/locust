@@ -776,6 +776,12 @@ struct Job236Rates {
     loop_due: usize,
     live_due: usize,
     animating: usize,
+    still_span: f64,
+    still_frames: usize,
+    still_sources: BTreeMap<(&'static str, u32, bool), usize>,
+    still_loops: BTreeMap<String, usize>,
+    still_live_due: usize,
+    still_animating: usize,
 }
 #[inline(never)]
 fn job236_thread_window(thinking: bool) -> Box<Runtime<State>> {
@@ -807,6 +813,10 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
     let mut out = Job236Rates::default();
     let mut previous = paint_signature(rt);
     let mut next_arrival = start + 0.10;
+    let bounce_phase = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.path.contains("/home-card-argon/") && e.loop_phase.is_some())
+        .and_then(|e| e.loop_phase);
+    let mut previous_phase = bounce_phase(rt);
     while rt.clock < end && out.frames < 350 {
         let live = rt.live_pending();
         let moving = rt.animating;
@@ -834,10 +844,20 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
         out.loop_due += usize::from(rt.wake_audit_deadlines()[2].is_some_and(|at| at <= next + 1e-8));
         let delta = next - rt.clock;
         let (_, requests) = frame(rt, delta);
+        let phase = bounce_phase(rt);
+        let still = matches!((previous_phase, phase), (Some(a), Some(b)) if a <= b && a >= 0.46);
+        previous_phase = phase;
         out.frames += 1;
+        if still {
+            out.still_span += delta;
+            out.still_frames += 1;
+            out.still_live_due += usize::from(live);
+            out.still_animating += usize::from(moving);
+        }
         for (file,line,paint,delay) in requests {
             let suffix = file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(file,|(_,p)|p),|(_,p)|p);
             *out.sources.entry((suffix,line,paint)).or_default() += 1;
+            if still { *out.still_sources.entry((suffix,line,paint)).or_default() += 1; }
             if std::env::var_os("JOB236_B_MEASURE_BASELINE").is_none() &&
                 file.ends_with("bot_stage.rs") && paint && sidebar::shimmering_as_built(&rt.state)
                 && !rt.state.reduced_motion.get() {
@@ -849,7 +869,8 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
         }
         for e in rt.elements().into_iter().filter(|e| e.loop_phase.is_some() && !e.inert && !e.exiting &&
             e.visible[2] > 0.5 && e.visible[3] > 0.5 && e.opacity > 1.0/255.0) {
-            *out.loop_drawn.entry(e.path).or_default() += 1;
+            *out.loop_drawn.entry(e.path.clone()).or_default() += 1;
+            if still { *out.still_loops.entry(e.path).or_default() += 1; }
         }
         let painted = paint_signature(rt);
         out.paints += usize::from(painted != previous);
@@ -869,6 +890,7 @@ fn job236_count_every_working_window_owner_at_real_deadlines() {
         let out = job236_count_rate(&mut rt, false);
         eprintln!("JOB236_HOME {out:?}");
         assert!(out.span > 1.0 && out.paints > 10);
+        assert!(out.still_span > 0.5 && out.still_frames > 0, "the working wrapper's actual stationary interval was measured");
     }
     {
         let mut rt = job236_thread_window(true);
