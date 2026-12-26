@@ -550,7 +550,7 @@ fn job235_share_claim_uses_pretty_breaks_at_a_constrained_dialog_width() {
     let mut reference=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
     // The dialog itself has max640; the same mounted frame can be narrower
     // in a constrained test viewport. The words and art are the real dialog.
-    for width in (420..=720).step_by(4).rev() {
+    for width in (420..=720).rev().step_by(4) {
         rt.set_viewport((width as f32,1000.0),1.0);
         for _ in 0..4 {rt.frame(0.05);}
         if let Some((greedy,pretty,rect))=share_pretty_reference(&rt,"team-card-claim",&mut reference) {
