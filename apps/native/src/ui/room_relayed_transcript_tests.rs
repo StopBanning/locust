@@ -198,3 +198,117 @@ fn a_room_shows_everything_a_teammate_said_in_a_turn_without_the_blocks_shown_el
     }
     assert!(!words.iter().any(|w| w.contains("locust-") || w.contains("Tabs it is.")), "{words:?}");
 }
+
+// RoomScreen.tsx:1308–1315: a room lays out the same held thread items,
+// without another composer or another member's file authority.
+fn room_work_fixture() -> (TempDir,Store,String,String,Vec<Teammate>,RoomsSnapshot,PathBuf) {
+    let (temp,store)=temp_store();
+    let roster=(0..6).map(|i|teammate(&format!("tm_{i}"),&format!("Teammate {i}"))).collect::<Vec<_>>();
+    let ids=roster.iter().map(|t|t.id.clone()).collect::<Vec<_>>();
+    let room=room_store::create(&store,"Work",&ids).unwrap();
+    let missions=(0..6).map(|i|(format!("tm_{i}"),format!("m_room_{i}"))).collect();
+    room_store::add_post(&store,&room.room_id,NewPostInput{
+        text:"Compare the designs.".into(),missions,queued:vec![],refused:BTreeMap::new(),to:vec![],
+    }).unwrap();
+    let mut live=vec![];
+    for i in 0..6 {
+        let folder=temp.0.join(format!("answer-{i}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("shared.txt"),format!("Only answer {i} owns this file.")).unwrap();
+        let folder=folder.canonicalize().unwrap();
+        let mid=format!("m_room_{i}");
+        let mut writer=LedgerWriter::create_runtime_with(&store,&mid,"Compare the designs.","gpt","fixture","codex",&[],None,
+            &json!({"cwd":folder.to_string_lossy()})).unwrap();
+        writer.append("run.started",json!({"runtimeThreadId":mid}),Some(&mid)).unwrap();
+        writer.append("message.delta",json!({"itemId":"first","text":format!("Answer {i} begins. [Read the receipt](shared.txt)"),"operation":"replace","final":true}),Some(&mid)).unwrap();
+        writer.append("tool.started",json!({"itemId":"read","toolKind":"shell","name":"Bash","command":"printf fixture","phase":"started","arguments":{"command":"printf fixture"}}),Some(&mid)).unwrap();
+        writer.append("tool.completed",json!({"itemId":"read","toolKind":"shell","name":"Bash","command":"printf fixture","phase":"completed","output":"fixture output","exitCode":0}),Some(&mid)).unwrap();
+        writer.append("plan.updated",json!({"itemId":"plan","plan":[{"content":format!("Review plan {i}"),"status":"completed"},{"content":"One more step","status":"pending"}]}),Some(&mid)).unwrap();
+        let last=format!("Answer {i} ends. {}", "This deliberately long paragraph is part of the whole reply. ".repeat(8));
+        writer.append("message.delta",json!({"itemId":"last","text":last,"operation":"replace","final":i!=5}),Some(&mid)).unwrap();
+        if i==5 {live.push(mid);}else{writer.append("run.completed",json!({}),Some(&mid)).unwrap();}
+    }
+    let snapshot=load_snapshot_for(&store,&live,&[]).unwrap();
+    let post=snapshot.rooms[0].posts[0].post_id.clone();
+    let first=temp.0.join("answer-0").canonicalize().unwrap();
+    (temp,store,room.room_id,post,roster,snapshot,first)
+}
+
+#[inline(never)]
+fn room_work_window(store:&Store,id:&str,roster:&[Teammate],snapshot:&RoomsSnapshot,dark:bool,size:(f32,f32),columns:bool)->Box<Runtime<State>>{
+    let mut s=State::default();
+    s.data=Some(store.clone());
+    s.teammates=roster.to_vec();
+    crate::pages::show(&mut s,crate::pages::Page::Rooms);
+    s.rooms.active=RoomView::Room(id.to_owned());
+    s.rooms.side_by_side=columns;
+    s.home.folder_path=Some(store.root().to_string_lossy().into_owned()); // NOT the answer folder
+    apply_snapshot(&mut s,snapshot.clone());
+    let mut rt=Box::new(Runtime::with_text(s,|s,cx|view(s,&Palette::new(cx.system_dark())),size,Env::new(dark,1.0),
+        rune::text::TextSystem::new(crate::look::BASE_FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    rt.update(|_,tx|tx.scroll_to_instant("room-thread-scroll",0.0,0.0));
+    rt.frame(0.016);
+    rt
+}
+
+#[test]
+fn job235_room_six_long_answers_draw_shared_work_in_record_order() {
+    let (_temp,store,id,post,roster,snapshot,_first)=room_work_fixture();
+    assert_eq!(snapshot.records.len(),6,"the existing room reader carries each mission's items");
+    for dark in [true,false] {
+        for size in [(1120.0,720.0),(1440.0,900.0)] {
+            for columns in [false,true] {
+                let rt=room_work_window(&store,&id,&roster,&snapshot,dark,size,columns);
+                let els=rt.elements();
+                for i in 0..6 {
+                    let key=format!("room-answer-items-{post}-tm_{i}");
+                    let body=els.iter().find(|e|e.key.as_deref()==Some(key.as_str())).expect("each room answer uses its item renderer");
+                    let inside=els.iter().filter(|e|e.path.starts_with(&format!("{}/",body.path))).collect::<Vec<_>>();
+                    let first=inside.iter().find(|e|e.text.as_deref().is_some_and(|w|w.starts_with(&format!("Answer {i} begins.")))).expect("first speech");
+                    let last=inside.iter().find(|e|e.text.as_deref().is_some_and(|w|w.starts_with(&format!("Answer {i} ends.")))).expect("last speech remains separate");
+                    let fold=inside.iter().find(|e|e.key.as_deref().is_some_and(|k|k.starts_with("fold/room/")&&k.contains("/group/"))).expect("shared step fold");
+                    assert!(first.rect[1]<fold.rect[1]&&fold.rect[1]<last.rect[1],"work is between the two spoken items");
+                    assert!(inside.iter().any(|e|e.text.as_deref()==Some(format!("Review plan {i}").as_str())),"actual plan steps are not discarded");
+                    assert!(last.rect[3]>first.rect[3],"long prose is not clamped");
+                    assert!(last.rect[0]>=body.rect[0]-1.0&&last.rect[0]+last.rect[2]<=body.rect[0]+body.rect[2]+1.0,"the whole reply respects its own answer's width");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn job235_room_steps_and_file_press_use_only_the_answer_owner() {
+    let (_temp,store,id,post,roster,snapshot,first)=room_work_fixture();
+    let mut rt=room_work_window(&store,&id,&roster,&snapshot,true,(1440.0,900.0),false);
+    let scope=format!("room/{id}/{post}/tm_0/m_room_0");
+    let group=format!("fold/{scope}/group/read");
+    let (x,y)=rt.find(&group).expect("the real shared fold");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.state.activity_open.get(&format!("{scope}/group/read")).copied().unwrap_or(false));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|w|w.contains("printf fixture"))),"the actual opened tool appears");
+    assert!(!rt.state.activity_open.keys().any(|key|key.contains("/tm_1/")),"the other answer's own disclosure stays closed");
+    let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
+    let link=rt.elements().into_iter().find(|e|e.role=="link"&&e.key.as_deref()==Some("shared.txt")&&e.path.starts_with(&format!("{}/",own.path))).expect("actual checked file link");
+    let [x,y,w,h]=link.rect;
+    rt.pointer_down(x+w/2.0,y+h/2.0);rt.pointer_up(x+w/2.0,y+h/2.0);rt.frame(0.016);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    assert_eq!(rt.state.file_view_folder.as_ref(),Some(&first));
+    assert_eq!(rt.state.file_view.as_ref().map(|(_,v)|v.as_ref().map(String::as_str)),Some(Ok("Only answer 0 owns this file.")));
+}
+
+#[test]
+fn job235_room_file_link_with_unknown_receipt_never_falls_back_to_current_folder(){
+    let (_temp,store,id,post,roster,mut snapshot,_first)=room_work_fixture();
+    snapshot.records.get_mut("m_room_0").unwrap().meta=None;
+    std::fs::write(store.root().join("shared.txt"),"unrelated current file").unwrap();
+    let mut rt=room_work_window(&store,&id,&roster,&snapshot,true,(1440.0,900.0),false);
+    let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
+    let link=rt.elements().into_iter().find(|e|e.role=="link"&&e.key.as_deref()==Some("shared.txt")&&e.path.starts_with(&format!("{}/",own.path))).unwrap();
+    let [x,y,w,h]=link.rect;
+    rt.pointer_down(x+w/2.0,y+h/2.0);rt.pointer_up(x+w/2.0,y+h/2.0);rt.frame(0.016);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    assert!(rt.state.file_view.is_none());
+    assert_eq!(rt.state.rooms.notice.as_deref(),Some("This conversation has no folder."));
+}
