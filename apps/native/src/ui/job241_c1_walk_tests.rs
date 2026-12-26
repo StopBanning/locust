@@ -3,6 +3,22 @@
 //! a press and never a real provider, account or network.
 use super::*;
 
+// Like the existing first-hour and file-attachment walks: any process-wide
+// browser/account/engine stand-in installed by an unrelated test must not
+// cross a synthetic user's task. The child runs this exact mounted walk.
+fn in_child(name: &str) -> bool {
+    const CHILD: &str = "LOCUST_TEST_JOB241_C1_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(name) { return false; }
+    let exact = format!("{}::{name}", module_path!());
+    let exact = exact.split_once("::").map_or(exact.as_str(), |(_, rest)| rest);
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", exact, "--nocapture"])
+        .env(CHILD, name).output().unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    true
+}
+
 #[inline(never)]
 fn fixture(mode: &str, scenario: &str) -> (Dirs, Store, native::hooks::Guard, Box<Runtime<State>>) {
     let root = std::env::temp_dir().join(format!("locust-walk-c1-{}-{}",
@@ -114,9 +130,9 @@ fn attachment(keyboard: bool) {
 }
 
 #[test]
-fn job241_c1_message_with_file_pointer() { attachment(false); }
+fn job241_c1_message_with_file_pointer() { if in_child("job241_c1_message_with_file_pointer") { return; } attachment(false); }
 #[test]
-fn job241_c1_message_with_file_keyboard() { attachment(true); }
+fn job241_c1_message_with_file_keyboard() { if in_child("job241_c1_message_with_file_keyboard") { return; } attachment(true); }
 
 // ApprovalCard.tsx:61–95 and its question form. The fake verifies IDs and
 // exact answer strings; inspect the real focus seat after numeric selection.
@@ -159,9 +175,9 @@ fn question_through_to_answer(keyboard: bool) {
 }
 
 #[test]
-fn job241_c1_question_keyboard_through_to_durable_answer() { question_through_to_answer(true); }
+fn job241_c1_question_keyboard_through_to_durable_answer() { if in_child("job241_c1_question_keyboard_through_to_durable_answer") { return; } question_through_to_answer(true); }
 #[test]
-fn job241_c1_question_pointer_through_to_durable_answer() { question_through_to_answer(false); }
+fn job241_c1_question_pointer_through_to_durable_answer() { if in_child("job241_c1_question_pointer_through_to_durable_answer") { return; } question_through_to_answer(false); }
 
 // Thread.tsx:1738–1771,1963; carry-on.ts:111–116 says cancelled is not
 // a failed-run Carry on offer. A person's ordinary next message resumes.
@@ -190,9 +206,9 @@ fn stop_and_continue(keyboard: bool) {
 }
 
 #[test]
-fn job241_c1_stop_and_continue_by_keyboard() { stop_and_continue(true); }
+fn job241_c1_stop_and_continue_by_keyboard() { if in_child("job241_c1_stop_and_continue_by_keyboard") { return; } stop_and_continue(true); }
 #[test]
-fn job241_c1_stop_and_continue_by_pointer() { stop_and_continue(false); }
+fn job241_c1_stop_and_continue_by_pointer() { if in_child("job241_c1_stop_and_continue_by_pointer") { return; } stop_and_continue(false); }
 
 // ApprovalCard.tsx:566–567 and its permission footer; the fake itself writes
 // a made-up file only on the accepted file-change protocol answer.
@@ -230,13 +246,13 @@ fn edit_permission(allow: bool, keyboard: bool) {
 }
 
 #[test]
-fn job241_c1_file_edit_allow_pointer() { edit_permission(true, false); }
+fn job241_c1_file_edit_allow_pointer() { if in_child("job241_c1_file_edit_allow_pointer") { return; } edit_permission(true, false); }
 #[test]
-fn job241_c1_file_edit_refuse_pointer() { edit_permission(false, false); }
+fn job241_c1_file_edit_refuse_pointer() { if in_child("job241_c1_file_edit_refuse_pointer") { return; } edit_permission(false, false); }
 #[test]
-fn job241_c1_file_edit_allow_keyboard() { edit_permission(true, true); }
+fn job241_c1_file_edit_allow_keyboard() { if in_child("job241_c1_file_edit_allow_keyboard") { return; } edit_permission(true, true); }
 #[test]
-fn job241_c1_file_edit_refuse_keyboard() { edit_permission(false, true); }
+fn job241_c1_file_edit_refuse_keyboard() { if in_child("job241_c1_file_edit_refuse_keyboard") { return; } edit_permission(false, true); }
 
 // Composer.tsx:1078 allows one queued follow-up per conversation. Walk two
 // distinct queue entries serially, including Edit handing one back and
@@ -300,9 +316,9 @@ fn queue_edit_discard(keyboard: bool) {
 }
 
 #[test]
-fn job241_c1_queue_edit_discard_pointer() { queue_edit_discard(false); }
+fn job241_c1_queue_edit_discard_pointer() { if in_child("job241_c1_queue_edit_discard_pointer") { return; } queue_edit_discard(false); }
 #[test]
-fn job241_c1_queue_edit_discard_keyboard() { queue_edit_discard(true); }
+fn job241_c1_queue_edit_discard_keyboard() { if in_child("job241_c1_queue_edit_discard_keyboard") { return; } queue_edit_discard(true); }
 
 // App.tsx:1209–1223,1590–1604 and Sidebar.tsx:1044–1056. Electron's
 // archive-like action is named Settle, and its inverse Bring back; it does
@@ -359,6 +375,6 @@ fn organize_conversation(keyboard: bool) {
 }
 
 #[test]
-fn job241_c1_rename_pin_settle_and_bring_back_pointer() { organize_conversation(false); }
+fn job241_c1_rename_pin_settle_and_bring_back_pointer() { if in_child("job241_c1_rename_pin_settle_and_bring_back_pointer") { return; } organize_conversation(false); }
 #[test]
-fn job241_c1_rename_pin_settle_and_bring_back_keyboard() { organize_conversation(true); }
+fn job241_c1_rename_pin_settle_and_bring_back_keyboard() { if in_child("job241_c1_rename_pin_settle_and_bring_back_keyboard") { return; } organize_conversation(true); }
