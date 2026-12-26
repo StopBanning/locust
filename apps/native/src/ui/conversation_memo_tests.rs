@@ -261,6 +261,11 @@ fn named_window(make:fn(&mut State),cold:bool)->Box<rune::Runtime<State>>{
 fn has_composer_focus(rt:&rune::Runtime<State>)->bool{
     rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some("composer")&&e.focused)
 }
+fn first_difference(now:&str,was:&str)->String {
+    let at=now.chars().zip(was.chars()).take_while(|(a,b)|a==b).count();
+    let fragment=|text:&str|text.chars().skip(at.saturating_sub(80)).take(200).collect::<String>();
+    format!("first differing character {at}; now {:?}; expected {:?}",fragment(now),fragment(was))
+}
 #[test]
 fn job237_every_mounted_conversation_scene_keeps_the_same_tree_paint_and_registers(){
     // Existing scene constructors can read the same virtual wall time.
@@ -291,8 +296,8 @@ fn job237_every_mounted_conversation_scene_keeps_the_same_tree_paint_and_registe
         for (n,was) in expected.into_iter().enumerate(){
             if n>0{key(&mut rt,if n<=10{rune::Key::Text("x".into())}else{rune::Key::Backspace});}
             let now=scene(&rt);
-            assert!(now.tree==was.tree,"{name} key {n}: exact drawn elements");
-            assert!(now.paint==was.paint,"{name} key {n}: exact paint instances");
+            assert!(now.tree==was.tree,"{name} key {n}: exact drawn elements: {}",first_difference(&now.tree,&was.tree));
+            assert!(now.paint==was.paint,"{name} key {n}: exact paint instances: {}",first_difference(&now.paint,&was.paint));
             assert_eq!(now.register,was.register,"{name} key {n}: live register");
             assert_eq!(now.pages,was.pages,"{name} key {n}: drawn pages");
         }
