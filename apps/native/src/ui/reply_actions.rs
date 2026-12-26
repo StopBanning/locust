@@ -884,14 +884,21 @@ pub(super) fn live_reply_markdown_for_tests(s: &State, body: &str, p: &Palette) 
 /// A displayed equation keeps its glyph dimensions, even when it is much
 /// wider than the reply. MathTex.tsx:31–33; shell.css:22392–22398:
 /// the equation scrolls within its own line, not the conversation.
-pub(super) fn math_image_size(px: [u32; 2]) -> Option<(f32, f32)> {
+pub(super) fn math_image_size(px: [u32; 2], max_w: f32) -> Option<(f32, f32)> {
     let [pw, ph] = px;
     if pw == 0 || ph == 0 { return None; }
-    Some((pw as f32 / 2.0, ph as f32 / 2.0))
+    let mut w = pw as f32 / 2.0;
+    let mut h = ph as f32 / 2.0;
+    // Inline mathematics is still a word in a wrapping paragraph.
+    if w > max_w {
+        h *= max_w / w;
+        w = max_w;
+    }
+    Some((w, h))
 }
 
 fn math_image_el(image: &rune::Image, alt: &str) -> Option<El> {
-    let (w, h) = math_image_size(image.size()?)?;
+    let (w, h) = math_image_size(image.size()?, f32::INFINITY)?;
     Some(col().w_full().min_w(0.0).scroll_x().child(
         el().role("image").label(if alt.is_empty() { "Math" } else { alt })
             .size(w, h).pixels(image.pixels()),

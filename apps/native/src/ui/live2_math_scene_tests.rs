@@ -84,10 +84,11 @@ fn math_scene_draws_question_answer_and_equations_on_screen() {
 
     // MathTex.tsx:31–33, shell.css:22392–22398: wide display equations scroll in their own line,
     // so keep the same glyph dimensions. Zero dimensions still refuse.
-    assert_eq!(crate::reply_actions::math_image_size([0, 40]), None);
-    assert_eq!(crate::reply_actions::math_image_size([40, 0]), None);
-    assert_eq!(crate::reply_actions::math_image_size([200, 100]), Some((100.0, 50.0)));
-    assert_eq!(crate::reply_actions::math_image_size([2000, 200]), Some((1000.0, 100.0)));
+    assert_eq!(crate::reply_actions::math_image_size([0, 40], 840.0), None);
+    assert_eq!(crate::reply_actions::math_image_size([40, 0], 840.0), None);
+    assert_eq!(crate::reply_actions::math_image_size([200, 100], 840.0), Some((100.0, 50.0)));
+    assert_eq!(crate::reply_actions::math_image_size([2000, 200], 500.0), Some((500.0, 50.0)));
+    assert_eq!(crate::reply_actions::math_image_size([2000, 200], f32::INFINITY), Some((1000.0, 100.0)));
 }
 
 // MathTex.tsx:31–33, shell.css:22392–22398. The equation keeps its retina
