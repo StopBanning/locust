@@ -1155,6 +1155,24 @@ pub(super) fn diagram_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 
+/// The kinds that are not boxes and arrows: a tree of files and a packet's fields.
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn diagram_kinds_scene(s: &mut State) {
+    diagram_scene(s);
+    if let Some(pane) = &mut s.ledger {
+        pane.items[0] = ledger::Item::User("Show me the files and the header.".into());
+    }
+    if let Some(ledger::Item::Assistant { text, .. }) = s.ledger.as_mut().and_then(|pane| pane.items.last_mut()) {
+        *text = "The files:\n\n```mermaid\ntreeView-beta\n  src/\n    main.rs ## where it starts\n    ui/\n      list.rs :::highlight ## changed today\n  README.md\n```\n\nThe header:\n\n```mermaid\npacket-beta\n  title Header\n  0-3: \"Version\"\n  4-7: \"Length\"\n  8-31: \"Data\"\n  32-47: \"Port\"\n  48: \"Flag\"\n```\n".into();
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn diagram_kinds_light_scene(s: &mut State) {
+    diagram_kinds_scene(s);
+    s.appearance = Some(false);
+}
+
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn math_scene(s: &mut State) {
     ledger_scene(s, false, false);

@@ -31,11 +31,13 @@ fn job239_packet_fields_crossing_a_row_keep_their_label_and_exact_bits() {
 #[test]
 fn job239_packet_scene_has_the_referee_blocks_numbers_and_bottom_title_in_both_themes() {
     for dark in [false,true] {
-        let paint = DiagramStyle { max_width: 2000.0, ..DiagramStyle::neutral(dark) };
+        let paint = DiagramStyle { // Solid, so finishing the drawing does not mix them with the card.
+            node_border:rune::color::hex("#445566").unwrap(),line:rune::color::hex("#778899").unwrap(),
+            max_width: 2000.0, ..DiagramStyle::neutral(dark) };
         let scene = crate::scene(SOURCE, &paint, None).unwrap();
         assert!(scene.title.is_none(), "the title is in the drawing, not above it");
         assert_eq!(scene.scale, 1.0);
-        let fill = rune::color::hex("#efefef").unwrap();
+        let fill = paint.node_fill;
         let rectangles = scene.ops.iter().filter_map(|op| match op {
             Op::Fill(points,c) if *c == fill => Some((points[0],points[2])),
             _ => None,
@@ -47,7 +49,7 @@ fn job239_packet_scene_has_the_referee_blocks_numbers_and_bottom_title_in_both_t
             ([1.0,62.0],[252.0,94.0]),
             ([257.0,62.0],[284.0,94.0]),
         ]);
-        assert_eq!(scene.ops.iter().filter(|op| matches!(op, Op::Stroke { width, color, closed: true, .. } if *width==1.0 && *color==Color::BLACK)).count(),5);
+        assert_eq!(scene.ops.iter().filter(|op| matches!(op, Op::Stroke { width, color, closed: true, .. } if *width==1.0 && *color==paint.node_border)).count(),5);
         let labels = scene.labels.iter().map(|l|l.text.as_str()).collect::<Vec<_>>();
         assert_eq!(labels, ["Version","0","3","IHL","4","7","Data","8","31","Data","32","39","Flag","40","Protocol"]);
         // Canvas adds its ordinary 1pt inset; compare in the same unscaled
@@ -64,11 +66,12 @@ fn job239_packet_scene_has_the_referee_blocks_numbers_and_bottom_title_in_both_t
         assert_eq!(first.font.size,12.0);
         assert_eq!(scene.labels[1].font.size,10.0);
         assert_eq!(scene.labels.last().unwrap().font.size,14.0);
-        assert!(scene.labels.iter().all(|l| l.color == Color::BLACK));
+        // Readable on either card: words in the text colour, bit numbers in the quieter one.
+        assert!(scene.labels.iter().all(|l| l.color == if l.font.size==10.0 {paint.muted} else {paint.text}));
         let pic = crate::picture(SOURCE,&paint).unwrap();
         assert_eq!(pic.kind,"packet");
         assert!(pic.svg.contains("Version") && pic.svg.contains("Protocol"));
-        assert!(pic.svg.contains(&fill.hex()) && pic.svg.contains(&Color::BLACK.hex()));
+        assert!(pic.svg.contains(&fill.hex()) && pic.svg.contains(&paint.text.hex()));
         assert!(!pic.svg.contains("<script") && !pic.svg.contains("<foreignObject"));
     }
 }

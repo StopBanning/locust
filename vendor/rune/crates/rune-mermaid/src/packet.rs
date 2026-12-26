@@ -185,11 +185,10 @@ pub(crate) fn draw(packet: &Packet, paint: &DiagramStyle) -> Option<Scene> {
     let rows = packet.blocks.last()?.end / BITS_PER_ROW + 1;
     // renderer.ts:14–20: preserve the nominal SVG room even for a partial row.
     let height = ROW_STEP * (rows as f32 + 1.0) - if packet.title.is_some() { 0.0 } else { ROW_H };
-    // styles.ts:5–15 has its own fixed colours and font sizes. Locust's
-    // diagramPage.ts supplies no packet override, and its Mermaid theme is
-    // fixed dark in both app appearances. Preserve these packet colours.
-    let fill = rune::color::hex("#efefef").expect("packet block fill");
-    let ink = Color::BLACK;
+    // styles.ts:5–15 gives the font sizes. Its own colours are one fixed set (black words, `#efefef` fields), and the
+    // bit numbers and the title stand on the card itself: black on a dark card cannot be read. So the colours are the
+    // ones every other kind here is drawn in.
+    let (fill, border, ink) = (paint.node_fill, paint.node_border, paint.text);
     let mut c = Canvas::default();
     c.fill(rounded_rect(0.0, 0.0, WIDTH, height, 0.0), Color::TRANSPARENT);
     for block in &packet.blocks {
@@ -199,7 +198,7 @@ pub(crate) fn draw(packet: &Packet, paint: &DiagramStyle) -> Option<Scene> {
         c.part(Some(Part::Key(Kind::Node, format!("bit-{}", block.start))));
         // renderer.ts:44–64: plain one-point stroked, square field, its
         // label centred in the field. It does not wrap to a taller row.
-        c.shape(rounded_rect(x, y, x + width, y + ROW_H, 0.0), fill, ink, 1.0);
+        c.shape(rounded_rect(x, y, x + width, y + ROW_H, 0.0), fill, border, 1.0);
         let f = font(paint, 12.0);
         let m = measure_wrap(&block.label, f, f32::MAX);
         c.label(&m, [x + width / 2.0, y + ROW_H / 2.0], f, ink, Align::Center);
@@ -214,7 +213,7 @@ pub(crate) fn draw(packet: &Packet, paint: &DiagramStyle) -> Option<Scene> {
             let left = if single { x + (width - m.size[0]) / 2.0 }
                 else if left { x } else { x + width - m.size[0] };
             let top = y - 2.0 - (f.line_height - rune::text::line_descent(f));
-            c.label_at(&m, [left, top], f, ink, Align::Start);
+            c.label_at(&m, [left, top], f, paint.muted, Align::Start);
         }
     }
     c.part(None);

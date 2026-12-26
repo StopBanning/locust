@@ -194,8 +194,8 @@ struct Row {
     desc:Option<Measured>,highlight_width:Option<f32>,
 }
 
-fn line(c:&mut Canvas, a:[f32;2], b:[f32;2]) {
-    c.ops.push(Op::Stroke{points:vec![a,b],closed:false,width:LINE,cap:LineCap::Butt,color:Color::BLACK});
+fn line(c:&mut Canvas, a:[f32;2], b:[f32;2], color:Color) {
+    c.ops.push(Op::Stroke{points:vec![a,b],closed:false,width:LINE,cap:LineCap::Butt,color});
 }
 
 pub(crate) fn draw(tree:&Tree, paint:&DiagramStyle)->Option<Scene>{
@@ -204,7 +204,8 @@ pub(crate) fn draw(tree:&Tree, paint:&DiagramStyle)->Option<Scene>{
     // for each name; Rune measures its own font at that nominal line height.
     let font=TextStyle{size:FONT,weight:400.0,line_height:FONT*1.2,..paint.font};
     let df=TextStyle{italic:true,..font};
-    let desc_color=rune::color::hex("#6a9955").unwrap();
+    // styles.ts:5–13 has one fixed set (black names and branches, green notes) and no ground of its own: on a dark card
+    // the names cannot be read. The colours are the ones every other kind here is drawn in.
     let mut rows=Vec::with_capacity(tree.nodes.len());
     let (mut y,mut total_w,mut label_right)=(0.0f32,0.0f32,0.0f32);
     for node in &tree.nodes{
@@ -240,19 +241,18 @@ pub(crate) fn draw(tree:&Tree, paint:&DiagramStyle)->Option<Scene>{
             c.shape(rounded_rect(row.x,row.y+1.0,row.x+w,row.y+row.h-1.0,3.0),bg,rune::color::hex("#ffc107").unwrap(),1.0);
         }
         let center=row.y+row.h/2.0;
-        c.label_at(&row.label,[row.x+PAD_X,center-row.label.size[1]/2.0],row.font,Color::BLACK,Align::Start);
+        c.label_at(&row.label,[row.x+PAD_X,center-row.label.size[1]/2.0],row.font,paint.text,Align::Start);
         if let Some(m)=&row.desc{
-            c.label_at(m,[desc_x,center-m.size[1]/2.0],df,desc_color,Align::Start);
+            c.label_at(m,[desc_x,center-m.size[1]/2.0],df,paint.muted,Align::Start);
         }
-        // renderer.ts:140–161. The synthetic root's left line is outside
-        // the SVG viewBox (-0.5 origin) except for the final half point.
-        let start=if node.parent.is_none(){-LINE/2.0}else{row.x-INDENT};
-        line(&mut c,[start,center],[row.x,center]);
+        // renderer.ts:140–161. The synthetic root's own line lies outside the picture but for half a point: a speck
+        // beside the "/", so it is left out.
+        if node.parent.is_some(){line(&mut c,[row.x-INDENT,center],[row.x,center],paint.line);}
         if let Some(last)=node.last_child{
             // :169–178 reaches the centre of the last immediate child,
             // not the deepest descendant of that child.
             let child=&rows[last];
-            line(&mut c,[row.x+PAD_X,row.y+row.h],[row.x+PAD_X,child.y+child.h/2.0+LINE/2.0]);
+            line(&mut c,[row.x+PAD_X,row.y+row.h],[row.x+PAD_X,child.y+child.h/2.0+LINE/2.0],paint.line);
         }
     }
     c.finish_fit(paint)

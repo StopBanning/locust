@@ -5440,6 +5440,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("composer-blocked-light", composer_blocked_light_scene),
     ("diagram", diagram_scene),
     ("diagram-light", diagram_light_scene),
+    ("diagram-kinds", diagram_kinds_scene),
+    ("diagram-kinds-light", diagram_kinds_light_scene),
     ("math", math_scene),
     ("math-light", math_light_scene),
     ("documents", documents_scene),

@@ -38,7 +38,9 @@ fn job239_tree_view_indent_and_box_drawing_keep_the_same_hierarchy(){
 #[test]
 fn job239_tree_view_scene_measures_names_branches_and_one_description_column(){
     for dark in [false,true]{
-        let p=DiagramStyle{max_width:2000.0,..DiagramStyle::neutral(dark)};
+        let p=DiagramStyle{// Solid, so finishing the drawing does not mix them with the card.
+            node_border:rune::color::hex("#445566").unwrap(),line:rune::color::hex("#778899").unwrap(),
+            max_width:2000.0,..DiagramStyle::neutral(dark)};
         let scene=crate::scene(SOURCE,&p,None).unwrap();
         assert_eq!(scene.scale,1.0);
         let label=|name:&str|scene.labels.iter().find(|l|l.text==name).unwrap();
@@ -48,23 +50,23 @@ fn job239_tree_view_scene_measures_names_branches_and_one_description_column(){
             assert!((l.at[0]-root.at[0]-offset).abs()<0.01,"{name}");
             assert_eq!(l.font.size,16.0);
             assert_eq!(l.font.weight,weight);
-            assert_eq!(l.color,Color::BLACK);
+            assert_eq!(l.color,p.text);
         }
         let (a,b)=(label("library"),label("entry"));
         assert!((a.at[0]-b.at[0]).abs()<0.01,"one description column");
         let right=scene.labels.iter().filter(|l|l.text!="library"&&l.text!="entry").map(|l|l.at[0]+l.size[0]).fold(0.0,f32::max);
         assert!((a.at[0]-right-16.0).abs()<0.01);
         assert!(a.font.italic&&b.font.italic);
-        assert_eq!(a.color,rune::color::hex("#6a9955").unwrap());
+        assert_eq!(a.color,p.muted);
         assert_eq!(scene.ops.iter().filter(|op|matches!(op,Op::Fill(_,c) if *c==rune::color::hex("#ffc107").unwrap().alpha(0.15))).count(),1);
-        // Raw lines: root, five rows and one vertical connector for root,
+        // Raw lines: five rows (none beside the root) and one vertical connector for root,
         // src and ui. The src vertical stops at its last *immediate* child
         // (ui), not that child's descendant main.rs.
         let lines=scene.ops.iter().filter_map(|op|match op{
-            Op::Stroke{points,width,color,closed:false,..} if *width==1.0&&*color==Color::BLACK=>Some(&points[..]),
+            Op::Stroke{points,width,color,closed:false,..} if *width==1.0&&*color==p.line=>Some(&points[..]),
             _=>None,
         }).collect::<Vec<_>>();
-        assert_eq!(lines.len(),9);
+        assert_eq!(lines.len(),8);
         let vert=lines.iter().find(|pts|pts[0][0]==20.0 && pts[1][0]==20.0).expect("src vertical lane");
         let horiz=lines.iter().filter(|pts|pts[0][1]==pts[1][1]&&pts[0][0]==20.0).collect::<Vec<_>>();
         assert_eq!(horiz.len(),2,"src children have the same branch lane");
