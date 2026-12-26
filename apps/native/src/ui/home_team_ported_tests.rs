@@ -199,7 +199,10 @@ fn new_teammate_is_the_chip_button_with_its_plus_first() {
     rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.frame(0.05);
-    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Home), "Home gives way to the team page");
+    // App.tsx:10107–10110: the button opens New teammate over Home
+    // without replacing the workroom. The whole-window witness mounts it.
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+    assert!(crate::people_panel::teammate_dialog(&rt.state, &Palette::new(true)).is_some(), "the real form is offered over Home");
 }
 
 // case: stacks its team cards one to a row below 600px of section
