@@ -2455,6 +2455,14 @@ enum RosterPress {
     Fixture(u32),
 }
 
+/// Set the existing monotonic armed-press fixture clock. A drawn frame's
+/// animation delta is not the input timestamp used by ArmedButton.
+#[cfg(test)]
+pub(super) fn set_roster_press_clock_test(s: &mut State, ms: u32) {
+    s.people_panel.roster_now = Some("2026-11-25T12:00:00Z".parse().unwrap());
+    s.people_panel.roster_press_ms = ms;
+}
+
 fn roster_press(s: &State, tx: &Tx) -> RosterPress {
     #[cfg(test)]
     if s.people_panel.roster_now.is_some() { return RosterPress::Fixture(s.people_panel.roster_press_ms); }

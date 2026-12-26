@@ -153,10 +153,11 @@ fn job241_c2_task9_create_edit_remove_through_the_team_card(){
     pump(&mut rt,"teammate edited",|s|s.teammates.iter().any(|t|t.id==id&&t.name=="Juniper edited")&&!s.people_panel.form_open);
     assert!(people::team(&store).unwrap()["teammates"].as_array().unwrap().iter().any(|p|p["teammateId"]==id&&p["name"]=="Juniper edited"));
     assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Juniper edited")));
+    rt.update(|s,_|crate::people_panel::set_roster_press_clock_test(s,0));
     click_into_view(&mut rt,&format!("team-remove-{id}"));
     assert_eq!(drawn_words(&rt,&format!("team-remove-yes-{id}")),"Remove Juniper edited?");
     assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
-    rt.frame(1.0);
+    rt.update(|s,_|crate::people_panel::set_roster_press_clock_test(s,500));
     click(&mut rt,&format!("team-remove-{id}"));
     pump(&mut rt,"teammate removed",|s|!s.teammates.iter().any(|t|t.id==id));
     assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1);
