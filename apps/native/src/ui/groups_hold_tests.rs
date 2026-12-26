@@ -339,7 +339,7 @@ fn move_list(s: &State) -> Vec<crate::context_menu::Item> {
     row.submenu.clone().expect("Move to project opens a list")
 }
 
-/// "New project…" chosen on `m_1`, then the sidebar's Save pressed with `name` typed.
+/// "New project…" chosen on `m_1`, then Enter in the sidebar's field with `name` typed (Sidebar.tsx:1774–1791: no Save).
 fn new_project_from_menu(s: State, name: &str) -> State {
     let item = move_list(&s).into_iter().find(|i| i.label == "New project…").expect("New project… in the list");
     let mut s = s;
@@ -348,9 +348,11 @@ fn new_project_from_menu(s: State, name: &str) -> State {
     s.rename_draft.replace_text(name);
     let mut rt = rune::Runtime::new(s, |s, _| sidebar(s, &Palette::new(true)), (280.0, 900.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
-    let (x, y) = rt.find("rename-save").expect("the Save under Name this project");
+    let (x, y) = rt.find("rename-draft").expect("the field that names the project");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.key(rune::KeyEvent::from(rune::Key::Enter));
     rt.frame(0.016);
     rt.state
 }

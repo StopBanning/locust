@@ -52,6 +52,9 @@ fn provider_of(runtime: Option<&str>) -> &'static str {
     }
 }
 
+/// What a spent plan's own sentence tells the person to do. A window with better advice of its own under the turn leaves it out.
+pub const USAGE_LIMIT_ADVICE: &str = "Pick another model, or try again when usage is available.";
+
 /// A recorded provider error as a sentence; a message that is not a provider's JSON is returned unchanged.
 pub fn provider_error_sentence(message: &str, runtime: Option<&str>) -> String {
     let Some(facts) = facts_of(&Value::String(message.to_owned()), None, None, 0) else {
@@ -74,7 +77,7 @@ pub fn provider_error_sentence(message: &str, runtime: Option<&str>) -> String {
         return format!("{provider} refused {which}: {reason}. Pick another model and send again.");
     }
     if re(r"(?i)insufficient_quota|quota.*exhausted|usage limit|quota.*exceeded").is_match(&with_kind) {
-        return format!("{provider} reported that its usage limit has been reached. Pick another model, or try again when usage is available.");
+        return format!("{provider} reported that its usage limit has been reached. {USAGE_LIMIT_ADVICE}");
     }
     if facts.status == Some(429) || re(r"(?i)rate[_ -]?limit|too many requests").is_match(&with_kind) {
         return format!("{provider} rate limited this request. Wait a while, or pick another model and send again.");

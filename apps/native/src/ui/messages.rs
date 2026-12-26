@@ -778,9 +778,13 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 let l = crate::look::controls::Look::of(p);
                 // The reason beside one press for the agent Locust suggests; every other agent is behind "Choose
                 // another agent".
-                let sentence = locust_core::carry_on::stopped_sentence(from, why);
-                crate::rerun_note::ruled(&l, col())
-                    .child(crate::failed_turn_cards::carry_on_body(s, conversation_id, from, &sentence, &key, p))
+                let body = if why == "plan" {
+                    crate::failed_turn_cards::plan_carry_on(s, items, index, conversation_id, from, false, &key, p)
+                } else {
+                    let sentence = locust_core::carry_on::stopped_sentence(from, why);
+                    crate::failed_turn_cards::carry_on_body(s, conversation_id, from, &sentence, true, &key, p)
+                };
+                crate::rerun_note::ruled(&l, col()).child(body)
                 })
             }
             ledger::Item::User(body) => {
@@ -1178,7 +1182,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 crate::failed_turn_cards::could_not_continue(
                     body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
             ledger::Item::Note { level, text: body } if !level.is_empty() => super::thread_view::apart(|| crate::failed_turn_cards::diagnostic_with(
-                level, body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
+                level, crate::failed_turn_cards::without_the_limits_advice(s, items, index, body),
+                if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
             ledger::Item::Note { text: body, .. } => super::thread_view::apart(|| text(body.clone())
                 .font(type_::LABEL)
                 .color(p.muted)

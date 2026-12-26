@@ -148,10 +148,10 @@ fn job237_unknown_editor_accessor_is_counted_even_when_focus_does_not_change(){
     #[derive(Default)]
     struct EditFixture {own:rune::TextEdit,other:rune::TextEdit,access:usize}
     let view=|s:&EditFixture,_:&mut rune::Cx<EditFixture>|rune::col()
-        .child(rune::text_input(&s.own,rune::TextStyle::new(14.0,400.0)).key("own")
+        .child(rune::text_input(&s.own,crate::look::type_::BODY).key("own")
             .on_edit_field(|s:&mut EditFixture|&mut s.own)
             .on_input_key(|_:&mut EditFixture,_,tx|{tx.allow_ordinary_text_edit();false}))
-        .child(rune::text_input(&s.other,rune::TextStyle::new(14.0,400.0)).key("unknown")
+        .child(rune::text_input(&s.other,crate::look::type_::BODY).key("unknown")
             .on_edit(|s:&mut EditFixture|{s.access+=1;&mut s.other}));
     let mut rt=rune::Runtime::new(EditFixture::default(),view,(700.0,400.0),rune::Env::new(true,1.0));
     rt.frame(TICK);
@@ -216,7 +216,7 @@ fn job237_an_unknown_hover_handler_before_typing_invalidates_a_retained_view(){
     #[derive(Default)]
     struct HoverFixture {draft:rune::TextEdit,words:bool}
     let view=|s:&HoverFixture,_:&mut rune::Cx<HoverFixture>|rune::col()
-        .child(rune::text_input(&s.draft,rune::TextStyle::new(14.0,400.0)).key("own")
+        .child(rune::text_input(&s.draft,crate::look::type_::BODY).key("own")
             .on_edit_field(|s:&mut HoverFixture|&mut s.draft)
             .on_input_key(|_:&mut HoverFixture,_,tx|{tx.allow_ordinary_text_edit();false}))
         .child(rune::el().key("hover-target").w(100.0).h(40.0)
