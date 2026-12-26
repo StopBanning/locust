@@ -1715,7 +1715,7 @@ mod tests {
             raised:vec![],aside:vec![],off:vec![],github_unread:false,github:None,away:false
         }).collect(),held:vec![]}));
         let mut rt=Box::new(render_state(s,draw_npm_cmd));
-        let get=|rt:&Runtime<State>,key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).unwrap();
+        let get=|rt:&rune::Runtime<State>,key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).unwrap();
         for (field,handle,initial) in [("scout-goal-input","scout-goal-resize",64.0),
             ("scout-notes-input","scout-notes-resize",102.0)] {
             rt.update(|_,tx|tx.scroll_key_to(handle,0.0));rt.frame(0.0);

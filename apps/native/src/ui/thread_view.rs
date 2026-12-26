@@ -2447,7 +2447,7 @@ fn completion_row(p: &Palette, name: String, hint: Option<&str>, detail: String,
     let l = crate::look::controls::Look::of(p);
     let mut words = row().items_baseline().gap(5.0).min_w(74.0).max_w_frac(0.55).shrink();
     if weighted {
-        words = words.child(crate::look::controls::glyph(&l, &icons::SHIELD, 11.0, Some(p.text)));
+        words = words.child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 11.0, Some(p.text)));
     }
     words = words.child(text(name).font(type_::COMPOSER_CHIP.mono().lh(type_::COMPOSER_CHIP.size * type_::LEADING))
         .color(p.text).truncate());
@@ -2481,7 +2481,7 @@ fn queued_strip(p: &Palette, key: String, words: String) -> El {
 fn queued_meta(p: &Palette, note: String, held: bool) -> El {
     let l = crate::look::controls::Look::of(p);
     row().key("queued-meta").max_w_frac(1.0).min_w(0.0).px(4.0).gap(6.0).center_y()
-        .child(crate::look::controls::glyph(&l, &icons::CLOCK, 12.0, Some(p.muted)))
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 12.0, Some(p.muted)))
         .child(text(note).font(type_::BODY).color(if held { l.c("amber-text") } else { p.muted })
             .mr(4.0).min_w(0.0).shrink().wrap())
 }
