@@ -152,8 +152,7 @@ fn the_buttons_sit_at_the_right_6_apart_and_the_cross_at_the_top_right() {
         // Under the task's 1px top line from the second task on (`.lc-nextstep + .lc-nextstep`), then its padding.
         let line = if idx > 0 { 1.0 } else { 0.0 };
         near(away.rect[1], task.rect[1] + line + px(".lc-nextstep", "padding")[0], "the cross at the task's top (align-self: start)");
-        let title=els.iter().find(|e| e.text.as_ref().is_some_and(|_|e.rect[0]>=task.rect[0]&&e.rect[1]>=task.rect[1]&&e.rect[1]<away.rect[1]+away.rect[3]/2.0
-            && e.rect[0]+e.rect[2]<=away.rect[0])).expect("the first title line beside the cross");
+        let title=keyed(&els,"next-step-title-",Some(idx));
         near(title.rect[1]+title.rect[3]/2.0,away.rect[1]+away.rect[3]/2.0,"the title and cross share the first line centre");
     }
 }

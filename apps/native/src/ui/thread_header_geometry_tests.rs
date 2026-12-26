@@ -232,7 +232,7 @@ fn job232_sidebar_clearance_survives_each_real_side_pane(){
         assert!(drawn.iter().any(|e|e.key.as_deref()==Some(panel)),"{panel} was not drawn");
         assert!(face.rect[0]-messages.rect[0]>=15.5, "{panel}: face {:?}, transcript {:?}",face.rect,messages.rect);
     }
-    measure(crate::scenes::file_viewer_scene,"file-viewer");
+    measure(crate::scenes::file_viewer_scene,"file-reader");
     measure(crate::browser_panel::scene,"browser-panel");
     measure(crate::terminal_panel::scene,"terminal-panel");
     measure(crate::scenes::org_beside_scene,"beside-panel");

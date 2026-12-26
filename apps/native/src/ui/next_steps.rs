@@ -252,7 +252,7 @@ pub(super) fn view(
             .pt((AWAY_SIZE-TITLE.line_px())/2.0)
             .child(
                 // `.lc-nextstep__title`: primary, weight 500.
-                text(step.title.clone())
+                text(step.title.clone()).key(format!("next-step-title-{scope}-{idx}"))
                     .font(TITLE)
                     .color(l.c("text-primary"))
                     .wrap(),
