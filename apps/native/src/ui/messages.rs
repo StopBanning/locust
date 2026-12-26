@@ -1648,7 +1648,18 @@ pub(super) struct PlanPeekHover {
 
 #[cfg(test)]
 pub(super) fn job240_hold_plan_peek_for_guard(s: &mut State) {
-    s.plan_peek_hover=Some(PlanPeekHover {key:"synthetic-plan".into(),full_plan:None,button:true,card:false,deadline:None});
+    // A live plan may have arrived before the full record's Plan item.
+    // Without a recorded full plan, the actual live peek remains its
+    // control. Its observer must not reap this corresponding hover.
+    let pane=s.ledger.as_mut().unwrap();
+    pane.items.retain(|item|!matches!(item,ledger::Item::Plan{..}));
+    pane.snapshot.items=pane.items.clone();
+    let live=pane.snapshot.live.as_mut().unwrap();
+    live.detail=Some("step 1 of 2".into());
+    live.plan=Some(vec![locust_core::thread_view::PlanStepView{text:"Inspect the fixture".into(),state:"running"},
+        locust_core::thread_view::PlanStepView{text:"Report the result".into(),state:"pending"}]);
+    let key=live_plan_key(s,&live_for_thread(s).expect("actual live plan"));
+    s.plan_peek_hover=Some(PlanPeekHover {key,full_plan:None,button:true,card:false,deadline:None});
 }
 
 const PLAN_PEEK_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
