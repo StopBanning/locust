@@ -954,6 +954,12 @@ fn remember_route_inner(store: &Store, teammate_id: &str, route: &Value, only_if
         return Ok(());
     }
     let _lock = hold_writes_for(store)?;
+    remember_route_locked(store, teammate_id, route, only_if_missing)
+}
+
+/// Called only with the file's process-shared gate held.
+fn remember_route_locked(store: &Store, teammate_id: &str, route: &Value, only_if_missing: bool) -> Result<(), String> {
+    let valid = || crate::native::safe_id(&json!(teammate_id)).is_some() && is_teammate_route(route);
     let mut file = team_locked(store)?;
     if only_if_missing && !file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|row|
         row["teammateId"] == teammate_id && row.get("route").is_none_or(Value::is_null))) {
@@ -1002,6 +1008,140 @@ pub fn record_owner(store: &Store, mission: &str, who: &str) -> Result<(), Strin
     }
     file["missionOwners"][mission] = json!(who);
     store.save_json("teammates.json", &file)
+}
+
+/// A newly admitted turn can wait for its *ownership receipt*, never the other way round. The
+/// same checked writer is used by the relay after it receives Started. An explicit owner
+/// written while it waits is the answer, not a conflict to overwrite.
+const OWNER_REPAIR_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_OWNER_REPAIRS: usize = 64;
+static OWNER_REPAIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct OwnerRepair;
+impl OwnerRepair {
+    fn begin() -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        OWNER_REPAIRS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n|
+            (n < MAX_OWNER_REPAIRS).then_some(n + 1)).ok()?;
+        Some(Self)
+    }
+}
+impl Drop for OwnerRepair {
+    fn drop(&mut self) {
+        OWNER_REPAIRS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// One bounded revision covers owner entries erased by teammate removal. A
+/// pending start cannot distinguish "never assigned" from "assigned, then
+/// removed" in the map alone. The old file shape means revision zero.
+pub(crate) fn owner_removal_epoch(file: &Value) -> Option<u64> {
+    file.get("ownerRemovalEpoch").map_or(Some(0), Value::as_u64)
+}
+
+/// A durable assignment is conditional on the exact mission still being there and the
+/// original roster member not having been removed. Keep even an unfamiliar present value:
+/// absence and an unreadable/explicitly changed assignment are not the same thing.
+fn started_owner_locked(
+    store: &Store, mission: &str, who: &str, was_rostered: bool, epoch: Option<u64>, route: Option<&Value>,
+) -> Result<(), String> {
+    let mut file = team_locked(store)?;
+    let path = store.write_path(mission).map_err(|e| e.to_string())?;
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        _ => return Err("The conversation's record could not be read.".into()),
+    }
+    if was_rostered && !file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == who)) {
+        return Ok(());
+    }
+    if file.get("missionOwners").is_none() {
+        file["missionOwners"] = json!({});
+    }
+    let current_epoch = owner_removal_epoch(&file);
+    let owners = file["missionOwners"].as_object_mut().ok_or("The teammates file could not be read, so nothing was changed.")?;
+    if !owners.contains_key(mission) {
+        if epoch.is_none() || epoch != current_epoch {
+            return Err("A teammate's ownership changed while this assignment waited.".into());
+        }
+        owners.insert(mission.to_owned(), json!(who));
+        store.save_json("teammates.json", &file)?;
+    }
+    if let Some(route) = route {
+        // The route is itself conditional on having none; neither a delayed
+        // assignment nor its earlier route may overwrite a later deliberate pick.
+        if let Err(error) = remember_route_locked(store, who, route, true) {
+            eprintln!("The route this turn started on was not remembered: {error}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+type OwnerRepairHook = Box<dyn FnOnce() + std::marker::Send>;
+#[cfg(test)]
+thread_local! {
+    static OWNER_REPAIR_HOOKS: std::cell::RefCell<Option<(OwnerRepairHook, OwnerRepairHook)>> =
+        const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn on_owner_repair_for_test(before: impl FnOnce() + std::marker::Send + 'static, after: impl FnOnce() + std::marker::Send + 'static) {
+    OWNER_REPAIR_HOOKS.with(|h| *h.borrow_mut() = Some((Box::new(before), Box::new(after))));
+}
+
+/// Save at once when the gate is free. When a different process is writing, hand
+/// the exact receipt to a bounded worker and return without waiting. A repair
+/// never creates a second mission/turn and never replaces a present owner.
+pub(crate) fn record_started_owner(
+    store: &Store, mission: &str, who: &str, was_rostered: bool, epoch: Option<u64>, route: Option<&Value>,
+    on_failure: impl FnOnce() + std::marker::Send + 'static,
+) {
+    use std::fs::TryLockError;
+    let lock = || crate::shared_write::open(store, "teammates.json");
+    let Ok(file) = lock() else { on_failure(); return; };
+    match file.try_lock() {
+        Ok(()) => {
+            let _gate = crate::shared_write::Locked::new(file);
+            if started_owner_locked(store, mission, who, was_rostered, epoch, route).is_err() { on_failure(); }
+        }
+        Err(TryLockError::WouldBlock) => {
+            let Some(repair) = OwnerRepair::begin() else { on_failure(); return; };
+            let (store, mission, who, route) = (store.clone(), mission.to_owned(), who.to_owned(), route.cloned());
+            // Keep the callback outside the moved closure as well: even a
+            // failure to spawn the worker must be visible to the person.
+            let failed = Arc::new(Mutex::new(Some(on_failure)));
+            let worker_failed = failed.clone();
+            #[cfg(test)]
+            let hooks = OWNER_REPAIR_HOOKS.with(|h| h.borrow_mut().take());
+            let worker = std::thread::Builder::new().name("native-owner-repair".into()).spawn(move || {
+                let _repair = repair;
+                #[cfg(test)]
+                let after = hooks.map(|(before, after)| { before(); after });
+                let deadline = std::time::Instant::now() + OWNER_REPAIR_BUDGET;
+                let result = loop {
+                    match file.try_lock() {
+                        Ok(()) => {
+                            let _gate = crate::shared_write::Locked::new(file);
+                            break started_owner_locked(&store, &mission, &who, was_rostered, epoch, route.as_ref());
+                        }
+                        Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(_) => break Err("The conversation's teammate could not be recorded.".into()),
+                    }
+                };
+                if result.is_err() {
+                    if let Some(notice) = crate::invariants::lock(&worker_failed).take() { notice(); }
+                }
+                #[cfg(test)]
+                if let Some(done) = after { done(); }
+            });
+            if worker.is_err() {
+                if let Some(notice) = crate::invariants::lock(&failed).take() { notice(); }
+            }
+        }
+        Err(_) => on_failure(),
+    }
 }
 
 /// Set a conversation title in `missionTitles` (used by relay `remember_hub`: "<Name>'s replies").
@@ -1278,8 +1418,16 @@ fn remove_teammate_with_cleanup(store:&Store,who:&str,mut cleanup:impl FnMut(Tea
         if let Some(rows) = file["teammates"].as_array_mut() {
             rows.retain(|r| r["teammateId"] != who);
         }
+        let mut removed_owner = false;
         if let Some(owners) = file["missionOwners"].as_object_mut() {
+            let before = owners.len();
             owners.retain(|_, v| v != who);
+            removed_owner = owners.len() != before;
+        }
+        if removed_owner {
+            let next = owner_removal_epoch(&file).and_then(|n| n.checked_add(1))
+                .ok_or("The teammate ownership revision could not be read.")?;
+            file["ownerRemovalEpoch"] = json!(next);
         }
         store.save_json("teammates.json", &file)?;
     }
