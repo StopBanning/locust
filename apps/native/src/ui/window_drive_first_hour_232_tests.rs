@@ -132,7 +132,7 @@ fn job232_d_first_hour_survives_each_discovery_and_the_same_conversation_reopens
     let store=Store::new(root.join("native"),root.join("electron")).unwrap();
     store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[],"missionOwners":{},"settings":{}})).unwrap();
     native::set_open_folder(&store,&work).unwrap();
-    let guard=native::hooks::install(store.clone(),fake("m1-app-server.py","success"));
+    let guard=native::hooks::install(store.clone(),fake("m1-app-server.py","first-hour"));
     MODEL_REQUEST.with(|request| request.set(Some(first_hour_models)));
     let found=Arc::new(Mutex::new(vec![agent("opencode","OpenCode",Probe::Missing),agent("codex","Codex CLI",Probe::Missing)]));
     let service=standin_discovery(found.clone());
@@ -195,8 +195,11 @@ fn job232_d_first_hour_survives_each_discovery_and_the_same_conversation_reopens
     settle(&mut rt);
     let drawn=|rt:&Runtime<State>,text:&str|rt.elements().into_iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains(text)));
     assert!(drawn(&rt,"Synthetic prompt") && drawn(&rt,"Hello world"));
-    let first=rt.state.ledger.as_ref().unwrap().snapshot.turn_metas[0].mission_id.clone();
-    let _guard=scenario(&store,guard,"resume");
+    let first_meta=&rt.state.ledger.as_ref().unwrap().snapshot.turn_metas[0];
+    assert_eq!(first_meta.mode.as_deref(),Some("accept-edits"));
+    assert_eq!(first_meta.sandbox,"workspace-write");
+    let first=first_meta.mission_id.clone();
+    let _guard=scenario(&store,guard,"resume-first-hour");
     type_and_send(&mut rt,"Synthetic follow-up");
     pump(&mut rt,"first-hour second answer",|s|s.flight.is_none()&&s.ledger.as_ref().is_some_and(|p|!p.loading&&!p.snapshot.running&&p.snapshot.turn_metas.len()==2));
     settle(&mut rt);

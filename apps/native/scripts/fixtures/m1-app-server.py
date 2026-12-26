@@ -30,9 +30,10 @@ cold = scenario == 'cold'
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
 no_model = scenario == 'no-model'
-if approving or scenario == 'resume-undone' or rewinding or cold or sealed_mode or no_model or scenario == 'auto':
+first_hour = scenario in ('first-hour', 'resume-first-hour')
+if approving or scenario == 'resume-undone' or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
     base = 'success'
-SANDBOX = 'workspace-write' if (approving or qa_mode or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached')) else 'read-only'
+SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
 if scenario == 'auto':
     SANDBOX = 'danger-full-access'
