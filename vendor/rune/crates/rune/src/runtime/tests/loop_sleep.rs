@@ -179,3 +179,72 @@ fn delayed_opacity_handoff_never_overprints_the_outgoing_label() {
         }
     }
 }
+
+// Job237: the actual uncapped SlideEased staircase is paint-only at its
+// discontinuities. External paints still sample its original curve, while a
+// sloped segment and a genuinely moving spring must keep display frames.
+const JOB237_STAIR: &[[f32; 2]] = &[
+    [0.0, 0.0], [0.25, 0.0], [0.25, 0.4], [0.5, 0.4],
+    [0.5, 0.8], [0.75, 0.8], [0.75, 0.4], [1.0, 0.4], [1.0, 0.0]
+];
+
+fn job237_loop_scene(s: &(bool, bool, f32), _: &mut Cx<(bool, bool, f32)>) -> El {
+    let easing = if s.0 { crate::Easing::Piecewise(&[[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]]) }
+        else { crate::Easing::Piecewise(JOB237_STAIR) };
+    col().size(100.0, 100.0)
+        .child(el().key("actual-stair").size(20.0, 20.0).fill(Color::WHITE).time_scale(s.2)
+            .looping(crate::LoopSpec::slide(1.0, [0.0, 0.0], [0.0, 1.0]).easing(easing)))
+        .child(el().key("actual-fade").size(20.0, 20.0).fill(Color::WHITE)
+            .opacity(if s.1 { 0.3 } else { 1.0 }).animate_layout())
+}
+
+#[test]
+fn job237_staircase_wakes_at_real_steps_and_same_time_paints_are_identical() {
+    let make = || Runtime::new((false, false, 1.0), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
+    let mut sparse = make();
+    let mut dense = make();
+    assert!(!sparse.frame(0.0), "no display-rate animation for a settled staircase");
+    dense.frame(0.0);
+    let original = sparse.presented("actual-stair").unwrap().0;
+    let close = |at: Option<f64>, want: f64| assert!((at.unwrap() - want).abs() < 1e-6, "{at:?} != {want}");
+    close(sparse.wake_deadline(), 0.25);
+    sparse.frame(0.10);
+    close(sparse.wake_deadline(), 0.25); // an unrelated frame cannot defer its step
+    assert_eq!(sparse.presented("actual-stair").unwrap().0, original);
+    for at in [0.24, 0.26, 0.49, 0.51, 0.74, 0.76, 0.99, 1.01, 1.26] {
+        while dense.clock + 1.0 / 60.0 < at { dense.frame(1.0 / 60.0); }
+        dense.frame(at - dense.clock);
+        sparse.frame(at - sparse.clock);
+        assert_eq!(dense.presented("actual-stair").unwrap(), sparse.presented("actual-stair").unwrap(),
+            "a faster external paint must not change the sampled geometry/ink at {at}");
+        assert_eq!(dense.instances.iter().map(|i| (i.rect, i.fill)).collect::<Vec<_>>(),
+            sparse.instances.iter().map(|i| (i.rect, i.fill)).collect::<Vec<_>>());
+        assert!(!sparse.animating);
+        assert!(sparse.wake_deadline().unwrap() > sparse.clock);
+    }
+    sparse.set_system_reduced_motion(true);
+    sparse.frame(0.0);
+    assert_eq!(sparse.wake_deadline(), None);
+    sparse.set_system_reduced_motion(false);
+    sparse.frame(0.0);
+    assert!(sparse.wake_deadline().is_some());
+    sparse.window_focus(false);
+    sparse.frame(0.0);
+    assert_eq!(sparse.wake_deadline(), None);
+}
+
+#[test]
+fn job237_continuous_curve_and_real_fade_keep_display_frames_but_scaled_step_sleeps() {
+    let mut sloped = Runtime::new((true, false, 1.0), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
+    assert!(sloped.frame(0.0), "a curve with a slope stays on display frames even before its slope starts");
+    assert!(sloped.wake_audit_animations().contains(&"loop"));
+    let mut slowed = Runtime::new((false, false, 0.5), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
+    assert!(!slowed.frame(0.0));
+    assert!((slowed.wake_deadline().unwrap() - 0.5).abs() < 1e-6, "the next local step uses the node's clock scale");
+    slowed.update(|s, _| s.1 = true);
+    assert!(slowed.frame(1.0 / 60.0), "the independent fade needs display frames");
+    assert!(slowed.wake_audit_animations().contains(&"tracks"));
+    let mut paused = Runtime::new((false, false, 0.0), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
+    assert!(!paused.frame(0.0));
+    assert_eq!(paused.wake_deadline(), None, "a held local clock cannot reach its next step");
+}

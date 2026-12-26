@@ -227,3 +227,29 @@ fn a_cover_rig_started_again_keeps_its_painted_body() {
     next.paint(FaceDrawing::Bot { shape, face, hue, size: size * 2.0, light_theme, presence, ring });
     assert_eq!(next.paints, painted + 1, "a bigger body is painted again");
 }
+
+#[test]
+fn job237_home_float_plateaus_are_exact_and_the_authored_loop_has_a_deadline() {
+    let spec = ghost_float();
+    let rune::LoopKind::SlideEased { easing: rune::Easing::Piecewise(points), .. } = spec.kind else {
+        panic!("the real Home float is a staircase");
+    };
+    assert!(points.windows(2).all(|w| w[0][0] == w[1][0] || w[0][1] == w[1][1]),
+        "every authored interval between jumps is an actual plateau");
+    let mut rt = rune::Runtime::new((), |_, _| rune::col().child(rune::el().key("home-float")
+        .size(80.0, 80.0).fill(rune::Color::WHITE).looping(ghost_float())),
+        (200.0, 200.0), rune::Env::new(true, 1.0));
+    assert!(!rt.frame(0.0), "the actual Home staircase is not a display-rate loop");
+    let first = rt.presented("home-float").unwrap().0[1];
+    let next = rt.wake_deadline().unwrap();
+    let expected = spec.period / 110.0;
+    assert!((next - expected).abs() < 1e-6, "first keyframe step, not a new frame cap");
+    rt.frame(next * 0.5);
+    assert_eq!(rt.presented("home-float").unwrap().0[1], first);
+    assert!((rt.wake_deadline().unwrap() - next).abs() < 1e-6);
+    rt.frame(next * 0.5 + 1e-7);
+    let phase = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("home-float")).unwrap().loop_phase.unwrap();
+    let want = first - 80.0 * rune::Easing::Piecewise(points).eval(phase as f32);
+    assert!((rt.presented("home-float").unwrap().0[1] - want).abs() < 1e-5,
+        "actual position follows the same sampled curve");
+}
