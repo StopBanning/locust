@@ -373,7 +373,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     })
                     .on_layout_tx(note_reply_box)
                     .child(
-                        row().w_full().justify_center().child(
+                        // CSS's thread gutter keeps the hanging face clear
+                        // of the sidebar (shell.css:721–735,1333–1337).
+                        // Keep an extra seat at the viewport edge, not in
+                        // the shared message-column calculation.
+                        row().w_full().px(8.0).justify_center().child(
                             searched(s, p, col()
                                 .w_full()
                                 .items_center()
@@ -2521,7 +2525,9 @@ pub(super) fn thread_width(window: f32, compact: bool) -> f32 {
 pub(super) const THREAD_MAX: f32 = 840.0 + 48.0;
 
 fn column(inner: El, width: f32) -> El {
-    row().w_full().justify_center().child(inner.max_w(width + 48.0))
+    // The message box and reading column keep their shared edge when a
+    // side panel uses the remaining width.
+    row().w_full().px(8.0).justify_center().child(inner.max_w(width + 48.0))
 }
 
 /// `@container lc-workhead (max-width: 560px)` (shell.css:672): one answer for the role, the name's room and Commit's word.
