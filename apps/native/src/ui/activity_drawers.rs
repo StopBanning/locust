@@ -2540,16 +2540,17 @@ mod tests {
         }
         let mut s = State::default();
         s.activity_open.insert("conv/group/step".into(), true);
-        let said = group_text(&items, &mut s);
-        assert!(said.contains("+2 \u{2212}2"), "{said}");
+        let nodes = group_nodes(&items, &mut s);
+        let said = nodes.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
+        counted_row(&nodes, "fold/conv/host/file/0", &["README.md", "+2", "−2"]);
         assert!(!said.contains("+3"), "{said}");
         assert!(said.contains("Step change"), "{said}");
-        assert!(!said.contains("+1 \u{2212}1"), "{said}");
+        assert!(!nodes.iter().any(|e| e.key.as_deref()==Some("fold/conv/step/file/0")));
         s.activity_open.insert("conv/step/step".into(), true);
-        assert!(group_text(&items, &mut s).contains("+1 \u{2212}1"));
+        counted_row(&group_nodes(&items, &mut s), "fold/conv/step/file/0", &["README.md", "+1", "−1"]);
     }
 
-    fn group_text(items: &[ledger::Item], s: &mut State) -> String {
+    fn group_nodes(items: &[ledger::Item], s: &mut State) -> Vec<rune::ElementInfo> {
         let taken = std::mem::take(s);
         let mut rt = rune::Runtime::new(
             (taken, items.to_vec()),
@@ -2558,14 +2559,27 @@ mod tests {
             rune::Env::new(true, 1.0),
         );
         rt.frame(0.0);
-        let out = rt
-            .elements()
-            .into_iter()
-            .filter_map(|e| e.text)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let out = rt.elements();
         *s = rt.state.0;
         out
+    }
+
+    fn group_text(items: &[ledger::Item], s: &mut State) -> String {
+        group_nodes(items, s).into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
+    }
+
+    // ActivityCard.tsx:570–587 puts name, optional status, large fact and
+    // counts in separate cells. Check all actual row descendants in order:
+    // a flat old label must not satisfy the count and position witnesses.
+    fn counted_row(nodes: &[rune::ElementInfo], key: &str, wanted: &[&str]) {
+        let matches: Vec<_> = nodes.iter().filter(|e| e.key.as_deref() == Some(key) && !e.exiting).collect();
+        assert_eq!(matches.len(), 1, "one counted row: {key}");
+        let root = matches[0];
+        let prefix = format!("{}/", root.path);
+        let cells: Vec<_> = nodes.iter().filter(|e| e.path.starts_with(&prefix) && !e.exiting)
+            .filter_map(|e| e.text.as_deref().filter(|t| !t.trim().is_empty()).map(|t| (t,e.rect))).collect();
+        assert_eq!(cells.iter().map(|(t,_)| *t).collect::<Vec<_>>(), wanted, "{key}: {cells:?}");
+        assert!(cells.windows(2).all(|pair| pair[0].1[0] <= pair[1].1[0]), "cells read left to right: {cells:?}");
     }
 
     // Ported from renderer/src/the-newest-group-stays-folded.test.tsx & a-growing-group-shows-its-rows.test.tsx
@@ -2752,13 +2766,15 @@ mod tests {
         let items = vec![helper];
         let mut s = State::default();
         s.activity_open.insert("conv/group/h1".into(), true);
-        let shut = group_text(&items, &mut s);
-        assert!(shut.contains("1 call"), "{shut}");
-        assert!(!shut.contains("What the helper did"), "folded until pressed: {shut}");
+        let shut = group_nodes(&items, &mut s);
+        assert!(shut.iter().any(|e| e.text.as_deref()==Some("1 call")));
+        assert!(!shut.iter().any(|e| e.label.as_deref()==Some("What the helper did")), "folded until pressed");
         let key = activity_drawer_key("conv", &items[0]);
         s.activity_open.insert(key, true);
-        let open = group_text(&items, &mut s);
-        assert!(open.contains("What the helper did") && open.contains("**/*") && open.contains("done"), "{open}");
+        let open = group_nodes(&items, &mut s);
+        assert!(open.iter().any(|e| e.role=="list" && e.label.as_deref()==Some("What the helper did")));
+        assert!(open.iter().any(|e| e.text.as_deref()==Some("**/*")));
+        assert!(open.iter().any(|e| e.key.as_deref()==Some("helper-call-result/g1") && e.text.as_deref()==Some("done")));
     }
     fn mounted_helper_calls() -> rune::Runtime<State> {
         fn view(s: &State, _: &mut rune::Cx<State>) -> El {
@@ -2863,7 +2879,7 @@ mod tests {
         let rt = mounted_helper_calls();
         let rows = rt.elements();
         assert!(rows.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("1 call"))), "count is named on the collapsed helper row");
-        assert!(!rows.iter().any(|e| e.text.as_deref() == Some("What the helper did")), "helper calls must start closed");
+        assert!(!rows.iter().any(|e| e.label.as_deref() == Some("What the helper did")), "helper calls must start closed");
     }
 
     // case: open onto each call, one step in, saying how it ended
@@ -2879,10 +2895,11 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(0.016);
         let rows = rt.elements();
-        assert!(rows.iter().any(|e| e.text.as_deref() == Some("What the helper did")), "press exposes the helper calls");
+        assert!(rows.iter().any(|e| e.role == "list" && e.label.as_deref() == Some("What the helper did")), "press exposes the helper calls");
         let glob = rows.iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("**/*"))).expect("expanded helper exposes its Glob");
         assert!(glob.rect[0] > head[0], "the Glob starts inside the helper's inset");
-        assert!(glob.text.as_deref().unwrap().contains("done"), "the expanded Glob reports done");
+        let done = rows.iter().find(|e| e.key.as_deref()==Some("helper-call-result/g1") && e.text.as_deref()==Some("done")).expect("the expanded Glob reports done");
+        assert!(done.rect[0] > glob.rect[0] + glob.rect[2], "the outcome follows its own call");
     }
 
     #[test]
@@ -2906,8 +2923,9 @@ mod tests {
         }
         let mut s = State::default();
         s.activity_open.insert("conv/group/t1".into(), true);
-        let said = group_text(&[item], &mut s);
-        assert!(said.contains("src/billing.ts MODIFIED +1 \u{2212}1"), "{said}");
+        let nodes = group_nodes(&[item], &mut s);
+        counted_row(&nodes, "fold/conv/t1/file/0", &["billing.ts", "+1", "−1"]);
+        let said = nodes.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
         assert!(said.contains("old") && said.contains("new"), "{said}");
         assert!(!said.contains("900") && !said.contains("change not reported"), "{said}");
     }
@@ -2921,8 +2939,11 @@ mod tests {
         let mut second = first.clone();
         if let ledger::Item::Tool { detail, .. } = &mut second { detail.id="t2".into(); }
         let mut s=State::default(); s.activity_open.insert("conv/group/t1".into(),true);
-        let said=group_text(&[first,second],&mut s);
-        assert_eq!(said.matches("notes.md MODIFIED +1").count(),1,"{said}");
+        let nodes=group_nodes(&[first,second],&mut s);
+        let matching: Vec<_> = nodes.iter().filter(|e| e.role=="button" && e.key.as_ref().is_some_and(|k| k.starts_with("fold/conv/") && k.ends_with("/file/0"))).collect();
+        assert_eq!(matching.len(),1,"one file row after repeated patch receipt");
+        counted_row(&nodes,matching[0].key.as_deref().unwrap(), &["notes.md", "+1"]);
+        let said = nodes.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
         assert!(!said.contains("+2"),"{said}");
     }
 
@@ -2941,16 +2962,17 @@ mod tests {
         item
     }
 
-    fn opened(item: ledger::Item) -> String {
+    fn opened(item: ledger::Item) -> Vec<rune::ElementInfo> {
         let mut s = State::default();
         s.activity_open.insert("conv/group/t1".into(), true);
-        group_text(&[item], &mut s)
+        group_nodes(&[item], &mut s)
     }
 
     #[test]
     fn never_says_0_with_a_deletion_count_when_lines_were_added_in_a_recorded_large_rewrite() {
-        let said = opened(edit(cut_lines(), 1700, 1700, true));
-        assert!(said.contains("src/big.ts MODIFIED · large +1700 \u{2212}1700"), "{said}");
+        let nodes = opened(edit(cut_lines(), 1700, 1700, true));
+        counted_row(&nodes,"fold/conv/t1/file/0",&["big.ts","large","+1700","−1700"]);
+        let said = nodes.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
         assert!(!said.contains("+0"), "{said}");
         assert!(!said.contains("\u{2212}747"), "{said}");
     }
@@ -2958,9 +2980,10 @@ mod tests {
     #[test]
     fn shows_no_counts_and_lets_large_say_it_when_true_counts_cannot_be_known() {
         let text = format!("{}\n--- a/src/other.ts\n+++ b/src/other.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n", cut_lines());
-        let said = opened(edit(text, 1701, 1701, true));
-        // Electron reads this cut patch as one file (the hunk's counts decide) and, one file, trusts the tool's total.
-        assert!(said.contains("src/big.ts MODIFIED · large"), "{said}");
+        let nodes = opened(edit(text, 1701, 1701, true));
+        // Each cut file has no knowable individual counts, so only large is drawn.
+        counted_row(&nodes,"fold/conv/t1/file/0",&["big.ts","large"]);
+        let said = nodes.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
         assert!(!said.contains("+0"), "{said}");
         assert!(!said.contains("\u{2212}747"), "{said}");
     }
@@ -2972,8 +2995,9 @@ mod tests {
         if let ledger::Item::Tool { summary, .. } = &mut item {
             *summary = "src/small.ts".into();
         }
-        let said = opened(item);
-        assert!(said.contains("src/small.ts MODIFIED +2 \u{2212}1"), "{said}");
+        let nodes = opened(item);
+        counted_row(&nodes,"fold/conv/t1/file/0",&["small.ts","+2","−1"]);
+        let said = nodes.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
         assert!(!said.contains("large"), "{said}");
     }
 
