@@ -122,6 +122,7 @@ fn job236_signed_out_thread_mounts_the_runtimes_own_sign_in_and_hides_it_during_
     assert_eq!((sentence.text_style.unwrap().size,sentence.text_color),(13.0,Some(l.c("text-muted"))));
     assert!((title.rect[0]-press.rect[0]-13.0).abs()<0.75);
     assert!((press.rect[3]-title.rect[3]-10.0).abs()<0.75);
+    assert!((press.rect[1]+press.rect[3]/2.0-sentence.rect[1]-sentence.rect[3]/2.0).abs()<0.75);
     assert_eq!((press.fill,press.border,press.border_width),(l.c("bg-control"),l.c("border-control"),1.0));
     assert_eq!((press.role,press.label.as_deref(),press.help.as_deref()),("button",Some("Sign in"),Some("Opens a window that runs: claude")));
     eprintln!("signed-out note {:?}, sentence {:?}, Sign in {:?}",note.rect,sentence.rect,press.rect);
