@@ -1197,8 +1197,11 @@ fn handle_scoped_reply_link(s:&mut State,url:&str,can_draft:bool,chip_reply:u64,
     if let Some(side)=side {
         if !side.active(s){return;}
         if let Some(target)=file_target(url){side.open(s,target);return;}
+        // Beside has no status editing or arbitrary-scheme action. Preserve its
+        // original web-only road, even when a URL happens to look like a mark.
+        if !locust_core::published_links::is_web_link(url){return;}
     }
-    if crate::markdown_prep::status_of_link(url).is_none() && !crate::markdown_prep::is_own_mark(url) && file_target(url).is_none() {
+    if side.is_some() || (crate::markdown_prep::status_of_link(url).is_none() && !crate::markdown_prep::is_own_mark(url) && file_target(url).is_none()) {
         let scope = reply_link_scope(s, side);
         crate::published_cards::open_web_link(s,url);
         // ThreadItems.tsx:71–99: the web call's refusal belongs beside the link
