@@ -4,7 +4,7 @@
 //! and size (`bot_material::lit_body`), and a moving face only resamples that picture to its pose.
 
 use super::a_plush_bot_is_soft_lit_fur_not_a_flat_fill_tests::{at, band, body, luminance, snap};
-use super::bot_body::{BODY_OVERSCAN, draw_bot_body, static_bot_body};
+use super::bot_body::{BODY_OVERSCAN, draw_bot_body, kept_still_bodies, static_bot_body};
 use super::bot_material::{self, BodyKey, Outlines};
 use super::{BotDrawSpec, draw_bot_face_shape, draw_bot_shape};
 use locust_core::bot_spec::{BotFace, outline_of, parse_svg_subpaths};
@@ -52,6 +52,22 @@ fn a_still_face_shares_one_picture_across_rebuilds() {
     // Control: another hue is another picture.
     let c = static_bot_body("blob", "rose", 40.0, false, false, 2.0);
     assert_ne!(format!("{a:?}"), format!("{c:?}"));
+}
+
+/// The pictures are the whole program's, 64 of them, and all of them used to go when one more came: a face on screen was
+/// painted again, and twice in one frame when they went between its two places.
+#[test]
+fn a_still_face_in_use_keeps_its_picture_however_many_others_come() {
+    let shown = || format!("{:?}", static_bot_body("blob", "teal", 41.0, false, false, 1.0));
+    let other = |n: u32| format!("{:?}", static_bot_body("circle", "rose", 8.0 + n as f32, false, false, 1.0));
+    let (first, unused) = (shown(), other(0));
+    for n in 1..80 {
+        other(n);
+        assert_eq!(shown(), first, "after {n} others");
+    }
+    assert_eq!(kept_still_bodies(), 64);
+    // Control: the one nobody asked for again made room, and is painted anew.
+    assert_ne!(other(0), unused);
 }
 
 #[test]

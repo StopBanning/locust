@@ -1143,7 +1143,7 @@ pub(super) fn diagram_scene(s: &mut State) {
             ledger::Item::Assistant {
                 item_id: "diagram-example".into(),
                 r#final: true,
-                text: "Here is how a deploy runs:\n\n```mermaid\ngraph LR\n  A[Push] --> B[Tests] --> C[Staging]\n```\n\nStaging goes first.\n\n```mermaid\nkanban\n  Todo\n```\n".into(),
+                text: "Here is how a deploy runs:\n\n```mermaid\ngraph LR\n  A[Push] --> B[Tests] --> C[Staging]\n```\n\nStaging goes first.\n\n```mermaid\nkanban\n  todo[Todo]\n    Tag the release\n  doing[In progress]\n    Run the tests\n  done[Done]\n    Merge the fix\n```\n".into(),
             },
         ];
     }
