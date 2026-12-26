@@ -3514,3 +3514,7 @@ mod shown_text_rebuild_tests;
 #[cfg(test)]
 #[path = "thread_time_marker_tests.rs"]
 mod thread_time_marker_tests;
+
+#[cfg(test)]
+#[path = "job240_prefix_memo_tests.rs"]
+mod job240_prefix_memo_tests;
