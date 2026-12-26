@@ -724,6 +724,8 @@ pub(super) struct State {
     pub(super) shell_output_copied: HashMap<String, crate::activity_drawers::ShellOutputCopy>,
     /// ReplyDiagram Code tab is selected when true; keyed by fence source hash.
     pub(super) diagram_code_tab: HashMap<u64, bool>,
+    /// The pages in replies whose Code tab is selected (ReplyPage.tsx `tab`), by their stage's key.
+    pub(super) reply_page_code: std::collections::HashSet<String>,
     /// Decodes math/PDF/attachment PNGs for Markdown images (set in setup).
     pub(super) image_cache: Option<std::sync::Arc<rune::ImageCache>>,
     /// Pictures a step or reply draws, by (conversation folder, path as written): the handle keeps the decode alive
@@ -1193,6 +1195,7 @@ impl Default for State {
             copy_feedback: None,
             shell_output_copied: HashMap::new(),
             diagram_code_tab: HashMap::new(),
+            reply_page_code: Default::default(),
             image_cache: None,
             thread_pictures: std::cell::RefCell::new(HashMap::new()),
             link_pictures: LinkPictures::default(),

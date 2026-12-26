@@ -202,9 +202,9 @@ fn a_page_that_cannot_run_says_why_in_its_place() {
     let mut s = State::default();
     let (_t, work) = temp("outside");
     let owner = Owner { conversation: "c".into(), folder: Some(work) };
-    assert!(start(&mut s, &Drawn { path: "../elsewhere.html".into(), owner: owner.clone() }).is_err());
+    assert!(start(&mut s, &Drawn { path: "../elsewhere.html".into(), owner: owner.clone(), html: None }).is_err());
     assert!(host(&s).tabs.is_empty());
-    let nowhere = Drawn { path: "index.html".into(), owner: Owner { folder: None, ..owner } };
+    let nowhere = Drawn { path: "index.html".into(), owner: Owner { folder: None, ..owner }, html: None };
     assert_eq!(start(&mut s, &nowhere), Err(NO_FOLDER.to_owned()));
 }
 

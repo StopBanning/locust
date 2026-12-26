@@ -166,54 +166,43 @@ pub fn prepare_math_with_inline(
     let mut images = HashMap::new();
     let mut inline_baselines = HashMap::new();
     let mut out = String::with_capacity(body.len());
-    let mut fenced = false;
-    let mut fence_ticks = 0usize;
+    let mut fence = crate::markdown_prep::Fenced::default();
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
     let mut index = 0usize;
     while index < lines.len() {
         let line = lines[index];
         index += 1;
+        if fence.holds(line) {
+            out.push_str(line);
+            continue;
+        }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         let newline = &line[trimmed.len()..];
-        if !fenced {
-            if let Some(ticks) = opening_fence(trimmed.trim_start()) {
-                fenced = true;
-                fence_ticks = ticks;
-                out.push_str(line);
-                continue;
-            }
-            // A quote's `> ` or a list item's indent: math drawn on such a line stays inside it.
-            let (prefix, content) = line_prefix(trimmed);
-            let pad = prefix.is_empty();
-            let ink = MathInk { dark, quoted: prefix.contains('>') };
-            // A displayed equation opening the line, closed on it or on a later one (agentText.ts's
-            // 'math' block): only when nothing but punctuation follows the close.
-            if let Some((tex, last)) = take_display_block(&lines, index - 1) {
-                out.push_str(prefix);
-                push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
-                let end = lines[last];
-                out.push_str(&end[end.trim_end_matches(['\r', '\n']).len()..]);
-                index = last + 1;
-                continue;
-            }
-            // Display math that opens the line.
-            if let Some((tex, rest)) = take_display_line(content) {
-                out.push_str(prefix);
-                push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
-                out.push_str(rest);
-                out.push_str(newline);
-                continue;
-            }
+        // A quote's `> ` or a list item's indent: math drawn on such a line stays inside it.
+        let (prefix, content) = line_prefix(trimmed);
+        let pad = prefix.is_empty();
+        let ink = MathInk { dark, quoted: prefix.contains('>') };
+        // A displayed equation opening the line, closed on it or on a later one (agentText.ts's
+        // 'math' block): only when nothing but punctuation follows the close.
+        if let Some((tex, last)) = take_display_block(&lines, index - 1) {
             out.push_str(prefix);
-            rewrite_inline(&mut out, &mut images, &mut inline_baselines, content, ink, pad);
-            out.push_str(newline);
-        } else {
-            if closing_fence(trimmed.trim_start(), fence_ticks) {
-                fenced = false;
-                fence_ticks = 0;
-            }
-            out.push_str(line);
+            push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
+            let end = lines[last];
+            out.push_str(&end[end.trim_end_matches(['\r', '\n']).len()..]);
+            index = last + 1;
+            continue;
         }
+        // Display math that opens the line.
+        if let Some((tex, rest)) = take_display_line(content) {
+            out.push_str(prefix);
+            push_math(&mut out, &mut images, &mut inline_baselines, &tex, true, ink, pad);
+            out.push_str(rest);
+            out.push_str(newline);
+            continue;
+        }
+        out.push_str(prefix);
+        rewrite_inline(&mut out, &mut images, &mut inline_baselines, content, ink, pad);
+        out.push_str(newline);
     }
     (out, images, inline_baselines)
 }
@@ -246,24 +235,6 @@ fn push_math(
         }
         None => out.push_str(&fallback_tex(tex, display)),
     }
-}
-
-fn opening_fence(line: &str) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut ticks = 0usize;
-    while ticks < bytes.len() && bytes[ticks] == b'`' {
-        ticks += 1;
-    }
-    if ticks >= 3 { Some(ticks) } else { None }
-}
-
-fn closing_fence(line: &str, ticks: usize) -> bool {
-    let bytes = line.as_bytes();
-    let mut n = 0usize;
-    while n < bytes.len() && bytes[n] == b'`' {
-        n += 1;
-    }
-    n >= ticks && line[n..].trim().is_empty()
 }
 
 /// A line's quote markers and indent, and what follows them.

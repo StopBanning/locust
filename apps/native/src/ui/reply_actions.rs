@@ -295,6 +295,15 @@ fn copy_button_after_reading_label(label: &'static str, body: String, p: &Palett
         .on_press_tx(move |_s: &mut State, tx| request_copy(tx, body.clone()))
 }
 
+/// Copy for code that stands outside a code block's own corner; `what` is what it copies, as it is spoken.
+pub(super) fn copy_code_button(s: &State, code: &str, what: &str, p: &Palette) -> El {
+    let said = copy_label(s.copy_feedback.as_ref(), code, Instant::now());
+    let kept = code.to_owned();
+    copy_button_after_reading_label(said, kept.clone(), p)
+        .label(copy_accessible_name(said, what))
+        .on_key(crate::sidebar::enter_on_conversation_button(move |_, tx| request_copy(tx, kept.clone())))
+}
+
 pub(super) fn open_file(s: &mut State, target: FileTarget) {
     let root = if locust_core::image_files::is_image_path(&target.path) {
         crate::activity_drawers::foot_workspace(s).map(PathBuf::from)
@@ -1719,6 +1728,8 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let file_menu_owner = if side.is_some(){None}else{inline_file_menu::owner(s)};
     let link_status=crate::pull_request_chip::reply_statuses(s,body,p);
     let side_page_controls = side.is_none();
+    // A whole page in a teammate's reply runs in it (ThreadItems.tsx:438-441).
+    let stages = std::rc::Rc::new(std::cell::RefCell::new(if side.is_none() && pictures_linked { crate::reply_page_ui::stages(s, &prepared, p) } else { Default::default() }));
     let render_md_chunk = |chunk: String, chunk_base: usize| -> El {
         let frame_palette = page;
         let picture_palette = page;
@@ -1792,124 +1803,45 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                     ));
                     // ReplyDiagram.tsx:54-84: one framed card, a bar with the two tabs in their track and the kind at its
                     // right, a hairline under it, then the drawing's stage or its text (shell.css:23131-23228).
-                    let p = &palette;
-                    let l = crate::look::controls::Look::of(p);
-                    let size = l.t.px("text-description");
-                    let words = rune::TextStyle { size, ..l.ty.body }.lh(size * type_::LEADING);
+                    let l = crate::look::controls::Look::of(&palette);
+                    let words = crate::reply_figure::words(&l);
                     let tab = |name: &'static str, chosen: bool, code: bool, end: &str| {
-                        row()
-                            .key(format!("diagram-{}/tab-{end}", index))
-                            .role("tab")
-                            .label(name)
-                            .focusable(true)
-                            .focus_selected(chosen)
-                            .focus_ring(2.0, 1.0, l.c("text-secondary"))
-                            .cursor(rune::Cursor::Pointer)
-                            .hover_group()
-                            .px(10.0)
-                            .py(3.0)
-                            .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
-                            .fill(if chosen { l.c("bg-control") } else { Color::TRANSPARENT })
-                            .child(
-                                text(name)
-                                    .font(words)
-                                    .color(l.c(if chosen { "text-primary" } else { "text-secondary" }))
-                                    .group_color(l.c("text-primary")),
-                            )
-                            .on_press(move |s: &mut State| {
-                                s.diagram_code_tab.insert(key, code);
-                            })
+                        crate::reply_figure::tab(&l, format!("diagram-{index}/tab-{end}"), name, chosen, move |s: &mut State, _: &mut Tx| {
+                            s.diagram_code_tab.insert(key, code);
+                        })
                     };
-                    let track = row()
-                        .key(format!("diagram-{}/tabs", index))
-                        .gap(2.0)
-                        .padding(2.0)
-                        .radius(crate::look::shape::REPLY_DIAGRAM_TAB_TRACK)
-                        .fill(l.c("bg-field"))
-                        .role("tablist")
-                        .label(crate::diagram::TABS_ARIA)
-                        .child(tab(crate::diagram::TAB_DIAGRAM, !code_on, false, "diagram"))
-                        .child(tab(crate::diagram::TAB_CODE, code_on, true, "code"));
-                    let mut bar = row()
-                        .key(format!("diagram-{}/bar", index))
-                        .w_full()
-                        .center_y()
-                        .gap(10.0)
-                        .pt(6.0)
-                        .pr(8.0)
-                        .pb(6.0)
-                        .pl(6.0)
-                        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-card"))
-                        .border_layout()
-                        .child(track);
+                    let mut bar = crate::reply_figure::bar(&l, format!("diagram-{index}/bar")).child(
+                        crate::reply_figure::track(&l, format!("diagram-{index}/tabs"), crate::diagram::TABS_ARIA)
+                            .child(tab(crate::diagram::TAB_DIAGRAM, !code_on, false, "diagram"))
+                            .child(tab(crate::diagram::TAB_CODE, code_on, true, "code")),
+                    );
                     if frame.open {
                         // Electron shows this while its WebView draws. An unclosed Mermaid fence reaches the
                         // reply as plain code (diagram::prepare_reply_markdown), so this is only for a fence
                         // rune-kit still counts as open.
                         bar = bar.child(text(crate::diagram::WAITING).font(words).color(l.c("text-muted")));
                     }
-                    bar = bar.child(rune::spacer()).child(
-                        text(kind)
-                            .key(format!("diagram-{}/kind", index))
-                            .pr(4.0)
-                            .font(words)
-                            .color(l.c("text-muted")),
-                    );
+                    bar = bar.child(rune::spacer())
+                        .child(text(kind).key(format!("diagram-{index}/kind")).pr(4.0).font(words).color(l.c("text-muted")));
                     let body = if code_on {
-                        // Its text as `.lc-code` draws it, without the card this frame already is
-                        // (`.lc-replypage__code`, shell.css:23198-23204): plain source, never a ```mermaid fence again.
-                        col()
-                            .key(format!("diagram-{}/code", index))
-                            .w_full()
-                            .fill(l.c("diff-surface"))
-                            .child(
-                                col().key("scroll").w_full().max_h(480.0).scroll_xy().child(
-                                    // The badge stands over the top right corner; a long line ends before it.
-                                    col().px(12.0).py(10.0).pr(96.0).child(
-                                        text(frame.source.to_owned())
-                                            .font(type_::REPLY_CODE)
-                                            .color(p.secondary)
-                                            .selectable(true)
-                                            .no_wrap(),
-                                    ),
-                                ),
-                            )
-                            .child(
-                                col()
-                                    .pin(None, Some(6.0), Some(8.0), None)
-                                    .px(6.0)
-                                    .py(1.0)
-                                    .radius(crate::look::shape::CODE_LANGUAGE_CHIP_CORNER)
-                                    .fill(l.c("bg-raised-2"))
-                                    .border(1.0, l.c("border-hairline"))
-                                    .child(text("MERMAID").font(type_::REPLY_CODE_BADGE).color(p.muted)),
-                            )
+                        // Plain source, never a ```mermaid fence again.
+                        crate::reply_figure::code(&l, format!("diagram-{index}/code"), frame.source, Some("mermaid"), &palette)
                     } else {
                         // `.lc-replydiagram__stage`: the drawing on the frame's own ground, 20 and 18 around it.
                         card.fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT).radius(crate::look::shape::REPLY_DIAGRAM_STAGE).clip_rounded(crate::look::shape::REPLY_DIAGRAM_STAGE).px(18.0).py(20.0)
                     };
-                    col()
-                        .key(format!("diagram-{}", index))
-                        .w_full()
-                        .my(10.0)
-                        .radius(l.t.px("radius-card"))
-                        .fill(l.c("bg-raised"))
-                        .border(1.0, l.c("border-card"))
-                        .border_layout()
-                        .clip_rounded(l.t.px("radius-card"))
-                        .role("figure")
-                        .label("A diagram in this reply")
-                        .child(bar)
-                        .child(body)
+                    crate::reply_figure::frame(&l, format!("diagram-{index}")).label("A diagram in this reply").child(bar).child(body)
                 }
             })
             .code_frame({
                 let feedback = feedback.clone();
                 let undrawn = undrawn.clone();
+                let stages = stages.clone();
                 move |card, frame| {
                     let local_index = chunk_base + frame.index;
                     let index = reply_base + local_index;
                     let p = &frame_palette;
+                    if let Some(stage) = crate::reply_page_ui::stage_of(&stages, local_index, frame) { return stage; }
                     if let Some(message) = undrawn.get(&local_index) {
                         let caption = crate::diagram::not_drawn_caption(message);
                         return col()

@@ -7,6 +7,8 @@
 //! scrolled away stays open, hidden, and comes back where it was: the last three do, and only while the files they were
 //! made from are the same. (Electron's frame lives as long as its card is mounted, DocPreview.tsx:66-71.)
 //!
+//! A whole page written into a reply runs the same way, in the reply (ReplyPage.tsx; reply_page_ui.rs draws its frame).
+//!
 //! What opens over a page is under its view, so the view gives way there to a still picture of the page, drawn in the
 //! card beneath it (core `page_still`). A picture is kept in memory, the newest one of each card, while its card is drawn.
 use super::*;
@@ -15,7 +17,7 @@ use crate::look::controls::Look;
 use locust_core::page_still::{self, Gives, Still, meets};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +40,15 @@ pub(crate) struct Owner {
 pub(crate) struct Drawn {
     path: String,
     owner: Owner,
+    /// A page a reply holds (ReplyPage.tsx): its own words, written to a folder of its own when it starts.
+    html: Option<Arc<str>>,
+}
+
+/// What stands where a page runs.
+pub(super) enum Stage {
+    /// The frame it runs in, and whether it has its address yet.
+    Frame { frame: El, running: bool },
+    Refused(String),
 }
 
 enum Shown {
@@ -139,6 +150,10 @@ pub(super) struct PageCards {
 }
 
 impl PageCards {
+    #[cfg(test)]
+    pub(super) fn host(&self) -> Option<&Shared> {
+        self.host.as_ref()
+    }
     fn runs(&self, tab: u64) -> bool {
         self.host.as_ref().is_some_and(|host| crate::invariants::lock(host).tabs.iter().any(|t| t.id == tab))
     }
@@ -195,16 +210,32 @@ fn owner(s: &State) -> Option<Owner> {
 /// The card's page: the frame it runs in, or the line that stands there instead. None where no page can run in its card:
 /// off a Mac, and in a transcript that is not the open conversation.
 pub(super) fn page(s: &State, l: &Look, key: &str, name: &str, path: &str) -> Option<El> {
+    // `.lc-docpreview__framewait` (shell.css:21260-21265): padded 12, 13 muted.
+    let wait = |words: &str| text(words.to_owned()).key(format!("{key}/framewait")).font(l.ty.body).color(l.c("text-muted"))
+        .w_full().padding(l.t.px("space-5")).wrap_anywhere();
+    match stage(s, key, path, None, wait)? {
+        Stage::Refused(why) => Some(col().key(format!("{key}/page")).w_full().child(wait(&why))),
+        Stage::Frame { frame, .. } => Some(col().key(format!("{key}/page")).role("region").label(format!("{name}, running"))
+            .w_full().h(FRAME_H)
+            .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-card")).border_layout()
+            .child(frame)),
+    }
+}
+
+/// Whether a page a reply holds can run in the reply itself: on a Mac, in the open conversation.
+pub(super) fn runs_in_replies(s: &State) -> bool {
+    here(s) && owner(s).is_some()
+}
+
+/// Where the page at `path`, or the one whose words are `html`, runs: a frame that fills what it is put in, `wait`'s line
+/// in it until the page has its address. None as for [`page`].
+pub(super) fn stage(s: &State, key: &str, path: &str, html: Option<Arc<str>>, wait: impl Fn(&str) -> El) -> Option<Stage> {
     if !here(s) { return None; }
-    let drawn = Drawn { path: path.to_owned(), owner: owner(s)? };
+    let drawn = Drawn { path: path.to_owned(), owner: owner(s)?, html };
     if !s.view_memo.drew_page(key, || Some(drawn.clone())) { return None; }
     let held = s.page_cards.held(key, &drawn);
-    // `.lc-docpreview__framewait` (shell.css:21260-21265): padded 12, 13 muted.
-    let wait = |words: &str| text(words.to_owned()).key(format!("{key}/framewait")).font(l.ty.body).color(l.c("text-muted")).w_full().wrap_anywhere();
     let running = match s.page_cards.cards.get(key).map(|card| &card.shown) {
-        Some(Shown::Refused(why)) => {
-            return Some(col().key(format!("{key}/page")).w_full().padding(l.t.px("space-5")).child(wait(why)));
-        }
+        Some(Shown::Refused(why)) => return Some(Stage::Refused(why.clone())),
         shown => shown.is_some(),
     };
     let mut frame = col().key(format!("{key}/frame")).w_full().grow(1.0).min_h(0.0);
@@ -212,7 +243,7 @@ pub(super) fn page(s: &State, l: &Look, key: &str, name: &str, path: &str) -> Op
         frame.fill(rune::Color::WHITE)
     } else {
         // At the frame's height from the start, so that a page let go and started again moves nothing in the scroll.
-        frame.padding(l.t.px("space-5")).child(wait(OPENING))
+        frame.child(wait(OPENING))
     };
     // Under the web view for as long as there is one, so that it only ever has to go, or come back.
     let frame = frame.child(el().key(format!("{key}/still")).absolute(0.0, 0.0).w_full().h_full().pixels(&held.pixels).a11y_hidden());
@@ -230,10 +261,18 @@ pub(super) fn page(s: &State, l: &Look, key: &str, name: &str, path: &str) -> Op
         }
         tx.live_only();
     });
-    Some(col().key(format!("{key}/page")).role("region").label(format!("{name}, running"))
-        .w_full().h(FRAME_H)
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-card")).border_layout()
-        .child(frame))
+    Some(Stage::Frame { frame, running })
+}
+
+/// Starts the page in the card at `key` again, at the address it has (ReplyPage.tsx's Reload gives its frame a new run).
+pub(super) fn again(s: &mut State, key: &str) {
+    let Some(Shown::Running(tab)) = s.page_cards.cards.get(key).map(|card| &card.shown) else { return };
+    let Some(host) = &s.page_cards.host else { return };
+    if let Some(tab) = crate::invariants::lock(host).tabs.iter_mut().find(|t| t.id == *tab)
+        && !matches!(tab.commands.back(), Some(crate::browser::Command::Load(_) | crate::browser::Command::Reload))
+    {
+        tab.commands.push_back(crate::browser::Command::Reload);
+    }
 }
 
 /// The part of the window a page may be seen through: the conversation's scroll, less the strip at its end where the way
@@ -331,7 +370,14 @@ fn refused() -> Option<String> {
 
 fn start(s: &mut State, drawn: &Drawn) -> Result<u64, String> {
     if let Some(why) = refused() { return Err(why); }
-    let folder = drawn.owner.folder.clone().ok_or(NO_FOLDER)?;
+    // A reply's page is in a folder of its own, outside every project (reply_page.rs): it needs none from the conversation.
+    let (absolute, folder) = match &drawn.html {
+        Some(html) => crate::reply_page_ui::written(s, html).ok_or(crate::reply_page_ui::NOT_OPENED)?,
+        None => {
+            let folder = drawn.owner.folder.clone().ok_or(NO_FOLDER)?;
+            (PathBuf::from(crate::file_menu::rooted_path(&drawn.path, folder.to_str())), folder)
+        }
+    };
     let wake = crate::invariants::lock(&s.browser.host).wake_first_tab.clone();
     let data_root = s.data.as_ref().map(|store| store.root().to_path_buf());
     let host = s.page_cards.host.get_or_insert_with(|| Arc::new(Mutex::new(Host { places: Some(HashMap::new()), ..Default::default() })));
@@ -339,8 +385,7 @@ fn start(s: &mut State, drawn: &Drawn) -> Result<u64, String> {
     host.wake_first_tab = wake;
     host.data_root = data_root;
     let tab = host.add(Profile(None))?;
-    let absolute = crate::file_menu::rooted_path(&drawn.path, folder.to_str());
-    let opened = host.open_page(tab, Path::new(&absolute), &folder);
+    let opened = host.open_page(tab, &absolute, &folder);
     if opened.is_err() { host.close(tab); }
     opened.map(|()| tab)
 }
