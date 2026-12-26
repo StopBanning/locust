@@ -708,12 +708,10 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
     let inner = match state {
         SendState::Stop => row().key("stop-square").w(STOP_SQUARE_SIZE).h(STOP_SQUARE_SIZE).radius(STOP_SQUARE_RADIUS).fill(ink),
         _ => {
-            let arrow = glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow");
-            if state == SendState::Queue { arrow.group_color(l.c("lime-text")) } else { arrow }
+            glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow")
         }
     };
-    let mut e = row().w(SEND_SIZE).h(SEND_SIZE).center();
-    if state != SendState::Queue { e = e.fill(fill); }
+    let e = row().w(SEND_SIZE).h(SEND_SIZE).center().fill(fill);
     e = match state {
         SendState::Stop => e
             .radius(crate::look::shape::CONTROLS_SEND_CIRCLE_PILL)
@@ -722,14 +720,9 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
             .hover(l.c("red-tint")),
         // Ready wears the same dark disc as the empty button; only its arrow and strength change.
         SendState::Ready => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, l.c("circle-border")),
-        SendState::Queue => {
-            // CSS replaces the backdrop on hover; don't tint an opaque resting disc.
-            let disc = |bg, border| row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(crate::look::shape::disc_radius(SEND_SIZE)).fill(bg).border(SEND_BORDER, border).a11y_hidden();
-            e.radius(crate::look::shape::disc_radius(SEND_SIZE)).hover_group()
-                .child(disc(l.c("circle-bg"), l.c("circle-border")).group_opacity(1.0, 0.0))
-                .child(disc(l.c("lime-tint-strong"), l.c("lime-border-strong")).group_opacity(0.0, 1.0))
-        }
+        // The later controls rule has the same specificity and wins over
+        // .lc-send.is-queue:not(:disabled):hover (shell.css:22147–22151, 8852–8855).
+        SendState::Queue => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, l.c("circle-border")),
         _ => e.radius(crate::look::shape::disc_radius(SEND_SIZE)).border(SEND_BORDER, l.c("circle-border")),
     };
     if state == SendState::Idle {
