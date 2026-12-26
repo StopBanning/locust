@@ -3541,9 +3541,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: &mut Tx) -> bool {
     cover_watch::observe(s, now, rune::last_input());
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));
+    let band_moving = turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s));
     changed |= s
         .bot_stage
-        .poll(now, s.reduced_motion.get(), s.window_focused && tx.shown(), tx);
+        .poll_with_band(now, s.reduced_motion.get(), s.window_focused && tx.shown(), band_moving, tx);
     if changed
         && turn_motion_drawn(s, tx)
         && s.bot_stage.active_count() == 0
@@ -3552,7 +3553,7 @@ fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: 
     {
         tx.paint_after(wake);
     }
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s)) {
+    if band_moving {
         if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
             tx.paint_after(wake);
         }
