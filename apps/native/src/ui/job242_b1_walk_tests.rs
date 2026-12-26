@@ -361,11 +361,11 @@ fn change_look(keyboard: bool) {
     settle(&mut rt);
     assert!(rt.find("team-form").is_some());
     activate(&mut rt,"team-look-shape-ghost",keyboard);
-    assert_eq!(crate::look_picker::look_picker_tests::checked_in(&rt,"team-look-grid"),["Ghost"]);
+    assert_eq!(crate::look_picker::tests::checked_in(&rt,"team-look-grid"),["Ghost"]);
     activate(&mut rt,"team-look-face-mouth",keyboard);
-    assert_eq!(crate::look_picker::look_picker_tests::checked_in(&rt,"team-look-face"),["Mouth"]);
+    assert_eq!(crate::look_picker::tests::checked_in(&rt,"team-look-face"),["Mouth"]);
     activate(&mut rt,"team-hue-rose",keyboard);
-    assert_eq!(crate::look_picker::look_picker_tests::checked_in(&rt,"team-hues"),["Rose"]);
+    assert_eq!(crate::look_picker::tests::checked_in(&rt,"team-hues"),["Rose"]);
     activate(&mut rt,"team-save",keyboard);
     pump(&mut rt,"saved edit",|s|!s.people_panel.form_open && s.looks.get("tm_codec").is_some_and(|l|l.hue=="rose"));
     settle(&mut rt);
