@@ -270,7 +270,7 @@ pub(super) fn teammate_dialog(s: &State, p: &Palette) -> Option<El> {
 
 fn teammate_dialog_open(s: &State) -> bool {
     let panel = &s.people_panel;
-    let from_home = crate::pages::is(s, crate::pages::Page::Home)
+    let from_home = (crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Conversation))
         && panel.home_form_visit == Some(s.page_visit);
     let from_team = crate::pages::is(s, crate::pages::Page::Team)
         && !panel.memory_tab && panel.tab != 2 && panel.home_form_visit.is_none();
@@ -4191,7 +4191,7 @@ pub(super) fn import_team_from_image(s: &mut State, tx: &mut Tx) {
     s.people_panel.team_import_picking = true;
     let scope = ReadScope::current(s);
     let store = s.data.clone();
-    let from_home = crate::pages::is(s, crate::pages::Page::Home);
+    let from_home = crate::home_panel::workroom_home(s);
     let visit = s.page_visit;
     let ws = current_workspace_id(s);
     let options = rune::FileDialogOptions {

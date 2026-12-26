@@ -217,7 +217,7 @@ fn start_screen_shown(s: &State) -> bool {
         // App.tsx:9954,10159–10161: a starting run also owns its workroom
         // header, before its ledger or the first recorded turn is available.
         && !terminal_panel::has_shown_run(s)
-        && !crate::pages::is(s, crate::pages::Page::Home)
+        && !crate::home_panel::workroom_home(s)
         && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
 }
 
@@ -1371,7 +1371,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
         // column, the composer under it). Drawing Home in place of the whole column left no message box (live hour).
-        let above = if crate::pages::is(s, crate::pages::Page::Home) {
+        let above = if crate::home_panel::workroom_home(s) {
             Some(crate::home_panel::home_view(s, p))
         } else {
             crate::compare_view::on_screen(s).map(|_| crate::compare_view::view(s, p))

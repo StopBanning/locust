@@ -162,7 +162,7 @@ fn read_late_answers(s: &mut State) -> bool {
     }
     let Some(held) = service.held() else { return false };
     let kept = keep_known(list, held);
-    s.settings_panel.agents = Some(kept);
+    land_discovery(s, kept);
     true
 }
 
@@ -219,6 +219,13 @@ fn arm_recheck(s: &mut State) {
     }
 }
 
+/// Composer.tsx:1195–1221. Only a successful discovery can say nothing
+/// is installed; a failed or pending one retains its last known answer.
+fn land_discovery(s: &mut State, found: Vec<Found>) {
+    s.nothing_installed = !found.iter().any(|agent| agent.installed);
+    s.settings_panel.agents = Some(found);
+}
+
 /// The background check's answer, when it lands; and an install's latest line and its end.
 pub(super) fn poll(s: &mut State) -> bool {
     if s.settings_panel.agents_recheck.take().is_some() && !s.settings_panel.agents_gave_up {
@@ -229,7 +236,7 @@ pub(super) fn poll(s: &mut State) -> bool {
             s.settings_panel.agents_discovery_error = false;
             // A re-check does not make the list go backwards (App.tsx: `keepWhatWasKnown(held, response.runtimes)`).
             let kept = keep_known(s.settings_panel.agents.as_deref().unwrap_or(&[]), found);
-            s.settings_panel.agents = Some(kept);
+            land_discovery(s, kept);
             after_a_sweep(s);
             true
         }
@@ -986,6 +993,20 @@ pub(super) fn ordered(found: &[Found], limited: &std::collections::HashMap<Strin
     rows
 }
 
+/// FirstLaunch.tsx:269–297: Home first partitions by connected (stable
+/// discovery order), excludes planned, and leads with the free start if
+/// none can run. Settings keeps runtimeListOrder instead (Screens.tsx:2380–2390).
+fn home_ordered(found: &[Found], limited: &std::collections::HashMap<String, String>) -> Vec<(Found, RowStatus)> {
+    let mut rows: Vec<_> = found.iter().filter(|f| agents::integration_of(&f.id) != agents::Integration::Planned)
+        .map(|f| (f.clone(), agents::row_status(f, agents::integration_of(&f.id), false,
+            limited.get(&f.id).map(String::as_str)))).collect();
+    rows.sort_by_key(|(f, _)| !agents::connected(f));
+    if !rows.iter().any(|(f, _)| agents::connected(f)) {
+        rows.sort_by_key(|(f, _)| f.id != agents::FREE_START_RUNTIME);
+    }
+    rows
+}
+
 /// The row's sentence. Electron's NOT INSTALLED sentence says "Press Install" because its row has an Install button
 /// that runs npm; this window shows the line instead, so it says to run it. Everything else is Electron's word for word.
 fn shown_detail(_f: &Found, status: &RowStatus) -> String {
@@ -1350,37 +1371,27 @@ pub(super) fn home_section(s: &State, p: &Palette) -> El {
 
 fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El {
     let l = crate::look::controls::Look::of(p);
-    // Screens.tsx:2337–2338; shell.css:25696–25711: the first Settings
-    // section bears the pane title. FirstLaunch keeps its own heading.
-    let heading = if for_home {
-        text(HEADING.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text)
-    } else {
-        crate::settings_panel::first_section_heading(HEADING, p)
-    };
-    let mut body = col().key("agents-section").gap(if for_home { 10.0 } else { 0.0 }).child(heading);
-    // Screens.tsx:2337–2345: Claude's own switch comes right under the Settings heading, only on a machine with it.
-    if !for_home && s.settings_panel.agents.as_ref().is_some_and(|found|
-        found.iter().any(|agent| agent.id == "claude" && agent.installed))
-    {
-        body = body.children(crate::remote_control_card::section(s, p));
-    }
-    // Screens.tsx:2344–2346, on Settings only. Home uses its own short lede.
-    let mut intro = lede();
+    // Screens.tsx:2337–2346 is Settings alone. Home's label and held
+    // count are the one baseline row in FirstLaunch.tsx:702–704.
+    let mut body = col().key("agents-section").gap(if for_home { l.t.px("space-3") } else { 0.0 });
     if !for_home {
+        body = body.child(crate::settings_panel::first_section_heading(HEADING, p));
+        if s.settings_panel.agents.as_ref().is_some_and(|found|
+            found.iter().any(|agent| agent.id == "claude" && agent.installed))
+        {
+            body = body.children(crate::remote_control_card::section(s, p));
+        }
+        let mut intro = lede();
         intro.push_str(" Claude Code and Codex can also use accounts you add here.");
+        body = body.child(crate::settings_panel::components::setting_lede(&l, "agents-lede", intro).self_start().mb(10.0));
     }
-    body = body.child(if for_home {
-        text(intro).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-lede")
-    } else {
-        crate::settings_panel::components::setting_lede(&l, "agents-lede", intro).self_start().mb(10.0)
-    });
     let Some(found) = &s.settings_panel.agents else {
         return body.children(more).child(text(checking()).font(l.ty.body).color(l.c("text-muted")));
     };
-    if !found.is_empty() && !found.iter().any(|f| f.installed) {
+    if !for_home && !found.is_empty() && !found.iter().any(|f| f.installed) {
         body = body.child(text(NONE_INSTALLED.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap());
     }
-    let rows = ordered(found, &s.limited_runtimes);
+    let rows = if for_home { home_ordered(found, &s.limited_runtimes) } else { ordered(found, &s.limited_runtimes) };
     let gave_up = s.settings_panel.agents_gave_up;
     // FirstLaunch.tsx: while discovery is still asking, an installed agent not answering is a moment -- the head says it
     // once, with a count -- and after it has given up, a verdict, said on the row with the one repair the app can do.
@@ -1388,14 +1399,40 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     let checking_any = !gave_up && rows.iter().any(|(f, st)| waiting(f, st));
     let stuck_any = gave_up && rows.iter().any(|(f, st)| waiting(f, st));
     let ready_any = rows.iter().any(|(_, st)| st.selectable);
-    if let Some(note) = head_note(checking_any, stuck_any && !ready_any, rows.iter().filter(|(f, _)| f.installed).count()) {
+    let on_this_machine = rows.iter().filter(|(f, _)| f.installed).count();
+    if for_home {
+        // FirstLaunch.tsx:517–548,702–704; shell.css:6467–6496,26060–26063:
+        // the count's own ink, baseline gap9, top space3, UI13 heading,
+        // mono11 note. No second Settings heading or explanation.
+        let connected = rows.iter().filter(|(f, _)| agents::connected(f)).count();
+        let installing = s.agents_install.started.is_some() || s.agents_install_job.is_pending();
+        let installing_name = installing.then(|| s.agents_install.id.as_deref()).flatten()
+            .map(|id| rows.iter().find(|(f, _)| f.id == id).map(|(f, _)| f.display_name.as_str()).unwrap_or(id));
+        let note = if let Some(name) = installing_name {
+            format!("installing {name}…")
+        } else if checking_any {
+            format!("checking {on_this_machine} on this machine")
+        } else if connected > 0 {
+            format!("{connected} ready")
+        } else if stuck_any {
+            format!("{on_this_machine} on this machine · none answering")
+        } else {
+            format!("{} known · none installed yet", rows.len())
+        };
+        body = body.child(row().key("home-agents-expanded-head").w_full().items_baseline()
+            .gap(9.0).mt(l.t.px("space-3"))
+            .child(text("Connected accounts").key("home-agents-expanded-title").font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING)).color(l.c("text-secondary")))
+            .child(text(note).key("agents-head-note").font(type_::HOME_ACCOUNTS_NOTE)
+                .color(l.c(if connected > 0 && !checking_any { "green-text" } else { "text-muted" }))));
+    } else if let Some(note) = head_note(checking_any, stuck_any && !ready_any, on_this_machine) {
         body = body.child(text(note).font(l.ty.label).color(l.c("text-muted")).key("agents-head-note"));
     }
     // Screens.tsx:2364–2371: the disclosure precedes the installed rows.
     // The pane's disclosure has its own margin (shell.css:25757–25759).
     // Leave visible room after the closed summary before the card.
     body = body.children(more.map(|more| more.mb(l.t.px("space-3"))));
-    let defer = for_home && home_should_defer(found, s.agents_install_job.is_pending(), s.home.others_open);
+    let defer = for_home && home_should_defer(found, s.agents_install.started.is_some() || s.agents_install_job.is_pending(),
+        s.home.others_open || checking_any);
     let (drawn, deferred): (Vec<_>, Vec<_>) = if defer {
         rows.into_iter().partition(|(f, _)| home_kept_when_deferred(f))
     } else {
@@ -1460,7 +1497,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 Some(text("not signed in").font(type_::BODY).color(l.c("text-secondary"))
                     .single_line().truncate().min_w(0.0).shrink().help(details))
             };
-            let on_ramp = missing_on_home && !ready_any && f.id == agents::FREE_START_RUNTIME;
+            let on_ramp = missing_on_home && agents::connected_count(found) == 0 && f.id == agents::FREE_START_RUNTIME;
             let tone = if ready_on_home { "green" } else if sign_in_on_home { "red" } else if on_ramp { "lime" } else { "text-muted" };
             let kind = if ready_on_home { "ready" } else if sign_in_on_home { "sign-in" } else if asking_on_home { "checking" } else { "missing" };
             let dot = el().size(HOME_RUNTIME_DOT, HOME_RUNTIME_DOT)
