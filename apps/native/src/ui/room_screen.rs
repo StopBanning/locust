@@ -3223,6 +3223,32 @@ mod tests {
         rt
     }
 
+    #[inline(never)]
+    fn job234_room_geometry_fixture(dark:bool,size:(f32,f32),columns:bool)->Box<Runtime<State>> {
+        let mut s=State::default();
+        s.teammates=vec![tm("tm_wren","Wren"),tm("tm_pip","Pip")];
+        crate::pages::show(&mut s,crate::pages::Page::Rooms);
+        s.rooms.active=RoomView::Room("r".into());
+        s.rooms.rooms=vec![PublicRoom{
+            room_id:"r".into(),name:"Room".into(),teammate_ids:vec!["tm_wren".into(),"tm_pip".into()],
+            created_at:"2026-09-27T05:00:00.000Z".into(),tasks:vec![],
+            posts:vec![RoomPost{post_id:"post".into(),
+                text:"A sufficiently long question about the comparison, with a second sentence to show the wrapping width. ".repeat(3),
+                at:"2026-09-27T05:01:00.000Z".into(),missions:BTreeMap::from([("tm_wren".into(),"m1".into()),("tm_pip".into(),"m2".into())]),
+                queued:vec![],starting:vec![],refused:BTreeMap::new(),to:vec!["tm_wren".into(),"tm_pip".into()]}],
+        }];
+        let mut earlier=tr("Pip answered first.","completed");
+        earlier.started_at="2026-09-27T05:01:01.000Z".into();
+        let mut later=tr("Wren answered second.","completed");
+        later.started_at="2026-09-27T05:01:02.000Z".into();
+        s.rooms.transcripts=HashMap::from([("m1".into(),later),("m2".into(),earlier)]);
+        s.rooms.side_by_side=columns;
+        let mut rt=Box::new(Runtime::with_text(s,|s,cx|view(s,&Palette::new(cx.system_dark())),
+            size,Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::BASE_FONTS,crate::look::FAMILIES)));
+        rt.frame(0.0);rt.frame(0.016);
+        rt
+    }
+
     // RoomScreen.tsx:1003–1015,1235–1292; shell.css:4270–4293,
     // 4465–4470 and 4651–4694. Both themes and both window widths;
     // actual seats, text ink, grouping and a real Reply press.
@@ -3232,26 +3258,7 @@ mod tests {
         for dark in [true,false] {
             for size in [(1120.0,720.0),(1440.0,900.0)] {
                 for columns in [false,true] {
-                    let mut s=State::default();
-                    s.teammates=vec![tm("tm_wren","Wren"),tm("tm_pip","Pip")];
-                    crate::pages::show(&mut s,crate::pages::Page::Rooms);
-                    s.rooms.active=RoomView::Room("r".into());
-                    s.rooms.rooms=vec![PublicRoom{
-                        room_id:"r".into(),name:"Room".into(),teammate_ids:vec!["tm_wren".into(),"tm_pip".into()],
-                        created_at:"2026-09-27T05:00:00.000Z".into(),tasks:vec![],
-                        posts:vec![RoomPost{post_id:"post".into(),
-                            text:"A sufficiently long question about the comparison, with a second sentence to show the wrapping width. ".repeat(3),
-                            at:"2026-09-27T05:01:00.000Z".into(),missions:BTreeMap::from([("tm_wren".into(),"m1".into()),("tm_pip".into(),"m2".into())]),
-                            queued:vec![],starting:vec![],refused:BTreeMap::new(),to:vec!["tm_wren".into(),"tm_pip".into()]}],
-                    }];
-                    let mut earlier=tr("Pip answered first.","completed");
-                    earlier.started_at="2026-09-27T05:01:01.000Z".into();
-                    let mut later=tr("Wren answered second.","completed");
-                    later.started_at="2026-09-27T05:01:02.000Z".into();
-                    s.rooms.transcripts=HashMap::from([("m1".into(),later),("m2".into(),earlier)]);
-                    s.rooms.side_by_side=columns;
-                    let mut rt=Box::new(Runtime::new(s,move |s,_|view(s,&Palette::new(dark)),size,Env::new(dark,1.0)));
-                    rt.frame(0.0);rt.frame(0.016);
+                    let mut rt=job234_room_geometry_fixture(dark,size,columns);
                     let l=Look::new(dark);
                     let post=job107_item(&rt,"room-post-post");
                     let bubble=job107_item(&rt,"room-post-you-post");
