@@ -65,7 +65,7 @@ watch_the_machine() {
 }
 watch_the_machine &
 watcher=$!
-trap 'kill "$watcher" 2> /dev/null' EXIT
+trap 'kill "$watcher" 2> /dev/null || true' EXIT
 
 # Tests build the window with its test tooling (the `tooling` feature, round 32).
 features=(--features locust-native/tooling)
@@ -73,7 +73,7 @@ cargo test --workspace "${features[@]}" --no-run
 
 # Every name on the list must still be a test.
 all="$(mktemp)"
-trap 'rm -f "$all"; kill "$watcher" 2> /dev/null' EXIT
+trap 'rm -f "$all"; kill "$watcher" 2> /dev/null || true' EXIT
 cargo test --workspace "${features[@]}" -q -- --list --format terse 2> /dev/null | sed -n 's/: test$//p' | sort -u > "$all"
 if [ ! -s "$all" ]; then
   echo "linux-tests: cargo test -- --list listed no tests"
