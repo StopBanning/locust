@@ -258,7 +258,10 @@ fn job233_scout_settings_controls_use_compact_control_seats() {
     let l = crate::look::controls::Look::new(true);
     let mut s=state();
     s.scout.state.as_mut().unwrap().settings.teammate_id=Some("fixture".into());
-    let mut rt=settings(s);
+    let mut rt=rune::Runtime::with_text(s,|s,_|crate::settings_panel::view(s,&Palette::new(true)),
+        (1240.0,2800.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
+    rt.frame(0.0);
     let control = |rt:&rune::Runtime<State>,key:&str| rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
     let look=control(&rt,"scout-setting-look-now");
     let change=control(&rt,"scout-setting-change-model");

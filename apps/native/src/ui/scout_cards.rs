@@ -1970,7 +1970,8 @@ pub(super) mod tests {
                 added: Some(1), removed: Some(0), mission_id: "fixture".into(),
             });
             let s = board_test_state(vec![card], false);
-            let mut rt = Runtime::new(s, home_sec_el_in_theme, (500.0, 900.0), Env::new(dark, 1.0));
+            let mut rt = Runtime::with_text(s, home_sec_el_in_theme, (500.0, 900.0), Env::new(dark, 1.0),
+                rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
             rt.frame(0.0);
             let e = |key: &str| scout_element(&rt, key);
             let close = |a:f32,b:f32| assert!((a-b).abs()<0.6, "{a} vs {b}");
@@ -2011,7 +2012,8 @@ pub(super) mod tests {
         let l=Look::new(true);
         let mut card=board_wait_card_now(true);
         card.fact.draft.as_mut().unwrap().name="Long teammate name".into();
-        let mut rt=Runtime::new(board_test_state(vec![card],false),home_sec_el,(300.0,900.0),Env::new(true,1.0));
+        let mut rt=Runtime::with_text(board_test_state(vec![card],false),home_sec_el,(300.0,900.0),Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
         rt.frame(0.0);
         let draft=scout_element(&rt,"scout-draft-box-card_now");
         assert_eq!(draft.fill,l.c("bg-terminal"));
@@ -2031,7 +2033,9 @@ pub(super) mod tests {
 
     #[test]
     fn job233_scout_invite_uses_shared_head_body_and_foot() {
-        let mut rt=render_state(eligible_invite_state(),invite_dlg_el);
+        let mut rt=Runtime::with_text(eligible_invite_state(),invite_dlg_el,(960.0,900.0),Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
+        rt.frame(0.0);
         let frame=scout_element(&rt,"scout-invite-dialog");
         let close=scout_element(&rt,"scout-invite-close");
         let head=scout_element(&rt,"dialog-head");
