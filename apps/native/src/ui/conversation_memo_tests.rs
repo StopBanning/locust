@@ -1015,3 +1015,42 @@ fn job240_running_prefix_respects_the_old_cloud_sidecar_without_the_switch(){
     let rt=job240_prefix_probe(s);
     assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"old sidecar alone denies reuse");
 }
+
+// A native layout observation can change between view passes, even though
+// the input was a certified local edit. Drive the actual width and compact
+// inputs to message_column_mounted independently. This is a defensive
+// version-seat fixture, not a replacement for the real resize witness.
+#[inline(never)]
+fn job240_prefix_aperture_case(marker:&str){
+    let mut s=running_work(false,3);s.draft.focused=true;
+    let mut rt=Box::new(rune::Runtime::with_text(*s,|s,_|{
+        let _opened=s.view_memo.open();
+        let width=if s.draft.text.contains('w'){540.0}else{700.0};
+        s.layout_compact.set(s.draft.text.contains('c'));
+        let pane=s.ledger.as_ref().unwrap();
+        col().w_full()
+            .child(rune::text_input(&s.draft,crate::look::type_::BODY).key("proof-draft")
+                .on_edit_field(|s:&mut State|&mut s.draft)
+                .on_input_key(|_:&mut State,_,tx|{tx.allow_ordinary_text_edit();false}))
+            .child(el().key("proof-aperture").w(width).h(1.0))
+            .child(crate::messages::message_column_mounted(&pane.items,&pane.header.name,&Palette::new(true),s,width))
+    },(800.0,860.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(TICK);press(&mut rt,"proof-draft");
+    for _ in 0..4{key(&mut rt,rune::Key::Text("z".into()));}
+    assert!(rt.state.view_memo.prefix_hits.get()>0,"ordinary key actually reused prefix before change");
+    let drawn_width=|rt:&rune::Runtime<State>|rt.elements().into_iter().find(|e|e.key.as_deref()==Some("proof-aperture")).unwrap().rect[2];
+    let before_width=drawn_width(&rt);
+    let before=rt.state.view_memo.prefix_rows.get();
+    let generation=rune::non_text_edit_generation();
+    key(&mut rt,rune::Key::Text(marker.into()));
+    assert_eq!(rune::non_text_edit_generation(),generation,"only the actual certified field key ran");
+    assert_eq!(drawn_width(&rt)<before_width,marker=="w","actual aperture geometry");
+    assert_eq!(rt.state.layout_compact.get(),marker=="c");
+    assert!(rt.state.view_memo.prefix_rows.get()>before,"{marker}: changed version seat rebuilds the real prefix");
+}
+#[test]
+fn job240_prefix_aperture_and_compact_seats_cannot_share_version(){
+    job240_prefix_aperture_case("w");
+    job240_prefix_aperture_case("c");
+}
