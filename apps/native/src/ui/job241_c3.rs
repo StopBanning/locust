@@ -178,10 +178,11 @@ fn task17_settings_theme_survives_a_fresh_window_from_disk(){
 }
 
 fn teammate(p:&Profile,index:usize)->Teammate{
-    Teammate{id:format!("tm_job241_{index}"),name:format!("Fixture {index}"),role:"Code".into(),runtime:Some("codex".into()),model:Some("synthetic-model".into()),account:None,busy:false,runs_in:"ask".into(),folder:Some(p.0.join("work").to_string_lossy().into_owned())}
+    Teammate{id:format!("tm_job241_{index}"),name:format!("Fixture {index}"),role:"Code & Migrations".into(),runtime:Some("codex".into()),model:Some("synthetic-model".into()),account:None,busy:false,runs_in:"ask".into(),folder:Some(p.0.join("work").to_string_lossy().into_owned())}
 }
 fn save_team(p:&Profile){
-    let team:Vec<_>=(0..2).map(|n|serde_json::json!({"teammateId":format!("tm_job241_{n}"),"name":format!("Fixture {n}"),"role":"Code","hue":"teal","createdAt":"2026-12-01T00:00:00Z","folder":p.0.join("work"),"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}})).collect();
+    let team:Vec<_>=(0..2).map(|n|serde_json::json!({"teammateId":format!("tm_job241_{n}"),"name":format!("Fixture {n}"),"role":"Code & Migrations","hue":"teal","createdAt":"2026-12-01T00:00:00Z","folder":p.0.join("work"),"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}})).collect();
+    assert!(team.iter().all(|row|locust_core::people::parsed_teammate(row).is_some()),"fixtures must satisfy the real roster parser");
     p.1.save_json("teammates.json",&serde_json::json!({"schemaVersion":1,"teammates":team,"missionOwners":{},"settings":{}})).unwrap();
 }
 #[inline(never)]
