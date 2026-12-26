@@ -4549,8 +4549,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
         .then(|| inspector_panel::panel(s, &p)).flatten();
     // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
+    // A draft attachment may be opened from Home, without changing the draft
+    // or treating an earlier conversation's viewer as that attachment.
+    let home_attachment_view=pages::is(s,pages::Page::Home)
+        && s.file_view_draft.is_some()
+        && s.file_view_draft==crate::composer_wiring::conversation_draft_key(s)
+        && s.file_view.as_ref().is_some_and(|(target,_)|s.attached.contains(&target.path));
     let file_viewer_shown = (pages::is(s, pages::Page::Conversation) && s.compare.file_column.is_none()
-        || compare_view::column_viewer_shown(s)) && reply_actions::viewer_in_slot(s);
+        || compare_view::column_viewer_shown(s) || home_attachment_view) && reply_actions::viewer_in_slot(s);
     let window = if terminal_shown || changes_shown || file_viewer_shown {
         cx.layout_with("app-window", |r| r[2])
     } else { None };
@@ -4569,6 +4575,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(col().key("conversation-delete-error-lane").children(sidebar::delete_error_view(s, &p)))
         .child(if pane_note || pane_receipts.is_some() { thread.grow(1.0).min_h(0.0) } else { thread })
         .children(pane_receipts)
+        .children(outside_composer.then(||home_panel::workspace_notice_view(s,&p)).flatten())
         .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
     if file_viewer_shown && s.layout_compact.get() {
         thread = thread.pr(reply_actions::viewer_width(window));
@@ -4620,6 +4627,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // filters. Keep counting the window's live conversation projection even while a
     // search, face, or source filter hides those conversations in the Sidebar.
     let running = sidebar::recent_missions(s).iter().filter(|m| m.phase == "running").count();
+    // Electron App.tsx:9518, organizationPolicy.tsx:11–14 (3f8b2e0b2):
+    // a broken policy is an alert above the workroom, even outside Settings.
+    // Keep the pane path stable when the alert appears or is withdrawn.
+    let policy_alert = thread_view::apart(|| locust_core::org_policy::current().error.map(|words| {
+        text(words).key("workroom-policy-alert").role("alert")
+            .font(look::type_::BODY).color(look::tokens(p.dark).color("amber-text"))
+            .w_full().wrap().pretty_lines()
+    }));
+    let right = col().key("app-workroom").grow(1.0).min_w(0.0).min_h(0.0).h_full()
+        .child(col().key("workroom-policy-lane").w_full().children(policy_alert))
+        .child(right.min_h(0.0).shrink());
     let mut body = row()
         .key("app-body")
         .w_full()
@@ -5274,6 +5292,9 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("thread-decision", thread_decision_scene),
     ("thread-decision-light", thread_decision_light_scene),
     ("thread-attachment", thread_attachment_scene),
+    ("thread-host-failure", thread_host_failure_scene),
+    ("attached-files", attached_files_scene),
+    ("attached-files-light", attached_files_light_scene),
     ("thread-end", thread_end_scene),
     ("thread-files", thread_files_scene),
     ("thread-files-light", thread_files_light_scene),
@@ -5407,6 +5428,14 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("home", home_panel::home_parity_scene),
     ("home-cover", home_cover_scene),
     ("home-reference", home_panel::home_reference_scene),
+    ("home-first-ready", scenes::job232_scenes::first_ready),
+    ("home-first-ready-light", scenes::job232_scenes::first_ready_light),
+    ("room-exchange", scenes::job232_scenes::room_exchange),
+    ("room-exchange-light", scenes::job232_scenes::room_exchange_light),
+    ("room-form", scenes::job232_scenes::room_form),
+    ("room-form-light", scenes::job232_scenes::room_form_light),
+    ("compare-two-answers", scenes::job232_scenes::compare_answers),
+    ("compare-two-answers-light", scenes::job232_scenes::compare_answers_light),
     ("rail-flyout", rail::flyout_scene),
     ("rail-flyout-light", rail::flyout_light_scene),
     ("settings-sidebar", rail::sidebar_setting_scene),

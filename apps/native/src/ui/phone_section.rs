@@ -64,6 +64,7 @@ const NIGHT_APPROVALS_LEDE: &str = "Let approvals and questions buzz in quiet ho
 const NIGHT_APPROVALS_LABEL: &str = "Let approvals buzz in quiet hours";
 /// One square of the code, in points.
 const SQUARE: f32 = 4.0;
+#[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_ASKS: &str =
     "The first time, Windows may ask whether Locust can use your network. Choose Allow, on private networks only.";
 
@@ -2185,15 +2186,20 @@ fn qr(url: &str, label: &str, size: Option<f32>) -> Option<El> {
 }
 
 /// PhoneSettings.tsx uses boxed controls rather than a 30-point .lc-button except for Remove.
-/// shell.css:9095–9130.
+/// shell.css:9095–9130,9149–9156.
 pub(super) fn phone_boxed(l: &crate::look::controls::Look, words: &str, disabled: bool) -> El {
     let style = TextStyle { line_height: l.ty.control.size * 1.55, ..l.ty.control };
     let control = row().role("button").label(words.to_owned()).focusable(!disabled).disabled(disabled)
         .px(l.t.px("space-3")).py(l.t.px("space-2")).center_y().radius(l.t.px("radius-control"))
-        .border(1.0, l.c("border-control")).border_layout().fill(l.c("bg-control"))
+        .border(1.0, l.c(if disabled { "border-hairline" } else { "border-control" })).border_layout().fill(l.c("bg-control"))
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(text(words.to_owned()).font(style).color(l.c("text-secondary")));
+        .child(text(words.to_owned()).font(style).color(l.c(if disabled { "text-muted" } else { "text-secondary" })));
     if disabled { control } else { control.hover(l.c("hover-surface")).hover_border(l.c("border-hover")) }
+}
+
+// Both code routes use the same wrapping side seat (shell.css:24625).
+fn pairing_side() -> El {
+    col().key("phone-pair-side").grow(1.0).shrink().flex_basis(220.0).min_w(0.0).gap(8.0)
 }
 
 /// shell.css:24623–24625. The quiet zone is part of the 176px square, not added to it.
@@ -2313,10 +2319,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
             .message
             .as_deref()
             .unwrap_or(if anywhere.connected { CONNECTED_RELAY } else { CONNECTING_RELAY });
-        let mut side = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(8.0)
+        let mut side = pairing_side()
             .child(note(&l, status_line).key("phone-anywhere-status").role("status"));
         let is_desk_code = anywhere.code.as_ref().is_some_and(|c| c.desk);
         if let Some(code) = &anywhere.code {
@@ -2348,11 +2351,13 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         }
         if !is_desk_code {
             side = side.child(
-                row()
+                row().key("phone-open-browser-on-paragraph")
                     .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(col().grow(1.0).child(note(&l, OPEN_BROWSER_ON)))
+                    // The later settings note rule (25551–25562) governs this
+                    // paragraph as well as the off-state browser paragraph.
+                    .gap(l.t.px("space-5"))
+                    .center_y().justify_between()
+                    .child(col().grow(1.0).shrink().min_w(0.0).child(note(&l, OPEN_BROWSER_ON).key("phone-open-browser-on-words").max_w(f32::MAX)))
                     .child(
                         phone_boxed(&l, "Open in your browser", busy)
                             .key("phone-open-browser")
@@ -2388,7 +2393,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                 list = list.child(
                     row()
                         .w_full()
-                        .gap(l.t.px("space-4"))
+                        .gaps(l.t.px("space-3"), l.t.px("space-4"))
                         .py(l.t.px("space-3"))
                         .center_y().flex_wrap().role("listitem")
                         .key(format!("phone-device-{}", device.id))
@@ -2398,7 +2403,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                                 .child(text(device.name.clone()).font(l.ty.control).color(l.c("text-primary")))
                                 .child(text(device_state(device, now)).font(l.ty.body).color(l.c("text-muted")).wrap()),
                         )
-                        .child(row().center_y().gap(8.0)
+                        .child(row().key(format!("phone-desk-action-{}", device.id)).center_y().gap(8.0)
                             .child(text("Full window").font(l.ty.control).color(l.c("text-secondary")))
                             .child(crate::look::controls::switch(&l, desk_on, &desk_label, busy)
                                 .key(format!("phone-desk-{}", device.id))
@@ -2449,9 +2454,11 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     }
 
     if on && mode == PhoneMode::Wifi && let Some(url) = &phone.url {
-        let side = col().grow(1.0).min_w(0.0).gap(8.0)
-            .child(note(&l, WINDOWS_ASKS))
-            .child(note(&l, ANYONE))
+        let side = pairing_side();
+        // PhoneSettings.tsx:217 is specifically a Windows firewall prompt.
+        #[cfg(target_os = "windows")]
+        let side = side.child(note(&l, WINDOWS_ASKS));
+        let side = side.child(note(&l, ANYONE))
             .child(row().child(phone_boxed(&l, "New code", busy)
                 .key("phone-new-code").on_press(new_code)));
         let mut code_row = row().key("phone-pairing").w_full().gap(16.0).pt(12.0).flex_wrap().items_start();
@@ -2583,6 +2590,81 @@ mod tests {
 
     fn by_key<'a>(els: &'a [rune::ElementInfo], key: &str) -> Option<&'a rune::ElementInfo> {
         els.iter().find(|e| e.key.as_deref() == Some(key))
+    }
+
+    // PhoneSettings.tsx:198, shell.css:9149–9156: disconnected relay holds
+    // this actual boxed control; the enabled one keeps the ordinary ink/edge.
+    #[test]
+    fn job233_f_phone_boxed_control_paints_its_disabled_state() {
+        let look = crate::look::controls::Look::new(true);
+        for connected in [false, true] {
+            let els = render(off_wifi(), PhoneAnywhereSettings { enabled: true, connected, ..off_anywhere() });
+            let button = by_key(&els, "phone-github-btn").unwrap();
+            let words = els.iter().find(|e| !e.exiting && e.path.starts_with(&button.path)
+                && e.text.as_deref() == Some("Sign in with GitHub")).unwrap();
+            assert_eq!(button.focusable, connected);
+            assert_eq!(button.border, look.c(if connected { "border-control" } else { "border-hairline" }));
+            assert_eq!(words.text_color, Some(look.c(if connected { "text-secondary" } else { "text-muted" })));
+        }
+    }
+
+    // shell.css:24623–24630,25551–25562 and PhoneSettings.tsx:137–160.
+    // The QR and its 220px basis switch from beside one another to stacked.
+    #[test]
+    fn job233_f_phone_pairing_keeps_the_same_wrap_threshold_and_open_control_gap() {
+        for (width, stacked) in [(400.0,true),(460.0,false)] {
+            let mut s=State::default();
+            s.settings_panel.phone=Some(off_wifi());
+            s.phone_anywhere=Some(PhoneAnywhereSettings {enabled:true,connected:true,code:Some(sample_code()),..off_anywhere()});
+            let mut rt=Box::new(rune::Runtime::new(s,|s,_|section(s,&Palette::new(true)),(width,1200.0),rune::Env::new(true,1.0)));
+            rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+            let els=rt.elements();
+            let get=|key:&str|by_key(&els,key).unwrap().target;
+            let qr=get("phone-code");let side=get("phone-pair-side");
+            if stacked {
+                assert!(side[1]>=qr[1]+qr[3]+16.0-0.1);
+            } else {
+                assert!((side[1]-qr[1]).abs()<0.1);
+                assert!((side[0]-qr[0]-qr[2]-16.0).abs()<0.1);
+                assert!(side[2]>=220.0);
+            }
+            let button=get("phone-open-browser");let words=get("phone-open-browser-on-words");
+            assert!((button[0]-words[0]-words[2]-12.0).abs()<0.2);
+        }
+    }
+
+    // PhoneSettings.tsx:168, shell.css:24630: wrapped phone controls use
+    // six vertical points rather than their eight-point horizontal gap.
+    #[test]
+    fn job233_f_phone_device_wrapped_actions_have_six_point_row_gap() {
+        let mut wrapped = false;
+        for width in [188.0, 136.0] {
+            let mut s=State::default(); s.settings_panel.phone=Some(off_wifi());
+            s.phone_anywhere=Some(PhoneAnywhereSettings {enabled:true,connected:true,
+                devices:vec![PairedDeviceView{id:"fixture".into(),name:"Sample phone".into(),added:"2026-01-01T00:00:00.000Z".into(),seen:None,online:true,alerts:false,desk:None,github:false}],..off_anywhere()});
+            let mut rt=Box::new(rune::Runtime::new(s,|s,_|section(s,&Palette::new(true)),(width,1200.0),rune::Env::new(true,1.0)));
+            rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+            let els=rt.elements();
+            let device=els.iter().position(|e|e.key.as_deref()==Some("phone-device-fixture")).unwrap();
+            let mut children:Vec<_>=els.iter().filter(|e|e.parent==Some(device)&&!e.exiting).map(|e|e.target).collect();
+            assert_eq!(children.len(),3,"the device has its name, desk switch, and Remove");
+            children.sort_by(|a,b|a[1].total_cmp(&b[1]));
+            // Flex lines align their children centrally; the name and status
+            // may be taller than a desk switch sharing that line. Measure the
+            // union of every direct child in each line, not the shorter switch.
+            let mut lines:Vec<(f32,f32)>=Vec::new();
+            for [_,y,_,h] in children {
+                if let Some(row)=lines.last_mut().filter(|row|y<row.1-0.1) { row.1=row.1.max(y+h); }
+                else { lines.push((y,y+h)); }
+            }
+            if lines.len()>1 {
+                wrapped=true;
+                for pair in lines.windows(2) {
+                    assert!((pair[1].0-pair[0].1-6.0).abs()<0.2,"wrapped lines must be six points apart: {lines:?}");
+                }
+            }
+        }
+        assert!(wrapped,"the narrow device fixture must actually wrap a line");
     }
 
     #[test]

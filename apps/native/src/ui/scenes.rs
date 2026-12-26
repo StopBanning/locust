@@ -2647,6 +2647,70 @@ pub(super) fn thread_attachment_scene(s: &mut State) {
 }
 
 #[cfg(any(test, feature = "tooling"))]
+/// A turn that stopped on Locust's own side after a first sentence, beside electron-refs.mjs's `host-failure` turn.
+pub(super) fn thread_host_failure_scene(s: &mut State) {
+    thread_attachment_scene(s);
+    let prompt = "Read the notes.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let why = "The connection to Codex dropped before it finished. Nothing it had done was undone.";
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(vec![
+        serde_json::json!({"event": {"sequence": 0, "type": "run.started", "occurredAt": at, "payload": {}}}),
+        serde_json::json!({"event": {"sequence": 1, "type": "message.delta", "occurredAt": at,
+            "payload": {"itemId": "reply-host", "operation": "replace", "text": "Reading the notes now.", "final": true}}}),
+        serde_json::json!({"recordType": "mission.host_failure", "occurredAt": at,
+            "failure": {"code": "runtime-transport-failed", "message": why, "occurredAt": at}}),
+    ]);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.failed = true;
+        pane.snapshot.host_card = Some(why.into());
+        for meta in &mut pane.snapshot.turn_metas {
+            meta.prompt = prompt.into();
+        }
+    }
+    if let Some(row) = s.recent.first_mut() {
+        row.title = prompt.into();
+        row.state = "failed".into();
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
+/// Three files waiting above the message box, beside electron-refs.mjs's `attached-files`: words, a picture, and one
+/// brought in from outside the folder.
+pub(super) fn attached_files_scene(s: &mut State) {
+    attached_files_scene_in(s, false);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn attached_files_light_scene(s: &mut State) {
+    attached_files_scene_in(s, true);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+fn attached_files_scene_in(s: &mut State, light: bool) {
+    thread_attachment_scene(s);
+    s.appearance = Some(!light);
+    let folder = std::env::temp_dir().join(format!("locust-scene-attached-{}", std::process::id()));
+    let copy = ".locust/attachments/report.txt";
+    let _ = std::fs::create_dir_all(folder.join(".locust/attachments"));
+    let _ = std::fs::write(folder.join("notes.md"), "notes\n");
+    let _ = std::fs::write(folder.join(copy), "report\n");
+    let _ = std::fs::write(folder.join("cover.png"), include_bytes!("../../assets/bots/pill-eyes-pearl.png"));
+    s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.folder = s.home.folder_path.clone();
+    }
+    sync_draft_key(s);
+    s.attached = vec!["notes.md".into(), "cover.png".into(), copy.into()];
+    if let Some(key) = conversation_draft_key(s) {
+        s.drafts.mark_copy(&key, folder, copy.into());
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
 /// Row 12 (`thread-folder`): a finished turn that ran in another folder (`Codex`) than the window's open folder
 /// (`locust`), so both the window title bar and the composer's folder chip read `Codex` (native::run_folder_choice).
 pub(super) fn thread_folder_scene(s: &mut State) {
@@ -2764,3 +2828,7 @@ mod thread_busy_164_shell_tests;
 #[cfg(test)]
 #[path = "thread_busy_164_rail_tests.rs"]
 mod thread_busy_164_rail_tests;
+
+#[cfg(any(test, feature = "tooling"))]
+#[path = "job232_scenes.rs"]
+pub(super) mod job232_scenes;

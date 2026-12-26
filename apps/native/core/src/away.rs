@@ -256,10 +256,10 @@ pub fn waiting_blurb(waiting: usize) -> Option<String> {
     match waiting {
         0 => None,
         1 => Some(
-            "One conversation is waiting on you -- the sidebar marks it.".into(),
+            "One conversation is waiting on you — the sidebar marks it.".into(),
         ),
         n => Some(format!(
-            "{n} conversations are waiting on you -- the sidebar marks them."
+            "{n} conversations are waiting on you — the sidebar marks them."
         )),
     }
 }
@@ -615,11 +615,11 @@ mod tests {
         assert_eq!(HEADING, "Since you were away");
         assert_eq!(
             waiting_blurb(1).as_deref(),
-            Some("One conversation is waiting on you -- the sidebar marks it.")
+            Some("One conversation is waiting on you — the sidebar marks it.")
         );
         assert_eq!(
             waiting_blurb(3).as_deref(),
-            Some("3 conversations are waiting on you -- the sidebar marks them.")
+            Some("3 conversations are waiting on you — the sidebar marks them.")
         );
     }
 }

@@ -196,6 +196,8 @@ fn a_review_file_head_names_its_file_status_and_counts_without_copy_in_the_head(
     let rt = rendered(s);
     let elements = rt.elements();
     let head = elements.iter().position(|e| e.key.as_deref() == Some("review-file-head-notes.txt")).unwrap();
+    let words=elements.iter().find(|e|e.text.as_deref()==Some("notes.txt")&&e.path.starts_with(&elements[head].path)).unwrap();
+    assert!((words.rect[0]-elements[head].rect[0]-10.0).abs()<0.5);
     let find_text = |wanted| elements.iter().find(|e| e.parent == Some(head) && e.text.as_deref() == Some(wanted)).unwrap();
     let l = Look::new(true);
     assert_eq!(find_text("notes.txt").text_color, Some(l.c("text-primary")));

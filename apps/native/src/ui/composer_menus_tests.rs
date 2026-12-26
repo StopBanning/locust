@@ -207,6 +207,12 @@ fn the_picker_lists_routes_and_nothing_before_them() {
 fn the_slash_rows_the_arrows_reach_are_fully_visible_in_both_wrap_directions() {
     let mut s = State::default();
     crate::composer_slash_scene(&mut s);
+    // Composer.tsx:2094–2125: the long list also contains the person's own
+    // commands. The newly taller 384px menu must still overflow this fixture.
+    s.own_commands.listed = (0..18).map(|i| locust_core::own_commands::StoredCommand {
+        name: format!("fixture-{i}"), description: Some("A local fixture command".into()),
+        teammate: None, mode: None, body: "Fixture".into(), source: locust_core::own_commands::Source::Global,
+    }).collect();
     let names: Vec<_> = crate::composer_wiring::slash_choices_now(&s).iter().map(|command| {
         match &command.hint {
             Some(hint) => format!("/{} {hint}", command.name),
@@ -221,10 +227,10 @@ fn the_slash_rows_the_arrows_reach_are_fully_visible_in_both_wrap_directions() {
     rt.pointer_up(x,y);
     rt.frame(0.016);
     fn row(rt: &Runtime<State>, name: &str) -> rune::ElementInfo {
-        let all = rt.elements();
-        let label = all.iter().find(|e| !e.exiting && e.text.as_deref() == Some(name)).unwrap_or_else(|| panic!("missing {name}"));
-        let text_group = label.parent.expect("row words");
-        all[all[text_group].parent.expect("row itself")].clone()
+        let prefix = format!("{name} — ");
+        rt.elements().into_iter().find(|e| !e.exiting && e.role == "option"
+            && e.help.as_deref().is_some_and(|help| help.starts_with(&prefix)))
+            .unwrap_or_else(|| panic!("missing actual option and full title for {name}"))
     }
     fn visible(rt: &Runtime<State>, name: &str) {
         let row = row(rt, name);
@@ -426,4 +432,59 @@ fn job231_d_mode_menu_connector_note_is_visible_under_the_modes() {
     assert_eq!(note.text_color,Some(l.c("text-muted")));
     assert_eq!(note.text_style.unwrap().size,type_::BODY.size);
     assert!((note.target[0]-foot.target[0]-12.0).abs()<0.5);
+}
+
+// Composer.tsx:2093–2123, shell.css:13937–14041. Actual slash and @
+// listbox rows share one baseline and the same bounded surface.
+#[test]
+fn job232_completions_use_the_shared_bounded_baseline_menu(){
+    let mut s=State::default();
+    crate::composer_slash_scene(&mut s);
+    s.own_commands.listed = (0..18).map(|i| locust_core::own_commands::StoredCommand {
+        name: format!("fixture-{i}"), description: Some("A local fixture command".into()),
+        teammate: None, mode: None, body: "Fixture".into(), source: locust_core::own_commands::Source::Global,
+    }).collect();
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1500.,1100.),Env::new(true,1.)));
+    rt.frame(0.);
+    rt.frame(0.05);
+    let l=crate::look::controls::Look::new(true);
+    let all=rt.elements();
+    let menu=find(&all,"slash-menu");
+    near(menu.rect[3],384.0,"maximum height");
+    assert_eq!(menu.fill,l.c("bg-raised-2"));
+    assert_eq!(menu.border,l.c("border-strong"));
+    let [x,y,w,h]=menu.rect;
+    let snap=[x.round(),y.round(),(x+w).round()-x.round(),(y+h).round()-y.round()];
+    assert!(rt.instances.iter().any(|i|i.radii==[11.,11.,0.,0.] &&
+        i.fill==menu.fill.premul(1.) && i.rect.iter().zip(snap).all(|(a,b)|(*a-b).abs()<0.6)),
+        "only the top corners of the real menu are rounded");
+    let item=find(&all,&crate::composer_wiring::slash_row_key(0));
+    let name=words(&all,"/ask");
+    let detail=words(&all,"Reads and explains. Every write is refused.");
+    near(name.text_style.unwrap().size,14.,"name size");
+    near(detail.text_style.unwrap().size,13.,"detail size");
+    near(name.rect[0]-item.rect[0],12.,"row left inset");
+    let name_group=&all[name.parent.unwrap()];
+    assert!(name_group.rect[2]>=73.5,"name has the minimum: {:?}",name_group.rect);
+    near(detail.rect[0]-name_group.rect[0]-name_group.rect[2],8.,"name and detail gap");
+    assert!((name.rect[1]-detail.rect[1]).abs()<3.0,"one baseline, not stacked text");
+    assert_eq!(item.fill,l.c("hover-surface-strong"));
+    let second=find(&all,&crate::composer_wiring::slash_row_key(1)).rect;
+    rt.pointer_move(second[0]+second[2]/2.,second[1]+second[3]/2.);
+    for _ in 0..12 {rt.frame(0.05);}
+    assert_eq!(rt.state.slash_at,1,"pointer chooses the same highlight as the keys");
+    let all=rt.elements();
+    assert_eq!(find(&all,&crate::composer_wiring::slash_row_key(1)).fill,l.c("hover-surface-strong"));
+    // The actual mention road has the same layout and truncation.
+    rt.update(|s,_| {s.scene_popup=ComposerScenePopup::None;s.draft.replace_text("@README");});
+    for _ in 0..12 {rt.frame(0.05);}
+    let all=rt.elements();
+    assert_eq!(find(&all,"at-menu").fill,l.c("bg-raised-2"));
+    let item=find(&all,"file-completion-0");
+    let name=words(&all,"README.md");
+    let detail=words(&all,"the folder itself");
+    near(name.rect[0]-item.rect[0],12.,"file inset");
+    assert!((name.rect[1]-detail.rect[1]).abs()<3.0);
+    completion_press(&mut rt,item.rect);
+    assert!(rt.find("at-menu").is_none(),"the real completion still closes the list");
 }

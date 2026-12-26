@@ -146,6 +146,21 @@ pub(crate) fn pill_chips(
             }
         }
     }
+    // A tail rule is only a laid-out inline box. No byte or secondary
+    // link can be selected, copied, read aloud, or hit.
+    if pills.iter().any(|p|p.start==p.end && p.status.is_some()) {
+        for line in layout.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::InlineBox(b) = item else {continue};
+                if b.id & TAIL_RULE_BOX == 0 {continue;}
+                let index=(b.id & !TAIL_RULE_BOX) as usize;
+                let Some(style)=pills.get(index).and_then(|p|p.status) else {continue};
+                let h=style.height*scale;
+                let rect=[origin[0]+b.x+style.margin_before*scale, origin[1]+line.metrics().baseline-h, style.padding*scale,h];
+                out.push(PaintedDeco::new(Deco{rect,color:style.bg,radius:0.0},None,0));
+            }
+        }
+    }
     for (i,rect) in status_rects(layout,pills,scale,origin) {
         let status=pills[i].status.expect("status rectangle");
         out.push(PaintedDeco::new(Deco {rect,color:status.bg,radius:rect[3]*0.5},None,0));

@@ -340,7 +340,7 @@ fn xargs_kill(args: &[String], piped: &[Vec<String>]) -> Option<CommandReach> {
 
 /// lsof's `-i:3000`, `-ti tcp:5173`, `-t -i :8080`.
 static PORT_FLAG: LazyLock<Regex> =
-    LazyLock::new(|| crate::invariants::regex(r"(?i)-[a-z]*i\s*(?:tcp|udp)?\s*:(\d+)"));
+    LazyLock::new(|| crate::invariants::regex(r"(?i)-[a-z]*i\s*(?:tcp|udp)?\s*:(\d+)").clone());
 
 fn from_pipeline(piped: &[Vec<String>]) -> Option<CommandReach> {
     let name_flag = crate::invariants::regex(r"(?i)^-(name|processname)$");

@@ -255,7 +255,7 @@ pub(super) fn tile(s: &State, p: &Palette) -> Option<El> {
             .radius(crate::look::shape::DIFF_NOTES_UI_TILE_PILL)
             .border(1.0, p.hairline)
             .key("diff-notes-tile")
-            .help(format!("{} — they go with your next message. Click to remove them all.", diff_notes::diff_notes_tile(count)))
+            .help(format!("{} — they go with your next message.", diff_notes::diff_notes_tile(count)))
             .child(text(diff_notes::diff_notes_tile(count)).font(type_::LABEL).color(p.text))
             .child(
                 text("×")
@@ -264,6 +264,7 @@ pub(super) fn tile(s: &State, p: &Palette) -> Option<El> {
                     .key("diff-notes-clear")
                     .role("button")
                     .label("Take the notes back")
+                    .help("Click to remove them all.")
                     .on_press(|s: &mut State| s.diff_notes.waiting.clear()),
             ),
     )
@@ -514,9 +515,11 @@ diff --git a/src/app.ts b/src/app.ts
         one.diff_notes.waiting = vec![diff_notes::diff_note_for("src/app.ts", &added, "a")];
         let one_rt = render_view(one, render_tile);
         assert!(one_rt.elements().iter().any(|e| e.text.as_deref() == Some("1 note on the changes")));
-        // Composer.tsx:2181, full notes tile title.
+        // Composer.tsx:2181, the notes tile's title. There the whole tile removes them; here only its × does, so it says so.
+        assert_eq!(one_rt.elements().into_iter().find(|e| e.key.as_deref() == Some("diff-notes-clear")).unwrap().help.as_deref(),
+            Some("Click to remove them all."));
         assert_eq!(one_rt.elements().into_iter().find(|e| e.key.as_deref() == Some("diff-notes-tile")).unwrap().help.as_deref(),
-            Some("1 note on the changes — they go with your next message. Click to remove them all."));
+            Some("1 note on the changes — they go with your next message."));
 
         let mut two = State::default();
         two.diff_notes.waiting = vec![

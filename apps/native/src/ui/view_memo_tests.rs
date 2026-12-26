@@ -156,3 +156,17 @@ fn the_teammates_file_is_read_again_only_when_it_changes_and_a_change_is_seen() 
     }
     assert_eq!(reads() - start, 2);
 }
+
+#[test]
+fn the_recorded_cloud_turns_are_read_once_a_build_and_again_by_the_next() {
+    let s = State::default();
+    let reads = std::cell::Cell::new(0);
+    let read = || { reads.set(reads.get() + 1); Some(Default::default()) };
+    for build in 1..=2 {
+        let _open = s.view_memo.open();
+        for _turn in 0..3 { assert!(s.view_memo.cloud_turns(read).is_some()); }
+        assert_eq!(reads.get(), build, "one look for every turn of a build");
+    }
+    s.view_memo.cloud_turns(read);
+    assert_eq!(reads.get(), 3, "nothing outside a build is told a kept answer");
+}

@@ -294,3 +294,49 @@ fn a_relative_file_is_left_out_and_said_when_the_project_was_replaced_meanwhile(
     assert_eq!(rt.state.attached, whole[1..], "a whole path still names the same file");
     assert_eq!(rt.state.draft_return_note.as_deref(), Some("Those files could not be attached. Your message is untouched."));
 }
+
+// Composer.tsx:2190–2218: the copied receipt rides on that tile, not on
+// a path that merely happens to live in the attachments directory.
+#[test]
+fn job234_actual_copies_keep_the_fact_on_the_tile_and_the_name_yields() {
+    let (dirs, _store, mut rt)=window_without_browser_bridge("ask");
+    let work=dirs.0.join("work");
+    let outside=dirs.0.join("a-very-long-made-up-attachment-filename-that-must-yield.txt");
+    std::fs::write(&outside,TEXT).unwrap();
+    let old=work.join(".locust/attachments/already-there.txt");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old,"old fixture").unwrap();
+    pick_in_composer(&mut rt,old);
+    assert!(!rt.elements().iter().any(|e|e.text.as_deref()==Some("copied in")));
+    pick_in_composer(&mut rt,outside);
+    let copy=rt.state.attached[1].clone();
+    let nodes=rt.elements();
+    let get=|key:&str|nodes.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap();
+    let fact=get(&format!("attachment-copied-{copy}"));
+    let tile=get(&format!("attachment-tile-{copy}"));
+    let name=nodes.iter().find(|e|!e.exiting&&e.text.as_deref()==Some("copied in")).unwrap();
+    let close=get(&format!("remove-attachment-{copy}"));
+    let open=get(&format!("open-attachment-{copy}"));
+    assert!(tile.rect[2]<=260.01);
+    assert!(name.rect[0]+name.rect[2]<=close.rect[0]+0.5);
+    assert!(fact.rect[2]>=name.rect[2]+10.0+4.0+4.0);
+    assert_eq!(name.text_color,Some(crate::look::tokens(true).color("text-muted")));
+    assert!(open.help.as_deref().unwrap().contains("copied into .locust/attachments so your teammate can read it"));
+    assert!(close.label.as_deref().unwrap().contains("copied into the workspace"));
+    // Replacing the shown project does not give a same-spelled path its
+    // earlier receipt. Restore the real project before the remove press.
+    let project=rt.state.home.folder_path.clone();
+    let other=dirs.0.join("other-project");
+    std::fs::create_dir_all(other.join(".locust/attachments")).unwrap();
+    std::fs::write(other.join(&copy),"another fixture").unwrap();
+    rt.update(|s,_|s.home.folder_path=Some(other.to_string_lossy().into_owned()));
+    settle(&mut rt);
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some(&format!("attachment-copied-{copy}"))));
+    rt.update(|s,_|s.home.folder_path=project);
+    settle(&mut rt);
+    assert!(rt.find(&format!("attachment-copied-{copy}")).is_some());
+    click(&mut rt,&format!("remove-attachment-{copy}"));
+    settle(&mut rt);
+    assert_eq!(rt.state.attached,[".locust/attachments/already-there.txt"]);
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("copied in")));
+}

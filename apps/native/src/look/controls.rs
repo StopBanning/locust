@@ -380,6 +380,8 @@ pub(crate) fn dialog_frame(
             .scroll(rune::ScrollSpec { stick_bottom: false }).child(body))
         .children(foot.map(|foot| col().w_full().pl(20.0).pr(16.0).py(12.0).key("dialog-foot")
             .fill(l.c("bg-raised"))
+            // Cut to the inside of the frame's edge, as `overflow: hidden` does, so the edge stays whole at its corners.
+            .corners([0.0, 0.0, crate::look::shape::CONTROLS_DIALOG_SURFACE - 1.0, crate::look::shape::CONTROLS_DIALOG_SURFACE - 1.0])
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout().child(foot)))
         .role("dialog")
 }
@@ -387,6 +389,22 @@ pub(crate) fn dialog_frame(
 #[cfg(test)]
 #[path = "dialog_frame_port_tests.rs"]
 mod dialog_frame_port_tests;
+
+// Chromium checkbox, as in FeedbackDialog.tsx:159; this is not a toggle or a radio.
+// Keep the whole labelled row as the keyboard and pointer target.
+pub(crate) fn form_checkbox(l: &Look, key: &str, words: &str, checked: bool, caption: El) -> El {
+    let mut box_ = row().key(format!("{key}-box")).size(13.0, 13.0).center()
+        .radius(crate::look::shape::FEEDBACK_DIALOG_CONVERSATION_CHECKBOX_BOX)
+        .fill(if checked { rune::color::hex("#0075ff").unwrap() } else { Color::WHITE })
+        .border(1.0, if checked { Color::TRANSPARENT } else { rune::color::hex("#767676").unwrap() })
+        .a11y_hidden();
+    if checked {
+        box_ = box_.child(rune::icon(&crate::look::icons::CHECK, 11.0).color(Color::WHITE));
+    }
+    row().key(key.to_owned()).gap(6.0).center_y().role("checkbox").label(words.to_owned())
+        .checked(checked).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(box_).child(caption)
+}
 
 /// A screen or section title, set as the wordmark: bold capitals spaced wide.
 pub fn title(l: &Look, words: &str) -> El {

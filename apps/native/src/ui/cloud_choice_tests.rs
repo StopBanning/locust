@@ -25,7 +25,16 @@ impl Drop for World {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
+/// The window's state is made in a frame of its own: 399 KB of it was held under every first drawing.
 fn window(runtime: &str, enabled: bool, managed: bool, latest: Option<&str>) -> (World, Runtime<State>) {
+    let (world, mut rt) = made(runtime, enabled, managed, latest);
+    rt.frame(0.0);
+    poll_cloud(&mut rt);
+    (world, rt)
+}
+
+#[inline(never)]
+fn made(runtime: &str, enabled: bool, managed: bool, latest: Option<&str>) -> (World, Runtime<State>) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!("locust-chat-choice-{}-{}", std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -72,9 +81,7 @@ fn window(runtime: &str, enabled: bool, managed: bool, latest: Option<&str>) -> 
     }
     setup_with(&mut s, Arc::new(|| {}), enabled.then_some(std::ffi::OsStr::new("1")));
     use_stand_in(&mut s, cloud.make());
-    let mut rt = Runtime::new(s, crate::view, (1215.0, 900.0), Env::new(true, 1.0));
-    rt.frame(0.0);
-    poll_cloud(&mut rt);
+    let rt = Runtime::new(s, crate::view, (1215.0, 900.0), Env::new(true, 1.0));
     (World { root, cloud, sends, _policy: Policy }, rt)
 }
 

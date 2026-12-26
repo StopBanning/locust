@@ -1129,7 +1129,9 @@ pub(super) fn source_menu_layer(s: &State, p: &Palette) -> Vec<El> {
         // The list itself, the last laid (rune-kit select.rs `build`), and not the clear press target under it: Select.tsx
         // draws it as `.lc-menu`.
         if let Some(list) = layer.pop() {
-            layer.push(crate::window_glass::frosted_surface(s, p.dark, list));
+            // Select's kit surface has a shadow but no edge. Like Electron's
+            // .lc-menu, give it a visible one without moving its contents.
+            layer.push(crate::window_glass::frosted_surface(s, p.dark, list.border(1.0, l.c("border-strong"))));
         }
     }
     layer.into_iter().map(|e| e.on_key(source_key)).collect()
@@ -1846,7 +1848,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if cloud_count > 0 {
         places = places.child(
             pinned_place(&l, &crate::look::icons::CLOUD, "Cloud tasks",
-                "Cloud tasks -- what Codex Cloud is doing, or did, for this folder", cloud_count, "cloud-tasks",
+                "Cloud tasks — what Codex Cloud is doing, or did, for this folder", cloud_count, "cloud-tasks",
                 crate::cloud_tasks::open_from_sidebar),
         );
     }
@@ -1855,7 +1857,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let live = crate::background_runs::live_count(&s.background_runs.runs);
         places = places.child(
             pinned_place(&l, &crate::look::icons::CLOCK, "In the background",
-                "In the background -- Claude turns that keep going if you close Locust", live, "background",
+                "In the background — Claude turns that keep going if you close Locust", live, "background",
                 open_background),
         );
     }
@@ -1864,7 +1866,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if benchmarks > 0 {
         places = places.child(
             pinned_place(&l, &crate::look::icons::TARGET, "Benchmarks",
-                "Benchmarks -- every comparison you ran again, and which model leads it", benchmarks, "benchmarks",
+                "Benchmarks — every comparison you ran again, and which model leads it", benchmarks, "benchmarks",
                 crate::benchmarks_panel::open),
         );
     }
@@ -2066,9 +2068,11 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                     .key(format!("group-head-{gid}"))
                                     .grow(1.0)
                                     .min_w(0.0)
-                                    .pt(HEAD_TOP)
+                                    // Keep the total header padding, sharing it
+                                    // symmetrically beside the 24pt actions box.
+                                    .pt((HEAD_TOP+HEAD_BOTTOM)/2.0)
                                     .px(HEAD_SIDE)
-                                    .pb(HEAD_BOTTOM)
+                                    .pb((HEAD_TOP+HEAD_BOTTOM)/2.0)
                                     .center_y()
                                     .hover_group()
                                     .role("button")
@@ -2185,7 +2189,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 if !folded {
                     if in_group.is_empty() {
                         recent = recent.child(
-                            text("Nothing in here yet.")
+                            text(if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH })
                                 .font(type_::LABEL)
                                 .color(p.muted)
                                 .w_full()

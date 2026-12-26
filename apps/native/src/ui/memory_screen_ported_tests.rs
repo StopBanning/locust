@@ -409,7 +409,11 @@ fn a_memorys_answers_sit_at_its_right_and_the_yes_is_filled() {
     assert!(keep.rect[0] >= body.rect[0] + body.rect[2] - 0.5, "the answers after the words, not under them");
     assert!(near(keep.rect[1] - row.rect[1], bw + pad), "at the row's top");
     assert!(near(row.rect[0] + row.rect[2] - (forget.rect[0] + forget.rect[2]), bw + pad), "at the row's right");
-    assert!(near(forget.rect[0] - (keep.rect[0] + keep.rect[2]), length(&l, decl(".lc-memory__actions", "gap"))));
+    // Job232 corrects Electron's squeezed space-1 gap (:3770–3774).
+    assert!(near(forget.rect[0] - (keep.rect[0] + keep.rect[2]), l.t.px("space-2")));
+    assert_eq!(keep.rect[3],forget.rect[3],"the pair has one height");
+    let first=info(&rt,"memory-words-mem_1").rect;
+    assert!(near(first[1]+first[3]/2.0,keep.rect[1]+keep.rect[3]/2.0));
     assert!(same(keep.fill, l.c("lime-tint")), "the yes is the active button");
     assert!(same(forget.border, l.c("border-strong")), "the other a ghost button");
 }
@@ -504,6 +508,12 @@ fn a_suggestion_for_about_you_waits_with_the_memories() {
     assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Wren · "))), "who and when");
     assert!(same(info(&rt, "memory-suggestion-add-ays_1").fill, l.c("lime-tint")));
     assert!(same(info(&rt, "memory-suggestion-dismiss-ays_1").border, l.c("border-strong")));
+    let add=info(&rt,"memory-suggestion-add-ays_1").rect;
+    let dismiss=info(&rt,"memory-suggestion-dismiss-ays_1").rect;
+    let lead=words(&rt,"Suggested for About you: ").rect;
+    assert!((add[3]-32.0).abs()<0.5 && (dismiss[3]-32.0).abs()<0.5);
+    assert!((dismiss[0]-add[0]-add[2]-l.t.px("space-2")).abs()<0.5);
+    assert!((lead[1]+lead[3]/2.0-add[1]-add[3]/2.0).abs()<0.6);
     assert_eq!(info(&rt, "memory-meta").text.as_deref(), Some("nothing remembered yet · 1 waiting for you"));
 }
 

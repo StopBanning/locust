@@ -95,6 +95,10 @@ fn has_a_quiet_accessible_origin_mark_and_offers_the_source_filter() {
     let (x, y) = rt.find("sidebar-source-trigger").unwrap();
     press(&mut rt, x, y);
     assert!(rt.elements().iter().any(|e| e.role == "listbox" && e.label.as_deref() == Some("Conversation source")));
+    let menu = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-source-content")).expect("the drawn select surface");
+    assert_eq!(menu.border_width, 1.0);
+    assert_eq!(menu.border, crate::look::controls::Look::new(true).c("border-strong"));
+
     let options: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "option").filter_map(|e| e.label.or(e.text)).collect();
     assert_eq!(options, ["All conversations", "Started here", "Via apps"]);
     // The compact rail flyout has the same accessible mark, before the conversation words.

@@ -15,6 +15,8 @@ pub(super) struct Origin {
 pub(super) struct Start {
     attempt: u64,
     phase_id: Option<String>,
+    // App.tsx:5831 keeps the press's time with this starting run.
+    started_at: Option<String>,
     shown_phase: Option<String>,
     mode: Option<String>,
     cloud: Option<crate::cloud_window::Admission>,
@@ -35,7 +37,7 @@ pub(super) struct Detached {
     flight: Option<Flight>,
     window_send_id: Option<String>,
     stop_when_named: Option<String>,
-    request: Latest<Result<Started, String>>,
+    pub(super) request: Latest<Result<Started, String>>,
     queued: Option<composer::QueuedRow>,
     originals: Vec<composer::QueuedRow>,
     scout: Option<(String, String, Option<String>)>,
@@ -107,6 +109,8 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
     s.send_start = Start {
         attempt: s.send_starts,
         phase_id: Some(format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())),
+        started_at: Some(s.scene_live_now_ms.and_then(chrono::DateTime::from_timestamp_millis)
+            .unwrap_or_else(chrono::Utc::now).to_rfc3339()),
         shown_phase: None,
         mode: s.composer_mode.clone(),
         cloud: None,
@@ -178,6 +182,13 @@ pub(super) fn phase_id(s: &State) -> Option<&str> {
     let (conversation, mission) = s.send_start.named.as_ref()?;
     let flight = s.flight.as_ref()?;
     (flight.conversation_id.as_ref() == Some(conversation)).then_some(mission.as_str())
+}
+
+/// The press's time follows its start while unnamed and after admission. A different flight
+/// has no right to a previous send's time.
+pub(super) fn started_at(s: &State) -> Option<&str> {
+    phase_id(s)?;
+    s.send_start.started_at.as_deref()
 }
 
 /// A cache-only read for the open starting thread (including a named turn

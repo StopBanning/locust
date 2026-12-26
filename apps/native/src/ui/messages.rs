@@ -225,6 +225,11 @@ pub(super) fn cloud_files_here(s: &State, mission: &str) -> Option<bool> {
     cloud_turn::files_here(s, mission)
 }
 
+pub(super) fn cloud_files_elsewhere(s:&State,mission:&str,recorded:bool)->Option<&'static str>{
+    if !recorded && !s.cloud_computer.switch {return None;}
+    cloud_turn::files_elsewhere(s,mission).unwrap_or_else(||recorded.then_some("On your cloud computer, not in this folder yet"))
+}
+
 fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let which = place.branch.as_ref().map_or_else(
@@ -431,9 +436,9 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             let id = compare.compare_id.clone();
             let l = crate::look::controls::Look::of(p);
             column_opened = true;
-            messages = messages.child(crate::look::controls::button(
+            messages = messages.child(super::thread_view::apart(|| crate::look::controls::button(
                 &l, "Open the comparison", crate::look::controls::Tone::Neutral, false,
-            ).key("open-thread-comparison").on_press(move |s: &mut State| sidebar::open_comparison(s, &id)));
+            ).key("open-thread-comparison").on_press(move |s: &mut State| sidebar::open_comparison(s, &id))));
         }
     }
     if let Some(marker) = snapshot.and_then(|snap|other_app_origin(snap,p)) {
@@ -456,7 +461,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         let anchor=if middle{item_key(s,first_item)}else{format!("{conversation}/ledger-item-{first_item}")};
         let press_anchor = anchor.clone();
         column_opened = true;
-        messages = messages.child(text(format!("Show {hidden_turns} earlier turn{}", if hidden_turns == 1 { "" } else { "s" }))
+        messages = messages.child(super::thread_view::apart(|| text(format!("Show {hidden_turns} earlier turn{}", if hidden_turns == 1 { "" } else { "s" }))
             .key(if middle{"show-earlier-turns"}else{"beside-earlier"}).font(type_::LABEL).color(p.secondary)
             .role("button").on_press_tx(move |s: &mut State, tx| {
                 if let Some(side_key)=&side_key {
@@ -476,7 +481,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     s.earlier_turn_budgets.insert(conversation_key.clone(), budget.saturating_add(locust_core::thread_view::EARLIER_ROWS_SHOWN));
                     tx.keep_on_screen(anchor.clone());
                 }
-            }));
+            })));
     }
     let mut user_index = hidden_turns;
     let cloud_places = if middle{cloud_places(s)}else{CloudPlaces::default()};
@@ -659,6 +664,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 if !finished {
                     continue;
                 }
+                super::thread_view::apart(|| {
                 let mission=metas.get(user_index.saturating_sub(1)).map(|m|m.mission_id.as_str());
                 let foot_scope=format!("{conversation}/foot/{index}");
                 let foot=if let Some(authority)=file_scope(mission){crate::activity_drawers::turn_foot_card_beside(&items[start..index],p,s,&foot_scope,&authority)}
@@ -696,18 +702,21 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 // Thread.tsx:692–705: notices follow files, trace and Undo; informational regardless of level.
                 body = body.children(finished_runtime_notices(&trace.notices, &format!("{conversation}/notice/{index}"), p));
                 body
+                })
             }
             ledger::Item::CarryOn { conversation_id, from, why } => {
                 if !middle{continue;}
                 if crate::failed_turn_cards::carry_on_held_back(s, conversation_id) {
                     continue;
                 }
+                super::thread_view::apart(|| {
                 let l = crate::look::controls::Look::of(p);
                 // The reason beside one press for the agent Locust suggests; every other agent is behind "Choose
                 // another agent".
                 let sentence = locust_core::carry_on::stopped_sentence(from, why);
                 crate::rerun_note::ruled(&l, col())
                     .child(crate::failed_turn_cards::carry_on_body(s, conversation_id, from, &sentence, &key, p))
+                })
             }
             ledger::Item::User(body) => {
                 let ui = user_index;
@@ -806,7 +815,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                         tx.live_only();
                     }
                 };
-                let bubble_row = if own_words.trim().is_empty() && (!sent_notes.is_empty() || !sent_files.is_empty()) {
+                let bubble_row = super::thread_view::apart(|| if own_words.trim().is_empty() && (!sent_notes.is_empty() || !sent_files.is_empty()) {
                     None
                 } else {
                     // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size, on the body's leading.
@@ -847,10 +856,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                             .on_layout_tx(layout_track)
                             .child(row().w_frac(BUBBLE_MAX).justify_end().child(row().shrink().children(edge).child(bubble))),
                     )
-                };
+                });
                 let bubble_row = if sent_notes.is_empty() {
                     bubble_row
-                } else {
+                } else { super::thread_view::apart(|| {
                     let folder=if middle{selected_conversation(s).and_then(|(t,_)|t.folder.clone())}else{file_scope(this_meta.map(|m|m.mission_id.as_str())).and_then(|side|side.folder().map(|p|p.to_string_lossy().into_owned()))};
                     let notes_row = if !middle{col()}else{row().w_full().justify_end().child(
                         row()
@@ -867,7 +876,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                         Some(b) => col().w_full().gap(6.0).child(b).child(notes_row),
                         None => col().w_full().on_layout_tx(layout_track).child(notes_row),
                     })
-                };
+                })};
                 let bubble_row = if sent_files.is_empty() {
                     bubble_row.expect("empty notes and attachments always have a bubble")
                 } else {
@@ -926,7 +935,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     after.iter().take_while(|item| !ends_turn(item))
                         .position(|item| matches!(item, ledger::Item::Trace(_))).map(|at| index + 1 + at)
                 };
-                if !shown.is_empty() {
+                if !shown.is_empty() { msg = super::thread_view::apart(|| {
                     // Thread.tsx:327–343: the trace owns Copy for the turn, with no second one under its reply.
                     let foot_takes_copy = foot_index.is_some();
                     let newest = last_speech == Some(index);
@@ -987,8 +996,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     } else {
                         reply_box
                     };
-                    msg = msg.child(reply_box);
-                }
+                    msg.child(reply_box)
+                }); }
                 // Thread.tsx:436–467: the files it handed over and the tasks it suggests are each a row of their own under
                 // the reply, at its indent, the column's gap apart; a reply's own row is as tall as its face at least.
                 let mut rows = Vec::new();
@@ -1079,14 +1088,16 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 } else {
                     // The time of the turn's last event, as Electron's stoppedAt reads it from the record.
                     let stopped_at = timing.and_then(|(_, time)| time.last_at.as_deref()).map(locust_core::time_marker::clock_time).filter(|at| at != "--:--");
+                    let receipt = super::thread_view::apart(|| {
                     let card = crate::cancellation_card::card(&summary, by_person, stopped_at.as_deref(), p);
-                    let receipt = match (middle && !running && locust_core::cancellation::stopped_before_any_tool(&summary))
+                    match (middle && !running && locust_core::cancellation::stopped_before_any_tool(&summary))
                         .then(|| items[..from].iter().rev().find_map(|i| if let ledger::Item::User(words) = i { Some(words.clone()) } else { None }))
                         .flatten()
                     {
                         Some(words) => col().w_full().gap(12.0).child(card).child(send_again_row(s, words, summary.tools_reported_when_done, p)),
                         None => card,
-                    };
+                    }
+                    });
                     stopped_receipt = Some(receipt.key(key));
                     continue;
                 }
@@ -1094,17 +1105,21 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             // A limit the run ended on is Electron's red card; a notice with a level is its line in its colour, never
             // "error: ..." (Thread.tsx `limit`, DiagnosticLine; live hour 1, faults 15-16).
             ledger::Item::Limit { text, .. } if !middle => crate::failed_turn_cards::diagnostic("warning",text,p),
-            ledger::Item::Limit { .. } => crate::failed_turn_cards::limit(s, items, index, &key, p),
+            ledger::Item::Limit { .. } => super::thread_view::apart(|| crate::failed_turn_cards::limit(s, items, index, &key, p)),
             // Thread.tsx:1972: the runtime's words about a refused tool are folded under the offer instead.
             ledger::Item::Note { .. } if refused_note == Some(index) => continue,
-            ledger::Item::Note { level, text: body } if !level.is_empty() => crate::failed_turn_cards::diagnostic_with(
-                level, body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p),
-            ledger::Item::Note { text: body, .. } => text(body.clone())
+            // Thread.tsx:2050-2057: a failure on Locust's own side is a card of its own; the agent's last word is a line.
+            ledger::Item::Note { text: body, .. } if crate::failed_turn_cards::ended_the_run(s, items, index) => super::thread_view::apart(||
+                crate::failed_turn_cards::could_not_continue(
+                    body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
+            ledger::Item::Note { level, text: body } if !level.is_empty() => super::thread_view::apart(|| crate::failed_turn_cards::diagnostic_with(
+                level, body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
+            ledger::Item::Note { text: body, .. } => super::thread_view::apart(|| text(body.clone())
                 .font(type_::LABEL)
                 .color(p.muted)
                 .w_full()
                 .wrap_anywhere()
-                .selectable(true),
+                .selectable(true)),
             ledger::Item::CheckFix {
                 command,
                 fix,
@@ -1623,7 +1638,11 @@ fn run_with_edits_row(why: &str, action: &'static str, prompt: String, refused: 
         }
         note = note.child(fold);
     }
-    note
+    // The note is a column (including the optional runtime's words), so
+    // account for its indent *inside* the width of the enclosing reply.
+    // The ordinary row form's auto margin does not reserve width here.
+    row().w_full().min_w(0.0).pl(crate::look::shape::THREAD_FAILURE_NOTE_INDENT)
+        .child(note.ml(0.0).grow(1.0).shrink().min_w(0.0))
 }
 
 const RUNTIME_SAID: &str = "What the runtime said";
@@ -1687,6 +1706,11 @@ fn finished_turn_meta(
     let duration_descent = rune::text::line_descent(duration);
     let line_descent = body_descent.max(duration_descent);
     let mut line = row().w_full().flex_wrap().gaps(0.0, TRACE_GAP).items_end().key(key.to_owned());
+    // Electron lifts the last part by this much and its line is that much taller (shell.css:12370–12373). The part
+    // is on the line here; the line keeps Electron's height, so nothing above it moves.
+    if segments.len() > 1 && copy.is_none() {
+        line = line.pt(line_descent);
+    }
     let mut segments = segments.into_iter().enumerate().peekable();
     while let Some((i, (segment, shown))) = segments.next() {
         let key = format!("{key}/{}", segment.key);
@@ -1699,12 +1723,12 @@ fn finished_turn_meta(
         // shell.css:12370–12373,15077–15097; Thread.tsx:682–688.
         let clipped = i != 0 && !has_separator && copy.is_none();
         let part_descent =
-            if clipped { 0.0 } else if has_separator { descent.max(body_descent) } else { descent };
+            if has_separator { descent.max(body_descent) } else { descent };
         let ink = if segment.tone.as_deref() == Some("amber") { "amber-text" } else { ordinary_ink };
         let words = text(shown).key(format!("{}/words", key.replace("/trace/", "/trace-words/"))).font(font).color(l.c(ink));
         let words = if i == 0 { words.no_wrap() } else { words.shrink().min_w(0.0).wrap() };
         let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone())
-            .child(words.mb(if clipped { 0.0 } else { part_descent - descent }));
+            .child(words.mb(part_descent - descent));
         if has_separator {
             part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/")))
                 .font(body).color(l.c("text-muted")).mb(part_descent - body_descent));
@@ -1804,8 +1828,10 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
     let provisional = || {
         let label = send_away::phase_id(s).and_then(|id| send_away::shown_start_label(s, id));
+        let at = send_away::started_at(s).map(Cow::Borrowed)
+            .unwrap_or_else(|| Cow::Owned(chrono::Utc::now().to_rfc3339()));
         locust_core::thread_view::live_line_starting(
-            &[], true, &chrono::Utc::now().to_rfc3339(), false, label.as_deref(),
+            &[], true, &at, false, label.as_deref(),
         ).map(Cow::Owned)
     };
     // App.tsx:5827–5843 (3f8b2e0b2): a follow-up gets a provisional line
@@ -2208,7 +2234,7 @@ mod tests {
         );
         rt.frame(0.0);
         let elements = rt.elements();
-        let notes = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("runtime-gap-"))).count();
+        let notes = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("runtime-gap-") && !k.starts_with("runtime-gap-rule-"))).count();
         (elements.into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n"), notes)
     }
 

@@ -1282,6 +1282,9 @@ pub struct Transcript {
     pub failed: bool,
     // mission-history.ts keeps the last appended failure, not a list of receipts.
     host_failure: Option<String>,
+    /// The host's failure when nothing else in the turn says it (Thread.tsx `error`, App.tsx:669-676): its note is the
+    /// card "The run could not continue". `run.failed`'s own words are a line (missionView.ts:4186-4197).
+    host_card: Option<String>,
     pub error: Option<io::ErrorKind>,
     /// What `read_transcript` found wrong with the file (`recover`); a Session's live reading never fills it.
     pub issues: Vec<Issue>,
@@ -1580,6 +1583,7 @@ impl Transcript {
         let mut starts = HashMap::<String, i64>::new();
         self.running = self.metadata.is_some();
         self.failed = false;
+        self.host_card = None;
 
         self.context = None;
         let mut carry = false;
@@ -1959,7 +1963,8 @@ impl Transcript {
                     finished = false;
                     carry |= carry_on_failure(p);
                     let message = string(p, "message");
-                    if self.host_failure.is_none() && !message.trim().is_empty() {
+                    // Said beside the host's own word on it (missionView.ts:4186-4197); the card stands under both.
+                    if !message.trim().is_empty() {
                         // The failure card: the host's sentence and the runtime's own last word (failureMessage).
                         let runtime = self.metadata.as_ref().map(|m| m.runtime.as_str()).filter(|r| !r.is_empty());
                         let cwd = self.metadata.as_ref().and_then(|m| m.cwd.as_deref());
@@ -2005,6 +2010,7 @@ impl Transcript {
                 self.failed = true;
             }
             if self.failed && !crate::thread_view::error_already_shown(&items, message) {
+                self.host_card = Some(message.clone());
                 items.push(Item::Note { level: "error".into(), text: message.clone() });
             }
         }
@@ -2668,6 +2674,8 @@ pub struct Snapshot {
     pub tip_decision: Option<Option<crate::protocol_tags::DecisionRequest>>,
     pub running: bool,
     pub failed: bool,
+    /// What the host said ended the tip (Thread.tsx `error`): the words of the note drawn as "The run could not continue".
+    pub host_card: Option<String>,
     pub run_end: Option<RunEnd>,
     /// The tip went quiet or lost its engine before recording an ending.
     pub interrupted: bool,
@@ -3545,6 +3553,7 @@ impl Session {
             snapshot.interrupted = !running && reader.transcript.running;
             snapshot.live = if snapshot.running { reader.transcript.live.clone() } else { None };
             snapshot.failed = reader.transcript.failed;
+            snapshot.host_card = reader.transcript.host_card.clone();
             if is_tip {
                 snapshot.run_end = RunEnd::with_host_failure(
                     RunEnd::latest(reader.transcript.events.values()), reader.transcript.host_failure.as_deref(),

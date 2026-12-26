@@ -16,7 +16,6 @@ pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARK: f32 = 3.0;
 // Existing Electron reference: shell.css:21718-21723.
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARKER: f32 = 8.0;
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_SURFACE: f32 = 10.0;
-pub(crate) const ACTIVITY_DRAWERS_SANDBOX_BADGE_BADGE: f32 = 5.0;
 pub(crate) const ADD_CONNECTOR_SECTION_CORNER: f32 = 7.0;
 pub(crate) const AGENTS_SECTION_COPY_LINE_CORNER: f32 = 4.0;
 /// `.lc-code__lang` border-radius, shell.css:16291: the file viewer's language chip.
@@ -48,7 +47,6 @@ pub(crate) const AGENT_ACCOUNTS_CARD_REMOVE_CONFIRMATION_ASKED: f32 = 8.0;
 // Existing Electron reference: shell.css:26194.
 pub(crate) const ATTACHMENT_SATELLITE_LABEL: f32 = 9.0;
 pub(crate) const BACKGROUND_RUNS_RUN_ROW_BG_DOT: f32 = 3.5;
-pub(crate) const BACKUP_SECTION_ACTION_BUTTON_CORNER: f32 = 6.0;
 // Existing Electron reference: shell.css:13177–13218.
 pub(crate) const BACKUP_SECTION_NETWORK_RECEIPT_PRIVACY_NETWORK_FOLD: f32 = 4.0;
 pub(crate) const BENCHMARKS_PANEL_RENDER_ROW_BENCHMARK_METER: f32 = 2.0;
@@ -79,7 +77,7 @@ pub(crate) const CHANGES_PANEL_VIEWER_ACTION_CORNER: f32 = 7.0;
 pub(crate) const CHAT_APPS_SECTION_PAIRING_CODE_CHAT_APP_DIGITS: f32 = 8.0;
 // Existing Electron reference: shell.css:24637–24640.
 pub(crate) const CHAT_APPS_SECTION_TELEGRAM_QR_PHONE_CODE: f32 = 10.0;
-pub(crate) const CHIP_MARK_EL_CHIP_MARK: f32 = 3.5;
+pub(crate) const CHIP_MARK_EL_CHIP_MARK: f32 = 3.0;
 pub(crate) const CLAUDE_CLOUD_PANEL_TASK_STATE_CLOUD_TASK_PENDING_DOT: f32 = 3.5;
 pub(crate) const COMMAND_PALETTE_ON_COMMAND_PALETTE: f32 = 14.0;
 pub(crate) const COMMIT_PANEL_CARD: f32 = 11.0;
@@ -88,7 +86,6 @@ pub(crate) const COMPARE_VIEW_COMPARE_JUDGEBADGE: f32 = 999.0;
 pub(crate) const COMPARE_VIEW_COMPARE_KEPT: f32 = 6.0;
 pub(crate) const COMPARE_VIEW_COMPARE_STATE: f32 = 999.0;
 pub(crate) const COMPARE_VIEW_COPY_ANSWER_BUTTON: f32 = 6.0;
-pub(crate) const COMPARE_VIEW_CRITERION_INPUT: f32 = 6.0;
 // Existing Electron reference: shell.css:18270-18275.
 pub(crate) const COMPOSER_POPUP_MENU: f32 = 11.0;
 // Existing Electron reference: shell.css:26143–26175.
@@ -207,10 +204,8 @@ pub(crate) const PULL_REQUEST_CHIP_ISSUE_LINK_CHIP_ISSUE_LINK_STATE: f32 = 3.0;
 pub(crate) const PULL_REQUEST_CHIP_PULL_LINK_CHIP_PR_LINK_CHIP: f32 = 999.0;
 #[cfg(test)]
 pub(crate) const PULL_REQUEST_CHIP_PULL_LINK_CHIP_PR_LINK_MARK: f32 = 3.0;
-pub(crate) const QUESTION_CARD_QUESTION_FIELDS_LINE: f32 = 6.0;
 pub(crate) const QUICK_CORNER: f32 = 10.0;
 pub(crate) const QUICK_PANEL: f32 = 16.0;
-pub(crate) const QUICK_TILE: f32 = 11.0;
 pub(crate) const QUIT_GUARD_DIALOG_CORNER: f32 = 10.0;
 pub(crate) const RAIL_CORNER: f32 = 9.0;
 pub(crate) const RAIL_CORNER_BG_RAISED_2: f32 = 7.0;
@@ -242,11 +237,9 @@ pub(crate) const REVIEW_CHANGES_EL: f32 = 6.0;
 // Existing Electron reference: shell.css:20978–20998.
 pub(crate) const REVIEW_CHANGES_LAND_CARD_CARD: f32 = 8.0;
 pub(crate) const REVIEW_CHANGES_NOTE_SURFACE: f32 = 8.0;
-pub(crate) const ROOM_SCREEN_VIEW_ANSWER_CARD_ROOM_ANSWER: f32 = 8.0;
 pub(crate) const ROOM_SCREEN_VIEW_COMPOSER_CORNER: f32 = 6.0;
 pub(crate) const ROOM_SCREEN_VIEW_COMPOSER_INPUT_ROW: f32 = 10.0;
 pub(crate) const ROOM_SCREEN_VIEW_COMPOSER_ROOM_MENTION_POPUP: f32 = 8.0;
-pub(crate) const ROOM_SCREEN_VIEW_POST_ROOM_POST: f32 = 10.0;
 pub(crate) const ROOM_SCREEN_VIEW_POST_ROOM_POST_WAITING: f32 = 6.0;
 pub(crate) const ROOM_SCREEN_VIEW_ROOM_ROOM_EMPTY_POSTS: f32 = 8.0;
 pub(crate) const ROOM_SCREEN_VIEW_ROOM_ROOM_RENAME_INPUT: f32 = 6.0;
@@ -257,20 +250,11 @@ pub(crate) const ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS: f32 = 6.0;
 pub(crate) const RUNTIME_COMMANDS_UI_AUTO_COMPACT_SECTION_AUTO_COMPACT_RECOMMENDED: f32 = 999.0;
 // Existing Electron reference: shell.css:18270–18275.
 pub(crate) const RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU: f32 = 11.0;
-pub(crate) const SAVE_RECORD_DIALOG: f32 = 12.0;
-pub(crate) const SCOUT_CARDS_HOME_SECTION_MODEL_NOTICE: f32 = 8.0;
-pub(crate) const SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT: f32 = 8.0;
-pub(crate) const SCOUT_CARDS_INVITE_DIALOG_CORNER: f32 = 12.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_CORNER: f32 = 10.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_DISMISS_BTN: f32 = 6.0;
 /// Scout cards emit ordinary .lc-status pills (shell.css:8235–8242 at 3f8b2e0b2).
 pub(crate) const SCOUT_CARDS_RENDER_CARD_ACTION_CHIP: f32 = 999.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_CORNER: f32 = 8.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_POST_BOX: f32 = 8.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_QUOTATION: f32 = 6.0;
 pub(crate) const SCOUT_CARDS_RENDER_CARD_SCOUT_POST_INPUT: f32 = 6.0;
-pub(crate) const SCOUT_CARDS_RENDER_FIX_LINE_BOX_EL: f32 = 6.0;
-pub(crate) const SCOUT_SETTING_SCOUT_SAW_SECTION_ITEM: f32 = 6.0;
 pub(crate) const SEGMENTED_CONTROL_CHOICE: f32 = 7.0;
 // Existing Electron reference: shell.css:3608–3618.
 pub(crate) const SEGMENTED_CONTROL_TRACK: f32 = 9.0;
@@ -321,14 +305,10 @@ pub(crate) const STEP_PICTURES_SMALL_INNER: f32 = STEP_PICTURES_CARD_PICTURE - 1
 pub(crate) const STEP_PICTURES_REPLY_LINK_STRIP_FRAME: f32 = 6.0;
 pub(crate) const TERMINAL_PANEL_VIEW_IN_TERMINAL_SCREEN: f32 = 0.0;
 pub(crate) const THREAD_VIEW_ATTACHMENT_CHIP: f32 = 4.0;
-pub(crate) const THREAD_VIEW_COMPLETION_ITEM: f32 = 6.0;
-pub(crate) const THREAD_VIEW_COMPLETION_MENU: f32 = 9.0;
 pub(crate) const THREAD_VIEW_COMPOSER_NOTE: f32 = 9.0;
 pub(crate) const COMPOSER_TAGGED_CHIP: f32 = 999.0;
 pub(crate) const THREAD_VIEW_MODEL_PICKER_MODEL_MENU: f32 = 4.0;
-pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_APP_QUEUED: f32 = 9.0;
 pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_MODEL_CHIP_DOT: f32 = 2.5;
-pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_QUEUED: f32 = 9.0;
 pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_RETRY: f32 = 8.0;
 pub(crate) const TUNE_TEAMMATE_TUNE_ASK: f32 = 8.0;
 pub(crate) const TUNE_TEAMMATE_TUNE_CLOSE: f32 = 8.0;

@@ -668,6 +668,23 @@ fn with_no_agent_able_to_start_the_chip_and_its_tooltip_say_so() {
     assert_eq!(chip_tip(&mut rt), "No AI agent on this machine can start yet.");
 }
 
+// Composer.tsx:2986–2989 and shell.css:470–476,19006–19008,19031–19033.
+#[test]
+fn job233_the_composer_dot_keeps_the_makers_absence_and_readiness() {
+    let mut rt = Box::new(chip_runtime("opencode", "own-a1b2c3d0/acme-70b", "Acme Chat", None));
+    let dot = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("chip-dot")).expect("route chip dot");
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(dot(&rt).rect[2..4], [6.0,6.0]);
+    assert_eq!(dot(&rt).fill, l.c("lime-text"));
+    rt.update(|s,_| s.settings_panel.agents.as_mut().unwrap()[0].ready = false);
+    rt.frame(0.016);
+    rt.frame(1.0);
+    assert_eq!(text_in(&rt,"model-chip").join(" "), "No AI agent");
+    assert_eq!(dot(&rt).rect[2..4], [6.0,6.0]);
+    assert_eq!(dot(&rt).fill, l.c("text-muted"));
+}
+
 // case: offers nothing when no mission is running
 // Electron: apps/desktop/src/renderer/src/status.test.ts:359–363.
 #[test]
@@ -961,4 +978,6 @@ fn job182_a28_effort_not_privacy_owns_the_conditional_gap() {
     let panel = fold_element(&rt, "effort-panel").target;
     let note = a28_rect(&rt, |e| e.text.as_deref() == Some("Privacy and permissions live in Settings."));
     a28_near(note[1] - panel[1] - panel[3], l.t.px("space-4"), "effort panel's bottom margin");
+    a28_near(panel[2], PICKER_W - 2.0 - 2.0 * l.t.px("space-5"), "effort uses the whole picker slot");
+    a28_near(fold_element(&rt, "effort-scale").target[2], panel[2], "track uses the whole slot");
 }

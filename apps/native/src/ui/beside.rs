@@ -148,6 +148,7 @@ impl BesideFiles {
     }
     pub(super) fn key_prefix(&self)->String{format!("beside/{}/{}",self.anchor,self.mission.as_deref().unwrap_or(""))}
     pub(super) fn folder(&self)->Option<&std::path::Path>{self.folder.as_deref()}
+    pub(super) fn mission(&self)->Option<&str>{self.mission.as_deref()}
     pub(super) fn active(&self,s:&State)->bool{
         s.data.as_ref().map(|store|store.root())==self.profile.as_deref()
             && s.beside.as_ref().is_some_and(|beside|beside.mission_id==self.anchor && beside.visit==self.visit

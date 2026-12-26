@@ -181,11 +181,37 @@ fn general_leaves_electrons_section_margin_between_the_standalone_settings() {
     let rt = drawn(general());
     let nodes = rt.elements();
     let keys = ["Startup", "Updates", "Report a problem", "Help"].map(section_key);
+    // The contact boxes have the same external margin, rather than a
+    // child margin plus the stack gap (28) or merely the stack gap (8).
+    let contact_keys = [DOOR_HEADING, crate::your_account_section::HEADING, crate::phone_section::HEADING, "Chat apps"].map(section_key);
+    for pair in contact_keys.windows(2) {
+        let r = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let (a, b) = (r(&pair[0]), r(&pair[1]));
+        assert!((b[1] - a[1] - a[3] - margin).abs() < 0.25, "{pair:?}: wrong section gap");
+    }
     let rects = keys.map(|key| nodes.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap().rect);
     for pair in rects.windows(2) {
         let gap = pair[1][1] - pair[0][1] - pair[0][3];
         assert!((gap - margin).abs() < 0.25, "expected {margin}px, drew {gap}px");
     }
+    // Screens.tsx:3479–3488: the remote row is inside the same box, not a
+    // separate section. The old fixture had no remote state and bypassed this
+    // actual box entirely. Measure the outside gap from the painted box.
+    let mut with_remote = general();
+    with_remote.remote_mcp=Some(locust_core::remote_mcp::RemoteMcpState {
+        enabled:false,address:None,apps:vec![],asking:vec![],message:None,
+    });
+    let rt=drawn(with_remote);
+    let nodes=rt.elements();
+    let r=|key:&str|nodes.iter().find(|e|!e.exiting && e.key.as_deref()==Some(key)).expect(key).rect;
+    let door=r("remote-mcp-door-box");
+    let remote=r("remote-mcp");
+    let next=r(&section_key(crate::your_account_section::HEADING));
+    assert!((door[1]+door[3]-(remote[1]+remote[3])-14.0).abs()<0.5,
+        "the remote row is inside the shared box's 14px bottom pad");
+    assert!((next[1]-door[1]-door[3]-margin).abs()<0.5,
+        "the actual drawn shared box leaves only the 20px section margin: door {door:?}, next {next:?}");
+
 }
 
 #[test]

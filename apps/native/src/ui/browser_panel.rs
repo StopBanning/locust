@@ -766,7 +766,11 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         let mut strip = row().key(format!("browser-tab-row-{id}")).min_w(0.0).center_y().child(pick).child(close);
         if let Some((who, _)) = &owner {
             // `.lc-browser__tab.is-own { box-shadow: inset 0 -2px 0 var(--lc-tab-hue) }`: inside the tab, under it.
-            strip = strip.border_sides([0., 0., 2., 0.], tab_hue(&l, &s.browser.hues, who));
+            // Paint the owner's underline *above* the selected pick fill and close
+            // sibling, across the full tab. The old border painted beneath the pick.
+            strip = strip.child(el().key(format!("browser-tab-underline-{id}"))
+                .pin(Some(0.0), None, Some(0.0), Some(0.0)).h(2.0)
+                .fill(tab_hue(&l, &s.browser.hues, who)).a11y_hidden());
         }
         tabs = tabs.child(strip);
     }

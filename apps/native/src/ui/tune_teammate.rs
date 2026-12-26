@@ -640,7 +640,7 @@ const TUNE_SKILL_HINT: &str =
 const TUNE_DRAFT_COST: &str = "Opening /tune starts one side turn on this model to draft the edits. The three comparison runs start only when you press Run all three.";
 
 fn instruction_count(l: &crate::look::controls::Look, words: &TextEdit, limit: usize) -> El {
-    text(format!("{} / {limit}", words.text.encode_utf16().count())).font(l.ty.body.lh(20.925)).color(l.c("text-muted"))
+    text(format!("{} / {limit}", words.text.encode_utf16().count())).font(l.ty.body.lh(19.5)).color(l.c("text-muted"))
 }
 
 fn trial_warning(card: &TuneCardState) -> String {
@@ -734,7 +734,7 @@ fn count_line(l: &crate::look::controls::Look, words: &TextEdit, limit: usize, s
     let mut line = row().w_full().justify_between().gaps(2.0, 6.0).flex_wrap()
         .child(instruction_count(l, words, limit));
     if let Some(first) = same {
-        line = line.child(text(format!("Same as {first}")).font(l.ty.body).color(l.c("text-primary")));
+        line = line.child(text(format!("Same as {first}")).font(l.ty.body.lh(19.5)).color(l.c("text-primary")));
     }
     line
 }
@@ -790,13 +790,15 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     for shadow in l.t.shadows("shadow-palette") { modal = modal.box_shadow(shadow); }
     let head = row().key("tune-head").w_full().h(56.0).pl(20.0).pr(12.0).gap(10.0).center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text("Tune this teammate")
-            .font(type_::HEADING_1.lh(23.25).tracking(-0.15)).color(l.c("text-name")))
-        .child(text(card.teammate_name.clone()).font(l.ty.body.lh(20.15)).color(p.secondary).grow(1.0))
-        .child(row().key("tune-close").size(28.0, 28.0).center().radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CLOSE).role("button").label("Close")
-            .focusable(true).disabled(card.starting).hover(l.c("hover-surface-strong"))
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(p.muted)))
-            .on_press(move |s| cancel_tune(s, opening)));
+        .child(crate::look::controls::dialog_title(&l,"Tune this teammate").key("tune-title"))
+        .child(text(card.teammate_name.clone()).key("tune-subtitle").font(l.ty.body.lh(20.15)).color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).truncate())
+        // TuneTeammate.tsx:64 uses ×, in the common dialog-close motion seat.
+        .child(crate::look::controls::dialog_close_motion(&l,
+            row().key("tune-close").size(28.0, 28.0).center().radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CLOSE).role("button").label("Close")
+                .focusable(!card.starting).disabled(card.starting)
+                .focus_ring(2.0,2.0,l.c("focus-ring"))
+                .child(text("×").key("tune-close-mark").font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * 1.55)).color(l.c("text-muted")).group_color(l.c("text-primary")).a11y_hidden()),
+        ).on_press(move |s| cancel_tune(s, opening)));
     let mut body = col().key("tune-body").w_full().padding(18.0).gap(12.0).shrink().min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false });
 
@@ -911,59 +913,55 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(know_hdr);
     know_col = know_col.child(text(card.know_why.clone()).font(l.ty.body.lh(19.5)).min_h(39.0).color(p.muted).wrap());
     if card.know_skill_mode && card.takes_skills {
-        know_col = know_col.role("group").label("What it knows skill")
+        // TuneTeammate.tsx:81–100, shell.css:25051–25061. Keep each
+        // field's label in its own two-point group; shared input chrome
+        // is the same as the instructions beside it.
+        let skill_field = |label: &str, key: &str, field: El| {
+            col().key(format!("{key}-group")).w_full().min_w(0.0).gap(l.t.px("space-1"))
+                .child(text(label.to_owned()).key(format!("{key}-label")).font(l.ty.body.lh(19.5)).color(l.c("text-secondary")))
+                .child(field)
+        };
+        let mut skill = col().key("tune-skill-fields").w_full().min_w(0.0).gap(l.t.px("space-3"))
             .child(text("A skill beside Current’s instructions: Claude Code loads it only when the work matches when to use it.")
-                .font(l.ty.body).color(p.muted).wrap())
-            .child(text("Name").font(l.ty.label).color(p.muted))
-            .child(
+                .font(l.ty.body.lh(19.5)).color(p.muted).wrap())
+            .child(skill_field("Name", "tune-skill-name",
                 tune_edit(text_input(&card.skill_name, l.ty.control.mono())
-                    .key("tune-skill-name")
-                    .single_line()
-                    .label("What it knows skill name")
-                    .w_full()
-                    .padding(6.0)
-                    .fill(p.field)
-                    .color(p.text)
-                    ,card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_name)
+                    .key("tune-skill-name").single_line().label("What it knows skill name")
+                    .w_full().h(34.0).px(11.0).radius(l.t.px("radius-button"))
+                    .border(1.0,l.c("border-card")).fill(l.c("bg-raised")).color(p.text),
+                    card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_name)
                     .on_input_change(move |s: &mut State, _| {
                         if let Some(card) = s.tune_card.as_mut().filter(|c| c.opening == opening && c.know_skill_mode && !c.starting) {
                             normalize_field(&mut card.skill_name, skill_name_typed);
                         }
                     }),
-            )
-            .child(text("When to use it").font(l.ty.label).color(p.muted))
-            .child(
-                tune_edit(text_input(&card.skill_desc, type_::BODY)
-                    .key("tune-skill-desc")
-                    .label("What it knows skill: when to use it")
-                    .w_full()
-                    .padding(6.0)
-                    .fill(p.field)
-                    .color(p.text)
-                    ,card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_desc)
+            ))
+            .child(skill_field("When to use it", "tune-skill-desc",
+                tune_edit(text_input(&card.skill_desc, l.ty.control.lh(18.0))
+                    .key("tune-skill-desc").label("What it knows skill: when to use it")
+                    .w_full().min_h(34.0).max_h(4.0*18.0+16.0).px(11.0).py(7.0).radius(l.t.px("radius-button"))
+                    .border(1.0,l.c("border-card")).fill(l.c("bg-raised")).color(p.text),
+                    card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_desc)
                     .on_input_change(move |s: &mut State, _| {
                         if let Some(card) = s.tune_card.as_mut().filter(|c| c.opening == opening && c.know_skill_mode && !c.starting) {
                             normalize_field(&mut card.skill_desc, skill_when_typed);
                         }
                     }),
-            )
-            .child(text("What it says").font(l.ty.label).color(p.muted))
-            .child(
-                resize_instructions(tune_edit(text_input(&card.skill_body, type_::BODY)
-                    .key("tune-skill-body")
-                    .label("What it knows skill: what it says")
-                    .w_full()
-                    .padding(6.0)
-                    .fill(p.field)
-                    .color(p.text)
-                    ,card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_body),
-                &card.skill_body, opening, "tune-skill-resize", true,
-                |c| (c.know_skill_mode && !c.starting).then_some(&mut c.skill_body)),
-            );
+            ))
+            .child(skill_field("What it says", "tune-skill-body",
+                resize_instructions(tune_edit(text_input(&card.skill_body, l.ty.control.lh(21.0))
+                    .key("tune-skill-body").label("What it knows skill: what it says")
+                    .w_full().px(11.0).py(7.0).radius(l.t.px("radius-button"))
+                    .border(1.0,l.c("border-card")).fill(l.c("bg-raised")).color(p.text),
+                    card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_body),
+                    &card.skill_body, opening, "tune-skill-resize", true,
+                    |c| (c.know_skill_mode && !c.starting).then_some(&mut c.skill_body)),
+            ));
         if !skill_ready {
-            know_col = know_col.child(text(TUNE_SKILL_HINT).key("tune-skill-incomplete").role("status")
-                .font(l.ty.body).color(l.c("red-text")).wrap());
+            skill = skill.child(text(TUNE_SKILL_HINT).key("tune-skill-incomplete").role("status")
+                .font(l.ty.body.lh(19.5)).color(l.c("red-text")).wrap());
         }
+        know_col = know_col.role("group").label("What it knows skill").child(skill);
     } else {
         if card.takes_skills && !card.drafting {
             know_col = know_col.role("group").label("What it knows");
@@ -991,7 +989,8 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if card.takes_skills && !card.drafting {
         let words = if card.know_skill_mode { "Use instructions instead" } else { "Write a skill instead" };
         know_foot = know_foot.child(row().key("tune-skill-toggle").role("button").label(words)
-            .focusable(true).disabled(card.starting).child(text(words).font(l.ty.body.lh(20.925)).color(l.c("text-primary")))
+            .focusable(!card.starting).disabled(card.starting).child(text(words).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size*1.55)).color(l.c("lime"))
+                .spans(vec![rune::Span::new(0,words.len()).underline(l.c("lime"))]))
             .on_press(move |s: &mut State| {
                 if let Some(c) = s.tune_card.as_mut().filter(|c| c.opening == opening && !c.drafting && !c.starting && c.takes_skills) {
                     toggle_skill_mode(c);

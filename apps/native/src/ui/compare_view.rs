@@ -4432,6 +4432,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
         let any_running = all_snaps.iter().any(|(_, snap)| snap.is_some_and(|sn| sn.running));
         let first_text = first_snap.map(snapshot_final_text).unwrap_or_default();
+        // CompareView.tsx:506–509: say no answer only for a known empty
+        // terminal judge, never while its ledger is still unknown.
+        let empty_finished = first_snap.is_some_and(|sn| !sn.running && !sn.failed && !sn.interrupted
+            && sn.items.iter().all(|item| matches!(item, ledger::Item::User(_) | ledger::Item::Trace(_))));
         let slot_ids: Vec<CompareSlotId> = cmp.slots.iter().map(|c| c.slot).collect();
         let slot_strs: Vec<&str> = slot_ids.iter().map(|s| s.as_str()).collect();
         let points = criteria_lines(j.criteria.as_deref());
@@ -4489,7 +4493,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         };
         let prose = without_scorecard(&first_text);
         let words_of = j.route.label.clone().unwrap_or_else(|| j.route.model.clone());
-        (judge_title, any_running, scorecard, pick, prose, j.panel.is_empty(), panel_names, silent_names, words_of)
+        (judge_title, any_running, scorecard, pick, prose, j.panel.is_empty(), panel_names, silent_names, words_of, empty_finished)
     });
 
     // Top bar sentence
@@ -4957,7 +4961,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         && (!cmp.reruns.is_empty()
             || judge_view.as_ref().is_some_and(|(_, running, card, ..)| !*running && card.is_some()));
     // Judge's view & Scorecard
-    if let Some((judge_title, any_running, scorecard_opt, _pick, prose, is_single, panel_names, silent_names, words_of)) = judge_view {
+    if let Some((judge_title, any_running, scorecard_opt, _pick, prose, is_single, panel_names, silent_names, words_of, empty_finished)) = judge_view {
         let mut jbox = compare_margin_note(&l, "compare-judge-view").role("group").label("The judge's view")
             .child(
                 row().gap(l.t.px("space-3")).center_y()
@@ -4994,6 +4998,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             jbox = jbox.child(text(prose).font(l.ty.body.prose()).color(p.text).wrap());
         } else if any_running {
             jbox = jbox.child(text("Starting the judge…").font(l.ty.body).color(p.muted));
+        } else if empty_finished {
+            jbox = jbox.child(text("No answer was recorded.").font(l.ty.body).color(p.muted));
         }
 
         let subject = if setups { "setup" } else { "model" };
@@ -5019,7 +5025,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 (true, true) => "ASK THREE OTHER JUDGES",
             }));
         let (choices, judges) = visible_judges(s);
-        let mut judge_row = row().w_full().gap(l.t.px("space-2")).center_y().flex_wrap();
+        // shell.css:14664–14666 is the later rule: the criterion can
+        // grow; the judge and picker stay at its top, not its midpoint.
+        let mut judge_row = row().w_full().gap(l.t.px("space-2")).items_start().flex_wrap();
         if let Some(picker) = compare_model_picker(s, &l, &choices, &judges, 0, &mut judge_menus) {
             judge_row = judge_row.child(picker);
         }
@@ -5028,7 +5036,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let criteria = s.compare.criteria.get(&cmp.compare_id).unwrap_or(&empty);
         let criteria_id = cmp.compare_id.clone();
         judge_row = judge_row.child(
-            text_input(criteria, type_::BODY.lh(18.0))
+            text_input(criteria, l.ty.control.lh(18.0))
                 .key("compare-judge-criteria")
                 .label("What a good answer does, one point a line")
                 .placeholder("What a good answer does, one point a line (optional)", p.muted)
@@ -5036,9 +5044,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .grow(1.0).flex_basis(220.0).min_w(0.0)
                 .min_h(34.0).max_h(7.0 * 18.0 + 16.0)
                 .px(11.0).py(7.0)
-                .radius(crate::look::shape::COMPARE_VIEW_CRITERION_INPUT)
-                .border(1.0, l.c("border-control"))
-                .fill(p.field)
+                .radius(l.t.px("radius-button"))
+                .border(1.0, l.c("border-card")).border_layout()
+                .fill(l.c("bg-raised"))
                 .color(p.text)
                 .on_edit(move |s: &mut State| s.compare.criteria.entry(criteria_id.clone()).or_insert_with(|| TextEdit::default().max_utf16(1000))),
         );
@@ -5645,7 +5653,15 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
     let words = active.and_then(|k| choices.iter().find(|one| &one.key == k))
         .map_or("No options", |one| one.label.as_str());
     let mut face = select_face(l, key, label, words, seen.is_some(), options.is_empty(), 0.0)
-        .max_w(340.0).border(1.0, l.c("border-control")).fill(l.c("bg-control"));
+        .max_w(340.0);
+    // CompareView.tsx:739–741, shell.css:10821–10829,14568–14580.
+    // The three judge pickers wear .lc-input, not the ordinary chip surface.
+    if index < ADD_MODEL_PICKER {
+        face=face.h(34.0).px(11.0).py(0.0).radius(l.t.px("radius-button"))
+            .border(1.0,l.c("border-card")).border_layout().fill(l.c("bg-raised"));
+    } else {
+        face=face.border(1.0,l.c("border-control")).fill(l.c("bg-control"));
+    }
     if options.is_empty() { return Some(face); }
 
     let compare_id = compare.to_owned();
@@ -5896,7 +5912,14 @@ fn render_benchmark_section(s: &State, origin: &Compare, p: &Palette, l: &crate:
 // ---- Kept tune strip (KeptInstructions.tsx) -------------------------------------------------------------------------
 
 /// App.tsx:10560–10569: name the kept setup rather than listing rival models.
-pub(super) fn kept_tune_banner(cmp: &Compare) -> Option<String> {
+// The existing thread-column caller asks whether the outer recap owns
+// this comparison before drawing its old standalone Open button. The
+// outer recap now covers every comparison, including an unkept one.
+pub(super) fn kept_tune_banner(cmp:&Compare)->Option<String>{
+    Some(conversation_comparison_words(cmp))
+}
+
+fn tune_banner_words(cmp: &Compare) -> Option<String> {
     let kept = cmp.kept.as_ref()?;
     let slot = cmp.slots.iter().find(|s| s.slot == kept.slot)?;
     let setup = locust_core::compare::named_setup(&slot.route)?;
@@ -6325,10 +6348,8 @@ impl KeptSourceKey {
 
 /// App.tsx:10517–10533 / compareRows.ts:43–45: find the tune through any
 /// recorded turn of the conversation on screen, never the last Compare page.
-fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
-    if !crate::pages::is(s, crate::pages::Page::Conversation)
-        || !s.compare.compares.iter().any(locust_core::tune::is_kept_tune)
-    {
+fn shown_comparison(s: &State) -> Option<(&str, &Compare)> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) || s.compare.compares.is_empty() {
         return None;
     }
     let pane = s.ledger.as_ref().filter(|pane| !pane.loading)?;
@@ -6342,7 +6363,31 @@ fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
     let compare = s.compare.compares.iter().find(|cmp| {
         cmp.slots.iter().any(|slot| slot.mission_ids.iter().chain(&slot.retried).any(belongs))
     })?;
-    locust_core::tune::is_kept_tune(compare).then_some((conversation, compare))
+    Some((conversation,compare))
+}
+
+fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
+    shown_comparison(s).filter(|(_,compare)|locust_core::tune::is_kept_tune(compare))
+}
+
+/// App.tsx:10485–10509. Keep the recap distinct from the subsequent tune offer.
+fn conversation_comparison_words(cmp:&Compare)->String {
+    let Some(kept)=cmp.kept.as_ref() else {
+        return "This answer is one column of a comparison you have not kept an answer from yet.".into();
+    };
+    let mut words=tune_banner_words(cmp).unwrap_or_else(|| {
+        let others=cmp.slots.iter().filter(|column|column.slot!=kept.slot).map(|column|compare_route_name(&column.route)).collect::<Vec<_>>();
+        format!("Compared with {}.",others.join(" and "))
+    });
+    if let Some(files)=&kept.brought {
+        if files.is_empty() {
+            words.push_str(" It changed nothing, so nothing came into your folder.");
+        }else{
+            let fact=if files.len()==1 {files[0].clone()}else{format!("{} files",files.len())};
+            words.push_str(&format!(" Its changes came into your folder: {fact}."));
+        }
+    }
+    words
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -6465,10 +6510,10 @@ where F: Fn(&mut State, Option<&ThreadKeptScope>) + 'static
 
 /// The conversation band sits outside the thread scroller, like App.tsx:10517–10535.
 pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
-    let (conversation, cmp) = shown_kept_tune(s)?;
+    let (conversation, cmp) = shown_comparison(s)?;
     let l = crate::look::controls::Look::of(p);
     // App.tsx:10500–10515: the comparison recap is the band before the offer.
-    let words = kept_tune_banner(cmp)?;
+    let words = conversation_comparison_words(cmp);
     let id = cmp.compare_id.clone();
     let link = "Open the comparison";
     let caption = type_::BODY;
@@ -6480,11 +6525,11 @@ pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
             .child(text(link).font(caption).color(l.c("text-primary"))
                 .spans(vec![rune::Span::new(0, link.len()).underline(l.c("lime-border"))]).a11y_hidden())
             .on_press(move |s: &mut State| {
-                if shown_kept_tune(s).is_some_and(|(_, cmp)| cmp.compare_id == id) {
+                if shown_comparison(s).is_some_and(|(_, cmp)| cmp.compare_id == id) {
                     sidebar::open_comparison(s, &id);
                 }
             }));
-    let strip = s.data.as_ref().zip(cmp.teammate_id.as_deref()).and_then(|(store, teammate)| {
+    let strip = locust_core::tune::is_kept_tune(cmp).then(||s.data.as_ref().zip(cmp.teammate_id.as_deref())).flatten().and_then(|(store, teammate)| {
         let scope = ThreadKeptScope {
             conversation: conversation.to_owned(),
             compare: cmp.compare_id.clone(),

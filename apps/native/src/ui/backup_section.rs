@@ -82,28 +82,33 @@ impl Default for PrivacyPanelState {
 
 pub(super) fn restore_notice_banner(s: &State, p: &Palette) -> Option<El> {
     let outcome = s.last_restore.as_ref()?;
-    let tone = if outcome.ok { p.green } else { p.amber };
+    // App.tsx:10787–10792; shell.css:4977–4985,10609–10617,19015–19021.
+    let l = crate::look::controls::Look::of(p);
+    let tone = l.c(if outcome.ok { "green-text" } else { "amber-text" });
     let line = profile_backup::restore_notice_line(outcome);
     Some(
         row()
             .key("restore-notice")
+            .role("status")
             .w_full()
             .center_y()
-            .gap(8.0)
-            .px(16.0)
-            .py(8.0)
-            .fill(p.raised)
-            .border(1.0, p.hairline)
+            .gap(6.0)
+            .pl(10.0)
+            .child(el().key("restore-notice-rule").pin(Some(0.0),Some(0.0),None,Some(0.0))
+                .w(2.0).fill(l.c("border-card")).a11y_hidden())
+            .child(crate::look::controls::glyph(&l,
+                if outcome.ok { &crate::look::icons::CHECK } else { &crate::look::icons::SHIELD },
+                12.0, Some(tone)).key("restore-notice-glyph"))
             .child(
                 text(line)
-                    .font(type_::LABEL)
+                    .font(type_::BODY)
                     .color(tone)
                     .grow(1.0)
                     .shrink()
                     .wrap(),
             )
             .child(
-                action_button("OK", p)
+                crate::look::controls::button(&l, "OK", crate::look::controls::Tone::Neutral, false)
                     .key("restore-notice-ok")
                     .on_press(|s: &mut State| {
                         s.last_restore = None;
@@ -170,16 +175,6 @@ fn poll_storage(s: &mut State) -> bool {
         privacy.trash.held = Some(answer.trash);
     }
     true
-}
-
-fn action_button(label: &str, p: &Palette) -> El {
-    text(label.to_owned())
-        .font(type_::LABEL)
-        .color(p.text)
-        .px(10.0)
-        .py(6.0)
-        .fill(p.field)
-        .radius(crate::look::shape::BACKUP_SECTION_ACTION_BUTTON_CORNER)
 }
 
 fn request_retention(

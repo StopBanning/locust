@@ -710,3 +710,29 @@ fn job231_failed_receipt_keeps_verification_and_unverified_ink_and_opens_its_tip
         assert!(value.rect[2]<=rune::text::advance("0",type_::BODY)*60.0+0.6);
     }
 }
+
+// Thread.tsx:2050-2057 over shell.css:1890-1957: Locust's own failure is the red card, its head in the words' colour;
+// the agent's last word stays a line, and an earlier turn's failure is never a card.
+#[test]
+fn a_failure_on_locusts_own_side_is_a_card_and_the_agents_own_is_a_line() {
+    let why = "The connection to Codex dropped before it answered.";
+    let items = |later: bool| {
+        let mut items = vec![Item::User("Do the looks pass".into()), Item::Note { level: "error".into(), text: "Codex stopped.".into() },
+            Item::Note { level: "error".into(), text: why.into() }];
+        if later { items.push(Item::User("Again".into())); }
+        items
+    };
+    let titles = |els: &[rune::ElementInfo]| els.iter().filter(|e| e.text.as_deref() == Some("The run could not continue")).count();
+    let els = drawn(items(false), |snap| snap.host_card = Some(why.into()));
+    let find = |said: &str| els.iter().find(|e| e.text.as_deref() == Some(said)).unwrap_or_else(|| panic!("{said} not drawn"));
+    let look = crate::look::tokens(true);
+    let card = els.iter().find(|e| e.fill == look.color("red-tint") && e.border == look.color("red-border")).expect("the card");
+    assert_eq!(find("The run could not continue").text_color, Some(look.color("text-primary")));
+    assert_eq!(find(why).text_color, Some(look.color("text-secondary")));
+    assert_eq!(find("Codex stopped.").text_color, Some(look.color("red-text")));
+    assert_eq!((find(why).rect[0] - card.rect[0]).round(), 13.0, "12 of padding inside the 1 point border");
+    assert_eq!(titles(&els), 1);
+    assert_eq!(titles(&drawn(items(false), |_| ())), 0, "no word from the host, no card");
+    assert_eq!(titles(&drawn(items(false), |snap| { snap.host_card = Some(why.into()); snap.running = true; })), 0, "not while it runs");
+    assert_eq!(titles(&drawn(items(true), |snap| snap.host_card = Some(why.into()))), 0, "an earlier turn's failure is a line");
+}

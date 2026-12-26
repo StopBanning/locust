@@ -277,7 +277,7 @@ impl<'a> Placeholders<'a> {
     }
 }
 
-fn bang_pattern() -> regex::Regex {
+fn bang_pattern() -> &'static regex::Regex {
     crate::invariants::regex(r"!`([^`\n]+)`")
 }
 

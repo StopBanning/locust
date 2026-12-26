@@ -413,3 +413,49 @@ fn job217_settings_folder_picker_waits_off_window_and_only_opens_when_no_card_wa
         assert_eq!(rt.state.draft.text,"typing while Settings waits");
     }
 }
+
+// App.tsx:10766–10783, shell.css:1891–1911,10609–10617.
+#[test]
+fn job233_restored_folders_use_a_card_and_secondary_body() {
+    let t = setup(None);
+    let l = crate::look::controls::Look::new(true);
+    let all = t.rt.elements();
+    let get = |key:&str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let card = get("restore-folders");
+    assert_eq!(card.radius, l.t.px("radius-card"));
+    assert_eq!(card.border,l.c("border-card"));
+    assert_eq!(card.fill,l.c("bg-raised"));
+    let rule = get("restore-folders-rule");
+    assert_eq!(rule.rect[2],2.0);
+    assert_eq!(rule.fill,l.c("border-card"));
+    for words in [TITLE, OLD, LATER_NOTE] {
+        let w=all.iter().find(|e|e.text.as_deref()==Some(words)).expect("the body says its real words");
+        assert_eq!(w.text_color,Some(l.c("text-secondary")));
+        assert_eq!(w.text_style.unwrap().size,l.t.px("text-description"));
+    }
+}
+
+// App.tsx:10787–10792: a status row, not a full raised card; OK dismisses.
+#[test]
+fn job233_restore_notice_is_a_ruled_status_with_ordinary_ok() {
+    let mut s=State::default();
+    let outcome=locust_core::profile_backup::RestoreOutcome{
+        ok:false,folder:"made-up-backup".into(),at:"2026-11-01T00:00:00Z".into(),
+        aside:None,counts:None,reason:Some("Fixture restore refused.".into())
+    };
+    let words=locust_core::profile_backup::restore_notice_line(&outcome);
+    s.last_restore=Some(outcome);
+    let mut rt=Box::new(rune::Runtime::new(s,|s,_| col().w_full().children(crate::backup_section::restore_notice_banner(s,&Palette::new(true))),
+        (900.0,400.0),rune::Env::new(true,1.0)));
+    rt.frame(0.0);let all=rt.elements();let l=crate::look::controls::Look::new(true);
+    let banner=all.iter().find(|e|e.key.as_deref()==Some("restore-notice")).unwrap();
+    assert_eq!(banner.role,"status");assert_eq!(banner.fill,rune::Color::TRANSPARENT);
+    let rule=all.iter().find(|e|e.key.as_deref()==Some("restore-notice-rule")).unwrap();
+    assert_eq!(rule.rect[2],2.0);assert_eq!(rule.fill,l.c("border-card"));
+    let notice=all.iter().find(|e|e.text.as_deref()==Some(words.as_str())).unwrap();
+    assert_eq!(notice.text_color,Some(l.c("amber-text")));
+    let ok=all.iter().find(|e|e.key.as_deref()==Some("restore-notice-ok")).unwrap();
+    assert_eq!(ok.rect[3],30.0);assert_eq!(ok.border,l.c("border-control"));
+    press(&mut rt,"restore-notice-ok");
+    assert!(rt.state.last_restore.is_none());
+}

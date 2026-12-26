@@ -41,14 +41,26 @@ fn show_all_opens_the_whole_list_again() {
     rt.pointer_up(x, y);
     rt.frame(0.0);
     assert!(rt.state.home.agents_open);
-    assert!(shown(&rt).contains(&format!("Each AI agent starts with this {}", locust_core::machine_words::this_machine().computer)));
+    // FirstLaunch.tsx:702–704: the expanded head is also Connected accounts,
+    // and the Settings lede is not in Home (Screens.tsx:2344–2346).
+    assert!(rt.find("home-agents-expanded-head").is_some());
+    assert!(rt.find("agents-row-codex").is_some());
+    assert!(rt.find("home-agents-show-all").is_none());
+    assert!(shown(&rt).contains("Connected accounts"));
+    assert!(!shown(&rt).contains("Each AI agent starts with this"));
 }
 
 #[test]
 fn an_installed_agent_that_needs_its_sign_in_keeps_the_whole_list_open() {
-    let said = shown(&home(vec![agent("codex", "Codex CLI", true, true), agent("claude", "Claude Code", true, false)]));
-    assert!(!said.contains("Connected accounts"), "{said}");
-    assert!(said.contains(&format!("Each AI agent starts with this {}", locust_core::machine_words::this_machine().computer)), "{said}");
+    let rt = home(vec![agent("codex", "Codex CLI", true, true), agent("claude", "Claude Code", true, false)]);
+    let said = shown(&rt);
+    // FirstLaunch.tsx:702–704,789: both head forms share their label,
+    // and the sign-in row, not a Settings lede, proves the list stays open.
+    assert!(said.contains("Connected accounts"), "{said}");
+    assert!(!said.contains("Each AI agent starts with this"), "{said}");
+    assert!(rt.find("home-agents-expanded-head").is_some());
+    assert!(rt.find("agents-sign-in-claude").is_some());
+    assert!(rt.find("home-agents-show-all").is_none());
 }
 
 // case: FirstLaunch.tsx:309,782-789; shell.css:6404-6408,7637-7639 — Home only offers first sign-in.

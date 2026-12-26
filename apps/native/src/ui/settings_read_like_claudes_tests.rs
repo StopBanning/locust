@@ -334,6 +334,9 @@ fn each_section_electron_folds_says_how_it_works_under_it_and_opens_on_its_own_w
         rt.frame(1.0);
         let all = shown(&rt);
         let said: Vec<_> = all.iter().filter_map(|e| e.text.clone()).collect();
+        if *key == "chat-apps" {
+            assert!(said.iter().any(|p| p.contains("app — Discord’s gateway") && p.contains("long requests — so")));
+        }
         for paragraph in *words {
             // Screens.tsx:2802–2827 is a tag and a separate note, not one string; shell.css:26156–26181 sets
             // the first-letter spelling. Require both pieces without treating the old separator as renderer copy.

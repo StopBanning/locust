@@ -305,3 +305,33 @@ fn job231_new_room_field_labels_and_picked_tick_match_the_measured_controls() {
     assert!((tick.rect[0]-name.rect[0]-name.rect[2]-6.0).abs()<1.0,"4px base gap plus 2px tick inset");
     assert!((tick.opacity-0.85).abs()<0.01);
 }
+
+#[test]
+fn job234_room_form_light_footer_stays_inside_its_card_edge() {
+    let mut s=State::default();
+    crate::scenes::job232_scenes::room_form_light(&mut s);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,800.0),Env::new(false,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let card=rect(&rt,"room-create-card");
+    let foot=rect(&rt,"room-create-action");
+    let button=rect(&rt,"room-create-submit");
+    let near=|a:f32,b:f32| assert!((a-b).abs()<0.6,"{a} != {b}");
+    near(foot[0]-card[0],1.0);
+    near(card[0]+card[2]-foot[0]-foot[2],1.0);
+    near(card[1]+card[3]-foot[1]-foot[3],1.0);
+    near(foot[3],47.0);
+    near(button[1]-foot[1],9.0);
+    near(foot[0]+foot[2]-button[0]-button[2],12.0);
+    let elements=shown(&rt);
+    let foot=elements.iter().find(|e|e.key.as_deref()==Some("room-create-action")).unwrap();
+    assert_eq!(foot.fill,crate::look::tokens(false).color("bg-raised-2"));
+    // Its ground keeps inside the card's rounded edge: a square band drew over the edge at both lower corners.
+    let ground=foot.fill.premul(1.0);
+    let r=crate::look::tokens(false).px("radius-card")-1.0;
+    let band=rt.instances.iter().find(|i|i.params[1]==rune::render::KIND_RECT&&i.fill==ground
+        &&(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)).expect("the band is drawn");
+    assert_eq!(band.radii,[0.0,0.0,r,r]);
+}

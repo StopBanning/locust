@@ -236,7 +236,7 @@ fn start_screen_shown(s: &State) -> bool {
         // App.tsx:9954,10159–10161: a starting run also owns its workroom
         // header, before its ledger or the first recorded turn is available.
         && !terminal_panel::has_shown_run(s)
-        && !crate::pages::is(s, crate::pages::Page::Home)
+        && !crate::home_panel::workroom_home(s)
         && selected_conversation(s).is_some_and(|(_, c)| c.turns.is_empty())
 }
 
@@ -708,31 +708,20 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // shell.css:8624–8625 and tokens.css:577–578: keep the clear 12px above the
         // composer as well as the 16px under the chip row.
-        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
+        let mut composer_stack = col().key("composer-column").w_full().gap(COMPOSER_ROW_GAP).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
 
         composer_stack = composer_stack.children(crate::voice_panel::call_notices(s, p));
+        composer_stack = composer_stack.children(crate::home_panel::workspace_notice_view(s,p));
         if let Some(question) = crate::folder_confirmation::view(s, p) {
             composer_stack = composer_stack.child(question);
         }
 
         // Slash / @ popups
         // `.lc-slash` is one of the frosted floats (shell.css:25494): its unpicked rows let the glass through.
-        let completion_ground = if crate::window_glass::liquid(s) { Color::TRANSPARENT } else { p.raised };
         let slash = slash_choices_now(s);
         let at = at_choices_now(s);
         if !slash.is_empty() { composer_stack = apart(|| {
-            let mut menu = col()
-                .key("slash-menu")
-                .w_full()
-                .max_h(220.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .gap(2.0)
-                .padding(8.0)
-                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_MENU)
-                .fill(p.raised)
-                .border(1.0, p.hairline);
+            let mut menu = completion_menu(p, "slash-menu").role("listbox").label("Commands");
             for (index, command) in slash.iter().enumerate() {
                 if command.group.as_ref().is_some_and(|g| {
                     slash
@@ -741,7 +730,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         != Some(g)
                 }) && let Some(group) = &command.group
                 {
-                    menu = menu.child(text(group.clone()).font(type_::LABEL).color(p.muted));
+                    menu = menu.child(completion_group(p, group.clone()));
                 }
                 let active = index == s.slash_at.min(slash.len().saturating_sub(1));
                 let name = if let Some(hint) = &command.hint {
@@ -752,28 +741,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let detail = command.detail.clone();
                 let cmd = command.clone();
                 menu = menu.child(
-                    el().key(crate::composer_wiring::slash_row_key(index)).w_full()
+                    completion_row(p, format!("/{}", command.name), command.hint.as_deref(), detail.clone(), active, command.weighted)
+                        .key(crate::composer_wiring::slash_row_key(index))
                         .help(format!("{name} — {detail}"))
-                        .padding(6.0)
-                        .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                        .fill(if active { p.selected } else { completion_ground })
-                        .child(
-                            col()
-                                .w_full()
-                                .gap(2.0)
-                                .child(text(name).font(type_::LABEL).color(if command.weighted {
-                                    p.amber
-                                } else {
-                                    p.text
-                                }))
-                                .child(
-                                    text(detail).font(type_::LABEL).color(if command.weighted {
-                                        p.amber
-                                    } else {
-                                        p.muted
-                                    }),
-                                ),
-                        )
+                        .role("option").label(name).focus_selected(active)
+                        .on_hover(move |s: &mut State| s.slash_at = index)
                         // Composer.tsx:1006–1011: a runtime's command leaves the actual
                         // text field focused, so the next words become its arguments.
                         .on_press_tx(move |s: &mut State, tx| {
@@ -790,18 +762,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 && s.files_partial
                 && s.at_dismissed.as_deref() != Some(s.draft.text.as_str()))
         { composer_stack = apart(|| {
-            let mut menu = col()
-                .key("at-menu").role("listbox").label("Files")
-                .w_full()
-                .max_h(220.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .gap(2.0)
-                .padding(8.0)
-                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_MENU)
-                .fill(p.raised)
-                .border(1.0, p.hairline);
+            let mut menu = completion_menu(p, "at-menu").role("listbox").label("Files");
             let mut saw_file = false;
             let mut saw_mate = false;
             if at.is_empty() && s.files_partial {
@@ -814,11 +775,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     composer::FILES_HEADING.into()
                 };
                 menu = menu
-                    .child(text(heading).font(type_::LABEL).color(p.muted))
+                    .child(completion_group(p, heading))
                     .child(
-                        text(composer::NO_MATCH_PARTIAL)
-                            .font(type_::LABEL)
-                            .color(p.muted),
+                        text(composer::NO_MATCH_PARTIAL).font(type_::BODY.lh(type_::BODY.size * 1.4))
+                            .color(p.muted).w_full().px(10.0).pt(2.0).pb(8.0).wrap(),
                     );
             }
             for (index, choice) in at.iter().enumerate() {
@@ -828,9 +788,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         if !saw_mate {
                             saw_mate = true;
                             menu = menu.child(
-                                text(composer::TEAMMATES_HEADING)
-                                    .font(type_::LABEL)
-                                    .color(p.muted),
+                                completion_group(p, composer::TEAMMATES_HEADING),
                             );
                         }
                         let title = format!("@{name}");
@@ -838,19 +796,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         let tag_title = format!("Tag {name}: they are sent this message too");
                         let picked = choice.clone();
                         menu = menu.child(
-                            el().w_full()
-                                .padding(6.0)
-                                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                                .fill(if active { p.selected } else { completion_ground })
-                                .child(
-                                    col()
-                                        .gap(2.0)
-                                        .child(text(title).font(type_::LABEL).color(p.text))
-                                        .child(text(detail.clone()).font(type_::LABEL).color(p.muted)),
-                                )
+                            completion_row(p, title, None, detail.clone(), active, false)
                                 .key(format!("tag-choice-{id}"))
                                 .role("option").label(format!("@{name}: {detail}")).focusable(true).focus_selected(active)
-                                .help(tag_title)
+                                .help(tag_title).on_hover(move |s: &mut State| s.at_at = index)
                                 // Composer.tsx:949–954,963–980: the clicked completion closes
                                 // and the next typing belongs to the message field.
                                 .on_press_tx(move |s: &mut State, tx| {
@@ -863,16 +812,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         if !saw_file {
                             saw_file = true;
                             menu = menu.child(
-                                text(if s.files_partial {
+                                completion_group(p, if s.files_partial {
                                     format!(
                                         "Files in this folder, the first {} found",
                                         s.project_files.len()
                                     )
                                 } else {
                                     composer::FILES_HEADING.into()
-                                })
-                                .font(type_::LABEL)
-                                .color(p.muted),
+                                }),
                             );
                         }
                         let cut = path.rfind('/').map(|i| i as isize).unwrap_or(-1);
@@ -888,19 +835,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         };
                         let picked = choice.clone();
                         menu = menu.child(
-                            el().w_full()
+                            completion_row(p, base, None, detail, active, false)
                                 .key(format!("file-completion-{index}"))
                                 .role("option").label(path.clone()).focusable(true).focus_selected(active)
-                                .help(path.clone())
-                                .padding(6.0)
-                                .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                                .fill(if active { p.selected } else { completion_ground })
-                                .child(
-                                    col()
-                                        .gap(2.0)
-                                        .child(text(base).font(type_::LABEL).color(p.text))
-                                        .child(text(detail).font(type_::LABEL).color(p.muted)),
-                                )
+                                .help(path.clone()).on_hover(move |s: &mut State| s.at_at = index)
                                 // Composer.tsx:949–954,963–980: the clicked completion closes
                                 // and the next typing belongs to the message field.
                                 .on_press_tx(move |s: &mut State, tx| {
@@ -921,32 +859,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let count = composer::queued_in(&s.queue_rows, Some(&key)).len();
             let (waiting_run, verdict) = queue_verdict_for(s, &front);
             let note = composer::queue_note(&verdict, &working_name(s), count);
-            let mut strip = col()
-                .key("queued")
-                .w_full()
-                .gap(6.0)
-                .padding(10.0)
-                .radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_QUEUED)
-                .fill(p.raised)
-                .border(1.0, p.hairline)
-                .child(
-                    text(front.text.clone())
-                        .font(type_::BODY)
-                        .color(p.text)
-                        .w_full()
-                        .wrap(),
-                )
-                .child(text(note).font(type_::LABEL).color(p.muted));
-            let mut actions = row().gap(8.0);
+            // Composer.tsx:1918–1977 and shell.css:17869–17952.
+            let held = matches!(verdict, composer::QueuedVerdict::Held { .. });
+            let strip = queued_strip(p, "queued".into(), front.text.clone());
+            let mut actions = queued_meta(p, note, held);
             // Where the run takes it at its next step, Send now gives it there without stopping it, first; Stop and
             // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
             if queue_on_screen_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
                 let look = crate::look::controls::Look::of(p);
                 let steer_key=key.clone();let steer_id=queued_id.clone();
-                let send_now = el()
+                let send_now = queued_action(p, composer::SEND_NOW_LABEL)
                     .key("queued-steer-now")
-                    .padding(6.0)
-                    .child(text(composer::SEND_NOW_LABEL).font(type_::LABEL).color(p.text))
                     .on_press(move |s: &mut State| {
                         if queue_front(s).is_some_and(|held|held.key==steer_key&&held.id==steer_id){steer_queued_now(s);}
                     });
@@ -962,15 +885,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let send_id = queued_id.clone();
             if queue_on_screen_running(s) {
                 actions = actions.child(
-                    el().padding(6.0)
+                    queued_action(p, composer::STOP_AND_SEND_NOW_LABEL)
                         .key("queued-stop-and-send")
                         .role("button").label(composer::STOP_AND_SEND_NOW_LABEL).focusable(true)
                         .help(format!("Stops {} and sends this now ({} while typing)", working_name(s), crate::sidebar::window_keys("Ctrl+Enter")))
-                        .child(
-                            text(composer::STOP_AND_SEND_NOW_LABEL)
-                                .font(type_::LABEL)
-                                .color(p.text),
-                        )
                         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                             press_queue_send(s, tx, &send_key, &send_id, true);
                         }),
@@ -978,8 +896,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             } else if !waiting_run {
                 let label = composer::SEND_NOW_LABEL;
                 actions = actions.child(
-                    el().padding(6.0)
-                        .child(text(label).font(type_::LABEL).color(p.text))
+                    queued_action(p, label)
                         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                             press_queue_send(s, tx, &send_key, &send_id, false);
                         }),
@@ -988,30 +905,23 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let edit_key=key.clone();let edit_id=queued_id.clone();
             actions = actions
                 .child(
-                    el().padding(6.0)
+                    queued_action(p, composer::EDIT_LABEL)
                         .key("queued-edit").role("button").label(composer::EDIT_LABEL).focusable(true)
-                        .child(text(composer::EDIT_LABEL).font(type_::LABEL).color(p.text))
                         .on_press(move |s: &mut State| {
                             if queue_front(s).is_some_and(|held| held.key==edit_key&&held.id==edit_id){unqueue(s, true);}
                         }),
                 )
                 .child(
-                    el().padding(6.0)
+                    queued_action(p, composer::DISCARD_LABEL)
                         .key("queued-discard")
                         .role("button").focusable(true).label("Discard the queued message")
-                        .child(
-                            text(composer::DISCARD_LABEL)
-                                .font(type_::LABEL)
-                                .color(p.text),
-                        )
                         .on_press(move |s: &mut State| {
                             if queue_front(s).is_some_and(|held| held.key == key && held.id == queued_id) {
                                 unqueue(s, false);
                             }
                         }),
                 );
-            strip = strip.child(actions);
-            composer_stack.child(strip)
+            composer_stack.child(strip.child(actions))
         }); }
         // An app's message (app_queue.rs): it goes on its own when the turn finishes; the person may drop it
         // (Composer.tsx@3dd0bca:1997-2015).
@@ -1019,29 +929,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let id = queued.id.clone();
             let note = composer::app_queued_note(None, queued.held.as_deref(), &working_name(s));
             composer_stack = apart(|| composer_stack.child(
-                col()
-                    .key(format!("app-queued-{}", queued.id))
-                    .w_full()
-                    .gap(6.0)
-                    .padding(10.0)
-                    .radius(crate::look::shape::THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_APP_QUEUED)
-                    .fill(p.raised)
-                    .border(1.0, p.hairline)
-                    .child(text(queued.text.clone()).font(type_::BODY).color(p.text).w_full().wrap())
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .child(text(note).font(type_::LABEL).color(p.muted).grow(1.0).shrink().min_w(0.0).wrap())
-                            .child(
-                                el().key(format!("app-queued-discard-{}", queued.id))
-                                    .padding(6.0)
-                                    .label(composer::DISCARD_APP_QUEUED_LABEL)
-                                    .child(text(composer::DISCARD_LABEL).font(type_::LABEL).color(p.text))
-                                    .on_press(move |s: &mut State| {
-                                        discard_app_queued(s, &id);
-                                    }),
-                            ),
-                    ),
+                queued_strip(p, format!("app-queued-{}", queued.id), queued.text.clone())
+                    .child(queued_meta(p, note, queued.held.is_some()).child(
+                        queued_action(p, composer::DISCARD_LABEL).key(format!("app-queued-discard-{}", queued.id))
+                            .label(composer::DISCARD_APP_QUEUED_LABEL)
+                            .on_press(move |s: &mut State| { discard_app_queued(s, &id); }),
+                    )),
             ));
         }
         if !has_queued && s.off_the_queue {
@@ -1092,15 +985,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .child(apart(||crate::look::controls::ghost_button(&l,"Put back in the box").key("named-project-send-restore")
                     .on_press_tx(move |s:&mut State,tx|crate::named_project_send::restore(s,tx,handle)))));
         }
-        if let Some(note) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref())
-            && !crate::failed_turn_cards::persistence_start_here(s) {
-            composer_stack = composer_stack.child(
-                text(note.clone())
-                    .font(type_::LABEL)
-                    .color(p.amber)
-                    .w_full()
-                    .wrap(),
-            );
+        let refused=crate::send_away::refusal(s);
+        let note=refused.or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref());
+        if let Some(note)=note && !crate::failed_turn_cards::persistence_start_here(s) {
+            // A known send refusal speaks as a failure. A draft transfer or a
+            // plain host note is a fact, not an unsuccessful send.
+            let failure=refused.is_some() || note.starts_with("Not sent:");
+            let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
+            composer_stack=composer_stack.child(apart(||composer_notice(p,"composer-refusal",note,icon,failure)));
         }
         let effective_runtime = picked
             .and_then(|p| p.runtime.as_deref())
@@ -1110,7 +1002,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .or(fresh_model)
             .or(teammate.model.as_deref())
             .or_else(|| current.and_then(|a| a.model.as_deref()));
-        if effective_runtime == "claude"
+        if note.is_none() && effective_runtime == "claude"
             && id != LEDGER_TARGET
             && s.teammate_connectors.get(&id).is_none_or(Vec::is_empty)
             && !s.connector_names.is_empty()
@@ -1118,17 +1010,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             && let Some(named) =
                 locust_core::connectors_off::connector_mentioned(&s.draft.text, &s.connector_names)
         {
-            composer_stack = composer_stack.child(
-                text(locust_core::connectors_off::connectors_off_hint(
-                    &teammate.name,
-                    &named,
-                ))
-                .key("connectors-off-hint")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .w_full()
-                .wrap(),
-            );
+            composer_stack = composer_stack.child(composer_notice(
+                p,"connectors-off-hint",
+                &locust_core::connectors_off::connectors_off_hint(&teammate.name,&named),
+                &crate::look::icons::PLUG,false,
+            ));
         }
         let oc_models = s
             .models
@@ -1137,7 +1023,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .and_then(|agents| agents.iter().find(|a| a.runtime == "opencode"))
             .map(|a| a.models.as_slice())
             .unwrap_or(&[]);
-        if let Some(dropped_id) = effective_model
+        if note.is_none() && let Some(dropped_id) = effective_model
             && locust_core::connectors_off::dropped_free_model(
                 effective_runtime,
                 Some(dropped_id),
@@ -1266,7 +1152,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         if !s.tagged.is_empty() { composer_stack = apart(|| {
             // Composer.tsx:2144–2165; shell.css:13789–13814.
-            let mut tags = row().w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0)
+            let mut tags = row().w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0).mb(-COMPOSER_ROW_GAP)
                 .flex_wrap().center_y().role("group").label("Tagged");
             for id in &s.tagged {
                 let name = s
@@ -1301,31 +1187,88 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             composer_stack.child(tags.child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()))
         }); }
 
-        // Composer.tsx:2175,2190–2203: the count labels the group, and Remove names its own file.
+        // Composer.tsx:2175,2190–2218; shell.css:13816–13914. Each
+        // attachment wraps within the row and its own path yields before the
+        // action. Unlike Electron, as Claude and ChatGPT do (Big Brother, 26 Dec: yes): a press on
+        // the file opens it, a checked press of its own; only the x takes it out of the message. The x is pressed
+        // anywhere in the tile's last 24 points, as tall as the tile, and lights up alone.
         if !s.attached.is_empty() { composer_stack = apart(|| {
-            let mut chips = row().gap(6.0).w_full().key("composer-attachments").role("group")
+            let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
+                .px(l.t.px("space-2")).mb(l.t.px("space-2") - COMPOSER_ROW_GAP).key("composer-attachments").role("group")
                 .label(format!("{} attached", composer::attachment_label(s.attached.len())));
-            for path in &s.attached {
+            for (at, path) in s.attached.iter().enumerate() {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
-                let drawn_file = path.clone();
-                let drawn_target = conversation_draft_key(s);
-                // A PDF is a card: its name and how many pages, never its path (pdf_pages_ui, Electron PdfTile).
-                let face = if crate::pdf::is_pdf_path(path) { crate::pdf_pages_ui::card(s, path, p) } else { text(name).font(type_::LABEL).color(p.text) };
-                chips = chips.child(
-                    el().padding(4.0)
-                        .radius(crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP)
-                        .fill(p.raised)
-                        .border(1.0, p.hairline)
-                        .key(format!("remove-attachment-{path}"))
-                        .role("button").focusable(true).label(format!("Remove {path}"))
-                        .help(format!("{path} — click to remove"))
-                        .child(face)
-                        .on_press(move |s: &mut State| {
-                            if conversation_draft_key(s) == drawn_target {
-                                s.attached.retain(|held| held != &drawn_file);
-                            }
-                        }),
-                );
+                let picked=path.clone();
+                let drawn_target=conversation_draft_key(s);
+                let drawn_workspace=crate::composer_wiring::attachment_workspace(s);
+                let picture_workspace=crate::activity_drawers::foot_workspace(s).map(std::path::PathBuf::from);
+                let thumbnail=(locust_core::image_files::is_image_path(path) && picture_workspace==drawn_workspace)
+                    .then(|| crate::step_pictures::thread_picture(s,path)).flatten()
+                    .and_then(|image| {
+                        let [w,h]=image.size()?;
+                        let (w,h)=(w.max(1) as f32,h.max(1) as f32);
+                        let scale=(40.0/w).max(40.0/h);
+                        let (w,h)=(w*scale,h*scale);
+                        let radius=crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP;
+                        Some(el().key(format!("attachment-image-{path}")).size(40.0,40.0).shrink_weight(0.0)
+                            .radius(radius).clip_rounded(radius)
+                            .child(el().absolute((40.0-w)/2.0,(40.0-h)/2.0).size(w,h).pixels(image.pixels())))
+                    });
+                let has_thumb=thumbnail.is_some();
+                let face=if crate::pdf::is_pdf_path(path) {
+                    crate::pdf_pages_ui::card(s,path,p)
+                } else {
+                    row().gap(l.t.px("space-2")).center_y().min_w(0.0).shrink()
+                        .child(thumbnail.unwrap_or_else(||crate::look::controls::glyph(&l,&crate::look::icons::FILE,13.0,Some(l.c("text-secondary")))))
+                        .child(text(name).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
+                            .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
+                };
+                let opening=path.clone();
+                let open_target=drawn_target.clone();
+                let open_workspace=drawn_workspace.clone();
+                // Composer.tsx:2191–2217; shell.css:13844–13866.
+                // A completed copy receipt, not the path's spelling, owns the fact.
+                let copied=drawn_target.as_deref().zip(drawn_workspace.as_deref())
+                    .is_some_and(|(key,folder)|s.drafts.copied_in(key,folder,path));
+                let why=if copied {format!("{path} — copied into {} so your teammate can read it.",locust_core::attachments::ATTACHMENT_DIR)}
+                    else {path.clone()};
+                let fact=copied.then(||row().key(format!("attachment-copied-{path}")).center_y().gap(4.0)
+                    .ml(2.0).pl(l.t.px("space-2")).shrink_weight(0.0)
+                    .border_sides([0.0,0.0,0.0,1.0],l.c("border-control")).border_layout()
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::COPY,10.0,Some(l.c("text-muted"))))
+                    .child(text("copied in").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).single_line()));
+                let show=move |s:&mut State,_:&mut Tx| {
+                    if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
+                        && crate::composer_wiring::attachment_workspace(s)==open_workspace {
+                        crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
+                    }
+                };
+                let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y().py(4.0)
+                    .gap(l.t.px("space-2")).hover_group()
+                    .role("button").label(format!("Open {path}")).help(why.clone()).focusable(true)
+                    .child(face).children(fact)
+                    .on_key(sidebar::enter_on_conversation_button(show.clone())).on_press_tx(show);
+                // Where the keyboard goes when this one is taken off: the file after it, else the one before, else the words.
+                let then=s.attached.get(at+1).or_else(||at.checked_sub(1).and_then(|before|s.attached.get(before)))
+                    .map_or_else(||"composer".to_owned(),|other|format!("remove-attachment-{other}"));
+                let take_off=move |s:&mut State,tx:&mut Tx| {
+                    if conversation_draft_key(s)==drawn_target && s.attached.contains(&picked) {
+                        s.attached.retain(|held|held!=&picked);
+                        if let Some(key)=&drawn_target{s.drafts.forget_copy(key,&picked);}
+                        tx.focus_key(then.clone());
+                    }
+                };
+                let remove=row().key(format!("remove-attachment-{path}")).center_y().w(ATTACHMENT_REMOVE_WIDTH).min_h(24.0).pl(2.5)
+                    .shrink_weight(0.0).hover_group()
+                    .role("button").focusable(true)
+                    .label(if copied {format!("Remove {path}, copied into the workspace")}else{format!("Remove {path}")})
+                    .help(if copied {format!("{why} Click to remove.")}else{format!("{path} — click to remove")})
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+                    .on_key(sidebar::enter_on_conversation_button(take_off.clone())).on_press_tx(take_off);
+                chips=chips.child(row().key(format!("attachment-tile-{path}")).max_w(260.0).min_w(0.0).shrink()
+                    .gap(l.t.px("space-2")).items_stretch().pl(if has_thumb {4.0}else{8.0})
+                    .radius(l.t.px("radius-control")).fill(l.c("bg-raised-2")).border(1.0,l.c("border-control")).border_layout()
+                    .hover_border(l.c("border-strong")).child(open).child(remove));
             }
             composer_stack.child(chips)
         }); }
@@ -1494,7 +1437,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
         // column, the composer under it). Drawing Home in place of the whole column left no message box (live hour).
-        let above = if crate::pages::is(s, crate::pages::Page::Home) {
+        let above = if crate::home_panel::workroom_home(s) {
             Some(crate::home_panel::home_view(s, p))
         } else {
             crate::compare_view::on_screen(s).map(|_| crate::compare_view::view(s, p))
@@ -2122,7 +2065,10 @@ pub(super) fn model_picker_for(
         });
         let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
-        foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
+        // The fixed standalone slider leaves nearly half the 420-point picker unused.
+        // The footer has one point of card border and its own horizontal padding on each side.
+        let effort_width = PICKER_W - 2.0 - 2.0 * l.t.px("space-5");
+        foot = foot.child(crate::effort_slider::effort_panel_wide(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick, effort_width));
     }
     let foot = comparing.and_then(|place| crate::compare_view::picker_foot(s, l, place)).unwrap_or_else(||
         foot.child(text("Privacy and permissions live in Settings.").font(type_::BODY).color(l.c("text-muted"))));
@@ -2540,7 +2486,7 @@ pub(super) fn enable_auto_mode(s: &mut State) {
 /// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
     if let Some(why) = send_away::failed_stop(s) {
-        return Some(status_line(why, p.status(StatusTone::Red)));
+        return Some(composer_notice(p,"composer-status",why,&crate::look::icons::SHIELD,true));
     }
     // App.tsx:5827–5843 / Thread.tsx:527–545 (3f8b2e0b2): the
     // provisional run speaks in the thread. Composer.tsx:1821–1828
@@ -2551,9 +2497,92 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let working = locust_core::thread_view::sweep_text("working");
+    // The engine's ordinary Green progress can be prefixed with the teammate's name.
+    // The live row already speaks for that run. Preserve every error/refusal.
+    if s.status_tone == StatusTone::Green && words == working { return None; }
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
-    Some(status_line(said, p.status(s.status_tone)))
+    Some(if matches!(s.status_tone,StatusTone::Red) {
+        composer_notice(p,"composer-status",said,&crate::look::icons::SHIELD,true)
+    } else {status_line(said,p.status(s.status_tone))})
+}
+
+// Composer.tsx:2040–2123, shell.css:13937–14047,25932–25952.
+// The same menu and row serve slash commands and @ completions.
+fn completion_menu(p: &Palette, key: &str) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let mut menu = col().key(key.to_owned()).shrink().min_h(0.0).self_stretch().ml(4.0).mr(4.0).max_h(384.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .corners([11.0, 11.0, 0.0, 0.0])
+        .fill(l.c("bg-raised-2"))
+        .border_sides([1.0, 1.0, 0.0, 1.0], l.c("border-strong")).border_layout();
+    for shadow in l.t.shadows("shadow-menu") { menu = menu.box_shadow(shadow); }
+    menu
+}
+fn completion_group(p: &Palette, group: impl Into<String>) -> El {
+    text(group.into()).font(type_::GROUP_LABEL.lh(type_::GROUP_LABEL.size * type_::LEADING))
+        .color(p.secondary).w_full().px(10.0).pt(8.0).pb(4.0)
+}
+fn completion_row(p: &Palette, name: String, hint: Option<&str>, detail: String, active: bool, weighted: bool) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let mut words = row().items_baseline().gap(5.0).shrink().min_w(74.0).max_w_frac(0.55);
+    if weighted {
+        words = words.child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 11.0, Some(p.text)));
+    }
+    words = words.child(text(name).font(type_::COMPOSER_CHIP.mono().lh(type_::COMPOSER_CHIP.size * type_::LEADING))
+        .color(p.text).truncate());
+    if let Some(hint) = hint {
+        words = words.child(text(format!(" {hint}")).font(type_::BODY.mono())
+            .color(p.muted).shrink().min_w(0.0).truncate());
+    }
+    let mut item = row().w_full().items_baseline().gap(8.0).px(12.0).py(8.0)
+        .fill(if active { l.c("hover-surface-strong") } else if weighted { l.c("amber-tint") } else { Color::TRANSPARENT })
+        .child(words)
+        .child(text(detail).font(type_::BODY.lh(type_::BODY.size * 1.4))
+            .color(if weighted { l.c("amber-text") } else { p.muted }).grow(1.0).min_w(0.0).shrink().truncate());
+    if weighted {
+        item = item.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-strong")).border_layout();
+    }
+    item
+}
+
+/// A queue receipt retains all its words. Only the preview is clipped, and every
+/// existing press still operates on the exact row and id it was drawn for.
+fn queued_strip(p: &Palette, key: String, words: String) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let style = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
+    col().key(key).w_full().items_end().gap(4.0).role("status")
+        .live_region(rune::LiveRegion::Polite)
+        .child(col().key("queued-bubble").max_w_frac(0.78).min_w(0.0)
+            .px(12.0).py(6.0).radius(l.t.px("radius-card"))
+            .border(1.0, l.c("border-strong")).border_dash(4.0, 3.0).border_layout()
+            .child(text(words).font(style).color(p.secondary).pretty_lines().max_lines(3)))
+}
+fn queued_meta(p: &Palette, note: String, held: bool) -> El {
+    let l = crate::look::controls::Look::of(p);
+    row().key("queued-meta").max_w_frac(1.0).min_w(0.0).px(4.0).gap(6.0).center_y()
+        .child(crate::look::controls::glyph(&l, &crate::look::icons::CLOCK, 12.0, Some(p.muted)))
+        .child(text(note).font(type_::BODY).color(if held { l.c("amber-text") } else { p.muted })
+            .mr(4.0).min_w(0.0).shrink().wrap())
+}
+fn queued_action(p: &Palette, words: &str) -> El {
+    row().role("button").focusable(true).label(words.to_owned()).hover_group()
+        .child(text(words.to_owned()).font(type_::BODY).color(p.secondary).group_color(p.text))
+}
+
+/// Composer.tsx:1794–1827; shell.css:8640–8664. A status announces the
+/// complete words; the icon is the reason's own, never another reading.
+fn composer_notice(p:&Palette,key:&str,said:&str,icon:&'static rune::Icon,failure:bool)->El {
+    let l=crate::look::controls::Look::of(p);
+    let ink=l.c(if failure {"red-text"}else{"text-muted"});
+    row().key(key.to_owned()).role("status").live_region(rune::LiveRegion::Polite)
+        .w_full().min_w(0.0).center_y().gap(l.t.px("space-4"))
+        .px(l.t.px("space-5")).py(l.t.px("space-4"))
+        .radius(l.t.px("radius-button"))
+        .border(1.0,l.c(if failure {"red-border"}else{"border-card"})).border_layout()
+        .fill(if failure {l.c("red-tint")}else{Color::TRANSPARENT})
+        .child(crate::look::controls::glyph(&l,icon,13.0,Some(ink)).key(format!("{key}-icon")).shrink_weight(0.0).a11y_hidden())
+        .child(text(said.to_owned()).font(type_::BODY).color(ink).grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true))
 }
 
 fn status_line(said: &str, color: Color) -> El {
@@ -2563,9 +2592,15 @@ fn status_line(said: &str, color: Color) -> El {
             .grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true))
 }
 
+/// The room between two rows over the message box. Electron's rows each bring their own margin instead
+/// (shell.css:13789-13821), so a row with a smaller one gives the rest back.
+const COMPOSER_ROW_GAP: f32 = 8.0;
+
 // Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice
 // and message box share one centered, bounded composer column.
 const COMPOSER_GUTTER: f32 = 24.0;
+/// The x of an attached file: its press runs to the tile's right edge.
+const ATTACHMENT_REMOVE_WIDTH: f32 = 24.0;
 fn composer_with_status(composer: El, status: Option<El>, has_queued: bool) -> El {
     // Composer.tsx:1791–1828 keeps the same parent, and :1950–1978 mounts
     // queued Send now and Edit at once. Land the new bounds with the action:

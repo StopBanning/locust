@@ -79,6 +79,8 @@ pub(super) struct Panel {
     pub log_aside_only: bool,
     pub log_shown: usize,
     pub goal_draft: Option<TextEdit>,
+    pub goal_resize: TextEdit,
+    pub notes_resize: TextEdit,
     pub goal_pending: Option<String>,
     pub notes_draft: Option<TextEdit>,
     pub notes_pending: Option<String>,
@@ -104,6 +106,12 @@ pub(super) struct Panel {
     pub log_job: Latest<Result<ScoutLogSnapshot, String>>,
     pub opencode_job: Latest<Vec<engine::Models>>,
     pub opencode_requested: bool,
+}
+
+fn scout_textarea_resize() -> TextEdit {
+    let mut edit = TextEdit::default();
+    edit.begin_textarea_resize();
+    edit
 }
 
 impl Default for Panel {
@@ -133,6 +141,8 @@ impl Default for Panel {
             log_aside_only: false,
             log_shown: SCOUT_SAW_PAGE,
             goal_draft: None,
+            goal_resize: scout_textarea_resize(),
+            notes_resize: scout_textarea_resize(),
             goal_pending: None,
             notes_draft: None,
             notes_pending: None,
@@ -892,20 +902,23 @@ fn chip_colors(tone: ScoutTone, l: &Look) -> (Color, Color, Color) {
     }
 }
 
-fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
+fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool, failure: Option<&str>) -> El {
+    // ScoutCards.tsx:85–89, shell.css:25097–25100. The ready receipt alone has a green edge.
+    let preparing = matches!(fix, ScoutFix::Preparing { .. });
+    let body = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * 1.5);
     let mut box_el = col()
         .w_full()
-        .gap(6.0)
-        .padding(8.0)
-        .radius(crate::look::shape::SCOUT_CARDS_RENDER_FIX_LINE_BOX_EL)
-        .fill(l.c("bg-window"))
-        .border(1.0, l.c("border-hairline"))
+        .gap(l.t.px("space-2"))
+        .px(l.t.px("space-3")).py(l.t.px("space-2"))
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c(if matches!(fix, ScoutFix::Ready { .. }) { "green-border" } else { "border-hairline" })).border_layout()
         .key(format!("scout-fix-{card_id}"))
         .child(
             text(view::fix_said(fix))
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_FIX_TITLE_PX, 500.0))
-                .color(l.c("text-primary"))
-                .wrap(),
+                .font(if preparing { type_::SCOUT_CARD_STAMP } else { body })
+                .color(l.c(if preparing { "text-muted" } else { "text-primary" }))
+                .key(format!("scout-fix-said-{card_id}")).role("status").wrap_anywhere(),
         );
 
     let files = match fix {
@@ -917,13 +930,16 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
     if let Some(files_line) = files.and_then(view::fix_files_line) {
         box_el = box_el.child(
             text(files_line)
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_FIX_FILES_PX, 400.0))
-                .color(l.c("text-muted"))
-                .wrap(),
+                .font(l.ty.control.mono())
+                .color(l.c("text-secondary"))
+                .key(format!("scout-fix-files-{card_id}")).wrap_anywhere(),
         );
     }
 
-    let mut btns = row().w_full().gap(8.0).flex_wrap().center_y();
+    if let Some(reason) = failure {
+        box_el = box_el.child(text(reason.to_owned()).font(body).color(l.c("text-primary")).role("alert").wrap_anywhere());
+    }
+    let mut btns = row().w_full().gap(l.t.px("space-3")).flex_wrap().center_y();
     let mut has_btns = false;
 
     let review_mission = match fix {
@@ -942,7 +958,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
         };
         let id = card_id.to_owned();
         btns = btns.child(
-            controls::button(l, label, Tone::Neutral, busy)
+            controls::quiet_control(l, label, true, busy)
                 .role("button")
                 .label(label)
                 .key(format!("scout-fix-review-{card_id}"))
@@ -968,8 +984,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
                         .on_press(move |s: &mut State| apply_fix(s, id_apply.clone())),
                 )
                 .child(
-                    controls::ghost_button(l, "Skip")
-                        .disabled(busy).focusable(!busy)
+                    controls::quiet_control(l, "Skip", true, busy)
                         .role("button")
                         .label("Skip")
                         .key(format!("scout-fix-skip-{card_id}"))
@@ -980,7 +995,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
             has_btns = true;
             let id_again = card_id.to_owned();
             btns = btns.child(
-                controls::button(l, "Prepare again", Tone::Neutral, busy)
+                controls::quiet_control(l, "Prepare again", true, busy)
                     .role("button")
                     .label("Prepare again")
                     .key(format!("scout-fix-again-{card_id}"))
@@ -997,6 +1012,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
 }
 
 fn render_card(
+    s: &State,
     card: &ScoutCard,
     focused: bool,
     now_ms: i64,
@@ -1033,6 +1049,8 @@ fn render_card(
     // ScoutCards.tsx:114–123; shell.css:7087–7093. Use the window’s installed prose fallback
     // when Anthropic Sans is not available to Native (look/mod.rs), not bolder interface text.
     let summary_size = type_::prose_px(reply_size);
+    let mate = s.scout.state.as_ref().and_then(|st| st.settings.teammate_id.as_deref())
+        .and_then(|id| s.teammates.iter().find(|m| m.id == id));
     let mut box_el = col()
         .w_full()
         .gap(l.t.px("space-3")).px(l.t.px("space-5")).py(l.t.px("space-4"))
@@ -1042,7 +1060,9 @@ fn render_card(
         .child(
             row()
                 .w_full()
-                .center_y()
+                .center_y().gap(l.t.px("space-3"))
+                .children(mate.map(|m| crate::look::faces::worn_face(s, &format!("scout-home-face-{}", card.card_id), &m.id, &m.name, s.looks.get(&m.id), 20.0, l)
+                    .key(format!("scout-home-face-{}", card.card_id))))
                 .child(
                     text(view::card_kind(card).to_owned())
                         .font(type_::SCOUT_CARD_KIND)
@@ -1052,14 +1072,14 @@ fn render_card(
                 .child(
                     text(stamp)
                         .font(type_::SCOUT_CARD_STAMP)
-                        .color(l.c("text-muted")),
+                        .color(l.c("text-muted")).no_wrap(),
                 ),
         )
         .child(
             text(card.fact.said.clone())
-                .font(rune::TextStyle::new(summary_size, 400.0).lh(summary_size * type_::LEADING))
+                .font(rune::TextStyle::new(summary_size, 400.0).lh(summary_size * type_::LEADING).prose())
                 .color(l.c("text-primary"))
-                .pretty_lines(),
+                .pretty_lines().wrap_anywhere(),
         );
     if let Some(shadow) = shadow {
         for layer in l.t.shadows(shadow) { box_el = box_el.box_shadow(layer); }
@@ -1115,20 +1135,10 @@ fn render_card(
         .map(str::trim)
         .filter(|q| !q.is_empty())
     {
-        box_el = box_el.child(
-            col()
-                .w_full()
-                .padding(8.0)
-                .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_QUOTATION)
-                .fill(l.c("bg-window"))
-                .border(1.0, l.c("border-hairline"))
-                .child(
-                    text(quote.to_owned())
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_QUOTE_PX, 400.0))
-                        .color(l.c("text-secondary"))
-                        .wrap(),
-                ),
-        );
+        // ScoutCards.tsx:124, shell.css:7092: plain mono evidence, not another card.
+        box_el = box_el.child(text(quote.to_owned())
+            .key(format!("scout-quote-{}", card.card_id))
+            .font(type_::SCOUT_CARD_STAMP).color(l.c("text-secondary")).wrap_anywhere());
     }
 
     if let Some(chips) = &card.fact.chips
@@ -1162,25 +1172,23 @@ fn render_card(
     {
         box_el = box_el.child(
             text(format!("{name}: {take}"))
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_REVIEW_PX, 400.0))
-                .color(l.c("text-primary"))
-                .wrap(),
+                .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                .color(l.c("text-secondary"))
+                .spans(vec![rune::Span::new(0, name.len() + 1).weight(600.0).color(l.c("text-primary"))])
+                .key(format!("scout-take-{}", card.card_id)).pretty_lines().wrap_anywhere(),
         );
     }
     if card.reading {
         box_el = box_el.child(
             text(format!("{name} is reading it…"))
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_READING_PX, 400.0))
+                .font(type_::SCOUT_CARD_STAMP)
                 .color(l.c("text-muted"))
                 .wrap(),
         );
     }
 
     if let Some(fix) = &card.fix {
-        box_el = box_el.child(render_fix_line(&card.card_id, fix, l, panel.fix_jobs.contains_key(&card.card_id)));
-        if let Some(reason)=panel.fix_errors.get(&card.card_id){
-            box_el=box_el.child(text(reason.clone()).font(type_::LABEL).color(l.c("text-muted")).wrap());
-        }
+        box_el = box_el.child(render_fix_line(&card.card_id, fix, l, panel.fix_jobs.contains_key(&card.card_id), panel.fix_errors.get(&card.card_id).map(String::as_str)));
     }
 
     if view::card_shows_draft(card)
@@ -1189,21 +1197,22 @@ fn render_card(
         box_el = box_el.child(
             col()
                 .w_full()
-                .gap(4.0)
-                .padding(10.0)
-                .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_CORNER)
-                .fill(l.c("bg-window"))
-                .border(1.0, l.c("border-hairline"))
+                .gap(l.t.px("space-2"))
+                .px(l.t.px("space-4")).py(l.t.px("space-3"))
+                .radius(l.t.px("radius-button"))
+                .fill(l.c("bg-terminal"))
+                .border(1.0, l.c("border-hairline")).border_layout()
+                .key(format!("scout-draft-box-{}", card.card_id))
                 .child(
                     text(format!("Drafted for {}", draft.name))
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_DRAFT_TITLE_PX, 600.0))
-                        .color(l.c("text-muted")),
+                        .font(rune::TextStyle { weight: 600.0, ..type_::LABEL })
+                        .color(l.c("text-secondary")),
                 )
                 .child(
                     text(draft.message.clone())
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_DRAFT_TEXT_PX, 400.0))
-                        .color(l.c("text-primary"))
-                        .wrap(),
+                        .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                        .color(l.c("text-secondary"))
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -1212,11 +1221,12 @@ fn render_card(
     if let Some(post) = &card.fact.post {
         let mut post_box = col()
             .w_full()
-            .gap(6.0)
-            .padding(10.0)
-            .radius(crate::look::shape::SCOUT_CARDS_RENDER_CARD_POST_BOX)
-            .fill(l.c("bg-window"))
-            .border(1.0, l.c("border-hairline"));
+            .gap(l.t.px("space-2"))
+            .px(l.t.px("space-4")).py(l.t.px("space-3"))
+            .radius(l.t.px("radius-button"))
+            .fill(l.c("bg-terminal"))
+            .border(1.0, l.c("border-hairline")).border_layout()
+            .key(format!("scout-post-box-{}", card.card_id));
         if let Some(edit) = editing_post {
             let id_edit = card.card_id.clone();
             let id_keep = card.card_id.clone();
@@ -1244,7 +1254,7 @@ fn render_card(
                 )
                 .child(
                     row().child(
-                        controls::button(l, "Keep this text", Tone::Neutral, false)
+                        controls::quiet_control(l, "Keep this text", true, false)
                             .role("button")
                             .label("Keep this text")
                             .key(format!("scout-post-keep-{}", card.card_id))
@@ -1262,9 +1272,9 @@ fn render_card(
         } else {
             post_box = post_box.child(
                 text(post.message.clone())
-                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_POST_TEXT_PX, 400.0))
-                    .color(l.c("text-primary"))
-                    .wrap(),
+                    .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                    .color(l.c("text-secondary"))
+                    .wrap_anywhere(),
             );
         }
         if let Some(url) = &post.posted_url {
@@ -1275,12 +1285,12 @@ fn render_card(
             post_box = post_box
                 .child(
                     text("Posted on GitHub.".to_owned())
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_POST_RECEIPT_PX, 500.0))
-                        .color(l.c("text-secondary")),
+                        .font(type_::BODY_INHERITED)
+                        .color(l.c("text-primary")),
                 )
                 .child(
                     // At its own width: `.lc-scoutcard__draft > button { align-self: flex-start }`, shell.css:7099.
-                    controls::button(l, "Open the comment", Tone::Neutral, false)
+                    controls::quiet_control(l, "Open the comment", true, false)
                         .self_start()
                         .role("button")
                         .label("Open the comment")
@@ -1293,23 +1303,23 @@ fn render_card(
         if let Some(failed) = &post.failed {
             post_box = post_box.child(
                 text(failed.clone())
-                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_POST_ERROR_PX, 400.0))
-                    .color(l.c("amber-text"))
+                    .font(type_::BODY_INHERITED)
+                    .color(l.c("text-primary"))
                     .wrap(),
             );
         }
         if let Some(err) = panel.post_errors.get(&card.card_id) {
             post_box = post_box.child(
                 text(err.clone())
-                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_CARD_ERROR_PX, 400.0))
-                    .color(l.c("amber-text"))
+                    .font(type_::BODY_INHERITED)
+                    .color(l.c("text-primary"))
                     .wrap(),
             );
         }
         box_el = box_el.child(post_box);
     }
 
-    let mut actions = row().w_full().gap(8.0).center_y();
+    let mut actions = row().w_full().gap(l.t.px("space-3")).center_y().flex_wrap();
     if let Some(post) = &card.fact.post
         && post.attempted != Some(true)
         && editing_post.is_none()
@@ -1332,7 +1342,7 @@ fn render_card(
         }
         let id_edit_btn = card.card_id.clone();
         let msg_for_edit = post.message.clone();
-        let edit_btn = controls::button(l, "Change it first", Tone::Neutral, false)
+        let edit_btn = controls::quiet_control(l, "Change it first", true, false)
             .role("button")
             .label("Change it first")
             .key(format!("scout-post-edit-{}", card.card_id))
@@ -1361,7 +1371,7 @@ fn render_card(
         );
         let id_box = card.card_id.clone();
         actions = actions.child(
-            controls::button(l, "Change it first", Tone::Neutral, false)
+            controls::quiet_control(l, "Change it first", true, false)
                 .role("button")
                 .label("Change it first")
                 .key(format!("scout-draft-{}", card.card_id))
@@ -1375,7 +1385,8 @@ fn render_card(
             ScoutOpen::Url { label, .. } | ScoutOpen::Conversation { label, .. } => label.clone(),
         };
         actions = actions.child(
-            controls::button(l, &open_label, Tone::Neutral, false)
+            (if urgent && !view::card_shows_draft(card) { controls::primary_button_wrapped(l, &open_label, false) }
+             else { controls::quiet_control(l, &open_label, true, false) })
                 .role("button")
                 .label(open_label)
                 .key(format!("scout-open-{}", card.card_id))
@@ -1415,7 +1426,7 @@ fn render_card(
 fn scout_heading_eye(l: &Look) -> El {
     let glyph = &icons::EYE;
     controls::glyph(l, glyph, l.t.px("text-description"), Some(l.c("text-muted")))
-        .key("scout-heading-eye").trace_name(glyph.name)
+        .key("scout-heading-eye").trace_name(glyph.name).mr(-2.0)
 }
 
 /// Home Scout cards section, or watching fallback when Scout is off the team and clear.
@@ -1454,24 +1465,18 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
             row()
                 .w_full()
                 .center_y()
-                .gap(8.0)
-                .padding(10.0)
-                .radius(crate::look::shape::SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT)
-                .fill(l.c("bg-raised"))
-                .border(1.0, l.c("border-card"))
+                .gap(l.t.px("space-3")).min_h(24.0)
                 .key("scout-watching").role("region").label("Scout keeps watch")
                 .child(scout_heading_eye(l))
                 .child(
                     text(format!("{name} keeps watch")).key("scout-watching-heading")
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INBOX_HEADING_PX, 600.0))
-                        .color(l.c("text-muted"))
-                        .grow(1.0),
+                        .font(rune::TextStyle { weight: 600.0, ..type_::LABEL })
+                        .color(l.c("text-secondary")).no_wrap(),
                 )
                 .child(
                     timed_watch(s, WATCH_INBOX, text(line).key("scout-watching-receipt")
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_WATCH_STATUS_PX, 400.0).mono())
-                        .color(l.c("text-secondary"))
-                        .wrap()),
+                        .font(type_::SCOUT_CARD_STAMP)
+                        .color(l.c("text-muted")).min_w(0.0).grow(1.0).shrink().truncate()),
                 )
                 .child(look_btn),
         );
@@ -1485,12 +1490,12 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     let mut header = row()
         .w_full()
         .center_y()
-        .gap(8.0)
+        .gap(l.t.px("space-3")).min_h(24.0)
         .child(scout_heading_eye(l))
         .child(
             text(format!("{name} noticed · {total}")).key("scout-inbox-heading")
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INBOX_HEADING_PX, 600.0))
-                .color(l.c("text-muted"))
+                .font(rune::TextStyle { weight: 600.0, ..type_::LABEL })
+                .color(l.c("text-secondary"))
                 .grow(1.0),
         );
     if total > SCOUT_SHOWN_CARDS {
@@ -1511,7 +1516,7 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         );
     }
 
-    let mut sec = col().w_full().gap(10.0).key("scout-cards")
+    let mut sec = col().w_full().gap(l.t.px("space-3")).key("scout-cards")
         .role("region").label(format!("{name} noticed")).child(header);
     if let Some(why) = st
         .model_said
@@ -1522,25 +1527,21 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         sec = sec.child(
             row()
                 .w_full()
-                .padding(10.0)
-                .radius(crate::look::shape::SCOUT_CARDS_HOME_SECTION_MODEL_NOTICE)
-                .fill(l.c("bg-raised"))
-                .border(1.0, l.c("border-card"))
                 .key("scout-model-said")
                 .child(
                     text(view::model_said_banner(why)).key("scout-model-said-text")
-                        .font(crate::look::type_::SCOUT_MODEL_NOTE)
+                        .font(type_::SCOUT_CARD_STAMP)
                         .color(l.c("text-muted"))
                         .wrap(),
                 ),
         );
     }
 
-    let mut list = col().w_full().gap(10.0);
+    let mut list = col().w_full().gap(l.t.px("space-3"));
     for entry in shown {
         let focused = s.scout.focus_card_id.as_deref().is_some_and(|id| entry.holds(id));
         list = list.child(match entry {
-            noticed_rows::Entry::Card(card) => render_card(card, focused, now_ms, &s.scout, name, &s.settings_panel.settings.reply_size, l),
+            noticed_rows::Entry::Card(card) => render_card(s, card, focused, now_ms, &s.scout, name, &s.settings_panel.settings.reply_size, l),
             noticed_rows::Entry::Row(notice) => noticed_rows::row_view(&notice, focused, now_ms, l),
         });
     }
@@ -1704,20 +1705,20 @@ pub(super) fn invite_team_tile(s: &State, l: &Look) -> El {
 
 /// Modal dialog opened from Home's `Meet Scout` tile.
 pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
-    let l = Look::of(p);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let mut body = col()
         .w_full()
-        .gap(10.0)
+        .gap(l.t.px("space-3"))
         .child(
             text(SCOUT_INVITE_LEDE)
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_LEDE_PX, 400.0))
+                .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
                 .color(l.c("text-secondary"))
                 .wrap(),
         );
     if let Some((_, model_name)) = default_scout_route(s) {
         body = body.child(
             text(view::invite_sends_line(&model_name))
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_MODEL_PX, 400.0))
+                .font(type_::BODY)
                 .color(l.c("text-muted"))
                 .wrap(),
         );
@@ -1725,17 +1726,13 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
     if let Some(msg) = &s.scout.invite_message {
         body = body.child(
             text(msg.clone())
-                .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_ERROR_PX, 400.0))
-                .color(l.c("red-text"))
+                .font(type_::BODY)
+                .color(l.c("amber-text")).role("status")
                 .wrap(),
         );
     }
 
-    let turn_on_label = if s.scout.invite_busy {
-        "Turning on…"
-    } else {
-        "Turn on Scout"
-    };
+    let turn_on_label = "Turn on Scout";
     let mut turn_on_btn = controls::primary_button(&l, turn_on_label, s.scout.invite_busy)
         .role("button")
         .label(turn_on_label)
@@ -1754,40 +1751,17 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
             s.scout.invite_message = None;
         });
 
-    let close_btn = controls::ghost_button(&l, "Close")
-        .role("button")
-        .label("Close")
+    // ScoutCards.tsx:270–286, shell.css:7105–7109: the ordinary dialog
+    // frame with Scout’s 520px measure, head Close and right-aligned foot.
+    let foot = row().w_full().gap(10.0).center_y().justify_end().child(not_now_btn).child(turn_on_btn);
+    crate::window_glass::frosted_surface(s, p.dark, controls::dialog(&l, SCOUT_INVITE_TITLE, None, body, foot, |close| close
         .key("scout-invite-close")
         .on_press(|s: &mut State| {
             s.scout.invite_open = false;
             s.scout.invite_message = None;
-        });
-
-    let actions = vec![turn_on_btn, not_now_btn, close_btn];
-    // Never taller than the window: the title and the buttons keep their size and what is between them scrolls
-    // (`.lc-dialog`, `__head`, `__body` and `__foot`, shell.css:10705-10717,10719-10735,10785-10794,11262-11270). The
-    // three parts divide the card's own padding of 20 and gap of 14 between them, so nothing moves while it fits.
-    crate::window_glass::frosted_surface(s, p.dark, col()
-        .w_full().max_w(440.0)
-        .shrink().min_h(0.0)
-        .radius(crate::look::shape::SCOUT_CARDS_INVITE_DIALOG_CORNER)
-        .fill(l.c("bg-raised"))
-        .border(1.0, l.c("dialog-edge")))
-        .key("scout-invite-dialog")
-        // ScoutCards.tsx:271.
-        .role("dialog")
-        .label(SCOUT_INVITE_NAME)
-        .child(
-            col().key("scout-invite-head").w_full().px(20.0).pt(20.0).pb(7.0).child(
-                text(SCOUT_INVITE_TITLE)
-                    .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_TITLE_PX, 600.0))
-                    .color(l.c("text-primary"))
-                    .wrap(),
-            ),
-        )
-        .child(col().key("scout-invite-body").w_full().shrink().min_h(0.0).px(20.0).py(7.0)
-            .scroll(rune::ScrollSpec { stick_bottom: false }).child(body))
-        .child(row().key("scout-invite-foot").w_full().px(20.0).pt(7.0).pb(20.0).gap(8.0).children(actions))
+        })))
+        .max_w(520.0)
+        .key("scout-invite-dialog").label(SCOUT_INVITE_NAME)
 }
 
 #[cfg(test)]
@@ -1980,6 +1954,120 @@ pub(super) mod tests {
             .unwrap_or_else(|| panic!("missing {key}"))
     }
 
+    // ScoutCards.tsx:114–157; shell.css:7087–7103,25097–25100.
+    // Exercise the actual Home card, both surfaces, not a replica of the controls.
+    #[test]
+    fn job233_scout_card_evidence_and_actions_have_their_own_seats() {
+        for dark in [true, false] {
+            let l = Look::new(dark);
+            let mut card = make_card("seats", ScoutUrgency::Now, "Check needs you");
+            card.fact.quote = Some("check detail".into());
+            card.take = Some("One failing test.".into());
+            card.reading = true;
+            card.fact.open = Some(ScoutOpen::Conversation { mission_id: "fixture".into(), label: "Open it".into() });
+            card.fix = Some(ScoutFix::Ready {
+                fix_id: "fixture".into(), name: "Scout".into(), files: vec!["src/a.rs".into()],
+                added: Some(1), removed: Some(0), mission_id: "fixture".into(),
+            });
+            let s = board_test_state(vec![card], false);
+            let mut rt = Runtime::with_text(s, home_sec_el_in_theme, (500.0, 900.0), Env::new(dark, 1.0),
+                rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+            rt.frame(0.0);
+            let e = |key: &str| scout_element(&rt, key);
+            let close = |a:f32,b:f32| assert!((a-b).abs()<0.6, "{a} vs {b}");
+            let head=e("scout-home-face-seats"); close(head.target[2],20.0);
+            let quote=e("scout-quote-seats"); assert_eq!(quote.text_style, Some(type_::SCOUT_CARD_STAMP));
+            assert_eq!(quote.text_color,Some(l.c("text-secondary")));
+            let fix=e("scout-fix-seats");
+            assert_eq!(fix.fill,l.c("bg-raised")); assert_eq!(fix.border,l.c("green-border"));
+            let said=e("scout-fix-said-seats"); close(said.target[0]-fix.target[0],7.0); close(said.target[1]-fix.target[1],5.0);
+            let files=e("scout-fix-files-seats");
+            assert_eq!(files.text_style,Some(l.ty.control.mono()));
+            assert_eq!(files.text_color,Some(l.c("text-secondary")));
+            let skip=e("scout-fix-skip-seats");
+            assert_eq!(skip.fill,l.c("bg-control")); assert_eq!(skip.border,l.c("border-control"));
+            close(skip.target[3],l.ty.control.line_px()+10.0);
+            let review=e("scout-fix-review-seats"); let apply=e("scout-fix-apply-seats");
+            close(apply.target[0]-review.target[0]-review.target[2],6.0);
+            let open=e("scout-open-seats"); let primary=e("scout-fix-apply-seats");
+            assert_eq!(open.fill,primary.fill,"urgent next step is filled");
+            assert_eq!(e("scout-take-seats").text_color,Some(l.c("text-secondary")));
+            let reading=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("Scout is reading it…")).unwrap();
+            assert_eq!(reading.text_style,Some(type_::SCOUT_CARD_STAMP));
+            // A separately mounted preparing receipt measures its own palette.
+            // A Ready→Preparing animation still blends the previous green border.
+            // This test is about both exact endpoint styles, not spring duration.
+            drop(rt);
+            preparing_scout_receipt(dark);
+        }
+    }
+
+    #[inline(never)]
+    fn preparing_scout_receipt(dark: bool) {
+        let l=Look::new(dark);
+        let mut card=make_card("seats",ScoutUrgency::Now,"Check needs you");
+        card.fix=Some(ScoutFix::Preparing {
+            fix_id:"fixture".into(),name:"Scout".into(),since:"2026-01-01T00:00:00Z".into(),
+        });
+        let mut rt=Runtime::with_text(board_test_state(vec![card],false),home_sec_el_in_theme,(500.0,900.0),
+            Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
+        rt.frame(0.0);
+        assert_eq!(scout_element(&rt,"scout-fix-seats").border,l.c("border-hairline"));
+        let reading=scout_element(&rt,"scout-fix-said-seats");
+        assert_eq!(reading.text_style,Some(type_::SCOUT_CARD_STAMP));
+        assert_eq!(reading.text_color,Some(l.c("text-muted")));
+    }
+
+    #[test]
+    fn job233_scout_draft_is_recessed_and_actions_wrap_without_losing_dismiss() {
+        let l=Look::new(true);
+        let mut card=board_wait_card_now(true);
+        card.fact.draft.as_mut().unwrap().name="Long teammate name".into();
+        let mut rt=Runtime::with_text(board_test_state(vec![card],false),home_sec_el,(300.0,900.0),Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
+        rt.frame(0.0);
+        let draft=scout_element(&rt,"scout-draft-box-card_now");
+        assert_eq!(draft.fill,l.c("bg-terminal"));
+        assert_eq!(draft.radius,l.t.px("radius-button"));
+        let els=rt.elements();
+        let child=els.iter().find(|e| e.text.as_deref()==Some("Drafted for Long teammate name")).unwrap();
+        assert!((child.target[0]-draft.target[0]-9.0).abs()<0.6);
+        assert!((child.target[1]-draft.target[1]-7.0).abs()<0.6);
+        assert_eq!(child.text_color,Some(l.c("text-secondary")));
+        let box_=scout_element(&rt,"scout-card-card_now");
+        for key in ["scout-send-card_now","scout-draft-card_now","scout-dismiss-card_now"] {
+            let e=scout_element(&rt,key);
+            assert!(e.target[0]+e.target[2]<=box_.target[0]+box_.target[2]+0.5,"{key} exceeds card");
+        }
+        assert!(scout_element(&rt,"scout-dismiss-card_now").target[1] > scout_element(&rt,"scout-send-card_now").target[1]);
+    }
+
+    #[test]
+    fn job233_scout_invite_uses_shared_head_body_and_foot() {
+        let mut rt=Runtime::with_text(eligible_invite_state(),invite_dlg_el,(960.0,900.0),Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
+        rt.frame(0.0);
+        let frame=scout_element(&rt,"scout-invite-dialog");
+        let close=scout_element(&rt,"scout-invite-close");
+        let head=scout_element(&rt,"dialog-head");
+        let foot=scout_element(&rt,"dialog-foot");
+        let r=crate::look::shape::CONTROLS_DIALOG_SURFACE-1.0;
+        assert!(rt.instances.iter().any(|i|(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)&&i.radii==[0.0,0.0,r,r]),
+            "the foot stays inside the frame's rounded edge");
+        let later=scout_element(&rt,"scout-invite-not-now");
+        let on=scout_element(&rt,"scout-invite-turn-on");
+        assert!((frame.target[2]-520.0).abs()<0.6);
+        assert_eq!(frame.fill,Look::new(true).c("bg-raised-2"));
+        assert_eq!(close.target[2],28.0); assert_eq!(close.target[3],28.0);
+        assert!(close.target[1]>=head.target[1]&&close.target[1]+28.0<=head.target[1]+head.target[3]+0.6);
+        assert!(later.target[0]+later.target[2]<on.target[0]);
+        assert!((on.target[0]-later.target[0]-later.target[2]-10.0).abs()<0.6);
+        assert!(later.target[1]>=foot.target[1]);
+        rt.state.scout.invite_open=true;
+        click_key(&mut rt,"scout-invite-close");
+        assert!(!rt.state.scout.invite_open);
+    }
+
     // case: ScoutCards.tsx:117,128–129,195 — the card's byline, take and reading words all credit the configured teammate.
     #[test]
     fn the_home_scout_card_credits_the_renamed_teammate_for_its_take_and_reading() {
@@ -2013,6 +2101,10 @@ pub(super) mod tests {
         let eye = scout_element(&rt, "scout-heading-eye");
         assert_eq!((eye.role, eye.trace_name), ("icon", Some("eye")));
         assert_eq!(eye.parent, heading.parent, "the eye and count belong to the same header");
+        assert!((heading.target[0]-eye.target[0]-eye.target[2]-4.0).abs()<0.6);
+        assert_eq!(heading.text_color,Some(Look::new(true).c("text-secondary")));
+        let all=rt.elements();
+        assert!(all[heading.parent.unwrap()].target[3]>=24.0);
         let tree = rt.accessibility_tree();
         let (_, named_region) = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("scout-cards"))
             .expect("the named region reaches accessibility");
@@ -2029,12 +2121,16 @@ pub(super) mod tests {
         let mut rt = render_state(s, home_sec_el);
         let watching = scout_element(&rt, "scout-watching");
         assert_eq!((watching.role, watching.label.as_deref()), ("region", Some("Scout keeps watch")));
+        assert_eq!(watching.fill,Color::TRANSPARENT);
+        assert_eq!(watching.border_width,0.0);
         let heading = scout_element(&rt, "scout-watching-heading");
         let receipt = scout_element(&rt, "scout-watching-receipt");
         let eye = scout_element(&rt, "scout-heading-eye");
         let look = scout_element(&rt, "scout-watching-look-now");
         assert_eq!(heading.text.as_deref(), Some("Scout keeps watch"));
         assert_eq!(receipt.text.as_deref(), Some("looked 12 min ago · nothing needs you"));
+        assert_eq!(receipt.text_style,Some(type_::SCOUT_CARD_STAMP));
+        assert_eq!(receipt.text_color,Some(Look::new(true).c("text-muted")));
         assert_eq!(eye.trace_name, Some("eye"));
         assert_eq!(look.label.as_deref(), Some("Look now"));
         // ScoutCards.tsx:224; the ghost is 32 high, transparent, border-strong.
@@ -2067,6 +2163,9 @@ pub(super) mod tests {
             let look = Look::new(dark);
             assert_eq!(words.text.as_deref(), Some("OpenCode free limit reached. The cards below are in Locust’s words."));
             assert_eq!(words.text_color.unwrap().hex(), look.c("text-muted").hex());
+            assert_eq!(words.text_style,Some(type_::SCOUT_CARD_STAMP));
+            assert_eq!(banner.fill,Color::TRANSPARENT);
+            assert_eq!(banner.border_width,0.0);
             assert_ne!(banner.fill.hex(), look.c("amber-tint").hex(), "a provider fallback is not an amber warning surface");
             assert_ne!(banner.border.hex(), look.c("amber-border").hex(), "a provider fallback is not an amber warning border");
             assert!(scout_element(&rt, "scout-inbox-heading").rect[1] < words.rect[1]);
@@ -3419,6 +3518,16 @@ pub(super) mod tests {
         assert!(words.contains("Change it first"));
         assert!(words.contains("Dismiss"));
         assert!(!words.contains("Send to "));
+        let post=scout_element(&rt,"scout-post-box-c_post_1");
+        let l=Look::new(true);
+        assert_eq!(post.fill,l.c("bg-terminal"));
+        assert_eq!(post.radius,l.t.px("radius-button"));
+        let body=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("Found the race in session reload.\n\nWritten by Ada, a Locust teammate.")).unwrap();
+        assert_eq!(body.text_color,Some(l.c("text-secondary")));
+        assert!((body.target[0]-post.target[0]-9.0).abs()<0.6);
+        assert!((body.target[1]-post.target[1]-7.0).abs()<0.6);
+        let edit=scout_element(&rt,"scout-post-edit-c_post_1");
+        assert!((edit.target[3]-l.ty.control.line_px()-10.0).abs()<0.6);
 
         click_key(&mut rt, "scout-post-edit-c_post_1");
         assert!(rt.find("scout-post-input-c_post_1").is_some());
@@ -3463,10 +3572,12 @@ pub(super) mod tests {
         assert!(!w1.contains("Change it first"));
         assert!(rt1.find("scout-post-open-c_posted").is_some());
         assert!(rt1.find("scout-post-send-c_posted").is_none());
-        // At its own width, not across the card (shell.css:7099): its words and 12 on each side.
+        // At its own width, not across the card (shell.css:7099). ScoutCards.tsx:140 uses
+        // lc-control--boxed, so CSS9095–9131 gives 6px padding and the 1px edge per side,
+        // not the 12px button padding the previous assertion pinned.
         let open = scout_element(&rt1, "scout-post-open-c_posted").rect;
         let words = rt1.elements().into_iter().find(|e| e.text.as_deref() == Some("Open the comment")).unwrap().rect;
-        assert!((open[2] - words[2] - 24.0).abs() < 1.0, "{open:?} around {words:?}");
+        assert!((open[2] - words[2] - 14.0).abs() < 1.0, "{open:?} around {words:?}");
 
         let mut failed = make_card("c_failed", ScoutUrgency::Now, "Ada answered your ask on #212");
         failed.fact.post = Some(locust_core::scout::types::ScoutPost {

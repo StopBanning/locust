@@ -17,6 +17,8 @@ pub(crate) struct ViewMemo {
     /// The teammates file as this build read it. `people::team` reads and parses teammates.json from disk on every call,
     /// and the pull request chip and Review changes asked for it on every build.
     team: RefCell<Option<Option<Rc<serde_json::Value>>>>,
+    /// The recorded cloud turns as this build read them: every turn drawn asks, and each ask looked at two files on disk.
+    cloud_turns: RefCell<Option<CloudTurns>>,
     /// Whether a row the last build drew shimmers (`sidebar::shimmering`). Kept past the build, unlike the rest: the poll
     /// asks it on every poll, and answering it there built the sidebar's whole list each time (154 of the poll's 230
     /// samples). Any change that could turn it rebuilds the window, which sets it again.
@@ -36,6 +38,8 @@ pub(crate) struct ViewMemo {
     team_file: RefCell<Option<(TeamStamp, Rc<serde_json::Value>)>>,
 }
 
+type CloudTurns = Option<Rc<std::collections::BTreeMap<String, locust_core::cloud_turns::PublicCloudTurn>>>;
+
 /// What a file on disk looked like when it was read: its length and when it last changed.
 pub(crate) type TeamStamp = (u64, std::time::SystemTime);
 
@@ -47,6 +51,7 @@ impl Drop for Open<'_> {
         self.0.open.set(false);
         self.0.recent.borrow_mut().take();
         self.0.team.borrow_mut().take();
+        self.0.cloud_turns.borrow_mut().take();
     }
 }
 
@@ -55,6 +60,7 @@ impl ViewMemo {
     pub(crate) fn open(&self) -> Open<'_> {
         self.recent.borrow_mut().take();
         self.team.borrow_mut().take();
+        self.cloud_turns.borrow_mut().take();
         self.open.set(true);
         self.live_register.set((false, false));
         self.pages.borrow_mut().clear();
@@ -97,6 +103,19 @@ impl ViewMemo {
         }
         let made = read();
         *self.team.borrow_mut() = Some(made.clone());
+        made
+    }
+
+    /// The recorded cloud turns, read once per build; outside a build, read every time.
+    pub(crate) fn cloud_turns(&self, read: impl FnOnce() -> CloudTurns) -> CloudTurns {
+        if !self.open.get() {
+            return read();
+        }
+        if let Some(kept) = self.cloud_turns.borrow().as_ref() {
+            return kept.clone();
+        }
+        let made = read();
+        *self.cloud_turns.borrow_mut() = Some(made.clone());
         made
     }
 

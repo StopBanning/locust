@@ -77,7 +77,7 @@ impl El {
 
 /// A non-interactive, atomic status badge in a paragraph. Geometry is
 /// supplied in points; the caller sets the label's font through its span.
-/// The optional trailing dot has its own size, gap and ink.
+/// The optional trailing dot has its own size, gap and ink. A zero height is a plain inline status, at .86 of text size, with no pill; a leading space takes margin_before.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InlineStatusStyle {
     pub margin_before: f32,
@@ -90,6 +90,24 @@ pub struct InlineStatusStyle {
 }
 
 impl El {
+    /// A solid presentation-only rule after the final byte, in the line's actual layout.
+    /// Unlike a text glyph, this has no copied byte, selection, help or accessibility node.
+    /// It takes its own width, so it can break onto a new line at the right edge.
+    pub fn inline_tail_rule(mut self, width: f32, gap: f32, thickness: f32, color: Color) -> Self {
+        if self.input.is_some() || ![width,gap,thickness].iter().all(|n| n.is_finite() && *n >= 0.0)
+            || width == 0.0 || thickness == 0.0 { return self; }
+        let Some(t) = &mut self.text else { return self; };
+        if t.redacted { return self; }
+        let end = t.content.len() as u32;
+        // The otherwise-invalid empty range is internal to this decoration. It produces
+        // a single dedicated inline box, never a pill label or a secondary link.
+        t.pills.retain(|p| p.start != p.end || p.status.is_none());
+        t.pills.push(PillChip { start:end,end,icon:None,bg:Some(color),fg:None,bare:None,
+            status:Some(InlineStatusStyle { margin_before:gap,padding:width,height:thickness,rise:0.0,
+                bg:color,fg:Color::TRANSPARENT,dot:None }) });
+        self
+    }
+
     /// A real inline status, neither a button nor a separate selection.
     /// Its help and accessibility name describe the status, and its label
     /// bytes are derived decoration rather than part of the copied text.
@@ -102,6 +120,22 @@ impl El {
             ![style.margin_before, style.padding, style.height, style.rise].iter().all(|v|v.is_finite()&&*v>=0.0)
             || style.dot.is_some_and(|(size,gap,_)|!size.is_finite()||!gap.is_finite()||size<0.0||gap<0.0)
             || t.pills.iter().any(|p|(p.start as usize)<range.end&&range.start<(p.end as usize)) {return self;}
+        if style.height == 0.0 {
+            // A plain inline receipt may wrap like the rest of the sentence.
+            // It has an accessibility status, but no rounded pill or hit target.
+            let size = t.style.size * 0.86;
+            let start = range.start;
+            let end = range.end;
+            t.spans.push(crate::Span::new(start, end).size(size).weight(400.0).color(style.fg));
+            if let Some(first) = t.content[start..end].chars().next().filter(|c| *c == ' ') {
+                let own = crate::text::measure(" ", &[], crate::TextStyle::new(size, 400.0), None).0;
+                // The leading space is an independently measured margin, not part of the words.
+                t.spans.push(crate::Span::new(start, start + first.len_utf8()).tracking(style.margin_before - own));
+            }
+            let said = said.into();
+            t.secondary_spans.push(crate::Link::new(range.clone(),key).role("status").label(said.clone()).help(said));
+            return self.uncopied(range);
+        }
         let (start,end)=(range.start as u32,range.end as u32);
         let at=t.pills.partition_point(|p|p.start<start);
         t.pills.insert(at,PillChip{start,end,icon:None,bg:Some(style.bg),fg:Some(style.fg),bare:None,status:Some(style)});

@@ -71,7 +71,7 @@ impl TextSystem {
         let mut last_bg = None;
         let has_edges = spans.iter().any(|s| s.bg_inline_radius.is_some());
         let mut edges = Vec::new();
-        for line in layout.lines() {
+        for (line_index, line) in layout.lines().enumerate() {
             if has_edges {
                 edges.clear();
                 edges.extend(line.items().filter_map(|item| match item {
@@ -111,6 +111,12 @@ impl TextSystem {
                         ((base - cap * 1.35).round(), (base + cap * 0.55).round())
                     };
                     let (mut l, mut r) = (x0 - pad, x0 + w + pad);
+                    // A legacy inline-code background adds its padding in paint,
+                    // not layout. At a wrap that padding must not protrude into
+                    // the preceding column; keep the first line's edges unchanged.
+                    if line_index > 0 && s.mono && s.bg_inline_radius.is_none() {
+                        l = l.max(origin[0]);
+                    }
                     if s.bg_inline_radius.is_some() {
                         let id = SPAN_EDGE_BOX | ((ink - 1) as u64) << 1;
                         let start = edges.partition_point(|edge| edge.id < id);

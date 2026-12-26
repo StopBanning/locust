@@ -551,3 +551,28 @@ fn the_inspector_report_draws_the_streamed_tool_rail() {
     assert!(eager.iter().any(|row| row.name == "Read lib.rs"));
     assert_eq!(report.signal_rail, eager, "inspector reports carry the ordered rail");
 }
+
+// Thread.tsx:1972, 2050-2057 with App.tsx:669-676 and missionView.ts:4186-4197: only the host's word becomes the card.
+#[test]
+fn only_the_hosts_own_failure_is_carried_to_the_could_not_continue_card() {
+    let root = temp();
+    let ended = |message: &str| json!({"schemaVersion": 27, "recordType": "mission.event", "ledgerSequence": 2, "occurredAt": NOW,
+        "event": {"id": "evt_end", "runId": "run_1", "missionId": "mission_1", "sequence": 1, "occurredAt": NOW, "sourceAdapter": "codex",
+            "type": "run.failed", "payload": {"kind": "process-failed", "message": message, "process": {"exitCode": 1, "stderr": ""}}}});
+    let read = |name: &str, records: Vec<Value>| {
+        let dir = root.0.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let mut header = created();
+        header["ledgerSequence"] = json!(1);
+        write(&dir, "mission_1", &[vec![header], records].concat());
+        crate::ledger::Session::new(dir, "mission_1".into()).poll().expect("the record reads")
+    };
+    let both = read("both", vec![ended("Codex stopped."), host_failure(3, "runtime-transport-failed", "The connection dropped.", NOW)]);
+    assert_eq!(errors(&both), ["Codex stopped.", "The connection dropped."]);
+    assert_eq!(both.host_card.as_deref(), Some("The connection dropped."));
+    let agent = read("agent", vec![ended("Codex stopped.")]);
+    assert_eq!((errors(&agent), agent.host_card.as_deref()), (vec!["Codex stopped."], None));
+    // Said once: the host repeating the agent's own words adds neither a second line nor a card.
+    let same = read("same", vec![ended("The connection dropped."), host_failure(3, "runtime-transport-failed", "The connection dropped.", NOW)]);
+    assert_eq!((errors(&same), same.host_card.as_deref()), (vec!["The connection dropped."], None));
+}

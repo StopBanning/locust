@@ -487,6 +487,23 @@ pub(super) fn view(
 pub(super) fn view_beside(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:&Palette,side:&crate::beside::BesideFiles)->Option<El>{
     view_at(s,files,refused,scope,p,Some(side))
 }
+/// The reply's own source, not the currently selected teammate's folder.
+fn elsewhere(s:&State,scope:&str,side:Option<&crate::beside::BesideFiles>)->Option<&'static str>{
+    let meta=if let Some(side)=side{
+        s.beside.as_ref()?.metas.iter().find(|m|Some(m.mission_id.as_str())==side.mission())?
+    }else{
+        let pane=s.ledger.as_ref()?;
+        let conversation=pane.conversation.conversation_id.as_deref().unwrap_or("preview");
+        let tail=scope.strip_prefix(conversation)?.strip_prefix('-')?;
+        let (index,id)=tail.split_once('-')?;
+        let index=index.parse::<usize>().ok()?;
+        if !matches!(pane.items.get(index),Some(ledger::Item::Assistant{item_id,..}) if item_id==id){return None;}
+        let count=pane.items[..index].iter().filter(|item|matches!(item,ledger::Item::User(_)|ledger::Item::CheckFix{..})).count();
+        pane.snapshot.turn_metas.get(count.checked_sub(1)?)?
+    };
+    crate::messages::cloud_files_elsewhere(s,&meta.mission_id,meta.cloud_computer)
+}
+
 fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:&Palette,side:Option<&crate::beside::BesideFiles>)->Option<El>{
     if files.is_empty() && refused.is_empty() {
         return None;
@@ -505,8 +522,10 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
         let label = crate::look::type_::SIDEBAR_MONO_CAPTION;
         let name_style = label.lh(label.size * 1.55);
         let min_name = rune::text::advance("0", name_style) * PATH_MIN_CH;
+        let away=elsewhere(s,scope,side);
+        let drawn_draft=crate::conversation_draft_key(s);
         for (idx, file) in files.iter().enumerate() {
-            let display_path = if protocol_tags::is_whole_path(&file.path) {
+            let display_path = if away.is_none() && protocol_tags::is_whole_path(&file.path) {
                 file.path
                     .rsplit('/')
                     .next()
@@ -541,8 +560,21 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
                         .max_w(NOTE_MAX),
                 );
             }
+            if let Some(away)=away {
+                // Thread.tsx:133–139, shell.css:1233–1241. This is a
+                // named file on another computer, never a local action.
+                let help=format!("{}\n\n{away}",file.note.as_deref().unwrap_or(&file.path));
+                let pill=inner.shrink().min_w(0.0).key(format!("handed-file-{scope}-{idx}"))
+                    .py(3.0).px(8.0).help(help);
+                pills=pills.child(row().items_stretch().shrink().min_w(0.0)
+                    .key(format!("handed-group-{scope}-{idx}"))
+                    .radius(crate::look::shape::HANDED_FILES_PILL).clip_rounded(crate::look::shape::HANDED_FILES_PILL)
+                    .border(1.0,l.c("border-control")).border_layout().child(pill));
+                continue;
+            }
             let path = file.path.clone();
             let scope_owned = scope.to_owned();
+            let reveal_draft=drawn_draft.clone();
             let side_reveal=side.cloned();
             let pill = inner
                 .shrink()
@@ -554,7 +586,8 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
                 .role("button")
                 .label(format!("Show {} in the file manager", file.path))
                 .on_press(move |s: &mut State| {
-                    if let Some(side)=&side_reveal{side.reveal(s,&path)}else{reveal_handed_file(s, &scope_owned, &path);}
+                    if elsewhere(s,&scope_owned,side_reveal.as_ref()).is_some(){return;}
+                    if let Some(side)=&side_reveal{side.reveal(s,&path)}else if crate::conversation_draft_key(s)==reveal_draft{reveal_handed_file(s, &scope_owned, &path);}
                 });
             // THE NOTE IS IN THE HOVER (Thread.tsx HandedFiles), because the note is what truncates: the teammate's
             // own words about the file, then what a press does, so the cut-off half is never lost.
@@ -585,15 +618,18 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
             let ease = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
             let side_copy=side.cloned();
             let side_save=side.cloned();
+            let copy_draft=drawn_draft.clone();
+            let save_draft=drawn_draft.clone();
             let copy = small(copy_icon, format!("handed-file-copy-{scope}-{idx}"), crate::reply_actions::copy_accessible_name(word, &file.path), true)
                 .hover_group().hover_motion(ease, ease)
                 .focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring"))
                 .help(help.to_owned())
                 .children((word != "Copy").then(|| crate::reply_actions::copy_receipt(&l, word, l.c("text-primary"))))
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    if elsewhere(s,&copy_scope,side_copy.as_ref()).is_some(){return;}
                     if let Some(side)=&side_copy {
                         if let Some(route)=HandedRoute::capture_beside(s,side,&copy_path){ask_file_action(s,&copy_scope,FileAction::Copy(route,copy_path.clone()));}
-                    }else{copy_handed_file(s,tx,&copy_scope,&copy_path)}
+                    }else if crate::conversation_draft_key(s)==copy_draft{copy_handed_file(s,tx,&copy_scope,&copy_path)}
                 });
             pills = pills.child(
                 row()
@@ -607,9 +643,10 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
                     .child(pill)
                     .child(copy)
                     .child(small(&crate::look::icons::DOWNLOAD, format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path), false).focusable(true).focus_ring(2.0, 1.0, l.c("focus-ring")).help("Save a copy…").on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        if elsewhere(s,&save_scope,side_save.as_ref()).is_some(){return;}
                         if let Some(side)=&side_save {
                             if let Some(route)=HandedRoute::capture_beside(s,side,&save_path){check_before_save(s,&save_scope,SaveAuthority::Handed(route));}
-                        }else{save_handed_copy(s,tx,&save_scope,&save_path)}
+                        }else if crate::conversation_draft_key(s)==save_draft{save_handed_copy(s,tx,&save_scope,&save_path)}
                     })),
             );
         }
@@ -635,7 +672,7 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
             "these are not"
         };
         let msg = format!(
-            "Not shown as a file: {} -- a file is handed over by its path on this computer, and {word}.",
+            "Not shown as a file: {} — a file is handed over by its path on this computer, and {word}.",
             paths.join(", ")
         );
         container = container.child(

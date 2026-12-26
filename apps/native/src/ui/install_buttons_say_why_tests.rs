@@ -188,6 +188,23 @@ fn shows_every_agent_again_the_moment_one_of_them_works() {
     assert!(!warm.contains("Locust can drive"), "{warm}");
 }
 
+/// FirstLaunch.tsx:808–826 and shell.css:6345–6349: Install is the row's last cell, on the name's own line.
+#[test]
+fn install_ends_the_row_it_belongs_to_and_adds_no_second_line() {
+    let rt = panel(1, false);
+    let at = |key: &str| {
+        let e = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
+        e.rect
+    };
+    for id in ["claude", "opencode"] {
+        let (row, install, need) = (at(&format!("agents-row-{id}")), at(&format!("agents-install-{id}")), at(&format!("agents-home-need-{id}")));
+        let middle = |r: [f32; 4]| r[1] + r[3] / 2.0;
+        assert!((middle(install) - middle(need)).abs() < 1.0, "{id}: Install {install:?} on the line of {need:?}");
+        assert!((row[0] + row[2] - install[0] - install[2] - 14.0).abs() < 1.0, "{id}: at the row's right edge, inside its padding: {install:?} in {row:?}");
+        assert!(row[3] < 50.0, "{id}: one line high, not {}", row[3]);
+    }
+}
+
 // ---- the deferral, on a machine that HAS some of them -----------------------------------------------------------
 
 fn with_installed() -> rune::Runtime<State> {
@@ -200,7 +217,12 @@ fn with_installed() -> rune::Runtime<State> {
         runtime("cursor", "Cursor", false),
         runtime("copilot", "GitHub Copilot", false),
     ];
-    draw_home(runtimes, false)
+    // Electron's fixture says the checking gave up: until then an agent may still answer, and nothing is put away.
+    let mut rt = draw_home(runtimes, false);
+    assert!(!words(&rt).contains("Locust can drive"), "FirstLaunch.tsx:607: not while one is still being asked");
+    rt.update(|s, _| s.settings_panel.agents_gave_up = true);
+    rt.frame(0.05);
+    rt
 }
 
 #[test]
