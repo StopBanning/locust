@@ -681,3 +681,26 @@ fn a_mouse_release_is_never_sent_to_another_terminal() {
     drop(rt);
     for dir in [first_dir, second_dir] { let _ = std::fs::remove_dir_all(dir); }
 }
+
+/// A click on an address belongs to the program while it reads the mouse, and opens the address otherwise.
+#[cfg(unix)]
+#[test]
+fn a_link_opens_only_where_the_program_is_not_reading_the_mouse() {
+    for reporting in [false, true] {
+        let mouse = if reporting { "\\033[?1000;1006h" } else { "" };
+        let (t, dir) = shell(&format!("stty raw -echo; printf '{mouse}https://example.com/a READY'; sleep 30"));
+        let screen = t.screen.clone();
+        wait_for(&screen, "READY");
+        let mut rt = Box::new(panel(1219.0, true, |s| s.terminal.tabs.push(t.into())));
+        for _ in 0..4 { rt.frame(0.016); }
+        let ((cw, ch), [x, y]) = (cell_size(), rt.state.terminal.origin);
+        rt.pointer_down(x + 4.5 * cw, y + 0.5 * ch);
+        rt.frame(0.016);
+        rt.pointer_up(x + 4.5 * cw, y + 0.5 * ch);
+        rt.frame(0.016);
+        let opened: &[&str] = if reporting { &[] } else { &["https://example.com/a"] };
+        assert_eq!(rt.take_url_requests(), opened, "reporting {reporting}");
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
