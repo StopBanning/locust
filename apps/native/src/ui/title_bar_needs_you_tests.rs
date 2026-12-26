@@ -151,3 +151,14 @@ fn job242_b2_task13_unknown_presentation_keeps_the_global_approval_until_answere
     assert!(rt.find("titlebar-needs-you").is_none(),"its accepted answer retires the stale global menu entry");
     assert_eq!(rt.state.engine_presentation.as_ref().unwrap().waiting.len(),1,"the stale presentation genuinely stayed held");
 }
+
+#[test]
+fn job242_b2_task13_non_native_preview_cannot_resurrect_old_engine_attention(){
+    let mut rt=Box::new(Runtime::new(job242_held_attention_state(),|s,_|col().w_full().child(title_bar(s,&Palette::new(true),0)),(900.,200.),Env::new(true,1.)));
+    rt.frame(0.0);
+    assert!(rt.find("titlebar-needs-you").is_some());
+    rt.update(|s,_|{s.engine=None;crate::approval_card::sync_approvals(s);});
+    rt.frame(0.3);
+    assert!(rt.find("titlebar-needs-you").is_none());
+    assert_eq!(rt.state.engine_presentation.as_ref().unwrap().waiting.len(),1);
+}

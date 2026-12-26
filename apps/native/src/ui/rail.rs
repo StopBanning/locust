@@ -690,8 +690,12 @@ pub(super) fn needs_you_items(s: &State) -> Vec<locust_core::needs_you::NeedsYou
     // the card in the selected thread. Use the held presentation answer
     // from the data pass (including during an unknown generation); never
     // read the engine again merely to draw or open this menu.
-    let waiting = s.engine_presentation.as_ref().map(|held| held.waiting.as_slice())
-        .unwrap_or(&s.pending_approvals);
+    let waiting = if s.engine == Some(Kind::Native) {
+        s.engine_presentation.as_ref().map(|held| held.waiting.as_slice())
+            .unwrap_or(&s.pending_approvals)
+    } else {
+        &s.pending_approvals
+    };
     let approvals: Vec<ApprovalInput<'_>> = waiting
         .iter()
         .filter(|req| !s.approval_delivered.contains(&req.approval_id))

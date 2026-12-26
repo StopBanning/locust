@@ -6,7 +6,7 @@ fn put_turn(store:&Store,id:&str,folder:&Path,prompt:&str,rows:&[(&str,Value)]){
     std::fs::create_dir_all(&dir).unwrap();
     let start=json!({"schemaVersion":27,"recordType":"mission.created","occurredAt":"2026-11-20T10:00:00Z",
         "metadata":{"missionId":id,"runId":format!("run-{id}"),"prompt":prompt,"runtime":"codex","model":"synthetic-model",
-            "cwd":folder.to_string_lossy(),"workspaceId":locust_core::people::workspace_id(folder),"createdAt":"2026-11-20T10:00:00Z"}});
+            "command":{"cwd":folder.to_string_lossy()},"workspaceId":locust_core::people::workspace_id(folder),"createdAt":"2026-11-20T10:00:00Z"}});
     let mut wire=format!("{start}\n");
     for (i,(kind,payload)) in rows.iter().enumerate(){
         let event=json!({"schemaVersion":27,"recordType":"mission.event","event":{"type":kind,"sequence":i+1,"occurredAt":"2026-11-20T10:00:01Z","payload":payload}});
@@ -88,7 +88,14 @@ fn job242_b2_task9_write_and_make_one_commit_in_the_open_conversations_repositor
     put_turn(&store,id,&work,"Change the sample note",&[("run.completed",json!({"process":{"exitCode":0}}))]);
     rt.frame(0.0);
     open_saved(&mut rt,id);
-    pump(&mut rt,"actual folder read",|s|matches!(s.commit.changes.as_ref(),Some((_,crate::folder_commit::FolderChanges::Changes{..}))));
+    // The first reader that opened before the owner landed can be absent
+    // or still reading. Wait for the saved owner, then return window focus
+    // as Electron's CommitChanges does. Never set the header/result by hand.
+    pump(&mut rt,"recorded owner's actual folder",|s|s.ledger.as_ref().is_some_and(|p|p.header.folder.as_ref().is_some_and(|f|Path::new(f)==work)));
+    rt.window_focus(false);rt.frame(0.016);
+    rt.window_focus(true);rt.frame(0.016);
+    pump_saying(&mut rt,"actual folder read",|s|matches!(s.commit.changes.as_ref(),Some((_,crate::folder_commit::FolderChanges::Changes{..}))),
+        |s|format!("commit read {:?}, current folder {:?}, git status {}",s.commit.changes,s.ledger.as_ref().and_then(|p|p.header.folder.clone()),git(&work,&["status","--porcelain"])));
     settle(&mut rt);
     click(&mut rt,"commit-header");
     assert!(all_words(&rt).contains("note.txt"));
@@ -159,19 +166,26 @@ fn job242_b2_task14_routine_failure_reason_then_deliberate_retry(){
     pump(&mut rt,"the routine row",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id)));
     settle(&mut rt);
     click(&mut rt,&format!("routine-run-{id}"));
-    pump(&mut rt,"first routine failure recorded",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id&&r["lastFailed"].is_string())));
+    pump(&mut rt,"first routine failure held for review",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id&&r["execution"]["status"]=="held")));
     settle(&mut rt);
     let held=routine_now(&store,&id);
-    let failed=held["lastFailed"].as_str().expect("last failed receipt");
-    assert!(!failed.is_empty());
-    assert_eq!(drawn_words(&rt,&format!("routine-failed-{id}")),format!("Last run: {failed}"));
+    assert_eq!(held["execution"]["reason"],"that run failed");
+    assert_eq!(held["execution"]["canContinue"],false);
+    let words=drawn_words(&rt,&format!("routine-recovery-{id}"));
+    assert!(words.contains("that run failed")&&words.contains("Waiting for your review"),"{words}");
     assert_eq!(routine_turns(&store).len(),1);
+    // RoutineRecovery requires reading and explicitly acknowledging the
+    // held attempt. Clear it by keeping the routine, not by silently retrying.
+    click_into_view(&mut rt,&format!("routine-reviewed-{id}"));
+    click_into_view(&mut rt,&format!("routine-keep-schedule-{id}"));
+    pump(&mut rt,"the reviewed attempt is cleared",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id&&r.get("execution").is_none())));
+    assert_eq!(routine_turns(&store).len(),1,"Keep is not a retry");
     std::fs::remove_file(&gate).unwrap();
     click(&mut rt,&format!("routine-run-{id}"));
-    pump(&mut rt,"deliberate retry completed",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id&&r.get("lastFailed").is_none()&&r["runs"].as_u64().unwrap_or(0)>=2)));
+    pump(&mut rt,"deliberate retry completed",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id&&r.get("lastFailed").is_none()&&r["runs"].as_u64().unwrap_or(0)>=1)));
     settle(&mut rt);
     assert!(routine_now(&store,&id).get("lastFailed").is_none());
-    assert!(rt.find(&format!("routine-failed-{id}")).is_none());
+    assert!(rt.find(&format!("routine-recovery-{id}")).is_none());
     assert_eq!(routine_turns(&store).len(),2);
 }
 
