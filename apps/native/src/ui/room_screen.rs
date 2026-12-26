@@ -1010,11 +1010,8 @@ fn roster_model_line(tm: Option<&Teammate>, tr: Option<&RoomTranscriptView>) -> 
         .map(|t| t.model.as_str())
         .or_else(|| tm.and_then(|m| m.model.as_deref()))
         .unwrap_or("default");
-    if runtime.is_empty() {
-        model.to_owned()
-    } else {
-        format!("{runtime}/{model}")
-    }
+    let model_name=locust_core::teammate_tooltip::model_display_name(runtime,model);
+    locust_core::teammate_tooltip::route_chrome(runtime,model,&model_name," / ")
 }
 
 /// The menu belongs to one @ at one caret, and Escape suppresses only that @ (RoomScreen.tsx:607).
@@ -1756,6 +1753,7 @@ struct BuiltAnswer<'a> {
     note_error: Option<String>,
     model_line: String,
     elapsed_s: Option<i64>,
+    started_at: String,
 }
 
 const ROOM_POSTHEAD_HEIGHT: f32 = 38.0; // shell.css:4518–4531
@@ -1834,6 +1832,7 @@ fn view_post(
                 note_error: tr.and_then(|t| t.note_error.clone()),
                 model_line: roster_model_line(tm, tr),
                 elapsed_s,
+                started_at: started_at.to_owned(),
             });
         } else if post.starting.contains(member_id) {
             starting_names.push(name.clone());
@@ -1859,6 +1858,12 @@ fn view_post(
         }
     }
 
+    // RoomScreen.tsx:1222–1227: first arrival, not roster order.
+    answers.sort_by(|a,b| {
+        let left=if a.started_at.is_empty() {"~"}else{a.started_at.as_str()};
+        let right=if b.started_at.is_empty() {"~"}else{b.started_at.as_str()};
+        left.cmp(right)
+    });
     let mut meta_parts = Vec::new();
     if !post.to.is_empty() {
         let to_names: Vec<String> = post
@@ -1871,7 +1876,7 @@ fn view_post(
     if let Some(clock) = format_exchange_time(&post.at) {
         meta_parts.push(clock);
     }
-    meta_parts.push(post_headline(&statuses));
+    let caption=meta_parts.join(" · ");
 
     // `.lc-posthead__index` is flex:none (shell.css:4542–4548): reserve
     // the faces' actual seats, not the whole row. Otherwise a truncating
@@ -1925,24 +1930,29 @@ fn view_post(
     let mut post_el = col()
         .key(format!("room-post-{}", post.post_id))
         .w_full()
-        .gap(10.0)
-        .padding(14.0)
-        .radius(crate::look::shape::ROOM_SCREEN_VIEW_POST_ROOM_POST)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .child(text(post.text.clone()).font(type_::BODY.prose()).color(p.text).wrap())
+        .gap(l.t.px("space-3"))
+        // RoomScreen.tsx:1003–1015; shell.css:4270–4293. One
+        // right-aligned bubble, not a raised dashboard around the exchange.
+        .child(row().w_full().justify_end().child(
+            col().key(format!("room-post-you-{}",post.post_id)).max_w_frac(0.70).min_w(0.0).shrink()
+                .gap(l.t.px("space-1")).py(l.t.px("space-3")).px(l.t.px("space-4"))
+                .radius(l.t.px("radius-card")).fill(p.your_bubble)
+                .child(text(post.text.clone()).key(format!("room-post-words-{}",post.post_id)).font(type_::BODY.prose()).color(p.text).wrap().min_w(0.0))
+                .child(text(caption).key(format!("room-post-caption-{}",post.post_id)).font(type_::SIDEBAR_MONO_CAPTION)
+                    .color(l.c("text-muted")).self_end().wrap().min_w(0.0))
+        ))
         .child(
             // The post's own chrome holds while its answers scroll, not the question.
             row()
                 .key(format!("room-posthead-{}", post.post_id))
-                .w_full().h(ROOM_POSTHEAD_HEIGHT)
+                .w_full().h(ROOM_POSTHEAD_HEIGHT).mt(l.t.px("space-2"))
                 .gap(l.t.px("space-4")).px(l.t.px("space-3"))
                 .center_y().sticky_top(0.0)
                 .radius(l.t.px("radius-card")).fill(l.c("bg-terminal"))
                 .child(
-                    text(meta_parts.join(" · "))
+                    text(post_headline(&statuses))
                         .key(format!("room-post-time-{}", post.post_id))
-                        .font(l.ty.mono).color(l.c("text-secondary"))
+                        .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
                         .grow(1.0).min_w(0.0).truncate(),
                 )
                 .child(face_strip),
@@ -1959,7 +1969,7 @@ fn view_post(
             row()
                 .key(format!("room-post-answers-columns-{}", post.post_id))
                 .w_full()
-                .gap(10.0)
+                .gap(16.0).pb(l.t.px("space-2"))
                 .items_start().scroll_x()
         } else {
             // Electron retains its is-list variant past six drawn replies. Both
@@ -1968,7 +1978,7 @@ fn view_post(
             col()
                 .key(format!("{kind}-{}", post.post_id))
                 .w_full()
-                .gap(8.0)
+                .gap(16.0)
         };
 
         for ans in &answers {
@@ -2296,14 +2306,14 @@ fn view_exchange(
                     body = body.child(
                         text(formatted)
                             .key(format!("room-exchange-time-{}-{mission_id}", post.post_id))
-                            .font(l.ty.mono)
+                            .font(type_::SIDEBAR_MONO_CAPTION)
                             .color(l.c("text-muted")),
                     );
                 }
                 body = body.child(
                     Markdown::new(said_text)
                         .selectable(true)
-                        .render(&markdown_style(p).prose_family())
+                        .render(&markdown_style(p).prose_family().text(l.c("text-secondary")))
                         .w_full(),
                 );
                 list = list.child(
@@ -2365,7 +2375,7 @@ fn view_exchange(
                                 .key(format!("room-exchange-body-{}-{key}", post.post_id))
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .pl(8.0)
+                                .pl(l.t.px("space-3"))
                                 .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-card"))
                                 .child(text(msg).font(l.ty.body).color(l.c("text-muted")).wrap()),
                         ),
@@ -2388,7 +2398,7 @@ fn view_exchange(
                                 .key(format!("room-exchange-body-{}-{key}", post.post_id))
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .pl(8.0)
+                                .pl(l.t.px("space-3"))
                                 .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-card"))
                                 .child(text(msg).font(l.ty.body).color(l.c("text-muted")).wrap()),
                         ),
@@ -2400,12 +2410,12 @@ fn view_exchange(
     list = list.child(
         col()
             .w_full()
-            .pt(8.0)
+            .pt(l.t.px("space-3"))
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
             .child(
                 text(room_exchange::foot_line(&exchange.foot, cost_text))
                     .key(format!("room-exchange-foot-{}", post.post_id))
-                    .font(l.ty.mono)
+                    .font(type_::SIDEBAR_MONO_CAPTION)
                     .color(l.c("text-muted"))
                     .wrap(),
             ),
@@ -2442,9 +2452,9 @@ fn view_answer_card(
         ("completed".to_owned(), p.muted)
     };
 
-    let mut acts = row().gap(6.0).center_y();
+    let mut acts = row().gap(l.t.px("space-2")).center_y();
     acts = acts.child(
-        button(l, "Reply", Tone::Neutral, false)
+        crate::look::controls::ghost_button(l, "Reply")
             .key(format!("room-answer-reply-{}-{}", post.post_id, ans.teammate_id))
             .label(format!("Reply to {}", ans.name))
             .help(format!("Put your next post to {} only", ans.name))
@@ -2456,7 +2466,7 @@ fn view_answer_card(
     );
     if ans.phase == "completed" {
         acts = acts.child(
-            button(l, "Build on", Tone::Neutral, false)
+            crate::look::controls::ghost_button(l, "Build on")
                 .key(format!(
                     "room-answer-build-{}-{}",
                     post.post_id, ans.teammate_id
@@ -2472,7 +2482,7 @@ fn view_answer_card(
         );
         if completed_count >= 2 {
             acts = acts.child(
-                button(l, "Merge", Tone::Neutral, false)
+                crate::look::controls::ghost_button(l, "Merge")
                     .key(format!(
                         "room-answer-merge-{}-{}",
                         post.post_id, ans.teammate_id
@@ -2489,7 +2499,7 @@ fn view_answer_card(
         }
     }
     acts = acts.child(
-        button(l, "Open", Tone::Neutral, false)
+        crate::look::controls::ghost_button(l, "Open")
             .key(format!("room-answer-open-{}-{}", post.post_id, ans.teammate_id))
             .on_press_tx(move |s: &mut State, tx| {
                 close(s);
@@ -2497,60 +2507,50 @@ fn view_answer_card(
             }),
     );
 
-    let header = row()
+    // RoomScreen.tsx:1235–1292 and shell.css:4655–4694:
+    // one who/route/phase line; the actions are one group, below that line in columns.
+    let mut header = row()
         .key(format!("room-answer-head-{}-{}", post.post_id, ans.teammate_id))
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(worn_face(
-            s,
-            &format!("room-answer-{}-{}", post.post_id, ans.teammate_id),
-            ans.teammate_id,
-            &ans.name,
-            s.looks.get(ans.teammate_id),
-            24.0,
-            l,
-        ))
-        .child(
-            col()
-                .grow(1.0).min_w(0.0)
-                .gap(1.0)
-                .child(
-                    // .lc-roomanswer__who (shell.css:4655–4660):
-                    // centre the line, wrap the route under the name when
-                    // its column is narrow, and let a phrase wrap normally.
-                    row()
-                        .gap(8.0)
-                        .center_y().flex_wrap()
-                        .child(text(ans.name.clone()).font(type_::TITLE).color(p.text).shrink().min_w(0.0).wrap())
-                        .child(text(ans.model_line.clone()).font(l.ty.label).color(p.muted).shrink().min_w(0.0).wrap()),
-                )
-                .child(text(phase_label)
-                    .key(format!("room-answer-phase-{}-{}", post.post_id, ans.teammate_id))
-                    .font(l.ty.mono).color(phase_color)),
-        );
-    let acts = acts.key(format!("room-answer-actions-{}-{}", post.post_id, ans.teammate_id));
-    let mut card = col()
-        .key(format!("room-answer-{}-{}", post.post_id, ans.teammate_id))
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(crate::look::shape::ROOM_SCREEN_VIEW_ANSWER_CARD_ROOM_ANSWER)
-        .fill(p.bg)
-        .border(1.0, p.hairline);
-    // shell.css:4691–4694: columns give the whole group its own trailing line.
-    if is_columns {
-        card = card.child(header).child(acts.w_full().justify_end().flex_wrap());
+        .w_full().min_w(0.0).gap(l.t.px("space-2")).center_y().flex_wrap();
+    if s.teammates.iter().any(|t|t.id==ans.teammate_id) {
+        let seat=format!("room-answer-face-{}-{}",post.post_id,ans.teammate_id);
+        let face=if ans.phase=="running" {
+            crate::look::faces::bot_face(s,&seat,ans.teammate_id,30.0,crate::look::faces::BotFaceOpts {
+                activity:locust_core::bot_rig::FaceActivity::Thinking,
+                presence:Some(crate::look::bot_stage::PresenceDot::Working),
+                a11y_label:Some(ans.name.as_str()), ..Default::default()
+            },l)
+        }else{
+            worn_face(s,&seat,ans.teammate_id,&ans.name,s.looks.get(ans.teammate_id),30.0,l)
+        };
+        header=header.child(face.key(seat).shrink_weight(0.0));
     } else {
-        card = card.child(header.child(acts));
+        header=header.child(text(ans.name.clone()).font(type_::BODY_INHERITED).color(p.text).wrap().min_w(0.0));
     }
-
+    header=header
+        .child(text(ans.model_line.clone()).key(format!("room-answer-route-{}-{}",post.post_id,ans.teammate_id))
+            .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).shrink().min_w(0.0).wrap())
+        .child(text("·").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).a11y_hidden())
+        .child(text(phase_label)
+            .key(format!("room-answer-phase-{}-{}",post.post_id,ans.teammate_id))
+            .font(type_::SIDEBAR_MONO_CAPTION).color(phase_color).shrink().min_w(0.0).wrap());
+    let acts=acts.key(format!("room-answer-actions-{}-{}",post.post_id,ans.teammate_id))
+        .min_w(0.0).flex_wrap().justify_end();
+    // shell.css:4465–4470: Said has only a left rule, no fill or box.
+    let mut card=col().key(format!("room-answer-{}-{}",post.post_id,ans.teammate_id))
+        .w_full().min_w(0.0).pl(l.t.px("space-3")).gap(l.t.px("space-2"))
+        .border_sides([0.0,0.0,0.0,1.0],l.c("border-hairline")).border_layout();
+    if is_columns {
+        card=card.child(header).child(acts.w_full());
+    }else{
+        card=card.child(header.child(acts.grow(1.0)));
+    }
     if !ans.text.is_empty() {
         // Whole answer, never clamped or folded.
         card = card.child(
             Markdown::new(&ans.text)
                 .selectable(true)
-                .render(&markdown_style(p).prose_family())
+                .render(&markdown_style(p).prose_family().text(l.c("text-secondary")))
                 .w_full(),
         );
     } else if let Some(err) = &ans.note_error {
