@@ -120,10 +120,9 @@ fn job241_c1_message_with_file_keyboard() { attachment(true); }
 
 // ApprovalCard.tsx:61–95 and its question form. The fake verifies IDs and
 // exact answer strings; inspect the real focus seat after numeric selection.
-#[test]
-fn job241_c1_question_keyboard_through_to_durable_answer() {
+fn question_through_to_answer(keyboard: bool) {
     let (_dirs, store, _hook, mut rt) = fixture("ask", "cards-question");
-    enter_message(&mut rt, "Set up the fixture", true);
+    enter_message(&mut rt, "Set up the fixture", keyboard);
     pump(&mut rt, "the question card", |s| s.pending_approvals.first().is_some_and(|c| c.questions.len() == 2));
     settle(&mut rt);
     seen(&rt, "Which database should the fixture use?");
@@ -133,17 +132,21 @@ fn job241_c1_question_keyboard_through_to_durable_answer() {
     let mission = rt.state.pending_approvals[0].mission_id.clone();
     assert!(!receipt(&store, &mission).iter().any(|v| v["recordType"] == "mission.approval"));
     assert!(rt.find("approve-once").is_none());
-    tab_to(&mut rt, "question-database-option-0");
-    key(&mut rt, Key::Text("1".into()));
+    if keyboard {
+        tab_to(&mut rt, "question-database-option-0");
+        key(&mut rt, Key::Text("1".into()));
+    } else {
+        click(&mut rt, "question-database-option-0");
+    }
     // ApprovalCard.tsx:86–91 advances to another unanswered option, else
     // Send (which remains disabled until the free answer). Tab to that
     // free field rather than inventing a focus destination.
     assert_eq!(rt.state.approval_forms[&id].answers.chosen.get("database").map(String::as_str), Some("SQLite"));
-    tab_to(&mut rt, "question-notes-free");
+    if keyboard { tab_to(&mut rt, "question-notes-free"); } else { click(&mut rt, "question-notes-free"); }
+    assert!(focused(&rt,"question-notes-free"));
     rt.paste("Keep the migration names.");
     rt.frame(0.016);
-    tab_to(&mut rt, "send-answers");
-    key(&mut rt, Key::Text(" ".into()));
+    activate(&mut rt, "send-answers", keyboard);
     pump(&mut rt, "answer read by Codex", |s| idle(s, 1) && has_answer(s, "Using SQLite, keeping the migration names."));
     settle(&mut rt);
     seen(&rt, "Using SQLite, keeping the migration names.");
@@ -155,24 +158,28 @@ fn job241_c1_question_keyboard_through_to_durable_answer() {
     assert_eq!(got[0]["approval"]["words"], "SQLite; Keep the migration names.");
 }
 
+#[test]
+fn job241_c1_question_keyboard_through_to_durable_answer() { question_through_to_answer(true); }
+#[test]
+fn job241_c1_question_pointer_through_to_durable_answer() { question_through_to_answer(false); }
+
 // Thread.tsx:1738–1771,1963; carry-on.ts:111–116 says cancelled is not
 // a failed-run Carry on offer. A person's ordinary next message resumes.
-#[test]
-fn job241_c1_stop_and_continue_by_keyboard() {
+fn stop_and_continue(keyboard: bool) {
     let (_dirs, store, hook, mut rt) = fixture("ask", "interrupt");
-    enter_message(&mut rt, "Synthetic prompt", true);
+    enter_message(&mut rt, "Synthetic prompt", keyboard);
     pump(&mut rt, "the run is live and recorded", |s| can_stop(s) && s.ledger.as_ref().is_some_and(|p|
         kinds(&store, &p.snapshot.tip).iter().any(|k| k == "run.started")));
     let first = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
     assert!(receipt(&store, &first).iter().any(|r| r["event"]["type"] == "run.started"));
-    activate(&mut rt, "send", true);
+    activate(&mut rt, "send", keyboard);
     pump(&mut rt, "the turn ended", |s| idle(s, 1));
     settle(&mut rt);
     seen(&rt, "You stopped this run at ");
     assert!(rt.find("carry-on-button").is_none(), "cancelled is not a failed provider run");
     assert!(kinds(&store, &first).iter().any(|k| k == "run.cancelled"));
     let _hook = scenario(&store, hook, "resume");
-    enter_message(&mut rt, "Synthetic follow-up", true);
+    enter_message(&mut rt, "Synthetic follow-up", keyboard);
     pump(&mut rt, "the same conversation continued", |s| idle(s, 2) && has_answer(s, "Hello world"));
     settle(&mut rt);
     seen(&rt, "Synthetic follow-up"); seen(&rt, "Hello world");
@@ -181,6 +188,11 @@ fn job241_c1_stop_and_continue_by_keyboard() {
     assert_eq!(first_records(&store).len(), 2);
     assert!(kinds(&store, &pane.snapshot.tip).iter().any(|k| k == "run.completed"));
 }
+
+#[test]
+fn job241_c1_stop_and_continue_by_keyboard() { stop_and_continue(true); }
+#[test]
+fn job241_c1_stop_and_continue_by_pointer() { stop_and_continue(false); }
 
 // ApprovalCard.tsx:566–567 and its permission footer; the fake itself writes
 // a made-up file only on the accepted file-change protocol answer.
