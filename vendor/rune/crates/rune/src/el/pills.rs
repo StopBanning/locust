@@ -90,6 +90,24 @@ pub struct InlineStatusStyle {
 }
 
 impl El {
+    /// A solid presentation-only rule after the final byte, in the line's actual layout.
+    /// Unlike a text glyph, this has no copied byte, selection, help or accessibility node.
+    /// It takes its own width, so it can break onto a new line at the right edge.
+    pub fn inline_tail_rule(mut self, width: f32, gap: f32, thickness: f32, color: Color) -> Self {
+        if self.input.is_some() || ![width,gap,thickness].iter().all(|n| n.is_finite() && *n >= 0.0)
+            || width == 0.0 || thickness == 0.0 { return self; }
+        let Some(t) = &mut self.text else { return self; };
+        if t.redacted { return self; }
+        let end = t.content.len() as u32;
+        // The otherwise-invalid empty range is internal to this decoration. It produces
+        // a single dedicated inline box, never a pill label or a secondary link.
+        t.pills.retain(|p| p.start != p.end || p.status.is_none());
+        t.pills.push(PillChip { start:end,end,icon:None,bg:Some(color),fg:None,bare:None,
+            status:Some(InlineStatusStyle { margin_before:gap,padding:width,height:thickness,rise:0.0,
+                bg:color,fg:Color::TRANSPARENT,dot:None }) });
+        self
+    }
+
     /// A real inline status, neither a button nor a separate selection.
     /// Its help and accessibility name describe the status, and its label
     /// bytes are derived decoration rather than part of the copied text.

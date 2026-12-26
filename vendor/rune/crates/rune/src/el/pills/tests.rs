@@ -162,3 +162,21 @@ mod live {
         assert!(pilled(&rt).is_empty(), "a range the text no longer reaches is dropped");
     }
 }
+
+#[test]
+fn tail_rule_is_a_laid_out_box_without_a_text_or_accessibility_byte() {
+    use crate::{Color, Env, Runtime, render::KIND_RECT, text};
+    let mut rt = Runtime::new((), |_,_| text("words")
+        .inline_tail_rule(7.0,2.0,1.5,Color::rgb(0.1,0.9,0.2))
+        .w_full(), (200.0,100.0),Env::new(true,1.0));
+    rt.frame(0.0);
+    let mark:Vec<_>=rt.instances.iter().filter(|i| i.params[1]==KIND_RECT && (i.rect[2]-7.0).abs()<0.1 && (i.rect[3]-1.5).abs()<0.1).collect();
+    assert_eq!(mark.len(),1);
+    let t=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("words")).unwrap();
+    let x=t.rect[0]+crate::text::advance("words",t.text_style.unwrap());
+    assert!((mark[0].rect[0]-x-2.0).abs()<1.5);
+    let spec=rt.nodes.iter().find_map(|n|n.text.as_ref()).unwrap();
+    assert_eq!(spec.content,"words");
+    assert_eq!(spec.copy_slice(0,5).as_deref(),Some("words"));
+    assert!(spec.secondary_spans.is_empty() && spec.links.is_empty());
+}
