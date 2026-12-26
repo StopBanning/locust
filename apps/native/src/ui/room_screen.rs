@@ -1939,7 +1939,7 @@ fn view_post(
                 .radius(l.t.px("radius-card")).fill(p.your_bubble)
                 .child(text(post.text.clone()).key(format!("room-post-words-{}",post.post_id)).font(type_::BODY.prose()).color(p.text).wrap().min_w(0.0))
                 .child(text(caption).key(format!("room-post-caption-{}",post.post_id)).font(type_::SIDEBAR_MONO_CAPTION)
-                    .color(l.c("text-muted")).self_end().wrap().min_w(0.0))
+                    .color(l.c("text-muted")).align(rune::Align::End).w_full().wrap().min_w(0.0))
         ))
         .child(
             // The post's own chrome holds while its answers scroll, not the question.
@@ -3279,6 +3279,22 @@ mod tests {
                     assert_eq!(caption.text_color,Some(l.c("text-muted")));
                     assert!(caption.text.as_deref().unwrap().starts_with("To Wren and Pip · "));
                     near(caption.rect[0]+caption.rect[2],bubble.rect[0]+bubble.rect[2]-8.0,"caption at trailing edge");
+                    // Not merely the box: the actual final ink sits at the
+                    // trailing edge. The short caption leaves a wide empty
+                    // preceding space in this deliberately long question.
+                    let glyphs=rt.instances.iter().filter(|g|{
+                        let x=g.rect[0]+g.rect[2]*0.5;
+                        let y=g.rect[1]+g.rect[3]*0.5;
+                        g.params[1]==rune::render::KIND_GLYPH &&
+                            x>=caption.rect[0] && x<=caption.rect[0]+caption.rect[2] &&
+                            y>=caption.rect[1] && y<=caption.rect[1]+caption.rect[3]
+                    }).collect::<Vec<_>>();
+                    assert!(!glyphs.is_empty(),"the caption's real glyphs are drawn");
+                    let first=glyphs.iter().map(|g|g.rect[0]).fold(f32::INFINITY,f32::min);
+                    let last=glyphs.iter().map(|g|g.rect[0]+g.rect[2]).fold(f32::NEG_INFINITY,f32::max);
+                    assert!(first>caption.rect[0]+12.0,"the short caption must not start at the left: {first}, {:?}",caption.rect);
+                    assert!((last-(caption.rect[0]+caption.rect[2])).abs()<4.0,
+                        "the actual last glyph reaches the trailing inset: {last}, {:?}",caption.rect);
                     assert_eq!(counts.text.as_deref(),Some("2 asked · all answered"));
                     let pip=job107_item(&rt,"room-answer-post-tm_pip");
                     let wren=job107_item(&rt,"room-answer-post-tm_wren");
