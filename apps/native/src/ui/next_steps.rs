@@ -246,10 +246,6 @@ pub(super) fn view(
             .grow(1.0)
             .min_w(0.0)
             .gap(WORDS_GAP)
-            // The 28px icon button and the first text line share their
-            // centre. Electron's start-aligned grid (:7006–7008) left
-            // the × visually lower than the title.
-            .pt((AWAY_SIZE-TITLE.line_px())/2.0)
             .child(
                 // `.lc-nextstep__title`: primary, weight 500.
                 text(step.title.clone()).key(format!("next-step-title-{scope}-{idx}"))
@@ -293,7 +289,10 @@ pub(super) fn view(
             });
 
         // `.lc-nextstep`'s grid: words | ×, 10 apart; the actions on a row of their own 8 below.
-        let top_row = row().w_full().items_start().gap(GRID_COL_GAP).child(words).child(away_btn);
+        // The × shares the title's line. Electron's start-aligned grid (shell.css:7006–7008) drew it lower: the row
+        // starts that much higher, in the task's own padding, and the words stay where Electron has them.
+        let lift = (AWAY_SIZE - TITLE.line_px()) / 2.0;
+        let top_row = row().w_full().items_start().gap(GRID_COL_GAP).mt(-lift).child(words.pt(lift)).child(away_btn);
 
         // `.lc-nextstep__actions` (shell.css:7019): at the right, 6 apart.
         let mut actions = row().w_full().justify_end().gap(ACTIONS_GAP);

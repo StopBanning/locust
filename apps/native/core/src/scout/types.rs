@@ -914,7 +914,7 @@ fn count_u32(v: &Value) -> Option<u32> {
 
 pub(crate) fn regex_day() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex(r"^\d{4}-\d{2}-\d{2}$"))
+    RE.get_or_init(|| regex(r"^\d{4}-\d{2}-\d{2}$").clone())
 }
 
 /// Format a timestamp as RFC 3339 millisecond UTC matching `Date.toISOString()`.
@@ -1448,7 +1448,7 @@ pub fn notes_from(text: &str) -> Vec<String> {
 
 fn note_line_re() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex(r"(?m)^[ \t>*-]*NOTE[ \t]*:[ \t]*(.*)$"))
+    RE.get_or_init(|| regex(r"(?m)^[ \t>*-]*NOTE[ \t]*:[ \t]*(.*)$").clone())
 }
 
 /// The one note a look's answer adds, from its line `NOTE: ...`; none for "none" or an empty one.

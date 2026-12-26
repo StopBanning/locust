@@ -328,4 +328,10 @@ fn job234_room_form_light_footer_stays_inside_its_card_edge() {
     let elements=shown(&rt);
     let foot=elements.iter().find(|e|e.key.as_deref()==Some("room-create-action")).unwrap();
     assert_eq!(foot.fill,crate::look::tokens(false).color("bg-raised-2"));
+    // Its ground keeps inside the card's rounded edge: a square band drew over the edge at both lower corners.
+    let ground=foot.fill.premul(1.0);
+    let r=crate::look::tokens(false).px("radius-card")-1.0;
+    let band=rt.instances.iter().find(|i|i.params[1]==rune::render::KIND_RECT&&i.fill==ground
+        &&(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)).expect("the band is drawn");
+    assert_eq!(band.radii,[0.0,0.0,r,r]);
 }

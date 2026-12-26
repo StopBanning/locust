@@ -225,15 +225,23 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let sizes = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size);
     let title = decision_title(decision.teammate_name.as_deref());
 
-    // shell.css:1697–1711, 9461–9466 used a baseline; Job232 fixes
-    // the optical offset between the two unlike line boxes.
+    // shell.css:1697–1711, 9461–9466 line the two up on a baseline, which leaves the smaller words low: here they
+    // share a centre, in a row as tall as Electron's, so the question and its choices stay where Electron has them.
     let card_gap = l.t.px("space-4");
+    let title_font = rune::TextStyle { weight: 600.0, ..decision_text(l.t.px("text-body")) };
+    let standing_font = decision_text(l.t.px("text-mono-caption")).mono();
+    // The title is a flex row there, so its baseline is its first item's: the bottom edge of the 13-point icon.
+    let head_h = {
+        let (under_icon, b) = ((title_font.line_px() - 13.0) / 2.0, rune::text::line_descent(standing_font));
+        (title_font.line_px() - under_icon).max(standing_font.line_px() - b) + under_icon.max(b)
+    };
     let head = row()
         .key("decision-head")
         .w_full()
         .gap(card_gap)
         .justify_between()
         .center_y()
+        .min_h(head_h)
         .flex_wrap()
         .child(
             row()
@@ -242,10 +250,10 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
                 .center_y()
                 .min_w(0.0)
                 .child(rune::icon(&crate::look::icons::DIFF, 13.0).color(l.c("text-primary")).a11y_hidden())
-                .child(text(title).font(rune::TextStyle { weight: 600.0, ..decision_text(l.t.px("text-body")) })
+                .child(text(title).font(title_font)
                     .color(l.c("text-primary")).wrap().shrink()),
         )
-        .child(text(standing).font(decision_text(l.t.px("text-mono-caption")).mono())
+        .child(text(standing).font(standing_font)
             .color(l.c("text-muted")).wrap_anywhere().shrink());
 
     let mut options_col = col().key("decision-options").w_full().gap(l.t.px("space-3"));

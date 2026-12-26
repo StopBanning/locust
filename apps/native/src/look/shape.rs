@@ -47,7 +47,6 @@ pub(crate) const AGENT_ACCOUNTS_CARD_REMOVE_CONFIRMATION_ASKED: f32 = 8.0;
 // Existing Electron reference: shell.css:26194.
 pub(crate) const ATTACHMENT_SATELLITE_LABEL: f32 = 9.0;
 pub(crate) const BACKGROUND_RUNS_RUN_ROW_BG_DOT: f32 = 3.5;
-pub(crate) const BACKUP_SECTION_ACTION_BUTTON_CORNER: f32 = 6.0;
 // Existing Electron reference: shell.css:13177–13218.
 pub(crate) const BACKUP_SECTION_NETWORK_RECEIPT_PRIVACY_NETWORK_FOLD: f32 = 4.0;
 pub(crate) const BENCHMARKS_PANEL_RENDER_ROW_BENCHMARK_METER: f32 = 2.0;
@@ -87,7 +86,6 @@ pub(crate) const COMPARE_VIEW_COMPARE_JUDGEBADGE: f32 = 999.0;
 pub(crate) const COMPARE_VIEW_COMPARE_KEPT: f32 = 6.0;
 pub(crate) const COMPARE_VIEW_COMPARE_STATE: f32 = 999.0;
 pub(crate) const COMPARE_VIEW_COPY_ANSWER_BUTTON: f32 = 6.0;
-pub(crate) const COMPARE_VIEW_CRITERION_INPUT: f32 = 6.0;
 // Existing Electron reference: shell.css:18270-18275.
 pub(crate) const COMPOSER_POPUP_MENU: f32 = 11.0;
 // Existing Electron reference: shell.css:26143–26175.
@@ -239,11 +237,9 @@ pub(crate) const REVIEW_CHANGES_EL: f32 = 6.0;
 // Existing Electron reference: shell.css:20978–20998.
 pub(crate) const REVIEW_CHANGES_LAND_CARD_CARD: f32 = 8.0;
 pub(crate) const REVIEW_CHANGES_NOTE_SURFACE: f32 = 8.0;
-pub(crate) const ROOM_SCREEN_VIEW_ANSWER_CARD_ROOM_ANSWER: f32 = 8.0;
 pub(crate) const ROOM_SCREEN_VIEW_COMPOSER_CORNER: f32 = 6.0;
 pub(crate) const ROOM_SCREEN_VIEW_COMPOSER_INPUT_ROW: f32 = 10.0;
 pub(crate) const ROOM_SCREEN_VIEW_COMPOSER_ROOM_MENTION_POPUP: f32 = 8.0;
-pub(crate) const ROOM_SCREEN_VIEW_POST_ROOM_POST: f32 = 10.0;
 pub(crate) const ROOM_SCREEN_VIEW_POST_ROOM_POST_WAITING: f32 = 6.0;
 pub(crate) const ROOM_SCREEN_VIEW_ROOM_ROOM_EMPTY_POSTS: f32 = 8.0;
 pub(crate) const ROOM_SCREEN_VIEW_ROOM_ROOM_RENAME_INPUT: f32 = 6.0;

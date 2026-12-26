@@ -454,6 +454,12 @@ mod tests {
         assert!(words.contains("your message goes back in the chat box"));
         assert!(words.contains("Stop and switch to GLM 5.3 Flash Free"));
 
+        // A busy provider's own note holds the same press (Thread.tsx:296), so it is not offered twice.
+        let mut rt_noted = rt_quiet;
+        rt_noted.update(|s, _| s.ledger.as_mut().unwrap().snapshot.busy_note = Some("The model's provider answered: unavailable.".into()));
+        for _ in 0..40 { rt_noted.frame(1.0 / 60.0); }
+        assert!(rt_noted.find("quiet-free-offer").is_none());
+
         let rt_early = render_offer(
             "opencode",
             "opencode/deepseek-v4.1-flash-free",

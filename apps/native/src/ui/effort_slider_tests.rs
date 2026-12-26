@@ -339,6 +339,7 @@ fn the_model_pickers_foot_is_the_effort_control_on_the_models_default_level() {
     let (x, y) = (high[0] + high[2] / 2.0, high[1] + high[3] / 2.0);
     assert!(x > track[0] + track[2] / 2.0 && x < track[0] + track[2]);
     assert!(y > track[1] && y < track[1] + track[3]);
+    assert!(track[0] + track[2] - x < 20.0, "the last stop is at the track's end");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);

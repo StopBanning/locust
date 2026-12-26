@@ -153,6 +153,13 @@ pub(crate) fn configure_fonts(settings: &locust_core::workspace_settings::Worksp
 /// Every `--lc-*` token for one appearance, as the CSS writes it (without `--lc-`).
 pub struct Tokens {
     values: HashMap<String, String>,
+    /// The values that are a colour, and the ones that are a length, read once: a window asks for hundreds as it is drawn.
+    colours: HashMap<String, Color>,
+    lengths: HashMap<String, f32>,
+}
+
+fn length(value: &str) -> Option<f32> {
+    value.strip_suffix("px").and_then(|n| n.trim().parse().ok())
 }
 
 fn without_comments(css: &str) -> String {
@@ -190,7 +197,7 @@ pub fn tokens(dark: bool) -> &'static Tokens {
         if !dark {
             values.extend(block(&css, ":root[data-theme='light']"));
         }
-        Tokens { values }
+        Tokens::new(values)
     };
     if dark { DARK.get_or_init(load) } else { LIGHT.get_or_init(load) }
 }
@@ -253,7 +260,7 @@ fn laid_over(dark: bool, places: &[Glass]) -> Tokens {
     for place in places {
         values.extend(glass_overrides(dark, *place).iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
     }
-    Tokens { values }
+    Tokens::new(values)
 }
 
 /// The tokens of one appearance with Liquid glass's own laid over them, for what is drawn at `place`.
@@ -266,6 +273,31 @@ pub(crate) fn glass_tokens(dark: bool, place: Glass) -> &'static Tokens {
 }
 
 impl Tokens {
+    fn new(values: HashMap<String, String>) -> Self {
+        let mut tokens = Tokens { values, colours: HashMap::new(), lengths: HashMap::new() };
+        for name in tokens.values.keys().cloned().collect::<Vec<_>>() {
+            // A value naming a token the CSS does not have is left for whoever asks for it: that is where it panics.
+            let Some(value) = tokens.resolved(&name) else { continue };
+            if let Some(length) = length(&value) {
+                tokens.lengths.insert(name, length);
+            } else if let Some(colour) = parse_color(&value) {
+                tokens.colours.insert(name, colour);
+            }
+        }
+        tokens
+    }
+
+    fn resolved(&self, name: &str) -> Option<String> {
+        let mut value = self.values.get(name)?.clone();
+        for _ in 0..8 {
+            let Some(start) = value.find("var(--lc-") else { break };
+            let end = start + value[start..].find(')')?;
+            let replacement = self.resolved(&value[start + "var(--lc-".len()..end])?;
+            value.replace_range(start..=end, &replacement);
+        }
+        Some(value)
+    }
+
     /// The token's value with any `var(--lc-…)` resolved. Panics on a name the CSS does not define: a typo here is a
     /// bug, and `tokens_match_the_css` runs every name this module uses.
     #[track_caller]
@@ -283,14 +315,13 @@ impl Tokens {
 
     #[track_caller]
     pub fn color(&self, name: &str) -> Color {
-        parse_color(&self.raw(name)).unwrap_or_else(|| panic!("--lc-{name} is not a colour"))
+        self.colours.get(name).copied().or_else(|| parse_color(&self.raw(name))).unwrap_or_else(|| panic!("--lc-{name} is not a colour"))
     }
 
     /// A length in points (`17px`, `0.14em` at `em` points).
     #[track_caller]
     pub fn px(&self, name: &str) -> f32 {
-        let v = self.raw(name);
-        v.strip_suffix("px").and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("--lc-{name} is not px"))
+        self.lengths.get(name).copied().or_else(|| length(&self.raw(name))).unwrap_or_else(|| panic!("--lc-{name} is not px"))
     }
 
     /// A CSS box-shadow list as Rune shadows.

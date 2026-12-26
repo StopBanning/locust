@@ -212,11 +212,10 @@ fn the_header_name_and_runtime_have_one_baseline() {
     }
 }
 
-// Job232: the hanging face in a narrow transcript must not hug the
-// sidebar. The real workroom, with each side-panel fixture, measures the
-// same eight-point reserve outside the existing hanging gutter.
+// With each side panel open, the hanging face keeps its gutter and the replies stay in line with the message box:
+// one column (shell.css:721–735,1333–1337).
 #[test]
-fn job232_sidebar_clearance_survives_each_real_side_pane(){
+fn the_face_and_the_message_box_keep_one_column_beside_each_side_pane(){
     #[inline(never)]
     fn measure(seed:fn(&mut State),panel:&str){
         let mut s=State::default();
@@ -231,7 +230,7 @@ fn job232_sidebar_clearance_survives_each_real_side_pane(){
         let messages=drawn.iter().find(|e|e.key.as_deref()==Some("messages")).unwrap();
         let face=drawn.iter().find(|e|e.key.as_deref().is_some_and(|k|k.starts_with("thread-face-")&&!k.starts_with("thread-face-live-"))).expect("a real reply face");
         assert!(drawn.iter().any(|e|e.key.as_deref()==Some(panel)),"{panel} was not drawn");
-        assert!(face.rect[0]-messages.rect[0]>=15.5, "{panel}: face {:?}, transcript {:?}",face.rect,messages.rect);
+        assert!(face.rect[0]-messages.rect[0]>=7.5, "{panel}: face {:?}, transcript {:?}",face.rect,messages.rect);
         let box_=drawn.iter().find(|e|e.key.as_deref()==Some("composer-box")).unwrap();
         assert!((box_.rect[0]-face.rect[0]-16.0).abs()<0.6, "{panel}: hanging face {:?}, composer {:?}",face.rect,box_.rect);
     }

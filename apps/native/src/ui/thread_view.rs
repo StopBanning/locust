@@ -392,11 +392,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     })
                     .on_layout_tx(note_reply_box)
                     .child(
-                        // CSS's thread gutter keeps the hanging face clear
-                        // of the sidebar (shell.css:721–735,1333–1337).
-                        // Keep an extra seat at the viewport edge, not in
-                        // the shared message-column calculation.
-                        landing(words_arriving(s), row().w_full().px(8.0).justify_center()).child(
+                        landing(words_arriving(s), row().w_full().justify_center()).child(
                             searched(s, p, col()
                                 .w_full()
                                 .items_center()
@@ -996,7 +992,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // plain host note is a fact, not an unsuccessful send.
             let failure=refused.is_some() || note.starts_with("Not sent:");
             let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
-            composer_stack=composer_stack.child(composer_notice(p,"composer-refusal",note,icon,failure));
+            composer_stack=composer_stack.child(apart(||composer_notice(p,"composer-refusal",note,icon,failure)));
         }
         let effective_runtime = picked
             .and_then(|p| p.runtime.as_deref())
@@ -1195,13 +1191,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Composer.tsx:2175,2190–2218; shell.css:13816–13914. Each
         // attachment wraps within the row and its own path yields before the
-        // action. Colin's requested native difference: open is a separate
-        // checked press; only the close control removes the draft entry.
+        // action. Unlike Electron, as Claude and ChatGPT do (Big Brother, 26 Dec: yes): a press on
+        // the file opens it, a checked press of its own; only the x takes it out of the message. The x is pressed
+        // anywhere in the tile's last 24 points, as tall as the tile, and lights up alone.
         if !s.attached.is_empty() { composer_stack = apart(|| {
             let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
                 .px(l.t.px("space-2")).pb(l.t.px("space-2")).key("composer-attachments").role("group")
                 .label(format!("{} attached", composer::attachment_label(s.attached.len())));
-            for path in &s.attached {
+            for (at, path) in s.attached.iter().enumerate() {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
                 let picked=path.clone();
                 let drawn_target=conversation_draft_key(s);
@@ -1242,30 +1239,38 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .border_sides([0.0,0.0,0.0,1.0],l.c("border-control")).border_layout()
                     .child(crate::look::controls::glyph(&l,&crate::look::icons::COPY,10.0,Some(l.c("text-muted"))))
                     .child(text("copied in").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).single_line()));
-                let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y()
-                    .gap(l.t.px("space-2"))
+                let show=move |s:&mut State,_:&mut Tx| {
+                    if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
+                        && crate::composer_wiring::attachment_workspace(s)==open_workspace {
+                        crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
+                    }
+                };
+                let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y().py(4.0)
+                    .gap(l.t.px("space-2")).hover_group()
                     .role("button").label(format!("Open {path}")).help(why.clone()).focusable(true)
-                    .child(face).children(fact).on_press(move |s:&mut State| {
-                        if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
-                            && crate::composer_wiring::attachment_workspace(s)==open_workspace {
-                            crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
-                        }
-                    });
-                let remove=row().key(format!("remove-attachment-{path}")).center().size(16.0,16.0).shrink_weight(0.0)
+                    .child(face).children(fact)
+                    .on_key(sidebar::enter_on_conversation_button(show.clone())).on_press_tx(show);
+                // Where the keyboard goes when this one is taken off: the file after it, else the one before, else the words.
+                let then=s.attached.get(at+1).or_else(||at.checked_sub(1).and_then(|before|s.attached.get(before)))
+                    .map_or_else(||"composer".to_owned(),|other|format!("remove-attachment-{other}"));
+                let take_off=move |s:&mut State,tx:&mut Tx| {
+                    if conversation_draft_key(s)==drawn_target && s.attached.contains(&picked) {
+                        s.attached.retain(|held|held!=&picked);
+                        if let Some(key)=&drawn_target{s.drafts.forget_copy(key,&picked);}
+                        tx.focus_key(then.clone());
+                    }
+                };
+                let remove=row().key(format!("remove-attachment-{path}")).center_y().w(ATTACHMENT_REMOVE_WIDTH).min_h(24.0).pl(2.5)
+                    .shrink_weight(0.0).hover_group()
                     .role("button").focusable(true)
                     .label(if copied {format!("Remove {path}, copied into the workspace")}else{format!("Remove {path}")})
                     .help(if copied {format!("{why} Click to remove.")}else{format!("{path} — click to remove")})
-                    .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))))
-                    .on_press(move |s:&mut State| {
-                        if conversation_draft_key(s)==drawn_target {
-                            s.attached.retain(|held|held!=&picked);
-                            if let Some(key)=&drawn_target{s.drafts.forget_copy(key,&picked);}
-                        }
-                    });
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))).group_color(l.c("text-primary")))
+                    .on_key(sidebar::enter_on_conversation_button(take_off.clone())).on_press_tx(take_off);
                 chips=chips.child(row().key(format!("attachment-tile-{path}")).max_w(260.0).min_w(0.0).shrink()
-                    .gap(l.t.px("space-2")).center_y().py(4.0).pl(if has_thumb {4.0}else{8.0}).pr(8.0)
+                    .gap(l.t.px("space-2")).items_stretch().pl(if has_thumb {4.0}else{8.0})
                     .radius(l.t.px("radius-control")).fill(l.c("bg-raised-2")).border(1.0,l.c("border-control")).border_layout()
-                    .hover_group().hover_border(l.c("border-strong")).child(open).child(remove));
+                    .hover_border(l.c("border-strong")).child(open).child(remove));
             }
             composer_stack.child(chips)
         }); }
@@ -2597,6 +2602,8 @@ fn status_line(said: &str, color: Color) -> El {
 // Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice
 // and message box share one centered, bounded composer column.
 const COMPOSER_GUTTER: f32 = 24.0;
+/// The x of an attached file: its press runs to the tile's right edge.
+const ATTACHMENT_REMOVE_WIDTH: f32 = 24.0;
 fn composer_with_status(composer: El, status: Option<El>, has_queued: bool) -> El {
     // Composer.tsx:1791–1828 keeps the same parent, and :1950–1978 mounts
     // queued Send now and Edit at once. Land the new bounds with the action:
@@ -2618,9 +2625,7 @@ pub(super) fn thread_width(window: f32, compact: bool) -> f32 {
 pub(super) const THREAD_MAX: f32 = 840.0 + 48.0;
 
 fn column(inner: El, width: f32) -> El {
-    // The message box and reading column keep their shared edge when a
-    // side panel uses the remaining width.
-    row().w_full().px(8.0).justify_center().child(inner.max_w(width + 48.0))
+    row().w_full().justify_center().child(inner.max_w(width + 48.0))
 }
 
 /// `@container lc-workhead (max-width: 560px)` (shell.css:672): one answer for the role, the name's room and Commit's word.

@@ -287,6 +287,8 @@ fn only_a_targeted_post_names_its_target_at_the_time() {
     let recipient=glyphs.iter().min_by(|a,b|a.rect[0].total_cmp(&b.rect[0])).expect("painted recipient");
     let clock=glyphs.iter().max_by(|a,b|a.rect[0].total_cmp(&b.rect[0])).expect("painted clock");
     assert!(has_ink(recipient,ink.c("text-secondary"))&&has_ink(clock,ink.c("text-muted")),"address and time are separately painted in reading order");
+    let named = rt.elements().iter().filter(|e| e.text.as_deref().is_some_and(|t| t.contains("To Wren"))).count();
+    assert_eq!(named, 1, "on that post, once");
 }
 
 // case: does not report the others as not asked on the post put to Wren -- but still does on a post to everyone

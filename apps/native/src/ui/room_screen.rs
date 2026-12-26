@@ -1293,6 +1293,8 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .gap(6.0)
         .center_y()
         .fill(l.c("bg-raised-2"))
+        // `overflow: hidden` cuts to the inside of the card's edge (shell.css:4154-4156): the band keeps off its corners.
+        .corners([0.0, 0.0, l.t.px("radius-card") - 1.0, l.t.px("radius-card") - 1.0])
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout()
         .child(
             text(format!("{picked} of {total} teammate{plural} · each answers on its own model"))
@@ -1969,7 +1971,7 @@ fn view_post(
             col().key(format!("room-post-you-{}",post.post_id)).max_w_frac(0.70).min_w(0.0).shrink()
                 .gap(l.t.px("space-1")).py(l.t.px("space-3")).px(l.t.px("space-4"))
                 .radius(l.t.px("radius-card")).fill(p.your_bubble)
-                .child(text(post.text.clone()).key(format!("room-post-words-{}",post.post_id)).font(type_::BODY.prose()).color(p.text).wrap().min_w(0.0))
+                .child(text(post.text.clone()).key(format!("room-post-words-{}",post.post_id)).font(type_::BODY.prose()).color(p.text).wrap().wrap_anywhere().min_w(0.0))
                 .child(text(caption).key(format!("room-post-caption-{}",post.post_id)).font(type_::SIDEBAR_MONO_CAPTION)
                     .color(l.c("text-muted")).align(rune::Align::End).w_full().wrap().min_w(0.0).spans(caption_spans))
         ))
@@ -2001,7 +2003,7 @@ fn view_post(
             row()
                 .key(format!("room-post-answers-columns-{}", post.post_id))
                 .w_full()
-                .gap(16.0).pb(l.t.px("space-2"))
+                .gap(l.t.px("space-4")).pb(l.t.px("space-2")) // shell.css:4309–4314
                 .items_start().scroll_x()
         } else {
             // Electron retains its is-list variant past six drawn replies. Both
@@ -2010,7 +2012,7 @@ fn view_post(
             col()
                 .key(format!("{kind}-{}", post.post_id))
                 .w_full()
-                .gap(16.0)
+                .gap(l.t.px("space-4"))
         };
 
         for ans in &answers {
@@ -2544,7 +2546,9 @@ fn view_answer_card(
     // one who/route/phase line; the actions are one group, below that line in columns.
     let mut header = row()
         .key(format!("room-answer-head-{}-{}", post.post_id, ans.teammate_id))
-        .w_full().min_w(0.0).gap(l.t.px("space-2")).center_y().flex_wrap();
+        .w_full().min_w(0.0).gap(l.t.px("space-2")).center_y().flex_wrap()
+        // The seconds beside the buttons grow a digit wider at ten: the buttons step aside, they do not glide.
+        .instant_changes();
     if s.teammates.iter().any(|t|t.id==ans.teammate_id) {
         let seat=format!("room-answer-face-{}-{}",post.post_id,ans.teammate_id);
         let face=if ans.phase=="running" {
@@ -3445,12 +3449,12 @@ mod tests {
                     assert!(route.rect[0]>=face.rect[0]+face.rect[2]);
                     assert!(acts.rect[0]+acts.rect[2]<=pip.rect[0]+pip.rect[2]+1.0,"actions stay in answer");
                     if columns {
-                        near(wren.rect[0]-pip.rect[0]-pip.rect[2],16.0,"column gap");
+                        near(wren.rect[0]-pip.rect[0]-pip.rect[2],8.0,"column gap");
                         near(wren.rect[1],pip.rect[1],"parallel answers");
                         assert!(pip.rect[2]>=320.0);
                         assert!(acts.rect[1]>=face.rect[1]+face.rect[3]);
                     }else {
-                        near(wren.rect[1]-pip.rect[1]-pip.rect[3],16.0,"stack gap");
+                        near(wren.rect[1]-pip.rect[1]-pip.rect[3],8.0,"stack gap");
                     }
                     // Real press must retain the same addressed composer road.
                     job107_press(&mut rt,"room-answer-reply-post-tm_pip");

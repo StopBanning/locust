@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 const MAX_MODELS: usize = 40;
 pub const ACCOUNT_DEFAULT: &str = "account-default";
 
-fn re(pattern: &'static str) -> regex::Regex {
+fn re(pattern: &'static str) -> &'static regex::Regex {
     crate::invariants::regex(pattern)
 }
 

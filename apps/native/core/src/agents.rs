@@ -457,7 +457,7 @@ fn never_unsupported(_: &crate::runtime::version::Version) -> Option<String> {
     None
 }
 
-fn re(pattern: &'static str) -> regex::Regex {
+fn re(pattern: &'static str) -> &'static regex::Regex {
     crate::invariants::regex(pattern)
 }
 

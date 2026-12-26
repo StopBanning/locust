@@ -339,3 +339,83 @@ fn job233_attachment_open_refuses_a_file_outside_the_checked_project() {
     assert!(rt.state.file_view.as_ref().is_some_and(|(_,read)|read.is_err()));
     assert_eq!(rt.state.attached,vec![name]);
 }
+
+fn node(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} not drawn"))
+}
+
+fn at(rt: &mut rune::Runtime<State>, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..3 { rt.frame(0.1); }
+}
+
+// Big Brother, 26 Dec: a press on the file opens it; the x's press runs to the tile's edge and is as tall as the tile.
+#[test]
+fn the_tiles_last_24_points_take_the_file_off_and_open_nothing() {
+    for file in ["notes.md", "a-name-as-long-as-this-one-is-sixty-letters-before-its-ending.pdf"] {
+        let mut rt = window(Some(CA), "look at this", &[file, "second.md"]);
+        let (tile, x, open) = (node(&rt, &format!("attachment-tile-{file}")), node(&rt, &format!("remove-attachment-{file}")),
+            node(&rt, &format!("open-attachment-{file}")));
+        let (right, foot) = (tile.rect[0] + tile.rect[2], tile.rect[1] + tile.rect[3]);
+        assert!(tile.rect[2] <= 260.01, "{:?}", tile.rect);
+        assert_eq!(x.rect[2], 24.0);
+        assert!((right - 1.0 - x.rect[0] - x.rect[2]).abs() < 0.1, "the x reaches the tile's edge: {:?} in {:?}", x.rect, tile.rect);
+        assert!((x.rect[3] - tile.rect[3] + 2.0).abs() < 0.1, "as tall as the tile: {:?} in {:?}", x.rect, tile.rect);
+        assert!(open.rect[0] + open.rect[2] <= x.rect[0], "the name stops before the x");
+        for word in rt.elements().iter().filter(|e| e.path.starts_with(&format!("{}/", open.path)) && e.text.is_some()) {
+            assert!(word.rect[0] + word.rect[2] <= x.rect[0] + 0.1, "{:?} runs under the x", word.text);
+        }
+        at(&mut rt, right - 2.0, foot - 3.0);
+        shows(&rt, "look at this", &["second.md"]);
+        assert!(rt.state.file_view.is_none(), "nothing was opened");
+    }
+}
+
+// Under the pointer the x lights up alone: a bright name would say "open".
+#[test]
+fn only_the_part_under_the_pointer_lights_up() {
+    // A group's colour is put on as its words are painted: the glyphs carry it, the element keeps its resting one.
+    let inks = |rt: &rune::Runtime<State>, key: &str| {
+        let [x, y, w, h] = node(rt, key).rect;
+        rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH)
+            .filter(|i| {
+                let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
+                (x..x + w).contains(&cx) && (y..y + h).contains(&cy)
+            })
+            .map(|i| i.fill).collect::<Vec<_>>()
+    };
+    for dark in [true, false] {
+        let s = window(Some(CA), "", &["notes.md"]).state;
+        let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0));
+        for _ in 0..3 { rt.frame(0.2); }
+        let bright = crate::look::tokens(dark).color("text-primary");
+        let lit = |fills: &[[f32; 4]]| fills.iter().any(|fill| [bright.premul(1.0), bright.premul_srgb(1.0)].iter()
+            .any(|b| (0..4).all(|k| (fill[k] - b[k]).abs() < 0.01)));
+        let (x, open) = ("remove-attachment-notes.md", "open-attachment-notes.md");
+        for (over, quiet) in [(x, open), (open, x)] {
+            let (px, py) = rt.find(over).unwrap();
+            rt.pointer_move(px, py);
+            for _ in 0..60 { rt.frame(1.0 / 60.0); }
+            let seen = [over, quiet].map(|key| (key, node(&rt, key).hover, inks(&rt, key)));
+            assert!(lit(&seen[0].2), "{over} lights under the pointer, dark={dark}, {:?}: {seen:?}", bright.premul(1.0));
+            assert!(!lit(&seen[1].2), "{quiet} stays quiet beside it, dark={dark}: {seen:?}");
+        }
+    }
+}
+
+// Taking a file off with the keyboard leaves it on the next file, on the one before when it was the last in the row,
+// and in the words when none is left.
+#[test]
+fn enter_on_the_x_moves_on_to_the_next_file_then_the_words() {
+    let mut rt = window(Some(CA), "", &["one.md", "two.md", "three.md"]);
+    rt.update(|_, tx| tx.focus_key("remove-attachment-two.md"));
+    rt.frame(0.1);
+    for (left, focus) in [(&["one.md", "three.md"][..], "remove-attachment-three.md"), (&["one.md"], "remove-attachment-one.md"), (&[], "composer")] {
+        rt.key(rune::KeyEvent::from(rune::Key::Enter));
+        for _ in 0..3 { rt.frame(0.1); }
+        shows(&rt, "", left);
+        let focused = rt.elements().into_iter().find(|e| e.focused && !e.exiting).expect("the keyboard is somewhere");
+        assert_eq!(focused.key.as_deref(), Some(focus));
+    }
+}

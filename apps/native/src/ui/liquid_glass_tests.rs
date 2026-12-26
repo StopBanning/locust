@@ -660,7 +660,7 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
             alone("team-form", raised_2, |s| { crate::people_panel::open_new(s); },
                 |s, _| over_page(s, |p| Some(crate::people_panel::edit_form(s, p)))),
             float("team-card-frame", raised_2, nothing, |s| s.people_panel.share_card_open = true),
-            float("scout-invite-dialog", raised, nothing, |s| s.scout.invite_open = true),
+            float("scout-invite-dialog", raised_2, nothing, |s| s.scout.invite_open = true),
             float("whats-new-splash", raised_2, nothing, |s| s.home.splash_open = true),
             float("routine-templates-dialog", raised_2, |s| show(s, Page::Routines), |s| s.routines.templates_open = true),
             float("group-settings-dialog", raised_2, nothing, |s| s.group_settings.open = true),

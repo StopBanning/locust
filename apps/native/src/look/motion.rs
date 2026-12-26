@@ -58,6 +58,8 @@ pub const HOME_COVER_LIGHTING_FRAME_FPS: f64 = 30.0;
 pub const HOME_COVER_SLEEP_FRAME_FPS: f64 = 30.0;
 /// shell.css:5084.
 pub const HOME_COVER_SPINNER_TURN_SECONDS: f64 = 4.0;
+/// How often a slow glow or breath is drawn: it takes seconds to change, so a fast screen's full rate shows nothing more.
+pub const SLOW_LOOP_FPS: f32 = 30.0;
 /// shell.css:10309 (.lc-sweep).
 pub const LIVE_WORD_SWEEP_SECONDS: f64 = 2.0;
 /// shell.css:5683.

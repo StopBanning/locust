@@ -916,6 +916,11 @@ pub(crate) fn asks_for(metas: &[ledger::Metadata], turn: &PublicCloudTurn, turns
 }
 
 fn stored_turns(s: &State) -> Option<Rc<BTreeMap<String, PublicCloudTurn>>> {
+    // Asked for every turn drawn; the files are looked at once a build.
+    s.view_memo.cloud_turns(|| read_stored_turns(s))
+}
+
+fn read_stored_turns(s: &State) -> Option<Rc<BTreeMap<String, PublicCloudTurn>>> {
     let store = s.data.as_ref()?;
     // The native record over the Electron sidecar it imported, as `cloud_places` reads them.
     let mut files = vec![store.electron().join("cloud-turns.json")];

@@ -159,23 +159,23 @@ fn encode_uri_component(s: &str) -> String {
     out
 }
 
-fn login_re() -> Regex {
+fn login_re() -> &'static Regex {
     regex(r"^[\w-]+$")
 }
 
-fn repo_re() -> Regex {
+fn repo_re() -> &'static Regex {
     regex(r"^[A-Za-z0-9_-]+/[A-Za-z0-9_][\w.-]*$")
 }
 
-fn trigger_re() -> Regex {
+fn trigger_re() -> &'static Regex {
     regex(r"(?m)^/locust(?:[ \t]+|\r?$)")
 }
 
-fn number_re() -> Regex {
+fn number_re() -> &'static Regex {
     regex(r"^[1-9]\d*$")
 }
 
-fn comment_url_tail_re() -> Regex {
+fn comment_url_tail_re() -> &'static Regex {
     regex(r"#issuecomment-\d+$")
 }
 
