@@ -5025,7 +5025,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 (true, true) => "ASK THREE OTHER JUDGES",
             }));
         let (choices, judges) = visible_judges(s);
-        let mut judge_row = row().w_full().gap(l.t.px("space-2")).center_y().flex_wrap();
+        // shell.css:14664–14666 is the later rule: the criterion can
+        // grow; the judge and picker stay at its top, not its midpoint.
+        let mut judge_row = row().w_full().gap(l.t.px("space-2")).items_start().flex_wrap();
         if let Some(picker) = compare_model_picker(s, &l, &choices, &judges, 0, &mut judge_menus) {
             judge_row = judge_row.child(picker);
         }
@@ -5034,7 +5036,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let criteria = s.compare.criteria.get(&cmp.compare_id).unwrap_or(&empty);
         let criteria_id = cmp.compare_id.clone();
         judge_row = judge_row.child(
-            text_input(criteria, type_::BODY.lh(18.0))
+            text_input(criteria, l.ty.control.lh(18.0))
                 .key("compare-judge-criteria")
                 .label("What a good answer does, one point a line")
                 .placeholder("What a good answer does, one point a line (optional)", p.muted)
