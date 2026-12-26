@@ -2098,7 +2098,7 @@ impl Transcript {
                 }
                 // A compaction is placed where it stands, said once by noticeKey (missionView.ts:3900-3906); a
                 // repeat it dropped is never promoted here.
-                if code.starts_with("host.") || code.ends_with(".usage_window") || code.ends_with(".context_compacted")
+                if code.starts_with("host.") || crate::activity_trace::kept_for_the_record(&code) || code.ends_with(".context_compacted")
                     || text.is_empty() || crate::setup_notes::is_setup_note(&text) { continue; }
                 if !items.iter().any(|i| matches!(i, Item::Note { text: held, .. } | Item::Limit { text: held, .. } if crate::failure_words::same_sentence(held, &text))) {
                     items.push(Item::Note { level: string(&e["payload"], "level"), text });

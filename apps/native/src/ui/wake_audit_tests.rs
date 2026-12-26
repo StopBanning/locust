@@ -594,3 +594,52 @@ fn job227_job164_ordinary_motion_keeps_the_measured_rail_entrance(){
         }
     }
 }
+
+/// What still moves between two arrivals while the open conversation's reply is written, ten words a second for three
+/// seconds, looked at 240 times a second as a fast screen would.
+#[inline(never)]
+fn moved_while_words_arrive(writing: bool) -> BTreeMap<String, usize> {
+    let _families = rune::text::with_families(look::FAMILIES.0, look::FAMILIES.1);
+    let _clock = CoverClock::new();
+    let mut s = State::default();
+    crate::scenes::ledger_live_scene(&mut s);
+    s.demo = true;
+    s.browser.initialized = true;
+    if !writing { s.ledger.as_mut().unwrap().snapshot.live.as_mut().unwrap().register = "working".into(); }
+    let mut rt = Box::new(Runtime::with_text(s, crate::view, (1120.0, 720.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(look::BASE_FONTS, look::FAMILIES)));
+    rt.settle_all();
+    for _ in 0..8 { frame(&mut rt, 0.25); }
+    let mut moved = BTreeMap::new();
+    let tall = |rt: &Runtime<State>| rt.elements().iter().filter(|e| e.path.contains("/messages/")).map(|e| e.rect[3]).fold(0.0f32, f32::max);
+    let before = tall(&rt);
+    for n in 0..30 {
+        rt.update(|s, _| {
+            let pane = s.ledger.as_mut().unwrap();
+            for items in [&mut pane.items, &mut pane.snapshot.items] {
+                let words = items.iter_mut().rev().find_map(|item| match item {
+                    ledger::Item::Assistant { text, .. } => Some(text), _ => None,
+                }).expect("a reply being written");
+                words.push_str(&format!(" and then the {n}th thing it found in the folder"));
+            }
+        });
+        for _ in 0..24 {
+            frame(&mut rt, 1.0 / 240.0);
+            for (track, node, _) in rt.scene.store().touched_tracks() {
+                if !rt.scene.store().is_active(track) { continue; }
+                if let Some((path, _)) = rt.element_path(node) && path.contains("/messages/") {
+                    *moved.entry(path.to_owned()).or_default() += 1;
+                }
+            }
+        }
+    }
+    assert!(tall(&rt) > before + 40.0, "the reply really grew: {before} to {}", tall(&rt));
+    moved
+}
+
+#[test]
+fn a_reply_being_written_glides_nothing_between_its_words() {
+    let moved = moved_while_words_arrive(true);
+    assert!(moved.is_empty(), "still moving at the screen's own rate: {moved:#?}");
+    assert!(!moved_while_words_arrive(false).is_empty(), "the look this counts is there when no words arrive");
+}
