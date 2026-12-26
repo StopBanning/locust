@@ -2051,8 +2051,10 @@ pub(super) mod tests {
         let close=scout_element(&rt,"scout-invite-close");
         let head=scout_element(&rt,"dialog-head");
         let foot=scout_element(&rt,"dialog-foot");
-        let r=crate::look::shape::CONTROLS_DIALOG_SURFACE-1.0;
-        assert!(rt.instances.iter().any(|i|(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)&&i.radii==[0.0,0.0,r,r]),
+        // The foot is square; the frame's own clip cuts it to the inside of the rounded edge.
+        let inner=crate::look::shape::CONTROLS_DIALOG_SURFACE-1.0;
+        assert!(rt.instances.iter().any(|i|(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)&&i.radii==[0.0;4]
+            &&rune::render::unpack_clip_radii(i.fade[3])==[inner;4]),
             "the foot stays inside the frame's rounded edge");
         let later=scout_element(&rt,"scout-invite-not-now");
         let on=scout_element(&rt,"scout-invite-turn-on");
