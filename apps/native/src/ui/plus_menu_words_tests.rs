@@ -461,3 +461,58 @@ fn job210_plus_has_no_dip_when_motion_is_reduced_or_a_turn_disables_the_menu() {
         }
     }
 }
+
+
+// PlusMenu.tsx:177–215, shell.css:21979–22005,22048–22061.
+// The actual keyboard focus ring is outside the 36pt disc, including both
+// satellites, not merely an accessible focusable flag. The liquid's separate
+// animated silhouette is a different implementation, not checked by this.
+#[test]
+fn job236_d_plus_buttons_show_their_circular_keyboard_outline_and_open_angle() {
+    #[inline(never)]
+    fn check(light: bool) {
+        let mut rt = Box::new(drawn(false, light));
+        rt.set_tab_visits_controls(true);
+        let focus = |rt: &mut Rt, key: &str| {
+            for _ in 0..120 {
+                if plus_info(rt, key).focus_visible { break; }
+                rt.key(rune::Key::Tab.into());
+                rt.frame(0.016);
+            }
+            let e = plus_info(rt, key);
+            assert!(e.focused && e.focus_visible, "keyboard reaches {key}");
+            assert_eq!(&e.rect[2..], &[36.0, 36.0]);
+            assert_eq!(e.radius, 18.0);
+            let [x, y, w, h] = e.rect;
+            let bounds = [x.round() - 4.0, y.round() - 4.0, w.round() + 8.0, h.round() + 8.0];
+            let ink = crate::look::tokens(!light).color("focus-ring").premul(1.0);
+            assert!(rt.instances.iter().any(|i| (i.params[0] - 2.0).abs() < 0.01
+                && i.border.iter().zip(ink).all(|(a,b)| (a-b).abs() < 0.001)
+                && i.rect.iter().zip(bounds).all(|(a,b)| (a-b).abs() < 1.01)),
+                "{key} has its real 2pt outline 2pt outside the disc");
+        };
+        focus(&mut rt, "plus");
+        assert!(rt.presented_pose("plus-mark").unwrap().rotation().abs() < 0.001);
+        rt.key(rune::Key::Enter.into());
+        rt.frame(0.016);
+        rt.settle_all();
+        assert!((rt.presented_pose("plus-mark").unwrap().rotation() - std::f32::consts::FRAC_PI_4).abs() < 0.001);
+        let main = plus_info(&rt, "plus").rect;
+        for (key, at) in [("plus-attach", (0.0, -64.0)), ("plus-folder", (54.0, -34.0))] {
+            focus(&mut rt, key);
+            let disc = plus_info(&rt, key);
+            near(disc.rect[0] - main[0], at.0, key);
+            near(disc.rect[1] - main[1], at.1, key);
+        }
+        // Outside pointer down closes the menu; neither simulated picker is used.
+        let (x, y) = rt.find("composer").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        rt.settle_all();
+        assert!(active_satellites(&rt).is_empty());
+        assert!(rt.presented_pose("plus-mark").unwrap().rotation().abs() < 0.001);
+    }
+    check(false);
+    check(true);
+}

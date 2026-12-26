@@ -2938,6 +2938,7 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
     let disabled = plus_disabled(s);
     let open = plus_is_open(s);
     let glyph = crate::look::controls::glyph(l, &PLUS_GLYPH, DROPLET_ICON, Some(l.c("chip-text")))
+        .key("plus-mark")
         .rotate(if open { PLUS_OPEN_TURN } else { 0.0 });
     let mut plus = droplet(l)
         .key("plus")
@@ -2946,6 +2947,9 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
         .label(if open { "Close the menu" } else { "Attach files or choose a folder" })
         .expanded(open)
         .focusable(!disabled)
+        // shell.css:21993–21996: both the main and satellite buttons have
+        // the same keyboard-only ring, 2px wide and 2px clear of the circle.
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .disabled(disabled);
     if !s.reduced_motion.get() {
         plus = plus.live_offset(&s.plus_dip.offset);
@@ -3062,6 +3066,7 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
             // PlusMenu.tsx:186–195: each mounted droplet is its own button in Tab order.
             .role("button")
             .focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .label(label.to_owned())
             .absolute(at.0, LIQUID_ABOVE + at.1)
     };
