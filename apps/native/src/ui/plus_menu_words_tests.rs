@@ -496,6 +496,7 @@ fn job236_d_plus_buttons_show_their_circular_keyboard_outline_and_open_angle() {
         rt.key(rune::Key::Enter.into());
         rt.frame(0.016);
         rt.settle_all();
+        rt.frame(0.0);
         assert!((rt.presented_pose("plus-mark").unwrap().rotation() - std::f32::consts::FRAC_PI_4).abs() < 0.001);
         let main = plus_info(&rt, "plus").rect;
         for (key, at) in [("plus-attach", (0.0, -64.0)), ("plus-folder", (54.0, -34.0))] {
@@ -510,6 +511,7 @@ fn job236_d_plus_buttons_show_their_circular_keyboard_outline_and_open_angle() {
         rt.pointer_up(x, y);
         rt.frame(0.016);
         rt.settle_all();
+        rt.frame(0.0);
         assert!(active_satellites(&rt).is_empty());
         assert!(rt.presented_pose("plus-mark").unwrap().rotation().abs() < 0.001);
     }
