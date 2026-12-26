@@ -180,13 +180,29 @@ fn job238_finished_code_and_table_rows_reuse_the_actual_markdown(){
 fn job238_finished_file_links_reuse_and_their_receipt_changes_the_words(){
     assert!(compare_frames(1,"file-link",true)>=10);
     assert!(compare_frames(1,"file-link",false)>=10);
-    let mut rt=window(1,false,"file-link",true);
+    let (_temp,root)=crate::messages::a_page_runs_tests::temp("file-link");
+    let root=root.canonicalize().unwrap();
+    std::fs::write(root.join("fixture.rs"),"made-up first file").unwrap();
+    std::fs::write(root.join("revised.rs"),"made-up revised file").unwrap();
+    let mut s=state(1,false,"file-link",true);
+    s.home.folder_path=Some(root.to_string_lossy().into_owned());
+    let mut rt=mount(s);
     for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    press(&mut rt,"fixture.rs:12");
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);rt.frame(TICK);
+    assert_eq!(rt.state.file_view.as_ref().map(|(f,read)|(f.path.as_str(),read.as_ref().map(String::as_str))),
+        Some(("fixture.rs",Ok("made-up first file"))));
+    press(&mut rt,"file-reader/close");
+    press(&mut rt,"composer");
     rt.update(|s,_|for item in &mut s.ledger.as_mut().unwrap().items {
         if let ledger::Item::Assistant{text,..}=item{*text=text.replace("fixture.rs","revised.rs");}
     });
     key(&mut rt,rune::Key::Text("x".into()));
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("revised.rs"))));
+    press(&mut rt,"revised.rs:12");
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);rt.frame(TICK);
+    assert_eq!(rt.state.file_view.as_ref().map(|(f,read)|(f.path.as_str(),read.as_ref().map(String::as_str))),
+        Some(("revised.rs",Ok("made-up revised file"))));
 }
 #[test]
 fn job238_a_late_unknown_activity_never_inherits_the_old_eligibility(){
