@@ -192,3 +192,24 @@ fn the_peer_disclosure_accepts_tab_and_enter_and_only_the_linked_message_has_rea
     let focus = rt.elements().into_iter().find(|e| e.focused).unwrap();
     assert_eq!((focus.key.as_deref(), focus.expanded), (Some("peer-toggle-m_mine:tm_yurt"), Some(false)));
 }
+
+#[test]
+fn job233_peer_exchange_draws_the_recorded_prose_and_the_missing_words_differently() {
+    let mut rt=Box::new(Runtime::new(state(),|s,_|{
+        let mut msgs=exchange();
+        msgs[1].text=None;
+        col().w_full().children(cards_for_mission(s,"tm_codec","m_mine",&msgs,&Palette::new(true)))
+    },(900.,700.),Env::new(true,1.0)));
+    rt.frame(0.016);
+    let elements=rt.elements();
+    let bubble=elements.iter().find(|e|e.key.as_deref()==Some("peer-bubble-w1")).unwrap();
+    let look=crate::look::controls::Look::of(&Palette::new(true));
+    assert_eq!(bubble.fill,look.c("bg-bubble-peer"));
+    assert_eq!(bubble.radius,look.t.px("radius-card"));
+    let words=elements.iter().find(|e|e.key.as_deref()==Some("peer-bubble-words-w1")).unwrap();
+    let missing=elements.iter().find(|e|e.key.as_deref()==Some("peer-bubble-words-w2")).unwrap();
+    assert_eq!(words.text_style.unwrap().family,type_::prose(&rt.state.settings_panel.settings.reply_size).family);
+    assert_eq!(missing.text_color,Some(look.c("text-muted")));
+    assert!(missing.text_style.unwrap().italic);
+    assert!(words.rect[0]>=bubble.rect[0]+look.t.px("space-6")-0.5);
+}
