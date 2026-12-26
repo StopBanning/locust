@@ -782,6 +782,22 @@ struct Job236Rates {
     still_loops: BTreeMap<String, usize>,
     still_live_due: usize,
     still_animating: usize,
+    clock_changes: usize,
+    clock_commits: u64,
+    animation_lanes: BTreeMap<&'static str, usize>,
+    still_animation_lanes: BTreeMap<&'static str, usize>,
+    loop_owners: BTreeMap<(String, &'static str), usize>,
+    still_loop_owners: BTreeMap<(String, &'static str), usize>,
+    track_owners: BTreeMap<(String, u16), usize>,
+    still_track_owners: BTreeMap<(String, u16), usize>,
+    publishers: BTreeMap<(String, String, &'static str, u32), usize>,
+    still_publishers: BTreeMap<(String, String, &'static str, u32), usize>,
+    still_pending_publishers: BTreeMap<(String, String, &'static str, u32), usize>,
+    still_pending_after: usize,
+    // A Rect/Offset notification may be a different raw float yet the
+    // retained rectangle may round to the same drawing grid. Count both.
+    presented_changes: BTreeMap<(String, String, &'static str, u32, bool), usize>,
+    still_presented_changes: BTreeMap<(String, String, &'static str, u32, bool), usize>,
 }
 #[inline(never)]
 fn job236_thread_window(thinking: bool) -> Box<Runtime<State>> {
@@ -796,6 +812,13 @@ fn job236_thread_window(thinking: bool) -> Box<Runtime<State>> {
             crate::scenes::live_event("run.started", serde_json::json!({})),
         ], 23);
     }
+    // The elapsed caption previously followed real wall seconds while this
+    // measurement advanced virtual animation time. A slower test run would
+    // count more caption rebuilds for the same nominal 3.5 seconds.
+    let started = chrono::DateTime::parse_from_rfc3339(
+        &s.ledger.as_ref().unwrap().snapshot.live.as_ref().unwrap().started_at
+    ).unwrap().timestamp_millis();
+    s.scene_live_now_ms = Some(started + 23_000);
     let mut rt = Box::new(Runtime::with_text(s, crate::view, (1215.0, 800.0),
         rune::Env::new(true, 1.0), rune::text::TextSystem::new(look::BASE_FONTS, look::FAMILIES)));
     rt.pointer_leave();
@@ -811,8 +834,13 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
     let end = start + 3.5;
     let initially = rt.stats.commits;
     let mut out = Job236Rates::default();
+    rt.audit_live_publications(true);
+    let presentation = |rt: &Runtime<State>| rt.elements().into_iter()
+        .map(|e|(e.path, (e.rect, e.opacity))).collect::<BTreeMap<_,_>>();
+    let mut previous_rects = presentation(rt);
     let mut previous = paint_signature(rt);
     let mut next_arrival = start + 0.10;
+    let live_clock = rt.state.scene_live_now_ms;
     let bounce_phase = |rt: &Runtime<State>| rt.elements().into_iter()
         .find(|e| !e.exiting && e.path.contains("/home-card-argon/") && e.loop_phase.is_some())
         .and_then(|e| e.loop_phase);
@@ -843,7 +871,16 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
         out.animating += usize::from(moving);
         out.loop_due += usize::from(rt.wake_audit_deadlines()[2].is_some_and(|at| at <= next + 1e-8));
         let delta = next - rt.clock;
+        if let Some(at) = live_clock {
+            rt.state.scene_live_now_ms = Some(at + ((next - start) * 1000.0).round() as i64);
+        }
+        let before_second = rt.state.live_clock_shown;
+        let before_commits = rt.stats.commits;
         let (_, requests) = frame(rt, delta);
+        if before_second != rt.state.live_clock_shown {
+            out.clock_changes += 1;
+            out.clock_commits += rt.stats.commits - before_commits;
+        }
         let phase = bounce_phase(rt);
         let still = matches!((previous_phase, phase), (Some(a), Some(b)) if a <= b && a >= 0.46);
         previous_phase = phase;
@@ -853,6 +890,58 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
             out.still_frames += 1;
             out.still_live_due += usize::from(live);
             out.still_animating += usize::from(moving);
+        }
+        let pending_after = rt.live_pending();
+        if still && pending_after { out.still_pending_after += 1; }
+        let current_rects = presentation(rt);
+        let publications = rt.take_live_publication_audit();
+        // Keep the per-frame receipt, not only the totals, when the diagnostic
+        // is explicitly requested. A shared source may be bound to two keys.
+        if still && std::env::var_os("JOB238_B_FRAME_TRACE").is_some() {
+            eprintln!("JOB238_STILL_FRAME {} time={:.9} had_pending={live} pending_after={pending_after} publications={:?}",
+                out.frames, rt.clock-start, publications.iter().map(|(path, property, file, line, count)| {
+                    let file=file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(*file,|(_,p)|p),|(_,p)|p);
+                    (path,property,file,line,count)
+                }).collect::<Vec<_>>());
+        }
+        for (path,property,file,line,count) in publications {
+            let suffix = file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(file,|(_,p)|p),|(_,p)|p);
+            if let Some((previous, current)) = previous_rects.get(&path).zip(current_rects.get(&path)) {
+                let changed = match property.as_str() {
+                    "Rect" | "Offset" => Some(previous.0 != current.0),
+                    "Opacity" => Some(previous.1 != current.1),
+                    _ => None,
+                };
+                if let Some(changed) = changed {
+                    let at = (path.clone(),property.clone(),suffix,line,changed);
+                    *out.presented_changes.entry(at.clone()).or_default() += count;
+                    if still { *out.still_presented_changes.entry(at).or_default() += count; }
+                }
+            }
+            let key = (path,property,suffix,line);
+            *out.publishers.entry(key.clone()).or_default() += count;
+            if still {
+                *out.still_publishers.entry(key.clone()).or_default() += count;
+                if pending_after { *out.still_pending_publishers.entry(key).or_default() += count; }
+            }
+        }
+        previous_rects = current_rects;
+        for lane in rt.wake_audit_animations() {
+            *out.animation_lanes.entry(lane).or_default() += 1;
+            if still { *out.still_animation_lanes.entry(lane).or_default() += 1; }
+        }
+        for (path, lane) in rt.wake_audit_loop_owners() {
+            *out.loop_owners.entry((path.to_owned(), lane)).or_default() += 1;
+            if still { *out.still_loop_owners.entry((path.to_owned(), lane)).or_default() += 1; }
+        }
+        if rt.wake_audit_animations().contains(&"tracks") {
+            for (track,node,prop) in rt.scene.store().touched_tracks() {
+                if !rt.scene.store().is_active(track) { continue; }
+                if let Some((path,_)) = rt.element_path(node) {
+                    *out.track_owners.entry((path.to_owned(), prop.0)).or_default() += 1;
+                    if still { *out.still_track_owners.entry((path.to_owned(), prop.0)).or_default() += 1; }
+                }
+            }
         }
         for (file,line,paint,delay) in requests {
             let suffix = file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(file,|(_,p)|p),|(_,p)|p);
@@ -878,6 +967,7 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
     }
     out.span = rt.clock - start;
     out.commits = rt.stats.commits - initially;
+    rt.audit_live_publications(false);
     out
 }
 
@@ -891,12 +981,20 @@ fn job236_count_every_working_window_owner_at_real_deadlines() {
         eprintln!("JOB236_HOME {out:?}");
         assert!(out.span > 1.0 && out.paints > 10);
         assert!(out.still_span > 0.5 && out.still_frames > 0, "the working wrapper's actual stationary interval was measured");
+        if std::env::var_os("JOB237_C_MEASURE_BASELINE").is_none() {
+            assert!(out.still_loop_owners.keys().any(|(path,lane)| path.contains("home-cover-bot-wren") && *lane == "authored-step"),
+                "the actual cover character sleeps to its next authored float step");
+            assert!(!out.still_loop_owners.keys().any(|(path,lane)| path.contains("home-cover-bot-wren") && *lane == "display"),
+                "the cover staircase cannot own a display-link frame");
+        }
     }
     {
         let mut rt = job236_thread_window(true);
         let out = job236_count_rate(&mut rt, false);
         eprintln!("JOB236_THINKING {out:?}");
         assert!(out.span > 1.0 && out.paints > 10);
+        assert!(out.clock_changes >= 2 && out.clock_changes <= 5, "the actual caption follows the test's virtual seconds");
+        assert!(out.clock_commits >= out.clock_changes as u64, "a visible second changing is a legitimate rebuild");
     }
     {
         let mut rt = job236_thread_window(false);
@@ -904,4 +1002,25 @@ fn job236_count_every_working_window_owner_at_real_deadlines() {
         eprintln!("JOB236_REPLY {out:?}");
         assert!(out.span > 1.0 && out.paints > 10 && out.commits > 10);
     }
+}
+
+#[test]
+fn job238_same_time_home_drawn_shapes_and_paint_signatures() {
+    // A comparison, not a locked picture: run the exact same mounted
+    // timestamps on the prior and new wake policy. The real app fixture,
+    // not a fabricated rig, supplies the moving face and the cover.
+    let _clock = CoverClock::new();
+    let mut rt = job235_home_work_window();
+    let mut signatures = Vec::new();
+    for n in 1..=120 {
+        frame(&mut rt, FRAME);
+        if n % 12 != 0 { continue; }
+        let pose = rt.state.bot_stage.drawn_pose("home-card-face-argon").expect("actual mounted face");
+        let mut shape = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}", crate::look::faces::drawn_shape("home-card-face-argon").unwrap()).hash(&mut shape);
+        signatures.push((n, paint_signature(&rt), shape.finish(), format!("{pose:?}")));
+    }
+    assert!(signatures.windows(2).any(|w| w[0].1 != w[1].1 && w[0].2 != w[1].2),
+        "this is moving actual Home paint and its rig, not a static control");
+    for (n,paint,shape,pose) in signatures { eprintln!("JOB238_HOME_SAME_TIME {n} {paint} {shape} {pose}"); }
 }

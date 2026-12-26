@@ -916,11 +916,11 @@ pub(super) fn math_image_size(px: [u32; 2], max_w: f32) -> Option<(f32, f32)> {
     Some((w, h))
 }
 
-fn math_image_el(image: &rune::Image, alt: &str) -> Option<El> {
+fn math_image_el(image: &rune::Image, alt: &str, scale: f32) -> Option<El> {
     let (w, h) = math_image_size(image.size()?, f32::INFINITY)?;
     Some(col().w_full().min_w(0.0).scroll_x().child(
         el().role("image").label(if alt.is_empty() { "Math" } else { alt })
-            .size(w, h).pixels(image.pixels()),
+            .size(w * scale, h * scale).pixels(image.pixels()),
     ))
 }
 
@@ -1530,6 +1530,10 @@ fn render_inline_math_para(
         - rune::text::measure("xx", &[], font, None).0)
     .max(3.0);
     let (lh, text_base) = body_text_metrics(font);
+    // shell.css:22400–22402 uses em units for the equation in the
+    // paragraph. Preserve the standard-size raster and scale its actual
+    // box and baseline with the paragraph's reading size.
+    let math_scale = font.size / type_::prose_px("standard");
     let mut items: Vec<El> = Vec::new();
     let mut i = 0usize;
     let mut pending_prefix: Option<String> = None;
@@ -1577,7 +1581,8 @@ fn render_inline_math_para(
                         let image = cache.load(bytes.clone());
                         let _ = image.wait();
                         let px = image.size()?;
-                        let (w, h) = math_image_size(px, super::thread_view::THREAD_MAX)?;
+                        let (w, h) = math_image_size(px, super::thread_view::THREAD_MAX / math_scale)?;
+                        let (w,h) = (w * math_scale, h * math_scale);
                         let scale_y = h / (px[1] as f32 / 2.0);
                         let base = *baseline * scale_y;
                         let d: f32 =
@@ -1764,6 +1769,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
         .collect();
     let framed: std::collections::HashSet<String> = pictures.keys().cloned().collect();
     let style = reply_style(p, &s.settings_panel.settings.reply_size);
+    let display_math_scale = type_::prose_px(&s.settings_panel.settings.reply_size) / type_::prose_px("standard");
     let dark = p.dark;
     let page = *p;
     let secondary = p.secondary;
@@ -1827,7 +1833,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
             .image_frame(move |shown, frame| {
                 if frame.src.starts_with(crate::math_tex::MATH_SRC_PREFIX) {
-                    return math_image_el(frame.image, frame.alt).unwrap_or(shown);
+                    return math_image_el(frame.image, frame.alt, display_math_scale).unwrap_or(shown);
                 }
                 // A picture from the conversation's folder is a rounded card with its caption; math stays inline.
                 if !framed.contains(frame.src) {

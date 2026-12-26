@@ -121,3 +121,42 @@ fn job232_long_display_math_scrolls_without_shrinking_or_moving_the_reply(){
     assert!(after[0]<before[0]-10.);
     assert_eq!([after[1],after[2],after[3]],[before[1],before[2],before[3]]);
 }
+
+// MathTex.tsx:31–34; shell.css:22400–22402. Math inherits the reply
+// size via em units. Native keeps its existing standard raster (different
+// renderer), but both visible equation boxes follow the prose size.
+#[test]
+fn job237_inline_and_display_equations_scale_with_the_replys_own_size() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut rt=job237_size_math_window();
+    let measured=|rt:&Runtime<State>|{
+        let els=rt.elements();
+        let inline=els.iter().find(|e|e.role=="image"&&e.label.as_deref()==Some("x^2")).expect("visible inline formula");
+        let displayed=els.iter().find(|e|e.role=="image"&&e.label.as_deref().is_some_and(|l|l.contains("y^2"))).expect("visible displayed formula");
+        for image in [inline,displayed] {assert!(image.rect[2]>1.0&&image.rect[3]>1.0&&image.visible[2]>0.0&&image.visible[3]>0.0);}
+        [inline.rect[2],inline.rect[3],displayed.rect[2],displayed.rect[3]]
+    };
+    let standard=measured(&rt);
+    for size in ["large","largest"] {
+        rt.update(|s,_|s.settings_panel.settings.reply_size=size.to_owned());
+        for _ in 0..8 {rt.frame(0.05);}
+        let actual=measured(&rt);
+        let ratio=type_::prose_px(size)/type_::prose_px("standard");
+        for (i,(got,base)) in actual.into_iter().zip(standard).enumerate() {
+            assert!((got-base*ratio).abs()<0.1,"{size}, equation dimension {i}: actual {got}, expected {}",base*ratio);
+        }
+        eprintln!("equation dimensions at {size}: {actual:?}, standard {standard:?}, ratio {ratio}");
+    }
+}
+
+#[inline(never)]
+fn job237_size_math_window()->Box<Runtime<State>> {
+    let mut s=State::default();
+    s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(||{}))));
+    s.settings_panel.settings.reply_size="standard".into();
+    let mut rt=Box::new(Runtime::with_text(s,|s,_|crate::reply_actions::reply_markdown_for_tests(s,
+        "The value is $x^2$ here.\n\n$$ y^2+1 $$\n\nDone.",&Palette::new(true)),
+        (800.0,900.0),Env::new(true,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);rt.frame(0.016);
+    rt
+}

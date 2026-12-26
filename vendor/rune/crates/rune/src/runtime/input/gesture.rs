@@ -314,7 +314,9 @@ impl<S: 'static> Runtime<S> {
             chain.sort_by_key(|i| shared.iter().position(|s| s == i).map_or(0, |p| p + 1));
         }
         for i in chain {
-            if let Some(f) = self.nodes[i].focus.key_up.clone() && Tx::took(f(states!(self), ev, tx), tx) {
+            let Some(f) = self.nodes[i].focus.key_up.clone() else { continue; };
+            crate::runtime::cx::non_text_edit();
+            if Tx::took(f(states!(self), ev, tx), tx) {
                 if secure { log_event!(self, "key-up [redacted]") } else { log_event!(self, "key-up {:?}", ev.key) }
                 return true;
             }

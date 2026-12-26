@@ -540,6 +540,7 @@ pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
     if crate::startup_engine_waiting(s) { return Some(locust_core::engine_api::OWNER_UNKNOWN); }
     composer::send_blocked_reason(composer::SendBlocked {
         nothing_installed: s.nothing_installed,
+        install_list_above: page_shown(s) == pages::Page::Home,
         runtime_ready: selected_ready_now(s) && !native_blocked(s),
         route_can_run: s.route_can_run,
         busy: s.team.is_pending() || (page_shown(s) == pages::Page::Conversation && s.opening_teammate.is_some()),

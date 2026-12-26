@@ -227,3 +227,150 @@ fn a_cover_rig_started_again_keeps_its_painted_body() {
     next.paint(FaceDrawing::Bot { shape, face, hue, size: size * 2.0, light_theme, presence, ring });
     assert_eq!(next.paints, painted + 1, "a bigger body is painted again");
 }
+
+#[test]
+fn job237_home_float_plateaus_are_exact_and_the_authored_loop_has_a_deadline() {
+    let spec = ghost_float();
+    let rune::LoopKind::SlideEased { easing: rune::Easing::Piecewise(points), .. } = spec.kind else {
+        panic!("the real Home float is a staircase");
+    };
+    assert!(points.windows(2).all(|w| w[0][0] == w[1][0] || w[0][1] == w[1][1]),
+        "every authored interval between jumps is an actual plateau");
+    let mut rt = rune::Runtime::new((), |_, _| rune::col().child(rune::el().key("home-float")
+        .size(80.0, 80.0).fill(rune::Color::WHITE).looping(ghost_float())),
+        (200.0, 200.0), rune::Env::new(true, 1.0));
+    assert!(!rt.frame(0.0), "the actual Home staircase is not a display-rate loop");
+    let first = rt.presented("home-float").unwrap().0[1];
+    let next = rt.wake_deadline().unwrap();
+    let expected = spec.period / 110.0;
+    assert!((next - expected).abs() < 1e-6, "first keyframe step, not a new frame cap");
+    rt.frame(next * 0.5);
+    assert_eq!(rt.presented("home-float").unwrap().0[1], first);
+    assert!((rt.wake_deadline().unwrap() - next).abs() < 1e-6);
+    rt.frame(next * 0.5 + 1e-7);
+    let phase = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("home-float")).unwrap().loop_phase.unwrap();
+    let raw = first - 80.0 * rune::Easing::Piecewise(points).eval(phase as f32);
+    // presented() returns the retained r_exact rectangle, not the raw
+    // phase offset. paint/build.rs snap_px applies the 1/64-device-pixel
+    // grid from rune-motion/snap.rs::grid before recording that rectangle.
+    // At this fixture's scale 1 the first actual step is subpixel.
+    let want = (raw * 64.0).round() / 64.0;
+    let drawn = rt.presented("home-float").unwrap().0[1];
+    assert_ne!(drawn, first, "the first authored jump actually moves the mounted box");
+    assert_eq!(drawn, want, "actual position follows the same sampled curve on Rune's exact drawing grid");
+}
+
+#[test]
+fn job237_exact_float_endpoint_keeps_the_same_painted_position_and_ink_at_the_same_time() {
+    let corrected = ghost_float();
+    let rune::LoopKind::SlideEased { easing: rune::Easing::Piecewise(points), .. } = corrected.kind else { panic!("the float") };
+    let mut prior = points.to_vec();
+    // Restore the former end-of-interval arithmetic, not another curve:
+    // 11 steps per keyframe, two stops per step. The source now uses the
+    // exact authored next endpoint instead of evaluating t=1 in f32.
+    for k in 1..=10 {
+        let a = points[(k-1)*22][1];
+        let b = points[k*22][1];
+        prior[k*22][1] = a + (b - a);
+    }
+    let prior = corrected.easing(rune::Easing::Piecewise(Box::leak(prior.into_boxed_slice())));
+    let make = |spec| rune::Runtime::new(spec, |spec, _| rune::col().child(
+        rune::el().key("float").size(80.0,80.0).fill(rune::Color::WHITE).looping(*spec)),
+        (200.0,200.0), rune::Env::new(true,1.0));
+    let mut old = make(prior);
+    let mut new = make(corrected);
+    old.frame(0.0);
+    new.frame(0.0);
+    let mut max_delta = 0.0f32;
+    for phase in [0.11, 0.21, 0.405, 0.85, 0.899, 0.9001, 0.902, 0.905, 0.909, 0.91, 0.999, 1.01] {
+        let when = corrected.period * phase;
+        old.frame(when - old.clock);
+        new.frame(when - new.clock);
+        assert_eq!(old.instances.len(), new.instances.len());
+        for (a,b) in old.instances.iter().zip(&new.instances) {
+            assert_eq!(a.fill, b.fill);
+            for (a,b) in a.rect.into_iter().zip(b.rect) { max_delta = max_delta.max((a-b).abs()); }
+        }
+    }
+    assert!(max_delta < 0.00001, "actual draw coordinate difference {max_delta} px");
+    eprintln!("JOB237_FLOAT_MAX_PAINT_DELTA {max_delta}");
+}
+
+// The public Rune runtime road, also linked into the real app binary so
+// the same mutation build can prove its scheduler and this Home caller.
+mod job237_mounted_clock {
+    use rune::{Runtime, Cx, Env, El, el, col, Color};
+    // Job237: the actual uncapped SlideEased staircase is paint-only at its
+    // discontinuities. External paints still sample its original curve, while a
+    // sloped segment and a genuinely moving spring must keep display frames.
+    const JOB237_STAIR: &[[f32; 2]] = &[
+        [0.0, 0.0], [0.25, 0.0], [0.25, 0.4], [0.5, 0.4],
+        [0.5, 0.8], [0.75, 0.8], [0.75, 0.4], [1.0, 0.4], [1.0, 0.0]
+    ];
+
+    fn job237_loop_scene(s: &(bool, bool, f32), _: &mut Cx<(bool, bool, f32)>) -> El {
+        let easing = if s.0 { rune::Easing::Piecewise(&[[0.0, 0.0], [0.25, 0.0], [0.25, 0.3], [0.5, 0.3], [1.0, 1.0]]) }
+            else { rune::Easing::Piecewise(JOB237_STAIR) };
+        col().size(100.0, 100.0)
+            .child(el().key("actual-stair").size(20.0, 20.0).fill(Color::WHITE).time_scale(s.2)
+                .looping(rune::LoopSpec::slide(1.0, [0.0, 0.0], [0.0, 1.0]).easing(easing)))
+            .child(el().key("actual-fade").size(20.0, 20.0).fill(Color::WHITE)
+                .opacity(if s.1 { 0.3 } else { 1.0 }).opacity_motion(rune::Curve::ease_in_out(0.18)))
+    }
+
+    #[test]
+    fn job237_staircase_wakes_at_real_steps_and_same_time_paints_are_identical_mounted() {
+        let make = || Runtime::new((false, false, 1.0), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
+        let mut sparse = make();
+        let mut dense = make();
+        assert!(!sparse.frame(0.0), "no display-rate animation for a settled staircase");
+        dense.frame(0.0);
+        let original = sparse.presented("actual-stair").unwrap().0;
+        let close = |at: Option<f64>, want: f64| assert!((at.unwrap() - want).abs() < 1e-6, "{at:?} != {want}");
+        close(sparse.wake_deadline(), 0.25);
+        sparse.frame(0.10);
+        close(sparse.wake_deadline(), 0.25); // an unrelated frame cannot defer its step
+        assert_eq!(sparse.presented("actual-stair").unwrap().0, original);
+        for at in [0.24, 0.26, 0.49, 0.51, 0.74, 0.76, 0.99, 1.01, 1.26] {
+            while dense.clock + 1.0 / 60.0 < at { dense.frame(1.0 / 60.0); }
+            dense.frame(at - dense.clock);
+            sparse.frame(at - sparse.clock);
+            assert_eq!(dense.presented("actual-stair").unwrap(), sparse.presented("actual-stair").unwrap(),
+                "a faster external paint must not change the sampled geometry/ink at {at}");
+            assert_eq!(dense.instances.iter().map(|i| (i.rect, i.fill)).collect::<Vec<_>>(),
+                sparse.instances.iter().map(|i| (i.rect, i.fill)).collect::<Vec<_>>());
+            assert!(!sparse.animating);
+            assert!(sparse.wake_deadline().unwrap() > sparse.clock);
+        }
+        sparse.set_system_reduced_motion(true);
+        sparse.frame(0.0);
+        assert_eq!(sparse.wake_deadline(), None);
+        sparse.set_system_reduced_motion(false);
+        sparse.frame(0.0);
+        assert!(sparse.wake_deadline().is_some());
+        sparse.window_focus(false);
+        sparse.frame(0.0);
+        assert_eq!(sparse.wake_deadline(), None);
+    }
+
+    #[test]
+    fn job237_continuous_curve_and_real_fade_keep_display_frames_but_scaled_step_sleeps_mounted() {
+        let mut sloped = Runtime::new((true, false, 1.0), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
+        assert!(sloped.frame(0.0), "a curve with a slope stays on display frames even before its slope starts");
+        assert!(sloped.wake_audit_animations().contains(&"loop"));
+        let mut capped = Runtime::new((), |_,_| el().key("actual-capped").size(20.0,20.0)
+            .fill(Color::WHITE).looping(rune::LoopSpec::rotation(2.0).max_fps(10.0)),
+            (100.0,100.0), Env::new(true,1.0));
+        assert!(!capped.frame(0.0), "an explicitly capped loop already had no display-frame owner");
+        assert!((capped.wake_deadline().unwrap() - 0.10).abs() < 1e-6);
+        let mut slowed = Runtime::new((false, false, 0.5), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
+        assert!(!slowed.frame(0.0));
+        assert!((slowed.wake_deadline().unwrap() - 0.5).abs() < 1e-6, "the next local step uses the node's clock scale");
+        slowed.update(|s, _| s.1 = true);
+        assert!(slowed.frame(1.0 / 60.0), "the independent fade needs display frames");
+        assert!(slowed.wake_audit_animations().contains(&"tracks"));
+        let mut paused = Runtime::new((false, false, 0.0), job237_loop_scene, (100.0, 100.0), Env::new(true, 1.0));
+        assert!(!paused.frame(0.0));
+        assert_eq!(paused.wake_deadline(), None, "a held local clock cannot reach its next step");
+    }
+}

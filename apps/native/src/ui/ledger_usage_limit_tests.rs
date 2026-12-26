@@ -104,7 +104,7 @@ fn a_live_quota_card_draws_electrons_red_card_and_no_carry_on() {
     assert_eq!(card.border, look.c("red-border"));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("Usage limit reached")));
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("QUOTA-EXHAUSTED") && e.text_color == Some(look.c("red-text"))));
-    let reset = locust_core::usage_words::usage_window_label(READING, chrono::Utc::now());
+    let reset = locust_core::usage_words::usage_window_label(READING, "2026-12-10T20:00:10Z".parse().unwrap());
     assert!(elements.iter().any(|e| e.text.as_deref() == Some(reset.as_str())));
     assert!(rt.find("carry-on-button").is_none());
 }

@@ -36,6 +36,20 @@ pub(crate) struct ViewMemo {
     /// The teammates file as last read, with the size and time it had on disk then. Kept across builds: a build whose
     /// file has not changed since takes it from here, so a window at work reads the file only when someone changes it.
     team_file: RefCell<Option<(TeamStamp, Rc<serde_json::Value>)>>,
+    // If an apparently ordinary column registered live/page work, keep
+    // it cold instead of skipping that per-build registration.
+    column_unreusable: Cell<Option<(u64,u64)>>,
+    /// The exact generation/ledger/aperture classifier is independent of
+    /// ordinary draft letters. Never retain its answer across that version.
+    column_eligibility: Cell<Option<((u64,u64),bool)>>,
+    // Every registration call, not merely the final map's length or value.
+    column_registrations: Cell<u64>,
+    #[cfg(test)]
+    pub(super) column_cold: Cell<bool>,
+    #[cfg(test)]
+    pub(super) column_builds: Cell<usize>,
+    #[cfg(test)]
+    pub(super) column_hits: Cell<usize>,
 }
 
 type CloudTurns = Option<Rc<std::collections::BTreeMap<String, locust_core::cloud_turns::PublicCloudTurn>>>;
@@ -66,6 +80,43 @@ impl ViewMemo {
         self.pages.borrow_mut().clear();
         self.reply_pages.borrow_mut().clear();
         Open(self)
+    }
+
+    pub(super) fn column_eligible(&self, version:(u64,u64), check:impl FnOnce()->bool)->bool {
+        if let Some((held,eligible))=self.column_eligibility.get() && held==version {
+            return eligible;
+        }
+        let eligible=check();
+        self.column_eligibility.set(Some((version,eligible)));
+        eligible
+    }
+
+    /// Only the main static column calls this. Rune preserves the original
+    /// unkeyed identity and retained handlers. Dynamic registration is
+    /// checked on the real build; a registering column is never reused.
+    pub(super) fn static_column(&self, version:(u64,u64), build: impl FnOnce() -> rune::El) -> rune::El {
+        if !self.open.get() || self.column_unreusable.get()==Some(version) {
+            return build();
+        }
+        #[cfg(test)]
+        if self.column_cold.get() { return build(); }
+        let built=Cell::new(false);
+        let registered=self.column_registrations.get();
+        let el=rune::memo::cached(version, || {
+            built.set(true);
+            #[cfg(test)]
+            self.column_builds.set(self.column_builds.get()+1);
+            let el=build();
+            // This is also a fail-closed backstop if a new kind registers a
+            // page or live line without the static-kind predicate knowing it.
+            if self.column_registrations.get()!=registered {
+                self.column_unreusable.set(Some(version));
+            }
+            el
+        });
+        #[cfg(test)]
+        if !built.get() { self.column_hits.set(self.column_hits.get()+1); }
+        el
     }
 
     /// The value kept for this build, made by `make` the first time it is asked for. Outside a build, `make` every time.
@@ -137,6 +188,7 @@ impl ViewMemo {
     /// stateful scheduling handlers.
     pub(crate) fn drew_live_register(&self, has_clock: bool) -> bool {
         if !self.open.get() { return false; }
+        self.column_registrations.set(self.column_registrations.get().wrapping_add(1));
         self.live_register.set((true, has_clock));
         true
     }
@@ -145,12 +197,14 @@ impl ViewMemo {
     pub(crate) fn drew_page(&self, key: &str, page: impl FnOnce() -> Option<crate::page_card_ui::Drawn>) -> bool {
         if !self.open.get() { return false; }
         let Some(page) = page() else { return false };
+        self.column_registrations.set(self.column_registrations.get().wrapping_add(1));
         self.pages.borrow_mut().insert(key.to_owned(), page);
         true
     }
 
     /// Which drawing of the reply page `source` this is, in the build under way.
     pub(crate) fn nth_reply_page(&self, source: u64) -> usize {
+        self.column_registrations.set(self.column_registrations.get().wrapping_add(1));
         let mut seen = self.reply_pages.borrow_mut();
         let nth = seen.entry(source).or_default();
         *nth += 1;
@@ -210,3 +264,7 @@ thread_local! {
 #[cfg(test)]
 #[path = "view_memo_tests.rs"]
 mod view_memo_tests;
+
+#[cfg(test)]
+#[path="conversation_memo_tests.rs"]
+mod conversation_memo_tests;

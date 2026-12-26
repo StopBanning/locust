@@ -379,6 +379,125 @@ fn live_plan_key(s: &State, live: &locust_core::thread_view::LiveLine) -> String
 pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s: &State) -> El {
     message_column_at(items,name,p,s,None)
 }
+
+/// The mounted main column may skip its build only during a certified
+/// ordinary draft edit, and only while every kind is known to be static.
+/// This does not memo the rail, composer, other panes or window layout.
+pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,s:&State,width:f32)->El {
+    let build=||message_column(items,name,p,s).max_w(width+48.0);
+    let Some(pane)=s.ledger.as_ref() else {return build()};
+    // Never retain a provisional prompt or borrowed fall-back slice.
+    if !std::ptr::eq(items,pane.items.as_slice()) || pane.loading
+        || turn_running(s) || s.flight.is_some() || s.sending.is_pending()
+        || !s.pending_approvals.is_empty() || s.copy_feedback.is_some()
+        || !s.shell_output_copied.is_empty() || s.plan_peek_hover.is_some()
+        || s.status_change.is_some() || s.selection_ask.is_some() || s.find_open
+        || s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu
+        || s.row_menu.is_some() || s.palette_open || s.handoff_menu.is_some()
+        || s.edit.editing.is_some() || s.own_commands.ask.is_some()
+        || s.cloud_computer.switch || pane.snapshot.turn_metas.iter().any(|m|m.cloud_computer)
+        || !s.draft.focused || s.draft.preedit.is_some()
+        // The actual Send/hint/placeholder are siblings built in thread_view,
+        // not part of this column. Its ordinary edit may cross empty.
+        || s.draft.text.trim_start().starts_with(['!','/'])
+        || s.scene_popup!=ComposerScenePopup::None
+        || s.draft.text.contains('@')
+        || !pane.snapshot.peer_links.is_empty() || !s.workroom_messages.is_empty()
+        || s.looks.values().any(|look|look.pet.is_some())
+        || !cloud_places(s).is_empty()
+        || !crate::call_words::pieces(s).is_empty()
+    {return build()}
+    // The input generation includes unknown handlers (even declined), changed
+    // polls, external writes and non-input commits. No evolving ledger pointer
+    // is taken as a version by itself. The exact aperture and app theme are
+    // separate because a native host can move geometry or change its palette.
+    let version=rune::memo::digest(&("main-static-conversation-column",
+        rune::non_text_edit_generation(),s.page_visit,pane.conversation.conversation_id.as_deref(),
+        (&pane.snapshot.tip,items.as_ptr() as usize,items.len(),name),
+        (width.to_bits(),p.dark,p.glass,s.layout_compact.get()),
+        (&s.settings_panel.settings.reply_size,&s.settings_panel.settings.reply_font,
+            &s.settings_panel.settings.code_font)));
+    // This classification is about the exact ledger and input generation,
+    // not the letters in the box. Avoid parsing every recorded patch and
+    // Markdown fence again at each certified key.
+    if !s.view_memo.column_eligible(version, || items.iter().all(static_column_item)) {return build()}
+    s.view_memo.static_column(version,build)
+}
+
+/// The recorded bodies of code, diagrams and tables are as settled as
+/// plain prose. Pictures, live pages and math still have other owners.
+fn static_reply_words(words:&str)->bool {
+    if !locust_core::reply_pictures::reply_picture_links(words).is_empty() {
+        return false;
+    }
+    // The local image hook scans literal inline image syntax even in code
+    // (step_pictures::reply_pictures). Do not retain a reply if that reader
+    // could run. Rust's vec![...] alone, however, is not a picture source.
+    if locust_core::invariants::regex(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?").is_match(words) {
+        return false;
+    }
+    // A code block may contain Rust generics, HTML fragments or shell
+    // variables without being a live page or a rendered equation.
+    let mut fenced=crate::markdown_prep::Fenced::default();
+    if words.lines().any(|line| !fenced.holds(line) && (line.contains("![") || line.contains('$') || line.contains('<'))) {
+        return false;
+    }
+    if words.contains('<') {
+        let fenced=crate::markdown_prep::fence_tool_calls(words);
+        if !crate::diagram::framed_code(&fenced, |code| locust_core::reply_page::is_whole_page(code,None)).is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Only recorded non-live kinds whose on-screen contents are known from
+/// their immutable record or the input/poll generation are retained.
+pub(crate) fn static_column_item(item:&ledger::Item)->bool {
+    let ordinary_words=|words:&str|!words.contains("![") && !words.contains("~~~")
+        && !words.contains("```") && !words.contains('$') && !words.contains('<')
+        && locust_core::reply_pictures::reply_picture_links(words).is_empty();
+    match item {
+        ledger::Item::User(words) => ordinary_words(words)
+            && locust_core::attachments::split_attachments(words).1.is_empty()
+            && locust_core::diff_notes::split_diff_notes(words).1.is_empty(),
+        ledger::Item::Assistant{text,r#final,..} => *r#final && static_reply_words(text)
+            && locust_core::protocol_tags::parse_file_blocks(text).is_empty()
+            && locust_core::protocol_tags::refused_file_lines(text).is_empty()
+            && locust_core::protocol_tags::parse_next_steps(text).is_empty(),
+        ledger::Item::Plan{finished,stopped,proposed,..} => *finished && !*stopped && !*proposed,
+        ledger::Item::Tool{name,status,summary,detail} =>
+            static_recorded_tool(item,name,*status,summary,detail),
+        ledger::Item::Trace(_) => true,
+        _ => false,
+    }
+}
+/// Activity rows only read the recorded command, outcome and output on
+/// these paths. Counted patches have their exact recorded hunks; the
+/// unreported/observed path instead may check a file on disk during a draw.
+fn static_recorded_tool(item:&ledger::Item,name:&str,status:ledger::Status,summary:&str,detail:&ledger::ToolDetail)->bool {
+    use locust_core::{activity_entries as entries,changes, image_files::is_image_path};
+    if status!=ledger::Status::Done || !detail.children.is_empty() || detail.helper
+        || detail.background || detail.observed_edit
+        || detail.runtime_status.contains("on disk") || detail.runtime_status.contains("from disk")
+        || !locust_core::activity_summary::unreported_paths(item).is_empty()
+        || is_image_path(summary) || is_image_path(&detail.arguments) {
+        return false;
+    }
+    if detail.patch.is_some() {
+        let files=entries::files(item);
+        return !files.is_empty() && files.iter().all(|entry| {
+            !is_image_path(&entry.file.path) && changes::new_document(&entry.file).is_none()
+        });
+    }
+    // Without a recorded patch an edit may ask the filesystem whether
+    // its path has come into reach. Do not retain that unknown row.
+    if locust_core::activity_summary::is_edit(item) { return false; }
+    matches!(entries::file_tool_word(name),"Read"|"Grep"|"Glob")
+        || detail.recorded_step.as_ref().map_or_else(
+            || crate::activity_drawers::is_shell_tool(name),
+            |r|r.kind==locust_core::steps_line::Kind::Shell)
+}
 pub(super) fn message_column_beside(s:&State,beside:&crate::beside::BesideState,owner:Option<&Teammate>,p:&Palette)->El{
     message_column_at(&beside.items,owner.map_or("Conversation",|mate|mate.name.as_str()),p,s,Some((beside,owner)))
 }
@@ -713,9 +832,13 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 let l = crate::look::controls::Look::of(p);
                 // The reason beside one press for the agent Locust suggests; every other agent is behind "Choose
                 // another agent".
-                let sentence = locust_core::carry_on::stopped_sentence(from, why);
-                crate::rerun_note::ruled(&l, col())
-                    .child(crate::failed_turn_cards::carry_on_body(s, conversation_id, from, &sentence, &key, p))
+                let body = if why == "plan" {
+                    crate::failed_turn_cards::plan_carry_on(s, items, index, conversation_id, from, false, &key, p)
+                } else {
+                    let sentence = locust_core::carry_on::stopped_sentence(from, why);
+                    crate::failed_turn_cards::carry_on_body(s, conversation_id, from, &sentence, true, &key, p)
+                };
+                crate::rerun_note::ruled(&l, col()).child(body)
                 })
             }
             ledger::Item::User(body) => {
@@ -1113,7 +1236,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 crate::failed_turn_cards::could_not_continue(
                     body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
             ledger::Item::Note { level, text: body } if !level.is_empty() => super::thread_view::apart(|| crate::failed_turn_cards::diagnostic_with(
-                level, body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
+                level, crate::failed_turn_cards::without_the_limits_advice(s, items, index, body),
+                if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
             ledger::Item::Note { text: body, .. } => super::thread_view::apart(|| text(body.clone())
                 .font(type_::LABEL)
                 .color(p.muted)
@@ -1829,7 +1953,16 @@ fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLi
     let provisional = || {
         let label = send_away::phase_id(s).and_then(|id| send_away::shown_start_label(s, id));
         let at = send_away::started_at(s).map(Cow::Borrowed)
-            .unwrap_or_else(|| Cow::Owned(chrono::Utc::now().to_rfc3339()));
+            .unwrap_or_else(|| {
+                // A provisional scene has no recorded start yet. Use the
+                // same explicitly pinned fixture clock as its caption.
+                #[cfg(test)]
+                if let Some(ms)=TEST_NOW_MS.get() {
+                    return Cow::Owned(chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+                        .expect("fixture wall time").to_rfc3339());
+                }
+                Cow::Owned(chrono::Utc::now().to_rfc3339())
+            });
         locust_core::thread_view::live_line_starting(
             &[], true, &at, false, label.as_deref(),
         ).map(Cow::Owned)

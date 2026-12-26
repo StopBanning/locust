@@ -51,6 +51,7 @@ impl<S: 'static> Runtime<S> {
         // Every focus gain, even one a hide without blur left unreported.
         if focused { self.keys_lost = false; }
         if self.window_focused != Some(focused) {
+            crate::runtime::cx::non_text_edit();
             // Refocused, the pointer where it was hovers again; blurred, it waits for a move.
             if focused && self.window_focused == Some(false) { self.hover_paused = false; }
             self.window_focused = Some(focused);
@@ -115,6 +116,7 @@ impl<S: 'static> Runtime<S> {
 
     /// Marks app state changed outside a handler (the next frame re-runs the view).
     pub fn invalidate(&mut self) {
+        crate::runtime::cx::non_text_edit();
         self.dirty = true;
     }
 
@@ -136,6 +138,7 @@ impl<S: 'static> Runtime<S> {
     /// Returning false after changing state the view reads leaves the screen stale until the
     /// next change.
     pub fn update_if(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool) -> bool {
+        crate::runtime::cx::non_text_edit();
         let mut one = self.transaction();
         let changed = crate::tooling::perf_warn::timed("an `update` closure", || f(&mut self.state, &mut one));
         let stale = changed || one.frame_work() || one.window_frame.is_some() || one.srgb_blend.is_some_and(|b| b != self.srgb_blend) || one.font_smoothing.is_some_and(|m| m != self.text.smoothing)
@@ -283,6 +286,15 @@ impl<S: 'static> Runtime<S> {
     /// The actual retained animation lanes from the last frame, not a guessed
     /// source inferred from a visible loop or a moving rectangle.
     pub fn wake_audit_animations(&self) -> Vec<&'static str> { AnimSource::names(self.anim_sources) }
+
+    /// The exact visible keys/paths whose loops the painter admitted for
+    /// a display-cadence frame or a discrete/capped deadline on this frame.
+    pub fn wake_audit_loop_owners(&self) -> Vec<(&str, &'static str)> {
+        #[cfg(debug_assertions)]
+        { self.audit_loop_owners.iter().filter_map(|(id, lane)| self.element_path(*id).map(|(path, _)| (path, *lane))).collect() }
+        #[cfg(not(debug_assertions))]
+        { Vec::new() }
+    }
 
     /// Passive attribution for the next data, paint, and declarative-loop
     /// deadlines, all on the same unscaled clock as `wake_deadline`.
@@ -669,9 +681,14 @@ impl<S: 'static> Runtime<S> {
         self.update_interaction(None);
         #[cfg(test)]
         if let Some(publish) = tests::MID_FRAME.with(|hook| hook.borrow_mut().take()) { publish(); }
-        // Poll and input can publish after the initial wake read without committing. Sample
-        // those values now, but retain the wake: a picture may still need next frame's layout.
-        let live_animating = self.latch_live(live_woke || self.live_pending());
+        // The current frame samples poll/input's paint-ready values. Spend
+        // their wake before reading them, not after (a concurrent later set
+        // must keep its own pending bit). A resized picture's layout wake
+        // is different and may still be needed on the next frame.
+        let paint_woke = self.take_live_paint_wake();
+        let live_animating = self.latch_live(live_woke || paint_woke || self.live_pending());
+        #[cfg(test)]
+        if let Some(publish) = tests::POST_LATCH.with(|hook| hook.borrow_mut().take()) { publish(); }
         if let Some(trace) = tx.trace.take() {
             for event in trace.events { self.trace_event(event); }
             for (name, kind, value) in trace.channels { self.trace_channel(name, kind, value); }
@@ -771,7 +788,8 @@ impl<S: 'static> Runtime<S> {
         animating |= source(self.reveals_active(), AnimSource::REVEAL);
         // Values set from `on_scroll_offset` show in the frame that scrolled.
         if self.tell_scroll_offsets(instant_scroll) {
-            let live = self.latch_live(self.take_live_wake());
+            let paint_woke = self.take_live_paint_wake();
+            let live = self.latch_live(paint_woke || self.live_pending());
             if live { sources |= AnimSource::LIVE; }
             let running = self.scene.store().running();
             waits = running.then(|| self.scene.store().waiting_until()).flatten();

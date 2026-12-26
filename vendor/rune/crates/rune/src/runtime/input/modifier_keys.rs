@@ -162,6 +162,7 @@ impl<S: 'static> Runtime<S> {
         let mut ran = false;
         let code = match *event { PhysicalInput::Key { key, .. } => Some(key), _ => None };
         for ev in self.modifier_keys.apply(event, consumed, ALTGR_CLEARS_FLAGS) {
+            crate::runtime::cx::non_text_edit();
             let mut one = self.transaction();
             one.physical_key = code;
             let took = self.route_modifier(&ev, &mut one);

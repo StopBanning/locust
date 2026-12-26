@@ -5416,6 +5416,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("models-apple", models_apple_scene),
     ("carry-on", carry_on_scene),
     ("carry-on-light", carry_on_light_scene),
+    ("limit-alone", limit_alone_scene),
+    ("limit-alone-light", limit_alone_light_scene),
     ("settings-door-light", settings_panel::door_light_scene),
     ("settings-phone", phone_section::scene),
     ("settings-phone-light", phone_section::light_scene),

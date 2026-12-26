@@ -33,6 +33,9 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 thread_local! {
     pub(super) static COMMITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // A conservative thread-wide generation: another runtime's callback
+    // may invalidate too, but never licenses stale view reuse.
+    static NON_TEXT_EDITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// How many commits (runs of a view that go on to the screen) have started on this thread,
@@ -40,6 +43,15 @@ thread_local! {
 /// the last commit or two used and evict the rest.
 pub fn commit_generation() -> u64 {
     COMMITS.get()
+}
+
+/// Changes on any unclassified input or non-local-edit commit. A view may
+/// retain state-dependent work only if it can prove its own ordinary edit
+/// is unrelated to that work; this counter does not version external data.
+pub fn non_text_edit_generation() -> u64 { NON_TEXT_EDITS.get() }
+
+pub(crate) fn non_text_edit() {
+    NON_TEXT_EDITS.set(NON_TEXT_EDITS.get().wrapping_add(1));
 }
 
 /// Passed to view functions: the environment, plus runtime settings a view may declare.
