@@ -69,9 +69,14 @@ fn terminal_buffer_reads_whole_lines_with_their_retained_positions() {
 
 #[cfg(unix)]
 #[inline(never)]
-fn live_state() -> State {
+fn live_state(two_tabs: bool) -> State {
     let mut s = State::default();
     s.terminal.open = true;
+    s.browser.initialized = true;
+    s.page = crate::pages::Page::Home;
+    s.layout_pref = "wide".into();
+    // No discovery or network is needed for this mounted Home window.
+    s.demo = true;
     let term = terminal::Terminal::open(&std::env::temp_dir(), std::path::Path::new("/bin/sh"), &["-c", "printf 'live prompt '; read a; printf 'received'"]).unwrap();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !crate::invariants::lock(&term.screen).announcement().contains("live prompt") {
@@ -79,6 +84,15 @@ fn live_state() -> State {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     s.terminal.tabs.push(term.into());
+    if two_tabs {
+        let other = terminal::Terminal::open(&std::env::temp_dir(), std::path::Path::new("/bin/sh"), &["-c", "printf 'other prompt '; read a"]).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !crate::invariants::lock(&other.screen).announcement().contains("other prompt") {
+            assert!(std::time::Instant::now() < until, "the second stand-in printed its prompt");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        s.terminal.tabs.push(other.into());
+    }
     // The same existing terminal poll that publishes the worker's receipt.
     super::poll(&mut s);
     s
@@ -88,13 +102,14 @@ fn live_state() -> State {
 fn live_view(s: &State, _: &mut rune::Cx<State>) -> El {
     row().w_full().h_full().child(text("Next").key("outside-terminal")
         .w(100.).h(50.).focusable(true).role("button").on_press(|_: &mut State| {}))
-        .child(super::view_in(s, &Palette::new(true), Some(1400.)))
+        .child(super::toggle(s, &Palette::new(true)))
+        .children(s.terminal.open.then(|| super::view_in(s, &Palette::new(true), Some(1400.))))
 }
 
 #[cfg(unix)]
 #[inline(never)]
 fn live_mounted() -> Box<rune::Runtime<State>> {
-    Box::new(rune::Runtime::new(live_state(), live_view, (1400., 800.), rune::Env::new(true, 1.)))
+    Box::new(rune::Runtime::new(live_state(false), live_view, (1400., 800.), rune::Env::new(true, 1.)))
 }
 
 #[test]
@@ -129,4 +144,94 @@ fn terminal_announces_actual_output_politely_and_clears_on_focus_leaving() {
     rt.pointer_up(outside[0]+5., outside[1]+5.);
     rt.frame(0.016);
     assert!(find(&rt.accessibility_json(), "terminal-announcement").unwrap()["children"][0]["name"].is_null());
+}
+
+#[cfg(unix)]
+#[inline(never)]
+fn whole_live_mounted() -> Box<rune::Runtime<State>> {
+    Box::new(rune::Runtime::new(live_state(false), crate::view, (1400., 800.), rune::Env::new(true, 1.)))
+}
+
+#[cfg(unix)]
+fn live_words(rt: &rune::Runtime<State>) -> Option<String> {
+    let tree = rt.accessibility_json();
+    find(&tree, "terminal-announcement")?["children"][0]["name"].as_str().map(str::to_owned)
+}
+
+#[test]
+#[cfg(unix)]
+fn actual_window_blur_clears_the_terminal_live_region_without_a_focus_move() {
+    let mut rt = whole_live_mounted();
+    rt.window_focus(true);
+    rt.frame(0.);
+    assert_eq!(live_words(&rt).as_deref(), Some("live prompt "));
+    // Native window activation is NOT an element focus-path change in Rune.
+    // This event has to reach the actual app-root callback, not the panel's
+    // on_focus_change handler. Do not poll or send a key in between.
+    rt.window_focus(false);
+    rt.frame(0.016);
+    assert!(!rt.state.window_focused);
+    assert!(find(&rt.accessibility_json(), "terminal-announcement").is_some());
+    assert_eq!(live_words(&rt), None, "blur removed the previously published words");
+}
+
+#[cfg(unix)]
+#[inline(never)]
+fn two_tab_mounted() -> Box<rune::Runtime<State>> {
+    Box::new(rune::Runtime::new(live_state(true), live_view, (1400., 800.), rune::Env::new(true, 1.)))
+}
+
+#[cfg(unix)]
+fn click(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x,y) = rt.find(key).unwrap();
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+}
+
+#[test]
+#[cfg(unix)]
+fn switching_tabs_clears_the_old_announcement_but_preserves_the_other_tabs_output() {
+    let mut rt = two_tab_mounted();
+    rt.frame(0.);
+    assert_eq!(live_words(&rt).as_deref(), Some("live prompt "));
+    click(&mut rt, "outside-terminal");
+    assert_eq!(live_words(&rt), None);
+    // Output received by a terminal that has already lost element focus.
+    // Switching by tab press must clear this region independently of blur.
+    rt.update(|s, _| {
+        crate::invariants::lock(&s.terminal.tabs[0].screen).process(b"late old words");
+        super::poll(s);
+    });
+    rt.frame(0.016);
+    assert_eq!(live_words(&rt).as_deref(), Some("late old words"));
+    click(&mut rt, "terminal-tab-1");
+    rt.update(|s, _| { super::poll(s); });
+    rt.frame(0.016);
+    assert_eq!(live_words(&rt).as_deref(), Some("other prompt "));
+    click(&mut rt, "terminal-tab-0");
+    rt.update(|s, _| { super::poll(s); });
+    rt.frame(0.016);
+    assert_eq!(live_words(&rt), None, "the old tab does not repeat its old output");
+}
+
+#[test]
+#[cfg(unix)]
+fn hiding_the_terminal_clears_announced_words_before_the_next_poll() {
+    let mut rt = live_mounted();
+    rt.frame(0.);
+    click(&mut rt, "outside-terminal");
+    rt.update(|s, _| {
+        crate::invariants::lock(&s.terminal.tabs[0].screen).process(b"late words before hide");
+        super::poll(s);
+    });
+    rt.frame(0.016);
+    assert_eq!(live_words(&rt).as_deref(), Some("late words before hide"));
+    click(&mut rt, "terminal-hide");
+    assert!(find(&rt.accessibility_json(), "terminal-announcement").is_none());
+    // Reopen with the real toggle, no intervening poll (which also clears
+    // on a hide). The old announcement must not reappear visibly.
+    click(&mut rt, "terminal-toggle");
+    assert!(find(&rt.accessibility_json(), "terminal-announcement").is_some());
+    assert_eq!(live_words(&rt), None);
 }
