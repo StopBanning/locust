@@ -4627,6 +4627,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // filters. Keep counting the window's live conversation projection even while a
     // search, face, or source filter hides those conversations in the Sidebar.
     let running = sidebar::recent_missions(s).iter().filter(|m| m.phase == "running").count();
+    // Electron App.tsx:9518, organizationPolicy.tsx:11–14 (3f8b2e0b2):
+    // a broken policy is an alert above the workroom, even outside Settings.
+    // Keep the pane path stable when the alert appears or is withdrawn.
+    let policy_alert = locust_core::org_policy::current().error.map(|words| {
+        text(words).key("workroom-policy-alert").role("alert")
+            .font(look::type_::BODY).color(look::tokens(p.dark).color("amber-text"))
+            .w_full().wrap().pretty_lines()
+    });
+    let right = col().key("app-workroom").grow(1.0).min_w(0.0).min_h(0.0).h_full()
+        .child(col().key("workroom-policy-lane").w_full().children(policy_alert))
+        .child(right.min_h(0.0).shrink());
     let mut body = row()
         .key("app-body")
         .w_full()
