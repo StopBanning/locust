@@ -94,8 +94,19 @@ fn job242_b2_task9_write_and_make_one_commit_in_the_open_conversations_repositor
     pump(&mut rt,"recorded owner's actual folder",|s|s.ledger.as_ref().is_some_and(|p|p.header.folder.as_ref().is_some_and(|f|Path::new(f)==work)));
     rt.window_focus(false);rt.frame(0.016);
     rt.window_focus(true);rt.frame(0.016);
-    pump_saying(&mut rt,"actual folder read",|s|matches!(s.commit.changes.as_ref(),Some((_,crate::folder_commit::FolderChanges::Changes{..}))),
-        |s|format!("commit read {:?}, current folder {:?}, git status {}",s.commit.changes,s.ledger.as_ref().and_then(|p|p.header.folder.clone()),git(&work,&["status","--porcelain"])));
+    // A completed Latest answer may already have landed during the focus
+    // look. If it has not yet been consumed, deliberately hold off the
+    // next data poll until it is ready: the original cold-read bug must
+    // fail here, not after losing result upon result for a whole minute.
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    while rt.state.commit_read_job.is_pending(){
+        assert!(std::time::Instant::now()<deadline,"folder read never completed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rt.update(|s,tx|{poll(s,0.0,tx);});
+    settle(&mut rt);
+    assert!(matches!(rt.state.commit.changes.as_ref(),Some((_,crate::folder_commit::FolderChanges::Changes{..}))),
+        "completed folder read was not shown: {:?}; git status {}",rt.state.commit.changes,git(&work,&["status","--porcelain"]));
     settle(&mut rt);
     click(&mut rt,"commit-header");
     assert!(all_words(&rt).contains("note.txt"));
