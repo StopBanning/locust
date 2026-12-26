@@ -415,3 +415,27 @@ mod tests {
         assert_eq!(capped.offset(1.0, false), LoopTrack::new(slide, 0.0).offset(1.0, false));
     }
 }
+
+#[cfg(test)]
+mod job237_step_clock_tests {
+    use super::*;
+
+    #[test]
+    fn job237_staircase_guard_keeps_envelope_and_explicit_cap_on_their_own_clocks() {
+        // Real translation positions are retained while only its scheduling
+        // is classified. A cooling envelope is continuous, even in a flat
+        // piecewise offset interval; an explicit cap remains authoritative.
+        let spec = LoopSpec::slide(1.0, [0.0, 0.0], [0.0, 1.0])
+            .easing(Easing::Piecewise(&[[0.0, 0.0], [0.25, 0.0], [0.25, 0.5], [1.0, 0.5], [1.0, 0.0]]));
+        let mut track = LoopTrack::new(spec, 0.0);
+        assert_eq!(track.stepped_offset_wake_in(0.0), Some(0.25));
+        assert_eq!(track.stepped_offset_wake_in(0.30), Some(0.70));
+        let capped = LoopTrack::new(spec.max_fps(10.0), 0.0);
+        assert_eq!(capped.stepped_offset_wake_in(0.0), None);
+        assert!(capped.frame_interval().is_some());
+        track.enabled(false, 0.30);
+        assert!(track.active(0.31));
+        assert_eq!(track.stepped_offset_wake_in(0.31), None);
+        assert_ne!(track.offset(0.31, false), track.offset(0.40, false));
+    }
+}

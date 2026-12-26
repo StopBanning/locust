@@ -189,13 +189,13 @@ const JOB237_STAIR: &[[f32; 2]] = &[
 ];
 
 fn job237_loop_scene(s: &(bool, bool, f32), _: &mut Cx<(bool, bool, f32)>) -> El {
-    let easing = if s.0 { crate::Easing::Piecewise(&[[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]]) }
+    let easing = if s.0 { crate::Easing::Piecewise(&[[0.0, 0.0], [0.25, 0.0], [0.25, 0.3], [0.5, 0.3], [1.0, 1.0]]) }
         else { crate::Easing::Piecewise(JOB237_STAIR) };
     col().size(100.0, 100.0)
         .child(el().key("actual-stair").size(20.0, 20.0).fill(Color::WHITE).time_scale(s.2)
             .looping(crate::LoopSpec::slide(1.0, [0.0, 0.0], [0.0, 1.0]).easing(easing)))
         .child(el().key("actual-fade").size(20.0, 20.0).fill(Color::WHITE)
-            .opacity(if s.1 { 0.3 } else { 1.0 }).animate_layout())
+            .opacity(if s.1 { 0.3 } else { 1.0 }).opacity_motion(rune_motion::Curve::ease_in_out(0.18)))
 }
 
 #[test]

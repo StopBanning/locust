@@ -253,3 +253,39 @@ fn job237_home_float_plateaus_are_exact_and_the_authored_loop_has_a_deadline() {
     assert!((rt.presented("home-float").unwrap().0[1] - want).abs() < 1e-5,
         "actual position follows the same sampled curve");
 }
+
+#[test]
+fn job237_exact_float_endpoint_keeps_the_same_painted_position_and_ink_at_the_same_time() {
+    let corrected = ghost_float();
+    let rune::LoopKind::SlideEased { easing: rune::Easing::Piecewise(points), .. } = corrected.kind else { panic!("the float") };
+    let mut prior = points.to_vec();
+    // Restore the former end-of-interval arithmetic, not another curve:
+    // 11 steps per keyframe, two stops per step. The source now uses the
+    // exact authored next endpoint instead of evaluating t=1 in f32.
+    for k in 1..=10 {
+        let a = points[(k-1)*22][1];
+        let b = points[k*22][1];
+        prior[k*22][1] = a + (b - a);
+    }
+    let prior = corrected.easing(rune::Easing::Piecewise(Box::leak(prior.into_boxed_slice())));
+    let make = |spec| rune::Runtime::new(spec, |spec, _| rune::col().child(
+        rune::el().key("float").size(80.0,80.0).fill(rune::Color::WHITE).looping(*spec)),
+        (200.0,200.0), rune::Env::new(true,1.0));
+    let mut old = make(prior);
+    let mut new = make(corrected);
+    old.frame(0.0);
+    new.frame(0.0);
+    let mut max_delta = 0.0f32;
+    for phase in [0.11, 0.21, 0.405, 0.85, 0.899, 0.9001, 0.902, 0.905, 0.909, 0.91, 0.999, 1.01] {
+        let when = corrected.period * phase;
+        old.frame(when - old.clock);
+        new.frame(when - new.clock);
+        assert_eq!(old.instances.len(), new.instances.len());
+        for (a,b) in old.instances.iter().zip(&new.instances) {
+            assert_eq!(a.fill, b.fill);
+            for (a,b) in a.rect.into_iter().zip(b.rect) { max_delta = max_delta.max((a-b).abs()); }
+        }
+    }
+    assert!(max_delta < 0.00001, "actual draw coordinate difference {max_delta} px");
+    eprintln!("JOB237_FLOAT_MAX_PAINT_DELTA {max_delta}");
+}
