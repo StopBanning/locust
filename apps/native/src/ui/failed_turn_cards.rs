@@ -105,10 +105,67 @@ pub(super) fn carry_on_held_back(s: &State, mission: &str) -> bool {
         || s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running || pane.after_tip.is_some()))
 }
 
+/// The agents a person could still hand this turn to by hand: connected ones other than the one that stopped, those at
+/// their own limit included.
+fn others_to_choose(s: &State, from: &str) -> bool {
+    s.settings_panel.agents.as_deref().unwrap_or(&[]).iter().any(|found| found.id != from
+        && locust_core::agents::connected(found) && locust_core::route_at_start::is_mission_runtime(&found.id))
+}
+
+/// What a turn that ran out of its plan says when nobody can carry it on: that its work is kept, and when to try again.
+/// `None` while anything could still offer more: an agent or account to carry on with, a free model to switch to, a turn
+/// starting, or the check for installed agents not yet answered, whose offer would replace the line at once. `said` is
+/// the limit's own reading, where the turn has one.
+fn nobody_carries_on(s: &State, mission: &str, said: Option<&str>, now_ms: i64) -> Option<&'static str> {
+    let checked = s.settings_panel.agents.as_ref().is_some_and(|found| !found.iter().any(|found| found.checking))
+        && !s.limits_job.is_pending();
+    if !checked || s.carry_offer.is_some() || carry_on_starting(s, mission)
+        || crate::free_offer::limit_replacement(s, now_ms).is_some() {
+        return None;
+    }
+    let now = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_default();
+    let windows = said.map(|said| locust_core::usage_words::usage_windows_of(said, now)).unwrap_or_default();
+    let fullest = windows.iter().max_by_key(|w| w.percent);
+    let past = fullest.map_or_else(|| said.is_some_and(|said| locust_core::limits::limit_has_reset(said, now_ms)), |w| w.expired);
+    Some(if past {
+        "What it did is kept. The reset time has passed, so you can try again."
+    } else if fullest.is_some_and(|w| w.resets.is_some()) {
+        "What it did is kept. Try again when your usage resets, or connect another AI agent in Settings to carry on now."
+    } else {
+        "What it did is kept. Try again when usage is available, or connect another AI agent in Settings to carry on now."
+    })
+}
+
+/// The error line of a turn that ran out of its plan, without its own "Pick another model, or try again ..." where the
+/// row under it says what to do instead: the advice is given once, and another model is mostly the same spent plan.
+pub(super) fn without_the_limits_advice<'a>(s: &State, items: &[Item], index: usize, said: &'a str) -> &'a str {
+    let Some(short) = said.strip_suffix(locust_core::provider_error::USAGE_LIMIT_ADVICE) else { return said };
+    let alone = items[turn_of(items, index)].iter().any(|item| matches!(item, Item::CarryOn { conversation_id, why, .. }
+        if why == "plan" && !carry_on_held_back(s, conversation_id)
+            && nobody_carries_on(s, conversation_id, None, s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms)).is_some()));
+    if alone { short.trim_end() } else { said }
+}
+
+/// The carry-on row of a turn that ran out of its plan. With nobody to carry it on it says so, and "Choose another
+/// agent" stays only where its list would hold one. `limit_said` is whether the card above already said the first half.
+pub(super) fn plan_carry_on(s: &State, items: &[Item], index: usize, mission: &str, from: &str, limit_said: bool, key: &str, p: &Palette) -> El {
+    let now_ms = s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms);
+    let said = items[turn_of(items, index)].iter().rev().find_map(|item| match item {
+        Item::Limit { kind, text } if kind != "temporary-rate-limit" => Some(text.as_str()),
+        _ => None,
+    });
+    let sentence = locust_core::carry_on::stopped_sentence(from, "plan");
+    let (limit, kept) = sentence.split_once(". ").unwrap_or(("", &sentence));
+    let alone = nobody_carries_on(s, mission, said, now_ms);
+    let kept = alone.unwrap_or(kept);
+    let words = if limit_said || limit.is_empty() { kept.to_owned() } else { format!("{limit}. {kept}") };
+    carry_on_body(s, mission, from, &words, alone.is_none() || others_to_choose(s, from), key, p)
+}
+
 /// What carrying a stopped turn on says and offers: the sentence, one press for the agent Locust suggests, "Choose
 /// another agent", and that menu when it is open. Under a limit it sits inside the limit card; after any other stop it
 /// is the card of its own (messages.rs).
-pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, key: &str, p: &Palette) -> El {
+pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, choose: bool, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let starting = carry_on_starting(s, conversation_id);
     let mut line = row().w_full().gap(12.0).center_y().child(crate::rerun_note::said(&l, sentence));
@@ -126,7 +183,11 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
                 .on_press(move |s: &mut State| crate::carry_on_account(s, id.clone(), runtime.clone(), model.clone(), account.clone())),
         );
     }
-    let mut body = col().w_full().gap(6.0).child(line).child(
+    let mut body = col().w_full().gap(6.0).child(line);
+    if !choose {
+        return body;
+    }
+    body = body.child(
         text("Choose another agent")
             .key("carry-on-choose-another")
             .disabled(starting)
@@ -229,14 +290,13 @@ fn recorded_quota(kind: &str, said: &str, now: chrono::DateTime<chrono::Utc>, p:
 /// its amber card with the carry-on offer inside when available.
 pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Palette) -> El {
     let Item::Limit { kind, text: said } = &items[index] else { return el() };
-    let now = chrono::Utc::now();
+    let now_ms = s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms);
+    let now = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_else(chrono::Utc::now);
     if kind == "temporary-rate-limit" {
         return diagnostic("warning", &locust_core::usage_words::usage_window_label(said, now), p);
     }
-    let now_ms = s.scene_live_now_ms.unwrap_or_else(crate::messages::wall_now_ms);
     if recorded_limit(s, items, index) {
-        let at = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or(now);
-        return recorded_quota(kind, said, at, p);
+        return recorded_quota(kind, said, now, p);
     }
     if live_turn_item(s, items, index) {
         return live_limit(kind, said, now, p);
@@ -254,14 +314,12 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
     // The carry-on offer for this turn, when its card was about to follow: inside, not beside, this card.
     let span = turn_of(items, index);
     let offer = items[span.start..span.end].iter().find_map(|i| match i {
-        Item::CarryOn { conversation_id, from, why } if why == "plan" => Some((conversation_id.as_str(), from.as_str(), why.as_str())),
+        Item::CarryOn { conversation_id, from, why } if why == "plan" => Some((conversation_id.as_str(), from.as_str())),
         _ => None,
     });
-    if let Some((id, from, why)) = offer.filter(|(id, _, _)| !carry_on_held_back(s, id)) {
-        let sentence = locust_core::carry_on::stopped_sentence(from, why);
+    if let Some((id, from)) = offer.filter(|(id, _)| !carry_on_held_back(s, id)) {
         // The first half of the sentence is the limit, said above: what is left to say is what is kept.
-        let kept = sentence.split_once(". ").map_or(sentence.as_str(), |(_, rest)| rest);
-        card = card.child(carry_on_body(s, id, from, kept, key, p));
+        card = card.child(plan_carry_on(s, items, index, id, from, true, key, p));
     }
     card
 }

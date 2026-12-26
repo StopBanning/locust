@@ -131,7 +131,7 @@ fn a_failing_check_sends_its_follow_up_only_when_pressed_on_the_current_turn() {
     );
     assert_eq!(
         rt.state.composer_note.as_deref(),
-        Some("Nothing can run yet — install an AI agent from the list above."),
+        Some("Nothing can run yet — install an AI agent in Settings."),
         "the press handed off to the real composer, which refused the unrunnable route"
     );
     rt.update(|s, _| {

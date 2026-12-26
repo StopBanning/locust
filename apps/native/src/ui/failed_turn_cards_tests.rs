@@ -848,3 +848,132 @@ fn job237_measure_carry_reason(why:&str,expected:&str) {
     rt.frame(0.1);
     assert!(rt.find("carry-on-button").is_none(),"no suggested action while another turn is in progress");
 }
+
+fn agent(id: &str, ready: bool) -> locust_core::agents::Found {
+    use locust_core::agents::{Auth, Found, Probe};
+    Found {
+        id: id.into(), display_name: id.into(), installed: true, version: None,
+        auth: if ready { Auth::Authenticated } else { Auth::Unauthenticated }, ready,
+        status: if ready { Probe::Ready } else { Probe::AuthRequired },
+        unsupported_note: None, through_cli: true, checking: false,
+    }
+}
+
+const AHEAD: &str = "What it did is kept. Try again when your usage resets, or connect another AI agent in Settings to carry on now.";
+const UNKNOWN: &str = "What it did is kept. Try again when usage is available, or connect another AI agent in Settings to carry on now.";
+const PAST: &str = "What it did is kept. The reset time has passed, so you can try again.";
+
+/// The newest turn at its limit, read `hours` from its reset, with these agents found.
+fn at_the_limit(items: Vec<Item>, hours: i64, agents: Option<Vec<locust_core::agents::Found>>) -> Box<rune::Runtime<State>> {
+    let reset = chrono::DateTime::parse_from_rfc3339("2026-11-26T01:30:00Z").unwrap().timestamp_millis();
+    window(items.clone(), move |snapshot, s| {
+        s.scene_live_now_ms = Some(reset + hours * 3_600_000);
+        s.settings_panel.agents = agents;
+        snapshot.items = items;
+        s.carry_offer = crate::carry_offer_for(s, snapshot);
+    })
+}
+
+/// What the row under the limit says: the one line that begins with what is kept.
+fn kept(rt: &rune::Runtime<State>) -> String {
+    let lines: Vec<_> = words(&rt.elements()).into_iter().filter(|w| w.contains("What it did is kept")).collect();
+    assert_eq!(lines.len(), 1, "said once: {lines:?}");
+    lines[0].clone()
+}
+
+fn drawn_key(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn a_limit_nobody_can_carry_on_says_when_to_try_again() {
+    let only = || Some(vec![agent("claude", true)]);
+    let mut unknown = limited_items();
+    unknown[1] = Item::Limit { kind: "quota-exhausted".into(), text: "5-hour window 100% used".into() };
+    for (items, hours, line) in [(limited_items(), -2, AHEAD), (unknown, -2, UNKNOWN), (limited_items(), 2, PAST)] {
+        let rt = at_the_limit(items, hours, only());
+        assert_eq!(kept(&rt), line);
+        assert!(!drawn_key(&rt, "carry-on-button"));
+        assert!(!drawn_key(&rt, "carry-on-choose-another"), "its list would be empty");
+        assert!(inside(rt.elements().iter().find(|e| e.text.as_deref() == Some(line)).unwrap(), card_of(&rt.elements())));
+    }
+}
+
+#[test]
+fn connecting_an_agent_puts_the_button_where_the_line_was() {
+    let mut rt = at_the_limit(limited_items(), -2, Some(vec![agent("claude", true), agent("codex", false)]));
+    assert_eq!(kept(&rt), AHEAD);
+    rt.update(|s, _| {
+        s.settings_panel.agents = Some(vec![agent("claude", true), agent("codex", true)]);
+        crate::refresh_carry_offer(s);
+    });
+    rt.frame(0.0);
+    assert!(drawn_key(&rt, "carry-on-button") && drawn_key(&rt, "carry-on-choose-another"));
+    assert_eq!(kept(&rt), "What it did is kept, and the next agent is told what was done and what is left.");
+}
+
+#[test]
+fn the_line_waits_until_the_installed_agents_are_known() {
+    let mut half = agent("codex", false);
+    half.checking = true;
+    for agents in [None, Some(vec![agent("claude", true), half])] {
+        let rt = at_the_limit(limited_items(), -2, agents);
+        assert!(kept(&rt).starts_with("What it did is kept, and the next agent"), "{}", kept(&rt));
+    }
+}
+
+#[test]
+fn an_agent_at_its_own_limit_can_still_be_chosen_by_hand() {
+    let mut rt = at_the_limit(limited_items(), -2, Some(vec![agent("claude", true), agent("codex", true)]));
+    rt.update(|s, _| {
+        s.limited_runtimes.insert("codex".into(), "resets at 6pm".into());
+        crate::refresh_carry_offer(s);
+    });
+    rt.frame(0.0);
+    assert_eq!(kept(&rt), AHEAD);
+    assert!(drawn_key(&rt, "carry-on-choose-another") && !drawn_key(&rt, "carry-on-button"));
+}
+
+#[test]
+fn a_turn_that_finished_after_its_limit_says_nothing_about_trying_again() {
+    let mut items = limited_items();
+    items.truncate(2);
+    items.push(Item::Assistant { item_id: "said".into(), text: "Done.".into(), r#final: true });
+    let rt = at_the_limit(items, -2, Some(vec![agent("claude", true)]));
+    assert!(words(&rt.elements()).iter().all(|w| !w.contains("What it did is kept") && !w.contains("ry again")), "{:?}", words(&rt.elements()));
+}
+
+/// OpenAI's own sentence ends in advice; the row under it gives better advice, and the two never stand together.
+#[test]
+fn the_advice_after_a_spent_plan_is_given_once() {
+    let said = locust_core::provider_error::provider_error_sentence(r#"{"error":{"message":"No credits left","code":"insufficient_quota"},"status":429}"#, Some("codex"));
+    assert!(said.ends_with(locust_core::provider_error::USAGE_LIMIT_ADVICE), "{said}");
+    let items = || vec![
+        Item::User("Do the looks pass".into()),
+        Item::Note { level: "error".into(), text: said.clone() },
+        Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "codex".into(), why: "plan".into() },
+    ];
+    let rt = at_the_limit(items(), -2, Some(vec![agent("codex", true)]));
+    let w = words(&rt.elements());
+    assert!(w.iter().any(|x| x == "OpenAI reported that its usage limit has been reached."), "{w:?}");
+    assert_eq!(kept(&rt), format!("Codex CLI ran out of its plan. {UNKNOWN}"));
+    assert_eq!(w.iter().filter(|x| x.contains("when usage is available")).count(), 1, "{w:?}");
+    // With somebody to carry it on, the provider's sentence is whole.
+    let rt = at_the_limit(items(), -2, Some(vec![agent("codex", true), agent("claude", true)]));
+    assert!(words(&rt.elements()).iter().any(|x| *x == said));
+}
+
+/// Provider and process stops keep their words, whoever is there to carry on.
+#[test]
+fn a_stop_that_was_not_the_plan_keeps_its_own_words() {
+    for why in ["provider", "process"] {
+        let items = vec![
+            Item::User("Do the looks pass".into()),
+            Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "claude".into(), why: why.into() },
+        ];
+        let rt = at_the_limit(items, -2, Some(vec![agent("claude", true)]));
+        let sentence = locust_core::carry_on::stopped_sentence("claude", why);
+        assert!(words(&rt.elements()).iter().any(|w| *w == sentence));
+        assert!(drawn_key(&rt, "carry-on-choose-another"));
+    }
+}

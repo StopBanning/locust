@@ -534,3 +534,31 @@ fn the_send_metal_stills_on_window_blur_without_a_pointer_move() {
     assert!(metal_frame(&rt).is_some(), "Send keeps its metal surface");
     assert_eq!(tick(&rt.state, left + 2.0), None, "a blurred hover-only surface needs no more frames");
 }
+
+/// The list of agents to install stands on Home. Anywhere else Send names Settings, on the button and after Enter.
+#[test]
+fn with_nothing_installed_send_points_to_the_list_only_where_the_list_is() {
+    for (page, why) in [
+        (crate::pages::Page::Conversation, "Nothing can run yet — install an AI agent in Settings."),
+        (crate::pages::Page::Home, "Nothing can run yet — install an AI agent from the list above."),
+    ] {
+        let mut s = state("Send this");
+        s.demo = false;
+        s.nothing_installed = true;
+        crate::pages::show_without_draft(&mut s, page);
+        s.draft.replace_text("Send this");
+        let mut rt = window(s);
+        settle(&mut rt);
+        let (x, y) = rt.find("send").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..20 { rt.frame(0.1); }
+        assert_eq!(rt.help_tooltip().expect("a grey Send says why").0, why);
+        rt.update(|s, tx| crate::composer_wiring::submit_composer(s, tx, false));
+        assert_eq!(rt.state.composer_note.as_deref(), Some(why));
+        assert_eq!(rt.state.draft.text, "Send this", "the words stay in the box");
+        // Signed out is another matter, with a sentence of its own that already names Settings.
+        rt.state.nothing_installed = false;
+        rt.state.selected_ready = false;
+        assert_eq!(crate::composer_wiring::send_blocked_now(&rt.state), Some("The model this is set to is not ready on this machine. Pick another above, or set it up in Settings."));
+    }
+}
