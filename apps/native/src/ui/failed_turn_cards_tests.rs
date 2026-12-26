@@ -211,12 +211,18 @@ fn a_warning_is_its_sentence_in_amber_with_no_warning_label() {
 
 #[test]
 fn a_failed_turn_ends_on_the_durable_receipt() {
+    // The app's own faces: without them both faces are the same stand-in, and as wide.
+    crate::look::configure_fonts(&Default::default(), false);
     let d = drawn(failed_items(), |_| {});
     let tag = find(&d, "receipt-tag");
     assert_eq!(tag.text.as_deref(), Some("Failed"), "shell.css:26156–26180: not capitals");
     assert_eq!(tag.text_color, Some(crate::look::controls::Look::new(true).c("red-text")));
     assert_eq!(find(&d, "receipt-line").text.as_deref(), Some("claude 2.1.322 / opus \u{b7} no checkpoints \u{b7} record readable"));
-    assert!(words(&d).iter().any(|w| w == "restored from local ledger"));
+    // Thread.tsx:763 .lc-rail__meta: the mono face at 11.5, as the rest of the receipt's rail.
+    let kept = d.iter().find(|e| e.text.as_deref() == Some("restored from local ledger")).unwrap();
+    let wide = |font| rune::text::advance("restored from local ledger", font);
+    let (mono, plain) = (wide(crate::look::type_::COMMAND_NOTE.mono()), wide(crate::look::type_::COMMAND_NOTE));
+    assert!((kept.rect[2] - mono).abs() < 1.0 && (plain - mono).abs() > 2.0, "{} against {mono}, not {plain}", kept.rect[2]);
     assert!(find(&d, "durable-receipt").rect[1] > d.iter().find(|e| e.text.as_deref() == Some("Claude Code could not start: spawn ENOENT")).unwrap().rect[1]);
 }
 
@@ -663,4 +669,311 @@ fn job217_the_failed_admission_uses_the_original_box_and_says_nothing_ran() {
     rt.update(|s,_| s.draft_return_note = Some("Local conversation could not be read.".into()));
     rt.frame(0.0);
     assert!(rt.find("show-ledger-folder").is_none());
+}
+
+#[test]
+fn job231_failed_receipt_keeps_verification_and_unverified_ink_and_opens_its_tip_facts(){
+    let mut rt=window(failed_items(),|snapshot,_|{
+        snapshot.damaged=true;
+        snapshot.turn_metas[0].checkpoint_unsettled.insert(2,2);
+        snapshot.tip_receipt=Some(ledger::TipReceiptFacts{
+            events:17,truncated:true,cost:Some(locust_core::benchmark::RunCost{usd:Some(0.42),..Default::default()})
+        });
+        snapshot.cost=Some(locust_core::benchmark::RunCost{usd:Some(99.0),..Default::default()});
+    });
+    let l=crate::look::controls::Look::new(true);
+    let nodes=rt.elements();
+    let line=find(&nodes,"receipt-line");
+    assert_eq!(line.text_style.unwrap().size,type_::COMMAND_NOTE.size);
+    let amber=l.c("amber-text").premul(1.0);
+    let rect=line.rect;
+    let at=|i:&rune::render::Instance|i.rect[0]>=rect[0]-2.0&&i.rect[1]>=rect[1]-2.0
+        &&i.rect[0]+i.rect[2]<=rect[0]+rect[2]+2.0&&i.rect[1]+i.rect[3]<=rect[1]+rect[3]+2.0
+        &&i.fill.iter().zip(amber).all(|(a,b)|(a-b).abs()<0.002);
+    assert!(rt.instances.iter().filter(|i|at(i)).count()>10,"the actual folded words include both amber facts");
+    let (x,y)=rt.find("receipt-summary").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let nodes=rt.elements();
+    let unverified=find(&nodes,"receipt-value-Unverified");
+    let events=find(&nodes,"receipt-value-Events");
+    let cost=find(&nodes,"receipt-value-Cost");
+    let ledger=find(&nodes,"receipt-value-Ledger");
+    assert_eq!(unverified.text.as_deref(),Some("2 actions started and never reported an outcome"));
+    assert_eq!(events.text.as_deref(),Some("17 recorded · window truncated for display"));
+    assert_eq!(cost.text.as_deref(),Some("$0.42"));
+    assert_eq!(unverified.text_color,Some(l.c("amber-text")));
+    assert_eq!(ledger.text_color,Some(l.c("amber-text")));
+    assert_eq!(cost.text_color,Some(l.c("text-secondary")));
+    assert_eq!(cost.text_style.unwrap().size,type_::BODY.size);
+    assert_eq!(find(&nodes,"receipt-title").text_style.unwrap().size,type_::COMMAND_NOTE.size);
+    for value in [events,cost,unverified,ledger]{
+        assert!(value.rect[2]<=rune::text::advance("0",type_::BODY)*60.0+0.6);
+    }
+}
+
+// Thread.tsx:2050-2057 over shell.css:1890-1957: Locust's own failure is the red card, its head in the words' colour;
+// the agent's last word stays a line, and an earlier turn's failure is never a card.
+#[test]
+fn a_failure_on_locusts_own_side_is_a_card_and_the_agents_own_is_a_line() {
+    let why = "The connection to Codex dropped before it answered.";
+    let items = |later: bool| {
+        let mut items = vec![Item::User("Do the looks pass".into()), Item::Note { level: "error".into(), text: "Codex stopped.".into() },
+            Item::Note { level: "error".into(), text: why.into() }];
+        if later { items.push(Item::User("Again".into())); }
+        items
+    };
+    let titles = |els: &[rune::ElementInfo]| els.iter().filter(|e| e.text.as_deref() == Some("The run could not continue")).count();
+    let els = drawn(items(false), |snap| snap.host_card = Some(why.into()));
+    let find = |said: &str| els.iter().find(|e| e.text.as_deref() == Some(said)).unwrap_or_else(|| panic!("{said} not drawn"));
+    let look = crate::look::tokens(true);
+    let card = els.iter().find(|e| e.fill == look.color("red-tint") && e.border == look.color("red-border")).expect("the card");
+    assert_eq!(find("The run could not continue").text_color, Some(look.color("text-primary")));
+    assert_eq!(find(why).text_color, Some(look.color("text-secondary")));
+    assert_eq!(find("Codex stopped.").text_color, Some(look.color("red-text")));
+    assert_eq!((find(why).rect[0] - card.rect[0]).round(), 13.0, "12 of padding inside the 1 point border");
+    assert_eq!(titles(&els), 1);
+    assert_eq!(titles(&drawn(items(false), |_| ())), 0, "no word from the host, no card");
+    assert_eq!(titles(&drawn(items(false), |snap| { snap.host_card = Some(why.into()); snap.running = true; })), 0, "not while it runs");
+    assert_eq!(titles(&drawn(items(true), |snap| snap.host_card = Some(why.into()))), 0, "an earlier turn's failure is a line");
+}
+
+// Thread.tsx:1984–1991: the red receipt header is an inline SVG then one
+// literal space and the actual failure title. The SVG bottom shares the
+// UI line baseline, not the centre of a line-height box (shell.css:1898–1906).
+#[test]
+fn job236_persistence_failure_head_uses_one_inline_space_and_the_text_baseline() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let rt=job236_failed_window(true);
+    let nodes=rt.elements();
+    let shield=find(&nodes,"ledger-persistence-card-shield");
+    let title=find(&nodes,"ledger-persistence-card-title");
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(shield.rect[2..],[13.0,13.0]);
+    assert_eq!(title.text.as_deref(),Some(locust_core::ledger_failure::TITLE));
+    assert_eq!(title.text_style,Some(l.ty.control));
+    let space=rune::text::advance(" ",l.ty.control);
+    assert!((title.rect[0]-shield.rect[0]-shield.rect[2]-space).abs()<0.6,
+        "shield {:?}, title {:?}, one space {space}",shield.rect,title.rect);
+    let mut fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let line=fonts.layout_rich(title.text.as_deref().unwrap(),&[],l.ty.control,1.0,None);
+    let baseline=line.lines().next().unwrap().metrics().baseline;
+    assert!((shield.rect[1]+shield.rect[3]-title.rect[1]-baseline).abs()<0.75,
+        "shield {:?}, title {:?}, baseline {baseline}",shield.rect,title.rect);
+    eprintln!("failure shield {:?}; title {:?}; CSS space {space}; text baseline {baseline}",shield.rect,title.rect);
+}
+
+// Thread.tsx:760 and :763; shell.css:9461–9465. Although only the title
+// carries the redundant lc-mono class, both metadata spans are mono.
+// Measure both actual runs against the same mono advance and their line box.
+#[test]
+fn job236_durable_receipt_title_and_restoration_are_both_mono_metadata() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let rt=job236_failed_window(false);
+    let nodes=rt.elements();
+    let title=find(&nodes,"receipt-title");
+    let restored=nodes.iter().find(|e|e.text.as_deref()==Some("restored from local ledger")).unwrap();
+    let l=crate::look::controls::Look::new(true);
+    let mono=type_::COMMAND_NOTE.mono();
+    let mut fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    for words in [title,restored] {
+        let text=words.text.as_deref().unwrap();
+        let (w,h)=fonts.measure(text,mono,1.0);
+        let (plain,_)=fonts.measure(text,type_::COMMAND_NOTE,1.0);
+        assert!((plain-w).abs()>2.0,"independent faces really differ for {text}");
+        assert_eq!(words.text_style,Some(mono));
+        assert_eq!(words.text_color,Some(l.c("text-muted")));
+        assert!((words.rect[2]-w).abs()<0.75&&(words.rect[3]-h).abs()<0.75,"{text}: {:?} vs {w}×{h}",words.rect);
+        assert!(words.visible.iter().zip(words.rect).all(|(a,b)|(a-b).abs()<0.75),"{text} clipped");
+        eprintln!("durable metadata {text:?}: actual {:?}, mono {w}×{h}, UI width {plain}",words.rect);
+    }
+    assert!((title.rect[1]+title.rect[3]/2.0-restored.rect[1]-restored.rect[3]/2.0).abs()<0.75);
+}
+
+#[inline(never)]
+fn job236_failed_window(persistence:bool)->Box<rune::Runtime<State>> {
+    let mut s=State::default();
+    let snapshot=Snapshot{turn_metas:vec![meta()],tip:"mission_8f3a91c2d4".into(),failed:true,..Default::default()};
+    if persistence {
+        s.ledger_failures.insert(snapshot.tip.clone(),locust_core::ledger_failure::sentence(Some("The record could not be appended.")));
+    }
+    s.ledger=Some(LedgerPane {
+        cold_tip:None,
+        header:Teammate{id:"tm_wren".into(),name:"Wren".into(),role:"Engineer".into(),runtime:None,model:None,account:None,busy:false,runs_in:"local".into(),folder:None},
+        conversation:Conversation{conversation_id:Some(snapshot.tip.clone()),turns:Vec::new()},
+        items:failed_items(),dir:std::path::PathBuf::new(),worker:None,snapshot,due:0.0,loading:false,
+        after_tip:None,after_tip_deadline:None,backoff:0.0,
+    });
+    let mut rt=Box::new(rune::Runtime::with_text(s,|s,_|message_column(&s.ledger.as_ref().unwrap().items,"Wren",&Palette::new(true),s),
+        (800.0,1800.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    rt
+}
+
+// Thread.tsx:2121–2132: provider, process and plan are different sentences,
+// one suggested route, held during another run. The approved 26 Nov
+// limit consolidation only moves the plan action into its amber card;
+// the additional agent chooser is also a decided Native difference.
+#[test]
+fn job237_carry_on_renders_each_reason_and_its_one_suggested_action() {
+    for (why,expected) in [
+        ("provider","Claude Code stopped on an error before it did anything, so another agent can do the task from the start."),
+        ("process","Claude Code stopped because its process failed. The next agent is told to reconcile unfinished actions before carrying on."),
+        ("plan","What it did is kept, and the next agent is told what was done and what is left."),
+    ] {job237_measure_carry_reason(why,expected);}
+}
+
+#[inline(never)]
+fn job237_measure_carry_reason(why:&str,expected:&str) {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let items=if why=="plan" {limited_items()}else{vec![
+        Item::User("Do the looks pass".into()),
+        Item::Note{level:"error".into(),text:"Claude Code stopped".into()},
+        Item::CarryOn{conversation_id:"mission_8f3a91c2d4".into(),from:"claude".into(),why:why.into()}
+    ]};
+    let mut rt=window(items,|_,s|with_offer(s));
+    rt.frame(0.1);
+    let l=crate::look::controls::Look::new(true);
+    let nodes=rt.elements();
+    let note=nodes.iter().find(|e|e.text.as_deref()==Some(expected)).expect("the reason's precise words");
+    let press=find(&nodes,"carry-on-button");
+    assert_eq!(nodes.iter().filter(|e|e.key.as_deref()==Some("carry-on-button")).count(),1);
+    assert_eq!((press.label.as_deref(),press.role),(Some("Carry on with Codex CLI"),"button"));
+    assert_eq!((press.rect[3],press.fill,press.border),(28.0,l.c("lime-tint"),l.c("lime-border")));
+    assert_eq!((note.text_style.unwrap().size,note.text_color),(13.0,Some(l.c("text-muted"))));
+    assert!(note.rect[0]+note.rect[2]<=press.rect[0]-12.0+0.75);
+    assert!((note.rect[1]+note.rect[3]/2.0-press.rect[1]-press.rect[3]/2.0).abs()<0.75);
+    if why=="plan" {assert!(inside(press,card_of(&nodes)),"the approved single amber card");}
+    eprintln!("carry {why}: reason {:?}, actual suggested button {:?}",note.rect,press.rect);
+    rt.update(|s,_|s.ledger.as_mut().unwrap().snapshot.running=true);
+    rt.frame(0.1);
+    assert!(rt.find("carry-on-button").is_none(),"no suggested action while another turn is in progress");
+}
+
+fn agent(id: &str, ready: bool) -> locust_core::agents::Found {
+    use locust_core::agents::{Auth, Found, Probe};
+    Found {
+        id: id.into(), display_name: id.into(), installed: true, version: None,
+        auth: if ready { Auth::Authenticated } else { Auth::Unauthenticated }, ready,
+        status: if ready { Probe::Ready } else { Probe::AuthRequired },
+        unsupported_note: None, through_cli: true, checking: false,
+    }
+}
+
+const AHEAD: &str = "What it did is kept. Try again when your usage resets, or connect another AI agent in Settings to carry on now.";
+const UNKNOWN: &str = "What it did is kept. Try again when usage is available, or connect another AI agent in Settings to carry on now.";
+const PAST: &str = "What it did is kept. The reset time has passed, so you can try again.";
+
+/// The newest turn at its limit, read `hours` from its reset, with these agents found.
+fn at_the_limit(items: Vec<Item>, hours: i64, agents: Option<Vec<locust_core::agents::Found>>) -> Box<rune::Runtime<State>> {
+    let reset = chrono::DateTime::parse_from_rfc3339("2026-11-26T01:30:00Z").unwrap().timestamp_millis();
+    window(items.clone(), move |snapshot, s| {
+        s.scene_live_now_ms = Some(reset + hours * 3_600_000);
+        s.settings_panel.agents = agents;
+        snapshot.items = items;
+        s.carry_offer = crate::carry_offer_for(s, snapshot);
+    })
+}
+
+/// What the row under the limit says: the one line that begins with what is kept.
+fn kept(rt: &rune::Runtime<State>) -> String {
+    let lines: Vec<_> = words(&rt.elements()).into_iter().filter(|w| w.contains("What it did is kept")).collect();
+    assert_eq!(lines.len(), 1, "said once: {lines:?}");
+    lines[0].clone()
+}
+
+fn drawn_key(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn a_limit_nobody_can_carry_on_says_when_to_try_again() {
+    let only = || Some(vec![agent("claude", true)]);
+    let mut unknown = limited_items();
+    unknown[1] = Item::Limit { kind: "quota-exhausted".into(), text: "5-hour window 100% used".into() };
+    for (items, hours, line) in [(limited_items(), -2, AHEAD), (unknown, -2, UNKNOWN), (limited_items(), 2, PAST)] {
+        let rt = at_the_limit(items, hours, only());
+        assert_eq!(kept(&rt), line);
+        assert!(!drawn_key(&rt, "carry-on-button"));
+        assert!(!drawn_key(&rt, "carry-on-choose-another"), "its list would be empty");
+        assert!(inside(rt.elements().iter().find(|e| e.text.as_deref() == Some(line)).unwrap(), card_of(&rt.elements())));
+    }
+}
+
+#[test]
+fn connecting_an_agent_puts_the_button_where_the_line_was() {
+    let mut rt = at_the_limit(limited_items(), -2, Some(vec![agent("claude", true), agent("codex", false)]));
+    assert_eq!(kept(&rt), AHEAD);
+    rt.update(|s, _| {
+        s.settings_panel.agents = Some(vec![agent("claude", true), agent("codex", true)]);
+        crate::refresh_carry_offer(s);
+    });
+    rt.frame(0.0);
+    assert!(drawn_key(&rt, "carry-on-button") && drawn_key(&rt, "carry-on-choose-another"));
+    assert_eq!(kept(&rt), "What it did is kept, and the next agent is told what was done and what is left.");
+}
+
+#[test]
+fn the_line_waits_until_the_installed_agents_are_known() {
+    let mut half = agent("codex", false);
+    half.checking = true;
+    for agents in [None, Some(vec![agent("claude", true), half])] {
+        let rt = at_the_limit(limited_items(), -2, agents);
+        assert!(kept(&rt).starts_with("What it did is kept, and the next agent"), "{}", kept(&rt));
+    }
+}
+
+#[test]
+fn an_agent_at_its_own_limit_can_still_be_chosen_by_hand() {
+    let mut rt = at_the_limit(limited_items(), -2, Some(vec![agent("claude", true), agent("codex", true)]));
+    rt.update(|s, _| {
+        s.limited_runtimes.insert("codex".into(), "resets at 6pm".into());
+        crate::refresh_carry_offer(s);
+    });
+    rt.frame(0.0);
+    assert_eq!(kept(&rt), AHEAD);
+    assert!(drawn_key(&rt, "carry-on-choose-another") && !drawn_key(&rt, "carry-on-button"));
+}
+
+#[test]
+fn a_turn_that_finished_after_its_limit_says_nothing_about_trying_again() {
+    let mut items = limited_items();
+    items.truncate(2);
+    items.push(Item::Assistant { item_id: "said".into(), text: "Done.".into(), r#final: true });
+    let rt = at_the_limit(items, -2, Some(vec![agent("claude", true)]));
+    assert!(words(&rt.elements()).iter().all(|w| !w.contains("What it did is kept") && !w.contains("ry again")), "{:?}", words(&rt.elements()));
+}
+
+/// OpenAI's own sentence ends in advice; the row under it gives better advice, and the two never stand together.
+#[test]
+fn the_advice_after_a_spent_plan_is_given_once() {
+    let said = locust_core::provider_error::provider_error_sentence(r#"{"error":{"message":"No credits left","code":"insufficient_quota"},"status":429}"#, Some("codex"));
+    assert!(said.ends_with(locust_core::provider_error::USAGE_LIMIT_ADVICE), "{said}");
+    let items = || vec![
+        Item::User("Do the looks pass".into()),
+        Item::Note { level: "error".into(), text: said.clone() },
+        Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "codex".into(), why: "plan".into() },
+    ];
+    let rt = at_the_limit(items(), -2, Some(vec![agent("codex", true)]));
+    let w = words(&rt.elements());
+    assert!(w.iter().any(|x| x == "OpenAI reported that its usage limit has been reached."), "{w:?}");
+    assert_eq!(kept(&rt), format!("Codex CLI ran out of its plan. {UNKNOWN}"));
+    assert_eq!(w.iter().filter(|x| x.contains("when usage is available")).count(), 1, "{w:?}");
+    // With somebody to carry it on, the provider's sentence is whole.
+    let rt = at_the_limit(items(), -2, Some(vec![agent("codex", true), agent("claude", true)]));
+    assert!(words(&rt.elements()).iter().any(|x| *x == said));
+}
+
+/// Provider and process stops keep their words, whoever is there to carry on.
+#[test]
+fn a_stop_that_was_not_the_plan_keeps_its_own_words() {
+    for why in ["provider", "process"] {
+        let items = vec![
+            Item::User("Do the looks pass".into()),
+            Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "claude".into(), why: why.into() },
+        ];
+        let rt = at_the_limit(items, -2, Some(vec![agent("claude", true)]));
+        let sentence = locust_core::carry_on::stopped_sentence("claude", why);
+        assert!(words(&rt.elements()).iter().any(|w| *w == sentence));
+        assert!(drawn_key(&rt, "carry-on-choose-another"));
+    }
 }

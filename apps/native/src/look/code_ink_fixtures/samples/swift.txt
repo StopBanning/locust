@@ -1,0 +1,30 @@
+import Foundation
+
+struct Task {
+    let id: Int
+    var name: String
+    var done = false
+    var label: String {
+        "\(id): \(name)"
+    }
+}
+
+// Save unfinished work.
+func save(_ rows: [Task], to url: URL) throws {
+    let content = rows.filter { !$0.done }
+        .map(\.label)
+        .joined(separator: "\n")
+    try content.write(to: url, atomically: true, encoding: .utf8)
+}
+
+let rows = [
+    Task(id: 7, name: "Café"),
+    Task(id: 8, name: "Review", done: true)
+]
+let path = URL(fileURLWithPath: "./report.txt")
+do {
+    try save(rows, to: path)
+    print("Saved \(rows.count) rows")
+} catch {
+    print("Could not save: \(error.localizedDescription)")
+}

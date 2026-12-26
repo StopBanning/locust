@@ -3064,7 +3064,7 @@ pub fn propose_tidy_from(
                 }
                 let sources: Vec<Value> = found.into_iter().flatten().collect();
                 if sources.iter().map(place).collect::<std::collections::HashSet<_>>().len() > 1 {
-                    refused.push("A suggested merge joined memories kept in different places -- this folder and everywhere.".into());
+                    refused.push("A suggested merge joined memories kept in different places — this folder and everywhere.".into());
                     continue;
                 }
                 let same: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();

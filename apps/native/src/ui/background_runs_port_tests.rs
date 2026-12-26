@@ -431,12 +431,16 @@ fn the_live_dot_breathes_and_stops_asking_for_frames_once_the_run_ends() {
     let a = alpha(&rt);
     assert!((a - 0.35).abs() < 0.02, "first pose: {a}");
     for _ in 0..18 {
-        assert!(rt.frame(0.05));
+        // Drawn 30 times a second: the next pose is a wake on the clock, not the screen's every frame.
+        let more = rt.frame(0.05);
+        assert!(more || rt.wake_deadline().is_some());
     }
     let a = alpha(&rt);
     assert!((a - 1.0).abs() < 0.02, "midpoint: {a}");
     for _ in 0..18 {
-        assert!(rt.frame(0.05));
+        // Drawn 30 times a second: the next pose is a wake on the clock, not the screen's every frame.
+        let more = rt.frame(0.05);
+        assert!(more || rt.wake_deadline().is_some());
     }
     let a = alpha(&rt);
     assert!((a - 0.35).abs() < 0.02, "end pose: {a}");

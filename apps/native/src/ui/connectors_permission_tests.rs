@@ -127,8 +127,9 @@ fn the_connectors_pane_names_each_state_and_draws_the_switch_before_health() {
                 near(fold.rect[1] - lede.rect[1] - lede.rect[3],
                     10.0);
                 assert!(fold.rect[3] >= type_::BODY.line_height);
-                near(row.rect[1] - fold.rect[1] - fold.rect[3],
-                    px(".lc-settings__pane .lc-settingcard {", "margin-top:"));
+                // Job232 fixes the reference's 4pt inter-block margin
+                // when these two elements appear to touch.
+                near(row.rect[1] - fold.rect[1] - fold.rect[3],l.t.px("space-4"));
                 near(health.rect[1] - row.rect[1] - row.rect[3], l.t.px("space-6"));
                 near(element(&rt, "connector-empty-note").rect[1] - health.rect[1], type_::LABEL.size);
                 near(row.rect[3], px("\n.lc-settingrow {", "min-height:"));

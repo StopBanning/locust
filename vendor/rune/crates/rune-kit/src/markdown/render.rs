@@ -10,6 +10,8 @@ pub(super) struct Renderer {
     pub(super) highlights: Vec<(Vec<Range<usize>>, Highlight)>,
     pub(super) reveal: f32,
     pub(super) streaming: bool,
+    pub(super) tail_rule: Option<(f32,f32,f32,Color)>,
+    pub(super) tail_active: Cell<bool>,
     pub(super) on_link: Option<LinkWire>,
     pub(super) on_link_secondary: Option<SecondaryWire>,
     pub(super) link_look: Option<LinkLook>,
@@ -246,7 +248,10 @@ impl Renderer {
                 Style::Em if prose => sp = s.emphasis_span_drawn(a, b),
                 Style::Em => sp.italic = true,
                 Style::LinkNote => sp = s.link_note_drawn(a, b, base),
-                Style::LinkStatus => sp = sp.size(base * 0.82).weight(500.0),
+                Style::LinkStatus => {
+                    let plain = inl.links.iter().find(|l| l.1==a).and_then(|l| self.link_status.as_ref()?.as_ref()(&l.2,base)).is_some_and(|(_,_,style)|style.height==0.0);
+                    sp = if plain { sp.size(base*0.86).weight(400.0) } else { sp.size(base*0.82).weight(500.0) };
+                },
                 Style::Strike | Style::Link => unreachable!(),
             }
             out.push(sp);
@@ -341,7 +346,15 @@ impl Renderer {
         // Locust patch: a hash, a token or a long address breaks inside itself rather than running past the column, as a
         // page's `overflow-wrap: break-word` does. Only a line holding one asks, so every other keeps its own wrapping.
         let e = if has_long_word(&inl.text) { e.wrap_anywhere() } else { e };
-        self.select_inline(e, inl, map, style.size)
+        let e = self.select_inline(e, inl, map, style.size);
+        self.tail_rule_on(e)
+    }
+
+    /// No copy or name is added; the actual final line reserves the rule's advance.
+    fn tail_rule_on(&self, e: El) -> El {
+        if let Some((w,gap,h,ink))=self.tail_rule.filter(|_|self.tail_active.get()) {
+            e.inline_tail_rule(w,gap,h,ink)
+        } else {e}
     }
 
     /// `blocks` in a column, spaced by their collapsed margins. A heading's bottom margin alone
@@ -359,6 +372,11 @@ impl Renderer {
         if let Some(f) = flow { c = c.gap(f.gap); }
         let mut after_heading = false;
         let names = rendered_keys(blocks.len(), keys);
+        if top_level && blocks.is_empty() && let Some((w,gap,h,ink))=self.tail_rule {
+            let above = self.s.body.line_px() - rune::text::line_descent(self.s.body) - h;
+            return c.child(row().w_full().h(self.s.body.line_px())
+                .child(el().size(w,h).offset(gap,above.max(0.0)).fill(ink).pixel_snap(false).a11y_hidden()));
+        }
         let empty = BlockMap::None;
         for ((i, b), key) in blocks.iter().enumerate().zip(names) {
             // A fence still arriving with no lines yet (its language may be half written:
@@ -390,6 +408,7 @@ impl Renderer {
                 self.current_block_key.replace(key.clone().into());
             }
             // Locust patch: a list item's first paragraph in the list font, where one is set.
+            self.tail_active.set(top_level && i+1==blocks.len() && matches!(b,Block::Para(_)|Block::Code(_)));
             let shown = match (b, self.s.list_body) {
                 (Block::Image { src, alt, title }, _) => {
                     let Some(shown) = self.image(src, alt, title) else { continue };
@@ -404,6 +423,7 @@ impl Renderer {
                 }
                 _ => self.block(b, maps.get(i).unwrap_or(&empty)),
             };
+            self.tail_active.set(false);
             let blanks = if top_level { i.checked_sub(1).and_then(|z| self.prose_blanks.get(z)).copied().unwrap_or(0) } else { 0 };
             // The column already contributes its ordinary gap. Replace it only at a
             // written prose boundary, not whenever a following block was separated in source.
@@ -431,7 +451,7 @@ impl Renderer {
             None => (s.code_block_fill, s.code_block_border, s.code_text.unwrap_or(s.text)),
         };
         let spans = if shell.is_some() { Vec::new() } else { self.syntax_spans(code, source) };
-        let body = self.with_reveal(tabbed(code, spans, highlights, s.code_block).font(s.code_block).color(ink));
+        let body = self.tail_rule_on(self.with_reveal(tabbed(code, spans, highlights, s.code_block).font(s.code_block).color(ink)));
         let (radius, stroke) = s.code_card.map_or((6.0, 0.5), |card| (card.radius, card.stroke));
         let frame = col().role("code").w_full().radius(radius).fill(fill).border(stroke, border);
         let frame = if s.code_card.is_some() { frame.clip_rounded(radius) } else { frame };

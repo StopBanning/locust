@@ -181,11 +181,37 @@ fn general_leaves_electrons_section_margin_between_the_standalone_settings() {
     let rt = drawn(general());
     let nodes = rt.elements();
     let keys = ["Startup", "Updates", "Report a problem", "Help"].map(section_key);
+    // The contact boxes have the same external margin, rather than a
+    // child margin plus the stack gap (28) or merely the stack gap (8).
+    let contact_keys = [DOOR_HEADING, crate::your_account_section::HEADING, crate::phone_section::HEADING, "Chat apps"].map(section_key);
+    for pair in contact_keys.windows(2) {
+        let r = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let (a, b) = (r(&pair[0]), r(&pair[1]));
+        assert!((b[1] - a[1] - a[3] - margin).abs() < 0.25, "{pair:?}: wrong section gap");
+    }
     let rects = keys.map(|key| nodes.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap().rect);
     for pair in rects.windows(2) {
         let gap = pair[1][1] - pair[0][1] - pair[0][3];
         assert!((gap - margin).abs() < 0.25, "expected {margin}px, drew {gap}px");
     }
+    // Screens.tsx:3479–3488: the remote row is inside the same box, not a
+    // separate section. The old fixture had no remote state and bypassed this
+    // actual box entirely. Measure the outside gap from the painted box.
+    let mut with_remote = general();
+    with_remote.remote_mcp=Some(locust_core::remote_mcp::RemoteMcpState {
+        enabled:false,address:None,apps:vec![],asking:vec![],message:None,
+    });
+    let rt=drawn(with_remote);
+    let nodes=rt.elements();
+    let r=|key:&str|nodes.iter().find(|e|!e.exiting && e.key.as_deref()==Some(key)).expect(key).rect;
+    let door=r("remote-mcp-door-box");
+    let remote=r("remote-mcp");
+    let next=r(&section_key(crate::your_account_section::HEADING));
+    assert!((door[1]+door[3]-(remote[1]+remote[3])-14.0).abs()<0.5,
+        "the remote row is inside the shared box's 14px bottom pad");
+    assert!((next[1]-door[1]-door[3]-margin).abs()<0.5,
+        "the actual drawn shared box leaves only the 20px section margin: door {door:?}, next {next:?}");
+
 }
 
 #[test]
@@ -292,5 +318,38 @@ fn minimum_width_general_contains_account_phone_and_scout_receipts() {
             "Scout refusal" => assert_eq!(get(names[0]).text.as_deref(), Some(format!("Last look: {refusal}").trim_end())),
             _ => {}
         }
+    }
+}
+
+// Screens.tsx:3663–3677 and shell.css:3788–3817,18802–18843.
+// Real Beta builds control in General, not a standalone approximation.
+#[test]
+fn job237_beta_builds_switch_has_electrons_on_and_off_track_and_knob() {
+    use locust_core::updates::AppUpdatePhase;
+    let _fonts=rune::text::with_families("Figtree","Geist Mono");
+    for on in [false,true] {
+        let mut s=general();
+        s.settings_panel.update.phase=AppUpdatePhase::Ready;
+        s.settings_panel.update.available_version=Some("1.2.3".into());
+        s.settings_panel.update.every_build=on;
+        let mut rt=Box::new(drawn(s));
+        rt.settle_all();rt.frame(0.016);
+        let all=rt.elements();
+        let track=all.iter().find(|e|!e.exiting&&e.key.as_deref()==Some("settings-update-beta-builds")).expect("actual Beta builds switch");
+        let path=format!("{}/",track.path);
+        let child=|key:&str|all.iter().find(|e|!e.exiting&&e.path.starts_with(&path)&&e.key.as_deref()==Some(key)).expect(key);
+        let knob=child("switch-knob");let ink=child("switch-knob-on-ink");
+        assert_eq!(track.role,"switch");assert_eq!(track.label.as_deref(),Some("Beta builds"));
+        assert!(track.visible[2]>0.0&&track.visible[3]>0.0&&knob.visible[2]>0.0&&knob.visible[3]>0.0);
+        assert_eq!([track.rect[2],track.rect[3]],[32.0,18.0]);
+        assert_eq!([knob.rect[2],knob.rect[3]],[14.0,14.0]);
+        assert_eq!(knob.radius,7.0);
+        assert!((knob.rect[0]-track.rect[0]-if on {16.0}else{2.0}).abs()<0.1);
+        assert!((knob.rect[1]-track.rect[1]-2.0).abs()<0.1);
+        let l=crate::look::controls::Look::new(true);
+        assert_eq!(crate::look::controls::switch_track_is_on(&all,track,&l),on);
+        assert_eq!(knob.fill,l.c("switch-knob"));
+        assert_eq!(ink.fill,l.c("switch-knob-on"));
+        assert!((ink.opacity-if on {1.0}else{0.0}).abs()<0.001);
     }
 }

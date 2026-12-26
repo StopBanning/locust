@@ -77,6 +77,10 @@ fn a_live_rooms_answer_clocks_wake_the_window_once_a_second() {
             }
         };
         animating = rt.frame(at - clock);
+        if animating && std::env::var_os("WAKE_WHY").is_some() {
+            println!("why {:.3} {:?} {:?}", at - start, rt.wake_audit_animations(),
+                rt.elements().iter().filter(|e| e.moving).map(|e| e.key.clone().unwrap_or_else(|| e.path.clone())).collect::<Vec<_>>());
+        }
         clock = at;
         frames.push(clock);
         seconds.push(rt.state.rooms.answer_clock_ms.expect("the room is live").div_euclid(1000));

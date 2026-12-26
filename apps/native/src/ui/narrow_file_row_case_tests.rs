@@ -49,6 +49,8 @@ fn long_file_label_yields_to_open_and_copy_at_narrow_width() {
     let filename = rect("fold/turn/file");
     let open = rect("turn/file/view");
     let copy = rect("turn/file/copy");
+    assert_eq!(open[2..], [26.0, 26.0]);
+    assert_eq!(copy[2..], [26.0, 26.0]);
     assert!(filename[2] > 0.0 && filename[0] + filename[2] <= open[0] + 1.0, "{filename:?} before {open:?}");
     assert!(open[2] > 0.0 && open[0] + open[2] <= copy[0] + 1.0, "{open:?} before {copy:?}");
     assert!(copy[2] > 0.0 && copy[0] + copy[2] <= card[0] + card[2] + 1.0, "{copy:?} inside {card:?}");

@@ -573,7 +573,12 @@ fn a_teammates_tab_is_underlined_2_in_its_hue_inside_its_foot() {
     });
     let ids: Vec<u64> = host(&rt).tabs.iter().map(|t| t.id).collect();
     let own = info(&rt, &format!("browser-tab-row-{}", ids[1]));
-    assert_eq!((own.border, own.border_width), (hue, 2.0), "the hue line");
+    let line = info(&rt, &format!("browser-tab-underline-{}", ids[1]));
+    assert_eq!(line.fill, hue, "the hue line is drawn");
+    close(line.rect[0], own.rect[0], "line starts at title edge");
+    close(right(line.rect), right(own.rect), "line ends at close edge");
+    close(bottom(line.rect), bottom(own.rect), "line is inside the tab");
+    close(line.rect[3], 2.0, "line height");
     let words = info(&rt, &format!("browser-tab-{}", ids[1]));
     close(bottom(words.rect), bottom(own.rect), "inset: the line takes no room under the tab");
     let shared = info(&rt, &format!("browser-tab-row-{}", ids[0]));
@@ -596,7 +601,10 @@ fn a_teammates_only_tab_is_as_wide_as_its_title_and_its_close() {
     });
     let id = host(&rt).tabs[0].id;
     let own = info(&rt, &format!("browser-tab-row-{id}"));
-    assert_eq!(own.border_width, 2.0, "it has its owner's line");
+    let line = info(&rt, &format!("browser-tab-underline-{id}"));
+    close(line.rect[3], 2.0, "it has its owner's line");
+    close(line.rect[0], own.rect[0], "the line begins with the tab");
+    close(right(line.rect), right(own.rect), "the line spans the tab");
     close(right(own.rect), right(info(&rt, &format!("browser-tab-close-{id}")).rect), "the line ends with the tab");
     assert!(right(info(&rt, "browser-tabs").rect) > right(own.rect) + 100.0, "the strip goes on beyond it");
 }

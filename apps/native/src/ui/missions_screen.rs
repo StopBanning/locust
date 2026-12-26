@@ -436,7 +436,10 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
             // shell.css:20333 `.lc-pickbar`.
             row()
                 .key("missions-pickbar")
-                .mx(l.t.px("space-6"))
+                // The list/filter band uses space-7. Give it its own room below
+                // the filters; the referee's zero top margin also crowded them.
+                .mx(l.t.px("space-7"))
+                .mt(l.t.px("space-3"))
                 .mb(l.t.px("space-3"))
                 .gap(l.t.px("space-4"))
                 .px(l.t.px("space-4"))

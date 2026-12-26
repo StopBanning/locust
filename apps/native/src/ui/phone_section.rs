@@ -64,6 +64,7 @@ const NIGHT_APPROVALS_LEDE: &str = "Let approvals and questions buzz in quiet ho
 const NIGHT_APPROVALS_LABEL: &str = "Let approvals buzz in quiet hours";
 /// One square of the code, in points.
 const SQUARE: f32 = 4.0;
+#[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_ASKS: &str =
     "The first time, Windows may ask whether Locust can use your network. Choose Allow, on private networks only.";
 
@@ -120,6 +121,8 @@ pub(crate) struct PhoneAnywhereLink {
     relay_url: Option<String>,
     github_user: Option<Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>>,
     computer_name: Option<String>,
+    #[cfg(test)]
+    host_name: Option<fn() -> Option<String>>,
     open_browser: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     /// A test's WebSocket client under the real line to the relay, in place of NSURLSession's.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1379,13 +1382,15 @@ fn make_anywhere(s: &mut State) -> Option<PhoneAnywhere> {
     let relay_override = s.phone_anywhere_link.relay_url.clone();
     let connect = s.phone_anywhere_link.connector.clone().unwrap_or_else(|| default_connector(&s.phone_anywhere_link));
     let github_user = Some(s.phone_anywhere_link.github_user.clone().unwrap_or_else(|| Arc::new(locust_core::phone_anywhere::github_user)));
+    // Electron main/index.ts:10690,10938 both name os.hostname().
+    // Use the existing OS reader rather than depending on the shell that
+    // launched Locust. A Finder app need not inherit HOSTNAME.
     let computer_override = s.phone_anywhere_link.computer_name.clone();
+    let host_name: fn() -> Option<String> = locust_core::build_info::host_name;
+    #[cfg(test)]
+    let host_name = s.phone_anywhere_link.host_name.unwrap_or(host_name);
     let computer: Arc<dyn Fn() -> Option<String> + Send + Sync> = Arc::new(move || {
-        computer_override.clone().or_else(|| {
-            std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .ok()
-        })
+        computer_override.clone().or_else(host_name)
     });
     let desk: Arc<dyn DeskCallbacks> = desk_host(s, computer.clone());
     Some(PhoneAnywhere::new(PhoneAnywhereOptions {
@@ -2192,15 +2197,20 @@ fn qr(url: &str, label: &str, size: Option<f32>) -> Option<El> {
 }
 
 /// PhoneSettings.tsx uses boxed controls rather than a 30-point .lc-button except for Remove.
-/// shell.css:9095–9130.
+/// shell.css:9095–9130,9149–9156.
 pub(super) fn phone_boxed(l: &crate::look::controls::Look, words: &str, disabled: bool) -> El {
     let style = TextStyle { line_height: l.ty.control.size * 1.55, ..l.ty.control };
     let control = row().role("button").label(words.to_owned()).focusable(!disabled).disabled(disabled)
         .px(l.t.px("space-3")).py(l.t.px("space-2")).center_y().radius(l.t.px("radius-control"))
-        .border(1.0, l.c("border-control")).border_layout().fill(l.c("bg-control"))
+        .border(1.0, l.c(if disabled { "border-hairline" } else { "border-control" })).border_layout().fill(l.c("bg-control"))
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(text(words.to_owned()).font(style).color(l.c("text-secondary")));
+        .child(text(words.to_owned()).font(style).color(l.c(if disabled { "text-muted" } else { "text-secondary" })));
     if disabled { control } else { control.hover(l.c("hover-surface")).hover_border(l.c("border-hover")) }
+}
+
+// Both code routes use the same wrapping side seat (shell.css:24625).
+fn pairing_side() -> El {
+    col().key("phone-pair-side").grow(1.0).shrink().flex_basis(220.0).min_w(0.0).gap(8.0)
 }
 
 /// shell.css:24623–24625. The quiet zone is part of the 176px square, not added to it.
@@ -2320,10 +2330,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
             .message
             .as_deref()
             .unwrap_or(if anywhere.connected { CONNECTED_RELAY } else { CONNECTING_RELAY });
-        let mut side = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(8.0)
+        let mut side = pairing_side()
             .child(note(&l, status_line).key("phone-anywhere-status").role("status"));
         let is_desk_code = anywhere.code.as_ref().is_some_and(|c| c.desk);
         if let Some(code) = &anywhere.code {
@@ -2355,11 +2362,13 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         }
         if !is_desk_code {
             side = side.child(
-                row()
+                row().key("phone-open-browser-on-paragraph")
                     .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(col().grow(1.0).child(note(&l, OPEN_BROWSER_ON)))
+                    // The later settings note rule (25551–25562) governs this
+                    // paragraph as well as the off-state browser paragraph.
+                    .gap(l.t.px("space-5"))
+                    .center_y().justify_between()
+                    .child(col().grow(1.0).shrink().min_w(0.0).child(note(&l, OPEN_BROWSER_ON).key("phone-open-browser-on-words").max_w(f32::MAX)))
                     .child(
                         phone_boxed(&l, "Open in your browser", busy)
                             .key("phone-open-browser")
@@ -2395,7 +2404,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                 list = list.child(
                     row()
                         .w_full()
-                        .gap(l.t.px("space-4"))
+                        .gaps(l.t.px("space-3"), l.t.px("space-4"))
                         .py(l.t.px("space-3"))
                         .center_y().flex_wrap().role("listitem")
                         .key(format!("phone-device-{}", device.id))
@@ -2405,7 +2414,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                                 .child(text(device.name.clone()).font(l.ty.control).color(l.c("text-primary")))
                                 .child(text(device_state(device, now)).font(l.ty.body).color(l.c("text-muted")).wrap()),
                         )
-                        .child(row().center_y().gap(8.0)
+                        .child(row().key(format!("phone-desk-action-{}", device.id)).center_y().gap(8.0)
                             .child(text("Full window").font(l.ty.control).color(l.c("text-secondary")))
                             .child(crate::look::controls::switch(&l, desk_on, &desk_label, busy)
                                 .key(format!("phone-desk-{}", device.id))
@@ -2456,9 +2465,11 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     }
 
     if on && mode == PhoneMode::Wifi && let Some(url) = &phone.url {
-        let side = col().grow(1.0).min_w(0.0).gap(8.0)
-            .child(note(&l, WINDOWS_ASKS))
-            .child(note(&l, ANYONE))
+        let side = pairing_side();
+        // PhoneSettings.tsx:217 is specifically a Windows firewall prompt.
+        #[cfg(target_os = "windows")]
+        let side = side.child(note(&l, WINDOWS_ASKS));
+        let side = side.child(note(&l, ANYONE))
             .child(row().child(phone_boxed(&l, "New code", busy)
                 .key("phone-new-code").on_press(new_code)));
         let mut code_row = row().key("phone-pairing").w_full().gap(16.0).pt(12.0).flex_wrap().items_start();
@@ -2590,6 +2601,81 @@ mod tests {
 
     fn by_key<'a>(els: &'a [rune::ElementInfo], key: &str) -> Option<&'a rune::ElementInfo> {
         els.iter().find(|e| e.key.as_deref() == Some(key))
+    }
+
+    // PhoneSettings.tsx:198, shell.css:9149–9156: disconnected relay holds
+    // this actual boxed control; the enabled one keeps the ordinary ink/edge.
+    #[test]
+    fn job233_f_phone_boxed_control_paints_its_disabled_state() {
+        let look = crate::look::controls::Look::new(true);
+        for connected in [false, true] {
+            let els = render(off_wifi(), PhoneAnywhereSettings { enabled: true, connected, ..off_anywhere() });
+            let button = by_key(&els, "phone-github-btn").unwrap();
+            let words = els.iter().find(|e| !e.exiting && e.path.starts_with(&button.path)
+                && e.text.as_deref() == Some("Sign in with GitHub")).unwrap();
+            assert_eq!(button.focusable, connected);
+            assert_eq!(button.border, look.c(if connected { "border-control" } else { "border-hairline" }));
+            assert_eq!(words.text_color, Some(look.c(if connected { "text-secondary" } else { "text-muted" })));
+        }
+    }
+
+    // shell.css:24623–24630,25551–25562 and PhoneSettings.tsx:137–160.
+    // The QR and its 220px basis switch from beside one another to stacked.
+    #[test]
+    fn job233_f_phone_pairing_keeps_the_same_wrap_threshold_and_open_control_gap() {
+        for (width, stacked) in [(400.0,true),(460.0,false)] {
+            let mut s=State::default();
+            s.settings_panel.phone=Some(off_wifi());
+            s.phone_anywhere=Some(PhoneAnywhereSettings {enabled:true,connected:true,code:Some(sample_code()),..off_anywhere()});
+            let mut rt=Box::new(rune::Runtime::new(s,|s,_|section(s,&Palette::new(true)),(width,1200.0),rune::Env::new(true,1.0)));
+            rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+            let els=rt.elements();
+            let get=|key:&str|by_key(&els,key).unwrap().target;
+            let qr=get("phone-code");let side=get("phone-pair-side");
+            if stacked {
+                assert!(side[1]>=qr[1]+qr[3]+16.0-0.1);
+            } else {
+                assert!((side[1]-qr[1]).abs()<0.1);
+                assert!((side[0]-qr[0]-qr[2]-16.0).abs()<0.1);
+                assert!(side[2]>=220.0);
+            }
+            let button=get("phone-open-browser");let words=get("phone-open-browser-on-words");
+            assert!((button[0]-words[0]-words[2]-12.0).abs()<0.2);
+        }
+    }
+
+    // PhoneSettings.tsx:168, shell.css:24630: wrapped phone controls use
+    // six vertical points rather than their eight-point horizontal gap.
+    #[test]
+    fn job233_f_phone_device_wrapped_actions_have_six_point_row_gap() {
+        let mut wrapped = false;
+        for width in [188.0, 136.0] {
+            let mut s=State::default(); s.settings_panel.phone=Some(off_wifi());
+            s.phone_anywhere=Some(PhoneAnywhereSettings {enabled:true,connected:true,
+                devices:vec![PairedDeviceView{id:"fixture".into(),name:"Sample phone".into(),added:"2026-01-01T00:00:00.000Z".into(),seen:None,online:true,alerts:false,desk:None,github:false}],..off_anywhere()});
+            let mut rt=Box::new(rune::Runtime::new(s,|s,_|section(s,&Palette::new(true)),(width,1200.0),rune::Env::new(true,1.0)));
+            rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+            let els=rt.elements();
+            let device=els.iter().position(|e|e.key.as_deref()==Some("phone-device-fixture")).unwrap();
+            let mut children:Vec<_>=els.iter().filter(|e|e.parent==Some(device)&&!e.exiting).map(|e|e.target).collect();
+            assert_eq!(children.len(),3,"the device has its name, desk switch, and Remove");
+            children.sort_by(|a,b|a[1].total_cmp(&b[1]));
+            // Flex lines align their children centrally; the name and status
+            // may be taller than a desk switch sharing that line. Measure the
+            // union of every direct child in each line, not the shorter switch.
+            let mut lines:Vec<(f32,f32)>=Vec::new();
+            for [_,y,_,h] in children {
+                if let Some(row)=lines.last_mut().filter(|row|y<row.1-0.1) { row.1=row.1.max(y+h); }
+                else { lines.push((y,y+h)); }
+            }
+            if lines.len()>1 {
+                wrapped=true;
+                for pair in lines.windows(2) {
+                    assert!((pair[1].0-pair[0].1-6.0).abs()<0.2,"wrapped lines must be six points apart: {lines:?}");
+                }
+            }
+        }
+        assert!(wrapped,"the narrow device fixture must actually wrap a line");
     }
 
     #[test]
@@ -3365,10 +3451,11 @@ mod tests {
         rt
     }
 
-    fn headless_window_pending(
+    #[inline(never)]
+    fn headless_state(
         store: locust_core::store::Store,
         link: impl FnOnce(&mut PhoneAnywhereLink),
-    ) -> rune::Runtime<State> {
+    ) -> State {
         let mut s = State::default();
         s.browser.initialized = true;
         s.engine = Some(Kind::Native);
@@ -3380,14 +3467,21 @@ mod tests {
         // test running beside this one, and their cards would be told (and withdrawn) here.
         s.phone_anywhere_link.desk_engine = Some(Arc::new(|| (Vec::new(), Vec::new())));
         link(&mut s.phone_anywhere_link);
+        s
+    }
+
+    fn phone_test_view(s: &State, cx: &mut rune::Cx<State>) -> El {
+        observe_system_theme(s,cx.system_dark());
+        if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() }
+    }
+
+    fn headless_window_pending(
+        store: locust_core::store::Store,
+        link: impl FnOnce(&mut PhoneAnywhereLink),
+    ) -> rune::Runtime<State> {
         let mut rt = rune::Runtime::new(
-            s,
-            |s, cx| {
-                observe_system_theme(s,cx.system_dark());
-                if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() }
-            },
-            (1200.0, 1400.0),
-            rune::Env::new(true, 1.0),
+            headless_state(store,link), phone_test_view,
+            (1200.0, 1400.0), rune::Env::new(true, 1.0),
         );
         rt.update(|s, tx| {
             crate::poll(s, 0.0, tx);
@@ -5715,6 +5809,48 @@ mod tests {
         assert_eq!(urls2.len(), 2, "expected second opened browser URL, got {urls2:?}");
         assert!(urls2[1].ends_with(".d"), "second desk_code URL must end with .d: {}", urls2[1]);
         assert!(rt.state.phone_anywhere.as_ref().and_then(|a| a.code.as_ref()).is_some_and(|c| c.desk));
+    }
+
+    // main/index.ts:10690,10938: both receipts name the OS host, not a
+    // shell environment variable that a Finder launch need not inherit.
+    #[inline(never)]
+    fn named_computer_runtime(store: locust_core::store::Store, relay: &FakeRelay) -> Box<rune::Runtime<State>> {
+        let connector = relay.connector();
+        let state = headless_state(store, move |link| {
+            link.set_test_relay(connector, "https://relay.test", None);
+            link.host_name = Some(|| Some("Made-up workstation".into()));
+            link.set_test_open_browser(Arc::new(|_| {}));
+        });
+        Box::new(rune::Runtime::new(state, phone_test_view, (1200.0, 1400.0), rune::Env::new(true, 1.0)))
+    }
+
+    #[test]
+    fn job238_the_phone_sign_in_and_browser_hello_name_the_os_host() {
+        let (_root, store) = temp_store("phone-host-name");
+        let relay = FakeRelay::new();
+        let mut rt = named_computer_runtime(store, &relay);
+        rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+        rt.frame(0.0);
+        pump_until(&mut rt, "saved phone state receipt", |s| !s.phone_anywhere_link.phone_busy());
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+
+        // The actual Settings button asks the fake relay to open sign-in.
+        click_key(&mut rt, "phone-github-btn");
+        pump_until(&mut rt, "phone request receipt", |s| !s.phone_anywhere_link.phone_busy());
+        {
+            let frames = relay.frames.lock().unwrap();
+            let name = frames.iter().find(|f| f["t"] == "github-open").and_then(|f| f["name"].as_str());
+            assert_eq!(name, Some("Made-up workstation"), "the sign-in names this computer");
+        }
+
+        // A sealed hello through the paired browser's separate consumer
+        // gets the same host name, before taking the window or sending.
+        let browser = pair_desk_browser(&mut rt, &relay);
+        desk_frame(&relay, &browser, 1, serde_json::json!([{ "kind":"hello", "id":"os-name" }]));
+        pump_until(&mut rt, "the sealed hello", |_| job219_desk_answer(&relay, &browser, "os-name").is_some());
+        let answer = job219_read_value(&relay, &browser, "os-name");
+        assert_eq!(answer["computer"], "Made-up workstation", "the browser names this same computer");
     }
 
     #[test]

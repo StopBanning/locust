@@ -1,0 +1,31 @@
+diff --git a/report.txt b/report.txt
+index 1234567..89abcde 100644
+--- a/report.txt
++++ b/report.txt
+@@ -1,12 +1,13 @@
+ Weekly report
+ ============
+-Count: 2
++Count: 3
+
+ Tasks
+ -----
+ Draft
+-Review later
++Review today
++Publish
+
+ Notes:
+-Keep the old draft.
++Keep the original draft.
+ End.
+diff --git a/config.txt b/config.txt
+index 7654321..abcdef0 100644
+--- a/config.txt
++++ b/config.txt
+@@ -1,4 +1,4 @@
+ enabled=true
+-retry=2
++retry=3
+ output=report.txt
+ # local settings

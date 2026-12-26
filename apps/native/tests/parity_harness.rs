@@ -903,6 +903,20 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "Big Brother",
                 "2026-12-25"
             ],
+            [
+                "menu-folder,menu-mode,menu-model,menu-plus,thread-next",
+                "region:content/×",
+                "moved",
+                "Big Brother",
+                "2026-12-25"
+            ],
+            [
+                "thread-stopped",
+                "region:content/ran 2 commands · 1 did not report",
+                "moved",
+                "Big Brother",
+                "2026-12-25"
+            ],
         ])
     );
     let text = std::fs::read_to_string(Path::new(NATIVE).join("parity/differences.tsv")).unwrap();

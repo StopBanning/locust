@@ -1,0 +1,31 @@
+-- A local inventory.
+local tasks = {
+    { id = 7, name = "Café", done = false },
+    { id = 8, name = 'Review', done = true }
+}
+local function label(task)
+    return string.format("%d: %s", task.id, task.name)
+end
+
+local function save(path, rows)
+    local handle, err = io.open(path, "w")
+    if not handle then
+        return nil, err
+    end
+    local count = 0
+    for _, task in ipairs(rows) do
+        if not task.done then
+            handle:write(label(task), "\n")
+            count = count + 1
+        end
+    end
+    handle:close()
+    return count
+end
+
+local count, err = save("./report.txt", tasks)
+if count == nil then
+    print("Save failed: " .. err)
+else
+    print("Saved " .. count .. " rows")
+end

@@ -354,6 +354,12 @@ fn a_busy_providers_newest_note_holds_the_switch_under_its_words() {
     let [press] = presses.as_slice() else { panic!("one press, not {}", presses.len()) };
     let words = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some(BUSY)).max_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).unwrap();
     near(press.rect[0], words.rect[0], "the press starts where the words do");
+    let elements = rt.elements();
+    let body = &elements[words.parent.unwrap()];
+    let shield = elements.iter().find(|e| e.parent == body.parent && (e.rect[2]-12.0).abs()<0.02 && (e.rect[3]-12.0).abs()<0.02).expect("shield beside the note");
+    assert!(shield.rect[0] + shield.rect[2] <= words.rect[0]);
+    assert!((shield.rect[1] - words.rect[1]).abs() < 1.0, "shield and words share the top edge");
+
     near(press.rect[1] - (words.rect[1] + words.rect[3]), length(&css(".lc-diagnostic__body", "gap")), "the gap under the words");
     near(press.rect[3], length(&css(".lc-diagnostic__action", "height")), "its height");
     let label = said(&rt, "Stop and switch to Beam Free");

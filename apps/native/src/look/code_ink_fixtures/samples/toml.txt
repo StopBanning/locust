@@ -1,0 +1,30 @@
+# Local report preferences
+name = "Weekly report"
+version = 2
+enabled = true
+ratio = 0.25
+owner = "Example"
+tags = ["review", "local"]
+created = 2026-01-02T03:04:05Z
+
+[limits]
+max = 256
+retry = 3
+offset = -12
+
+[paths]
+input = "./notes.txt"
+output = './report.json'
+
+[[items]]
+id = 7
+title = "Café"
+done = false
+
+[[items]]
+id = 8
+title = "Review"
+done = true
+description = """
+A short entry.
+"""

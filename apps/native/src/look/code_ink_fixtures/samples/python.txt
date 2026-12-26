@@ -1,0 +1,30 @@
+from dataclasses import dataclass
+from pathlib import Path
+import json
+
+@dataclass
+class Task:
+    name: str
+    done: bool = False
+
+def load(path: Path) -> list[Task]:
+    """Read the saved tasks."""
+    with path.open(encoding="utf-8") as stream:
+        return [Task(**item) for item in json.load(stream)]
+
+def report(items: list[Task]) -> str:
+    # Skip completed work.
+    names = [task.name for task in items if not task.done]
+    return f"Pending ({len(names)}): {', '.join(names)}"
+
+def main() -> None:
+    target = Path("./tasks.json")
+    try:
+        rows = load(target)
+    except (OSError, ValueError) as exc:
+        print(f"Could not read: {exc}")
+        return
+    print(report(rows))
+
+if __name__ == "__main__":
+    main()

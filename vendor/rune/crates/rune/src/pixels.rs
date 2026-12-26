@@ -87,29 +87,37 @@ impl Pixels {
     /// and one upload of the latest image; a hidden or covered window catches up when it shows
     /// again. This is the streaming path: no decoding or mip generation, and a same-size
     /// frame reuses its atlas slot.
+    #[track_caller]
     pub fn set(&self, width: u32, height: u32, rgba: Vec<u8>) {
         assert_eq!(Some(rgba.len()), (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)), "rgba must hold width * height pixels");
-        {
+        let resized = {
             let mut frame = self.frame.lock().unwrap();
+            let resized = (frame.width, frame.height) != (width, height);
+            if !resized && frame.mips.is_none() && frame.rgba == rgba { return; }
             frame.width = width;
             frame.height = height;
             frame.rgba = rgba;
             frame.generation += 1;
             frame.mips = None;
-        }
-        self.source.notify();
+            resized
+        };
+        if resized { self.source.notify_layout(); } else { self.source.notify(); }
     }
 
+    #[track_caller]
     pub(crate) fn set_mips(&self, mips: Arc<crate::image::Decoded>) {
-        {
+        let resized = {
             let mut frame = self.frame.lock().unwrap();
-            frame.width = mips.mips[0].width;
-            frame.height = mips.mips[0].height;
+            let (width,height) = (mips.mips[0].width, mips.mips[0].height);
+            let resized = (frame.width, frame.height) != (width, height);
+            frame.width = width;
+            frame.height = height;
             frame.rgba.clear();
             frame.mips = Some(mips);
             frame.generation += 1;
-        }
-        self.source.notify();
+            resized
+        };
+        if resized { self.source.notify_layout(); } else { self.source.notify(); }
     }
 
     pub fn size(&self) -> (u32, u32) {

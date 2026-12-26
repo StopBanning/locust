@@ -1,0 +1,33 @@
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.io.IOException;
+import java.util.List;
+
+public class Report {
+    record Task(int id, String name, boolean done) {
+        String label() {
+            return id + ": " + name;
+        }
+    }
+
+    // Keep only unfinished rows.
+    static void save(Path path, List<Task> rows) throws IOException {
+        var lines = rows.stream()
+            .filter(task -> !task.done())
+            .map(Task::label)
+            .toList();
+        Files.write(path, lines);
+    }
+
+    public static void main(String[] args) {
+        var rows = List.of(
+            new Task(7, "Café", false),
+            new Task(8, "Review", true)
+        );
+        try {
+            save(Path.of("./report.txt"), rows);
+        } catch (IOException error) {
+            System.err.println(error.getMessage());
+        }
+    }
+}

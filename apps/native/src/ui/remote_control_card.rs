@@ -253,8 +253,7 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
             output = output.child(printed(&l, problem, "remote-control-problem", "alert"));
         }
         if state.truncated {
-            output = output.child(text(ONLY_THE_START).font(type_::BODY.lh(13.0 * 1.42))
-                .color(l.c("text-primary")).wrap());
+            output = output.child(crate::settings_panel::components::setting_lede(&l,"remote-control-truncated",ONLY_THE_START));
         }
         out = out.child(el().key("remote-control-output-rule").w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)))
             .child(output);

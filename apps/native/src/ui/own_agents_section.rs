@@ -402,14 +402,7 @@ fn rows(s: &State, l: &crate::look::controls::Look) -> El {
     if can_test {
         test_button = test_button.on_press(test);
     }
-    // shell.css:11317–11339: the transparent border still reserves a pixel on each side; it
-    // does not erase the fill. The primary button dims to 38%, unlike the 50% secondary action.
-    let add_disabled = !filled || card.busy;
-    let mut add_button = primary_button(l, "Add agent", add_disabled)
-        .px(l.t.px("space-6") + 1.0).key("acp-agent-add");
-    if add_disabled {
-        add_button = add_button.opacity(0.38);
-    }
+    let mut add_button = primary_button(l, "Add agent", !filled || card.busy).key("acp-agent-add");
     if filled && !card.busy {
         add_button = add_button.on_press(add);
     }

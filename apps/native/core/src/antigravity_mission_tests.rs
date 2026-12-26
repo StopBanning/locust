@@ -530,7 +530,7 @@ fn says_the_agent_may_be_asking_long_before_the_timeout_and_without_ending_the_r
         .expect("start");
     wait_until(|| {
         let said = crate::invariants::lock(&h.notices).join(" | ");
-        said.contains("write_to_file") && said.to_lowercase().contains("its own window")
+        said.contains("write_to_file") && said.contains("its own window, not here — if it is waiting on you, answer it there.")
     });
     assert!(h.service.has(&mission.run_id));
     assert!(

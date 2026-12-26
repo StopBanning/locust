@@ -358,7 +358,7 @@ fn with_background() -> State {
 fn in_the_background_counts_the_live_runs_and_opens_their_panel() {
     let mut rt = draw(with_background());
     let place = info(&rt, "sidebar-place-background");
-    assert_eq!(place.help.as_deref(), Some("In the background -- Claude turns that keep going if you close Locust"));
+    assert_eq!(place.help.as_deref(), Some("In the background — Claude turns that keep going if you close Locust"));
     words_in(&rt, "In the background", place.rect);
     assert_eq!(info(&rt, "sidebar-background-count").text.as_deref(), Some("3"), "working, blocked, unknown");
     rt.update(|s, _| s.cloud.open = true);
@@ -427,7 +427,7 @@ fn benchmarks_say_how_many_comparisons_were_run_again() {
     s.compare.compares = vec![first, again];
     let rt = draw(s);
     assert_eq!(info(&rt, "sidebar-place-benchmarks").help.as_deref(),
-        Some("Benchmarks -- every comparison you ran again, and which model leads it"));
+        Some("Benchmarks — every comparison you ran again, and which model leads it"));
     assert_eq!(info(&rt, "sidebar-benchmarks-count").text.as_deref(), Some("1"));
 }
 

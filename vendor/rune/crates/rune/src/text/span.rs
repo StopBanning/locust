@@ -152,6 +152,8 @@ impl PillMetrics {
 /// left once, with the low bit set on the box after the label.
 pub(super) const PILL_BOX: u64 = 1 << 62;
 pub(super) const SPAN_EDGE_BOX: u64 = 1 << 61;
+/// One inline box at the tail, with no text range of its own.
+pub(super) const TAIL_RULE_BOX: u64 = 1 << 60;
 
 /// Flattens overlapping [`Span`]s into non-overlapping elementary intervals so that Parley's
 /// single `Brush(Ink)` index per glyph run carries the combined colour, background, underline,

@@ -494,9 +494,10 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
         text(skill.name.clone()).font(reading(type_::REPLY_HEADING_2)).color(if held { p.muted } else { p.text }).wrap(),
     );
     if let Some(at) = &skill.kept_at {
-        name = name.child(text(if at == sha { "kept".to_owned() } else { format!("kept at {}", short(at)) })
-            .font(reading(type_::REPLY_CODE_BADGE))
-            .px(6.0).py(1.0).radius(crate::look::shape::SKILLS_FROM_GITHUB_SKILL_ROW_SURFACE).border(1.0, card_rule(p)).color(p.muted));
+        // SkillsFromGitHub.tsx:296 uses the late .lc-tag, not a mono code badge.
+        let l = crate::look::controls::Look::of(p);
+        let words = if at == sha { "Kept".to_owned() } else { format!("Kept at {}", short(at)) };
+        name = name.child(crate::look::controls::status_tag(&words, l.c("text-muted"), format!("skill-kept-dot-{}", skill.name), format!("skill-kept-text-{}", skill.name)));
     }
     let mut c = col().gap(2.0).grow(1.0).shrink().child(name);
     if let Some(d) = &skill.description {
@@ -622,7 +623,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .w_full()
                 .gap(6.0)
                 .center_y()
-                .py(11.0)
+                .min_h(44.0).py(11.0)
                 .key(format!("skills-kept-{}", kept.source))
                 .child(
                     col()

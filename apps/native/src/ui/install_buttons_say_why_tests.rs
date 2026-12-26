@@ -32,7 +32,11 @@ fn draw_home(found: Vec<Found>, npm_missing: bool) -> rune::Runtime<State> {
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
     let mut rt = rune::Runtime::with_text(
         s,
-        |s, _| crate::home_panel::home_view(s, &Palette::new(true)),
+        |s, cx| {
+            // The ordinary root observes this from Cx on every view (main.rs).
+            s.reduced_motion.set(cx.is_reduced_motion());
+            crate::home_panel::home_view(s, &Palette::new(true))
+        },
         (1215.0, 4000.0),
         rune::Env::new(true, 1.0),
         fonts,
@@ -158,7 +162,9 @@ fn offers_the_other_agents_behind_a_press_while_none_of_them_can_help() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
-    assert!(words(&rt).contains("needs a Cursor account"), "{}", words(&rt));
+    let need=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("agents-home-need-cursor")).unwrap();
+    assert_eq!(need.help.as_deref(), Some("ready to install · needs a Cursor account"));
+    assert!(!words(&rt).contains("needs a Cursor account"), "FirstLaunch.tsx:758–779 keeps the detail on hover");
 }
 
 #[test]
@@ -174,9 +180,29 @@ fn offers_an_agent_nobody_has_added_yet_as_ready_to_install_never_as_not_install
 #[test]
 fn shows_every_agent_again_the_moment_one_of_them_works() {
     // case: shows every agent again the moment one of them works
-    let warm = words(&panel(1, false));
-    assert!(warm.contains("needs a Cursor account"), "{warm}");
+    let rt=panel(1,false);
+    let warm=words(&rt);
+    let need=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("agents-home-need-cursor")).unwrap();
+    assert_eq!(need.help.as_deref(), Some("ready to install · needs a Cursor account"));
+    assert!(!warm.contains("needs a Cursor account"), "FirstLaunch.tsx:758–779 shows the state, not the account detail");
     assert!(!warm.contains("Locust can drive"), "{warm}");
+}
+
+/// FirstLaunch.tsx:808–826 and shell.css:6345–6349: Install is the row's last cell, on the name's own line.
+#[test]
+fn install_ends_the_row_it_belongs_to_and_adds_no_second_line() {
+    let rt = panel(1, false);
+    let at = |key: &str| {
+        let e = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
+        e.rect
+    };
+    for id in ["claude", "opencode"] {
+        let (row, install, need) = (at(&format!("agents-row-{id}")), at(&format!("agents-install-{id}")), at(&format!("agents-home-need-{id}")));
+        let middle = |r: [f32; 4]| r[1] + r[3] / 2.0;
+        assert!((middle(install) - middle(need)).abs() < 1.0, "{id}: Install {install:?} on the line of {need:?}");
+        assert!((row[0] + row[2] - install[0] - install[2] - 14.0).abs() < 1.0, "{id}: at the row's right edge, inside its padding: {install:?} in {row:?}");
+        assert!(row[3] < 50.0, "{id}: one line high, not {}", row[3]);
+    }
 }
 
 // ---- the deferral, on a machine that HAS some of them -----------------------------------------------------------
@@ -191,7 +217,12 @@ fn with_installed() -> rune::Runtime<State> {
         runtime("cursor", "Cursor", false),
         runtime("copilot", "GitHub Copilot", false),
     ];
-    draw_home(runtimes, false)
+    // Electron's fixture says the checking gave up: until then an agent may still answer, and nothing is put away.
+    let mut rt = draw_home(runtimes, false);
+    assert!(!words(&rt).contains("Locust can drive"), "FirstLaunch.tsx:607: not while one is still being asked");
+    rt.update(|s, _| s.settings_panel.agents_gave_up = true);
+    rt.frame(0.05);
+    rt
 }
 
 #[test]
@@ -272,4 +303,41 @@ fn home_shows_the_active_install_as_a_status_and_vendor_download_as_quiet_text()
     assert!(download.focusable && download.fill.a == 0.0 && download.border_width == 0.0);
     assert_eq!(download.label.as_deref(), Some("Get it ↗"));
     drop(release);
+}
+
+#[test]
+fn job231_home_checking_and_missing_dots_keep_distinct_drawn_states() {
+    let mut checking = runtime("codex", "Codex", false);
+    checking.installed = true;
+    checking.checking = true;
+    checking.status = Probe::ProbeFailed;
+    let mut rt = Box::new(draw_home(vec![checking, runtime("opencode","OpenCode",false)], false));
+    let dot = |rt:&rune::Runtime<State>, key:&str| rt.elements().into_iter()
+        .find(|e| !e.exiting&&e.key.as_deref()==Some(key)).unwrap();
+    // FirstLaunch.tsx:749–779; shell.css:7622–7635.
+    let waiting = dot(&rt,"agents-checking-dot-codex");
+    assert_eq!([waiting.rect[2],waiting.rect[3]],[6.0,6.0]);
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(waiting.fill,l.c("text-muted"));
+    assert!(waiting.loop_phase.is_some());
+    assert!(rt.find("agents-home-need-codex").is_none());
+    let missing=dot(&rt,"agents-missing-dot-opencode");
+    assert_eq!(missing.fill,l.c("lime"));
+    assert!(missing.loop_phase.is_none());
+    let need=dot(&rt,"agents-home-need-opencode");
+    assert_eq!(need.help.as_deref(),Some("ready to install · no account needed"));
+    assert!(words(&rt).contains("ready to install"));
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.016);
+    // Rune retains the previous loop registration in ElementInfo (elements.rs:330–334),
+    // but the reduced-motion policy samples a static pose. Test the drawn dot, not
+    // whether this bookkeeping entry has been evicted.
+    let resting = dot(&rt,"agents-checking-dot-codex");
+    assert!(!resting.moving);
+    for _ in 0..12 { rt.frame(0.1); }
+    let later = dot(&rt,"agents-checking-dot-codex");
+    assert!(!later.moving);
+    assert_eq!(later.rect, resting.rect);
+    assert_eq!(later.opacity, resting.opacity);
+    assert_eq!(later.fill, resting.fill);
 }

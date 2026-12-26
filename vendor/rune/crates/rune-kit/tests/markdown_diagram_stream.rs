@@ -51,7 +51,7 @@ fn an_open_mermaid_fence_is_a_diagram_drawn_from_its_complete_lines() {
     assert!(keys(&rt).iter().any(|k| k == "n:C"));
 
     // A type the subset doesn't draw streams as its source.
-    let mut rt = Runtime::new(("```mermaid\nkanban\n  Todo\n".to_owned(), true), view, (600.0, 800.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(("```mermaid\narchitecture-beta\n  service todo(server)[Todo]\n".to_owned(), true), view, (600.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
     assert!(keys(&rt).iter().any(|k| k == "source"));
 }

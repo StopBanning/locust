@@ -1,0 +1,31 @@
+use std::{fs, io, path::Path};
+#[derive(Debug, Clone)]
+struct Task {
+    id: u32,
+    name: String,
+    done: bool,
+}
+impl Task {
+    fn label(&self) -> String {
+        format!("{}: {}", self.id, self.name)
+    }
+}
+// Count the unfinished rows.
+fn pending(tasks: &[Task]) -> usize {
+    tasks.iter().filter(|task| !task.done).count()
+}
+fn save(path: &Path, tasks: &[Task]) -> io::Result<()> {
+    let mut lines = Vec::new();
+    for task in tasks {
+        if task.done { continue; }
+        lines.push(task.label());
+    }
+    fs::write(path, lines.join("\n"))?;
+    Ok(())
+}
+fn main() -> io::Result<()> {
+    let rows = vec![Task { id: 7, name: "Café".into(), done: false }];
+    println!("Pending: {}", pending(&rows));
+    save(Path::new("./report.txt"), &rows)?;
+    Ok(())
+}

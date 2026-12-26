@@ -516,8 +516,7 @@ fn teammates_line(s: &State, l: &crate::look::controls::Look, key: &str, fold: &
     let mut line = col().key(key.to_owned()).w_full().py(14.0);
     if divided {
         // The inset gradient is paint and adds no height (shell.css:25649–25655).
-        line = line.child(el().key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None)
-            .h(1.0).fill(l.c("text-primary").alpha(0.08)));
+        line = line.child(components::joined_rule(l).key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None));
     }
     line.child(components::setting_row(&format!("{key}-row"), words.grow(1.0).shrink().min_w(0.0), control))
         // The more specific --line rule at shell.css:13155–13158 wins.
@@ -532,8 +531,7 @@ fn door_line(l: &crate::look::controls::Look, key: &str, sub: bool, words: El, c
     let outer = col().key(key.to_owned()).w_full();
     if sub {
         outer.mt(14.0).pt(14.0)
-            .child(el().key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0)
-                .fill(l.c("text-primary").alpha(0.08)).a11y_hidden())
+            .child(components::joined_rule(l).key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None))
             .child(line)
     } else {
         outer.child(line)
@@ -1499,8 +1497,8 @@ fn appearance_row_active(s: &State, _heading: &'static str) -> bool {
 fn appearance_line(l: &crate::look::controls::Look, key: &str, first: bool, words: El, control: El) -> El {
     let mut wrapper = col().key(key.to_owned()).w_full().pb(14.0);
     if !first {
-        // Keep the existing native setting-line hairline token. The Electron box's divider is inset as well.
-        wrapper = wrapper.child(el().key(format!("{key}-hairline")).w_full().h(1.0).fill(l.c("border-hairline")));
+        // shell.css:25635–25640: this is the shared inset settings rule.
+        wrapper = wrapper.child(components::joined_rule(l).key(format!("{key}-hairline")).w_full());
     }
     wrapper.child(col().w_full().pt(if first { 0.0 } else { 13.0 })
         .child(components::setting_row(&format!("{key}-row"), words, control)))
@@ -1611,8 +1609,7 @@ fn face_preference(s: &State, l: &crate::look::controls::Look, first: bool, term
 // one-pixel rule painted over its top padding. The Liquid-only sub-row has the same rule.
 fn look_line_row(l: &crate::look::controls::Look, key: &str, words: El, control: El) -> El {
     col().key(key.to_owned()).w_full().pt(14.0)
-        .child(el().key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None)
-            .h(1.0).fill(l.c("text-primary").alpha(0.08)).a11y_hidden())
+        .child(components::joined_rule(l).key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None).a11y_hidden())
         .child(components::setting_row(&format!("{key}-row"), words, control))
 }
 
@@ -1813,7 +1810,10 @@ fn appearance_body(s: &State, p: &Palette) -> El {
         }
     }
     let mut page = col().key("settings-appearance-page").w_full()
-        // shell.css:25614–25645: the run of rows shares one rounded box, no boxes around individual settings.
+        // shell.css:25614–25645: the run of rows shares one rounded box.
+        // Screens.tsx:2064 puts the pagehead immediately before the Theme
+        // section: :13150–13152 specifically gives that section 4px top
+        // padding and wins over :25618's generic 14px.
         .child(components::settings_box(&l, "settings-theme", group).pt(l.t.px("space-2")).pb(0.0));
     if send_metal {
         page = page.child(col().key(section_key("Send button")).w_full().mt(20.0).child(send_metal_card(s, &l)));
@@ -2102,7 +2102,8 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 }
                 // Screens.tsx:3562–3689,3782–3807 and shell.css:25628–25636:
                 // the standalone tail has 20px between sections, including after Scout.
-                if matches!(heading, "Startup" | "Updates" | "Report a problem" | help_section::HEADING) {
+                if matches!(heading, crate::your_account_section::HEADING | crate::phone_section::HEADING | "Chat apps"
+                    | "Startup" | "Updates" | "Report a problem" | help_section::HEADING) {
                     section = section.mt(12.0); // The General stack already contributes 8px.
                 }
                 body = body.child(section.key(section_key(heading)));
@@ -2373,8 +2374,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let nav = col().key("settings-nav").role("navigation").label("Settings sections")
         .w(208.0).min_h(0.0).h_full().scroll(ScrollSpec { stick_bottom: false })
         .wheel_soft_stop().auto_scrollbar_lane(scrollbar.strip()).child(nav);
+    // A short Workspace page used to gain a full scrollbar lane over
+    // the other Settings cards. Keep that lane reserved there even while
+    // it fits (shell.css:6029–6036; Job232 corrects the width jump).
+    let workspace_lane=if page==Some(SettingsPageId::Workspace){scrollbar.strip()}else{0.0};
     let mut content = col().key("settings-pane").grow(1.0).min_h(0.0).min_w(0.0).h_full()
-        .pr(css.px("space-6")).scroll(ScrollSpec { stick_bottom: false }).wheel_soft_stop().auto_scrollbar_lane(scrollbar.strip());
+        .pr(css.px("space-6")+workspace_lane).scroll(ScrollSpec { stick_bottom: false }).wheel_soft_stop()
+        .auto_scrollbar_lane(if workspace_lane>0.0 {0.0}else{scrollbar.strip()});
     if let Some(page) = page {
         content = content.child(col().w_full().children(page_heading(page, &l)).child(page_body(s, p, page)).pb(22.0));
     }

@@ -909,7 +909,7 @@ fn poll_run(inner: &ServiceInner, run_arc: &Arc<Mutex<LiveRun>>) {
                     run_id: run.run_id.clone(),
                     mission_id: run.mission_id.clone(),
                     message: format!(
-                        "Antigravity has been on its own \"{tool}\" step for {mins} minute{plural} without reporting anything. It asks questions in its own window, not here -- if it is waiting on you, answer it there."
+                        "Antigravity has been on its own \"{tool}\" step for {mins} minute{plural} without reporting anything. It asks questions in its own window, not here — if it is waiting on you, answer it there."
                     ),
                 });
             }

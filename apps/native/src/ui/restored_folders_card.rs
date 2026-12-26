@@ -104,6 +104,7 @@ pub(super) fn choose_workspace(s: &mut State, tx: &mut Tx) {
     choose_workspace_in(s,tx,home.as_deref());
 }
 pub(super) fn choose_workspace_in(s: &mut State, tx: &mut Tx, home: Option<&Path>) {
+    s.workspace_notice=None;
     if let Some(home)=home {ask_scan(s,home,None);}
     crate::home_panel::choose_folder(tx);
 }
@@ -262,30 +263,34 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         .role("region")
         .label("Find restored folders")
         .w_full()
+        // App.tsx:10766–10783; shell.css:1891–1911,10609–10617.
         .gap(8.0)
-        .px(16.0)
-        .py(10.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .child(text(TITLE).font(l.ty.control).color(l.c("text-primary")));
+        .pl(22.0).pr(12.0)
+        .py(13.0)
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-card")).border_layout()
+        .child(el().key("restore-folders-rule").pin(Some(0.0),Some(0.0),None,Some(0.0))
+            .w(2.0).fill(l.c("border-card")).a11y_hidden())
+        .child(text(TITLE).font(type_::BODY).color(l.c("text-secondary")));
     for (index, m) in finding.matches.iter().enumerate() {
         let mut line = row()
             .key(format!("restore-folders-row-{index}"))
             .w_full()
             .gap(8.0)
             .center_y()
-            .child(text(m.path.clone()).font(l.ty.mono).color(l.c("amber-text")).shrink().wrap_anywhere());
+            .child(text(m.path.clone()).font(type_::BODY).color(l.c("text-secondary")).shrink().wrap_anywhere());
         let chosen = finding.choices.get(&m.id);
         if let Some(shown) = chosen.or(m.candidate.as_ref()) {
             let id = m.id.clone();
             let label = format!("Use {shown}{}", if chosen.is_some() { " ✓" } else { "" });
-            let use_it = crate::look::controls::ghost_button(&l, &label).key(format!("restore-folders-use-{index}"));
+            let use_it = crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral,working).key(format!("restore-folders-use-{index}"));
             line = line.child(if working { use_it.disabled(true).cursor(rune::Cursor::Default).hit() } else {
                 use_it.on_press(move |s: &mut State| { if !s.restore_applying { toggle(s, &id); } })
             });
         }
         let id = m.id.clone();
-        let choose = crate::look::controls::ghost_button(&l, "Choose…").key(format!("restore-folders-choose-{index}"));
+        let choose = crate::look::controls::button(&l, "Choose…", crate::look::controls::Tone::Neutral,working).key(format!("restore-folders-choose-{index}"));
         line = line.child(if working { choose.disabled(true).cursor(rune::Cursor::Default).hit() } else {
             choose.on_press_tx(move |s: &mut State, tx: &mut Tx| { if !s.restore_applying { pick(id.clone(), tx); } })
         });
@@ -296,7 +301,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let apply = crate::look::controls::button(&l, "Apply folders", crate::look::controls::Tone::Neutral, blocked)
         .key("restore-folders-apply");
     let apply = if blocked { apply.hit() } else { apply.on_press(start_apply) };
-    let later = crate::look::controls::ghost_button(&l, "Later").key("restore-folders-later");
+    let later = crate::look::controls::button(&l, "Later", crate::look::controls::Tone::Neutral,working).key("restore-folders-later");
     let later = if working { later.disabled(true).cursor(rune::Cursor::Default).hit() } else {
         later.on_press(|s: &mut State| { if !s.restore_applying { s.restore_folders = Finding::default(); } })
     };

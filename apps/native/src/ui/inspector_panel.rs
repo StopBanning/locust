@@ -122,7 +122,7 @@ fn detail_grid(l: &Look, facts: Vec<(&str, String, bool, &str)>, titles: &[(&str
     let description = prose(l, "text-description", 400.0);
     let label_width = facts.iter().map(|(label, _, _, _)| rune::text::measure(label, &[], label_style, None).0)
         .fold(0.0, f32::max);
-    let max_value = 60.0 * rune::text::measure("0", &[], description, None).0;
+    let max_value = crate::look::controls::ch_width(description,60.0);
     // Inspector.tsx gives the dl .lc-receipt--flush (no padding) and leaves its one-em margins.
     let mut grid = col().key("inspector-facts").w_full().mt(description.size).mb(description.size).gap(l.t.px("space-3"));
     for (label, value, mono, colour) in facts {

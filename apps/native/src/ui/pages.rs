@@ -93,6 +93,7 @@ pub(super) fn land_project_folder(s: &mut State, entry: locust_core::folders::Kn
     s.composer_mode = None;
     s.mode_menu = false;
     crate::named_project_send::chosen_folder(s);
+    s.workspace_notice=None;
     s.home.folder_path = Some(entry.path);
     s.home.folder_invented = false;
     if was_conversation {

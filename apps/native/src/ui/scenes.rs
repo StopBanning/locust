@@ -984,13 +984,25 @@ pub(super) fn live_event(kind: &str, payload: serde_json::Value) -> serde_json::
     serde_json::json!({ "type": kind, "occurredAt": "2026-11-26T12:00:00.000Z", "payload": payload })
 }
 
+/// Scene constructors and their live clocks use the very same virtual
+/// wall time when a mounted test explicitly pins it. The ordinary picture
+/// tool still uses the real wall clock.
+#[cfg(any(test, feature = "tooling"))]
+fn scene_wall_now() -> chrono::DateTime<chrono::Utc> {
+    #[cfg(test)]
+    if let Some(ms)=crate::messages::TEST_NOW_MS.get() {
+        return chrono::DateTime::from_timestamp_millis(ms).expect("fixture wall time");
+    }
+    chrono::Utc::now()
+}
+
 #[cfg(any(test, feature = "tooling"))]
 /// The live line a running turn shows, read from the runtime's own events by the same projection the real reader
 /// uses (`thread_view::live_line_in`, ledger.rs), the turn started `ago` seconds back so its clock reads as a turn's
 /// does. A scene that set `running` without this draws no live line, so no orb: the gap Big Brother's audit found in
 /// `ledger-live` and `native-live` (REVIEW-visual-live-rust-2026-11-26.md, finding 3).
 pub(super) fn live_from(s: &mut State, events: &[serde_json::Value], ago: i64) {
-    let started = (chrono::Utc::now() - chrono::Duration::seconds(ago)).to_rfc3339();
+    let started = (scene_wall_now() - chrono::Duration::seconds(ago)).to_rfc3339();
     if let Some(pane) = s.ledger.as_mut() {
         pane.snapshot.live = locust_core::thread_view::live_line_in(events, true, &started, false, None, false);
     }
@@ -1143,6 +1155,24 @@ pub(super) fn diagram_light_scene(s: &mut State) {
     s.appearance = Some(false);
 }
 
+/// The kinds that are not boxes and arrows: a tree of files and a packet's fields.
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn diagram_kinds_scene(s: &mut State) {
+    diagram_scene(s);
+    if let Some(pane) = &mut s.ledger {
+        pane.items[0] = ledger::Item::User("Show me the files and the header.".into());
+    }
+    if let Some(ledger::Item::Assistant { text, .. }) = s.ledger.as_mut().and_then(|pane| pane.items.last_mut()) {
+        *text = "The files:\n\n```mermaid\ntreeView-beta\n  src/\n    main.rs ## where it starts\n    ui/\n      list.rs :::highlight ## changed today\n  README.md\n```\n\n```mermaid\npacket-beta\n  title Header\n  0-3: \"Version\"\n  4-7: \"Length\"\n  8-31: \"Data\"\n```\n".into();
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn diagram_kinds_light_scene(s: &mut State) {
+    diagram_kinds_scene(s);
+    s.appearance = Some(false);
+}
+
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn math_scene(s: &mut State) {
     ledger_scene(s, false, false);
@@ -1285,6 +1315,33 @@ pub(super) fn carry_on_scene(s: &mut State) {
 #[cfg(any(test, feature = "tooling"))]
 pub(super) fn carry_on_light_scene(s: &mut State) {
     carry_on_scene(s);
+    s.appearance = Some(false);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+/// The newest turn hit its limit and nobody can carry it on: Codex is the only agent on the computer.
+pub(super) fn limit_alone_scene(s: &mut State) {
+    use locust_core::agents::{Auth, Found, Probe};
+    reply_code_scene(s);
+    if let Some(pane) = &mut s.ledger {
+        pane.items.truncate(2);
+        pane.items.push(ledger::Item::Limit { kind: "quota-exhausted".into(), text: "5-hour window 100% used \u{b7} resets 2026-12-01T03:30:00.000Z".into() });
+        pane.items.push(ledger::Item::CarryOn { conversation_id: "mission_scene".into(), from: "codex".into(), why: "plan".into() });
+        pane.snapshot.turn_metas = vec![ledger::Metadata { mission_id: "mission_scene".into(), runtime: "codex".into(), ..Default::default() }];
+        pane.snapshot.running = false;
+        pane.after_tip = None;
+    }
+    s.flight = None;
+    s.carry_offer = None;
+    s.scene_live_now_ms = Some(1_796_083_200_000);
+    s.settings_panel.agents = Some(vec![Found {
+        id: "codex".into(), display_name: "Codex CLI".into(), installed: true, version: None, auth: Auth::Authenticated, ready: true,
+        status: Probe::Ready, unsupported_note: None, through_cli: true, checking: false,
+    }]);
+}
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn limit_alone_light_scene(s: &mut State) {
+    limit_alone_scene(s);
     s.appearance = Some(false);
 }
 
@@ -1451,7 +1508,7 @@ pub(super) fn missions_scene(s: &mut State) {
     if crate::pages::is(s, crate::pages::Page::Home) {
         crate::pages::show(s, crate::pages::Page::Conversation);
     }
-    let at = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let at = |minutes: i64| (scene_wall_now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let turns: [(&str, Option<&str>, &str, &str, &str, &str, &str, i64, i64); 7] = [
         ("m_ship", Some("m_signup"), "Good, ship it", "codec", "codex", "account-default", "completed", 41, 40),
         ("m_live", None, "Review the native preview", "argon", "antigravity", "Gemini 3.8 Flash", "running", 9, 2),
@@ -2417,7 +2474,7 @@ pub(super) fn thread_failed_scene(s: &mut State) {
 /// That core gap is outside this lane; the scene shows what the window draws once core has the step.
 pub(super) fn thread_plan_scene(s: &mut State) {
     thread_rich_scene(s);
-    let began = (chrono::Utc::now() - chrono::Duration::seconds(3)).to_rfc3339();
+    let began = (scene_wall_now() - chrono::Duration::seconds(3)).to_rfc3339();
     let events = [
         serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
         serde_json::json!({"type": "plan.updated", "occurredAt": began, "payload": {"itemId": "plan", "plan": {"plan": [
@@ -2451,7 +2508,7 @@ pub(super) fn thread_command_scene(s: &mut State) {
     // renderer settle (:1129,1150–1153). The paired review frame took its
     // elapsed label at 8m 4s (ThreadItems.tsx:1022–1042). Pin that age here
     // without changing the event order or the 3s/6s offsets in the fixture.
-    let now = chrono::Utc::now();
+    let now = scene_wall_now();
     s.scene_live_now_ms = Some(now.timestamp_millis());
     let ago = |seconds: i64| (now - chrono::Duration::seconds(seconds + 4)).to_rfc3339();
     let began = ago(480);
@@ -2647,6 +2704,70 @@ pub(super) fn thread_attachment_scene(s: &mut State) {
 }
 
 #[cfg(any(test, feature = "tooling"))]
+/// A turn that stopped on Locust's own side after a first sentence, beside electron-refs.mjs's `host-failure` turn.
+pub(super) fn thread_host_failure_scene(s: &mut State) {
+    thread_attachment_scene(s);
+    let prompt = "Read the notes.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let why = "The connection to Codex dropped before it finished. Nothing it had done was undone.";
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(vec![
+        serde_json::json!({"event": {"sequence": 0, "type": "run.started", "occurredAt": at, "payload": {}}}),
+        serde_json::json!({"event": {"sequence": 1, "type": "message.delta", "occurredAt": at,
+            "payload": {"itemId": "reply-host", "operation": "replace", "text": "Reading the notes now.", "final": true}}}),
+        serde_json::json!({"recordType": "mission.host_failure", "occurredAt": at,
+            "failure": {"code": "runtime-transport-failed", "message": why, "occurredAt": at}}),
+    ]);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.failed = true;
+        pane.snapshot.host_card = Some(why.into());
+        for meta in &mut pane.snapshot.turn_metas {
+            meta.prompt = prompt.into();
+        }
+    }
+    if let Some(row) = s.recent.first_mut() {
+        row.title = prompt.into();
+        row.state = "failed".into();
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
+/// Three files waiting above the message box, beside electron-refs.mjs's `attached-files`: words, a picture, and one
+/// brought in from outside the folder.
+pub(super) fn attached_files_scene(s: &mut State) {
+    attached_files_scene_in(s, false);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn attached_files_light_scene(s: &mut State) {
+    attached_files_scene_in(s, true);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+fn attached_files_scene_in(s: &mut State, light: bool) {
+    thread_attachment_scene(s);
+    s.appearance = Some(!light);
+    let folder = std::env::temp_dir().join(format!("locust-scene-attached-{}", std::process::id()));
+    let copy = ".locust/attachments/report.txt";
+    let _ = std::fs::create_dir_all(folder.join(".locust/attachments"));
+    let _ = std::fs::write(folder.join("notes.md"), "notes\n");
+    let _ = std::fs::write(folder.join(copy), "report\n");
+    let _ = std::fs::write(folder.join("cover.png"), include_bytes!("../../assets/bots/pill-eyes-pearl.png"));
+    s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.folder = s.home.folder_path.clone();
+    }
+    sync_draft_key(s);
+    s.attached = vec!["notes.md".into(), "cover.png".into(), copy.into()];
+    if let Some(key) = conversation_draft_key(s) {
+        s.drafts.mark_copy(&key, folder, copy.into());
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
 /// Row 12 (`thread-folder`): a finished turn that ran in another folder (`Codex`) than the window's open folder
 /// (`locust`), so both the window title bar and the composer's folder chip read `Codex` (native::run_folder_choice).
 pub(super) fn thread_folder_scene(s: &mut State) {
@@ -2764,3 +2885,7 @@ mod thread_busy_164_shell_tests;
 #[cfg(test)]
 #[path = "thread_busy_164_rail_tests.rs"]
 mod thread_busy_164_rail_tests;
+
+#[cfg(any(test, feature = "tooling"))]
+#[path = "job232_scenes.rs"]
+pub(super) mod job232_scenes;

@@ -87,7 +87,7 @@ fn shape_res() -> &'static [Regex] {
     RES.get_or_init(|| {
         SHAPES
             .iter()
-            .map(|s| invariants::regex(s.pattern))
+            .map(|s| invariants::regex(s.pattern).clone())
             .collect()
     })
 }
@@ -97,7 +97,7 @@ fn shape_res() -> &'static [Regex] {
 /// for a letter of either case and a key in small letters only is one too.
 fn aws_secret_key_from(text: &str, from: usize) -> Option<std::ops::Range<usize>> {
     static WORD: OnceLock<Regex> = OnceLock::new();
-    let word_re = WORD.get_or_init(|| invariants::regex(r"(?i)(?-u:\b)(?:secret|aws)(?-u:\b)"));
+    let word_re = WORD.get_or_init(|| invariants::regex(r"(?i)(?-u:\b)(?:secret|aws)(?-u:\b)").clone());
     let bytes = text.as_bytes();
     let base64 = |b: u8| b.is_ascii_alphanumeric() || b == b'/' || b == b'+';
     let mut at = from;
@@ -142,10 +142,10 @@ fn password_said(text: &str) -> bool {
         vec![
             invariants::regex(
                 r#"(?i)(?-u:\b)(?:password|passwd|pwd|pin)(?-u:\b)[^.\n]{0,30}?(?-u:\b)(?:is|was)\s+['"`]?([^\s'"`]+)"#,
-            ),
+            ).clone(),
             invariants::regex(
                 r#"(?i)(?-u:\b)(?:login|logins|credentials?|username)(?-u:\b)[^\n]{0,40}?\S+\s*[/:]\s*([^\s'"`]+)"#,
-            ),
+            ).clone(),
         ]
     });
     for re in spoken {
@@ -189,7 +189,7 @@ fn looks_like_a_card(digits: &str) -> bool {
 fn card_number_in(text: &str) -> bool {
     static CARD_RUN: OnceLock<Regex> = OnceLock::new();
     let re = CARD_RUN
-        .get_or_init(|| invariants::regex(r"(?:^|[^0-9])([0-9](?:[ -]?[0-9]){12,18})(?:[^0-9]|$)"));
+        .get_or_init(|| invariants::regex(r"(?:^|[^0-9])([0-9](?:[ -]?[0-9]){12,18})(?:[^0-9]|$)").clone());
     for caps in re.captures_iter(text) {
         let Some(m) = caps.get(1) else { continue };
         let digits: String = m.as_str().chars().filter(|c| c.is_ascii_digit()).collect();
@@ -254,7 +254,7 @@ pub fn sensitive_key(key: &str) -> bool {
     RE.get_or_init(|| {
         invariants::regex(
             r"(?i)^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization)?|password|passwd|secret|cookie|set-cookie|credential|session[_-]?token)$",
-        )
+        ).clone()
     })
     .is_match(key)
 }
@@ -311,7 +311,7 @@ pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
             (r"(?-u:\b)sk-ant-[A-Za-z0-9_-]{12,}", "[redacted]"),
         ]
         .into_iter()
-        .map(|(p, r)| (invariants::regex(p), r))
+        .map(|(p, r)| (invariants::regex(p).clone(), r))
         .collect()
     });
     let mut safe = if text.contains('\0') {
@@ -349,7 +349,7 @@ fn scrub_aws_secret_keys(text: &str, replaced: &mut usize) -> String {
 
 fn scrub_card_numbers(text: &str, replaced: &mut usize) -> String {
     static CARD_RE: OnceLock<Regex> = OnceLock::new();
-    let re = CARD_RE.get_or_init(|| invariants::regex(r"[0-9](?:[ -]?[0-9]){12,18}"));
+    let re = CARD_RE.get_or_init(|| invariants::regex(r"[0-9](?:[ -]?[0-9]){12,18}").clone());
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -400,7 +400,7 @@ pub fn scrub_secrets(text: &str) -> (String, usize) {
             r"(?i)(?-u:\b)passphrase(?-u:\b)[^.\n]{0,30}?(?-u:\b)(?:is|was)\s*[:=]?\s*\S{3,}|(?-u:\b)passphrase\s*[:=]\s*\S{3,}",
         ]
         .into_iter()
-        .map(invariants::regex)
+        .map(|p| invariants::regex(p).clone())
         .collect()
     });
     let spoken = SPOKEN.get_or_init(|| {
@@ -409,7 +409,7 @@ pub fn scrub_secrets(text: &str) -> (String, usize) {
             r#"(?i)(?-u:\b)(?:login|logins|credentials?|username)(?-u:\b)[^\n]{0,40}?\S+\s*[/:]\s*([^\s"'`]+)"#,
         ]
         .into_iter()
-        .map(invariants::regex)
+        .map(|p| invariants::regex(p).clone())
         .collect()
     });
 

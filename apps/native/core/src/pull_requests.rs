@@ -240,7 +240,7 @@ fn check_of(check: &serde_json::Map<String, Value>) -> CheckStanding {
 fn pr_url_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        crate::invariants::regex(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+$")
+        crate::invariants::regex(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+$").clone()
     })
 }
 
@@ -420,20 +420,20 @@ pub fn pull_request_ask(news: &PullRequestNews) -> String {
 fn valid_owner(owner: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        crate::invariants::regex(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+        crate::invariants::regex(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$").clone()
     });
     re.is_match(owner)
 }
 
 fn valid_repo(repo: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| crate::invariants::regex(r"^[A-Za-z0-9._-]{1,100}$"));
+    let re = RE.get_or_init(|| crate::invariants::regex(r"^[A-Za-z0-9._-]{1,100}$").clone());
     repo != "." && repo != ".." && re.is_match(repo)
 }
 
 fn parse_pull_number(raw: &str) -> Option<u64> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| crate::invariants::regex(r"^[1-9]\d{0,9}$"));
+    let re = RE.get_or_init(|| crate::invariants::regex(r"^[1-9]\d{0,9}$").clone());
     if !re.is_match(raw) {
         return None;
     }
@@ -686,14 +686,14 @@ pub fn conversation_pieces_with_ranges(text: &str) -> Vec<(std::ops::Range<usize
     static MD_LINK_RE: OnceLock<Regex> = OnceLock::new();
     static BARE_GH_RE: OnceLock<Regex> = OnceLock::new();
 
-    let code_re = CODE_RE.get_or_init(|| crate::invariants::regex(r"`[^`\n]*`"));
+    let code_re = CODE_RE.get_or_init(|| crate::invariants::regex(r"`[^`\n]*`").clone());
     let md_link_re = MD_LINK_RE.get_or_init(|| {
-        crate::invariants::regex(r"\[([^\]\n]*)\]\((https?://[^)\s]+)\)")
+        crate::invariants::regex(r"\[([^\]\n]*)\]\((https?://[^)\s]+)\)").clone()
     });
     let bare_gh_re = BARE_GH_RE.get_or_init(|| {
         crate::invariants::regex(
             r"https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}/(?:pull|issues)/[1-9]\d{0,9}/?",
-        )
+        ).clone()
     });
 
     // Replace backtick spans with spaces of the exact same byte length so all match offsets line up with `text`.

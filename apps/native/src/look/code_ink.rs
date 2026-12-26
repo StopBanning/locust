@@ -41,9 +41,82 @@ pub(crate) fn code_theme(dark: bool, plain: Color) -> SyntaxTheme {
     .fold(SyntaxTheme::neutral(dark), |theme, kind| theme.with(kind, code_ink(dark, kind).unwrap_or(plain)))
 }
 
+/// Reply source scopes from pinned Shiki (codeColors.ts:25–57,134–143;
+/// shell.css:1549–1561). Use the existing markup scanner's source mode,
+/// which distinguishes tag names and attributes without a second scan.
+pub(crate) fn reply_scopes(language: Option<&str>, code: &str) -> Vec<rune_kit::syntax::Highlight> {
+    use rune_kit::syntax::{Paint, Syntax};
+    let is = |names: &[&str]| language.is_some_and(|lang| names.iter().any(|name| lang.eq_ignore_ascii_case(name)));
+    if is(&["html", "htm", "xml", "svg"]) {
+        // Replace the built-in cache entry with a source-scope entry in
+        // the same bounded Rune Kit cache. A file view can ask for the
+        // same text again on its next draw; do not scan it each time.
+        return rune_kit::syntax::Highlighter::new(|language, code| {
+            let mut spans = rune_kit::syntax::html_source(code);
+            if language.is_some_and(|lang| ["xml", "svg"].iter().any(|name| lang.eq_ignore_ascii_case(name))) {
+                // Attribute assignment is plain in XML, unlike HTML.
+                spans.retain(|(r, p)| *p != Paint::Kind(Syntax::Keyword) || &code[r.clone()] != "=");
+            }
+            spans
+        }).highlight(language, code).to_vec();
+    }
+    if is(&["diff", "patch"]) {
+        // A diff's whole-line scopes need no semantic scan followed by an
+        // ink pass. Reuse the bounded highlighter cache and its 32 KiB
+        // line-end clipping, as for other sources.
+        return rune_kit::syntax::Highlighter::new(|_, code| diff_source(code))
+            .highlight(language, code).to_vec();
+    }
+    rune_kit::syntax::highlight(language, code).to_vec()
+}
+
+/// Pinned Shiki 4.4.3's diff grammar: whole added/deleted lines (including
+/// file headers), except bare separators and context hunk ranges. Lines
+/// describing metadata have no ink. Context-diff '<'/'>' and '#' use the
+/// same observed deletion/addition/comment tones. Keep original UTF-8
+/// offsets and omit CR/LF, never scan a second time.
+fn diff_source(code: &str) -> Vec<rune_kit::syntax::Highlight> {
+    use rune_kit::syntax::{Paint, Syntax};
+    // Match Rune Kit scan.rs MAX_TOKENS while collecting, not only after
+    // its Highlighter tidies the answer. The Highlighter also clips input.
+    const MAX_SCOPES: usize = 8192;
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for line in code.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        let bytes = body.as_bytes();
+        let kind = match bytes.first().copied() {
+            Some(b'+') => Some(Syntax::Inserted),
+            Some(b'-') if bytes == b"---"
+                || (bytes.len() >= 10 && bytes.starts_with(b"--- ") && bytes.ends_with(b" ----")) => None,
+            Some(b'-') => Some(Syntax::Deleted),
+            Some(b'>') if bytes.len() == 1 || bytes.get(1) == Some(&b' ') => Some(Syntax::Inserted),
+            Some(b'<') if bytes.len() == 1 || bytes.get(1) == Some(&b' ') => Some(Syntax::Deleted),
+            Some(b'*') if bytes.starts_with(b"*** ") && bytes.len() > 4
+                && !(bytes.len() >= 10 && bytes.ends_with(b" ****")) => Some(Syntax::Deleted),
+            Some(b'#') => Some(Syntax::Comment),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            spans.push((at..at + body.len(), Paint::Kind(kind)));
+            if spans.len() == MAX_SCOPES { break; }
+        }
+        at += line.len();
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job239_diff_collection_stops_before_the_cache_has_to_trim_it() {
+        // The public cache also caps spans, so test this producer before
+        // that redundant safety net. It must not allocate every dense row.
+        assert_eq!(diff_source(&"+\n".repeat(9000)).len(),8192);
+    }
 
     fn contrast(a: Color, b: Color) -> f32 {
         let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;

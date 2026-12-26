@@ -43,7 +43,7 @@ pub fn is_shell_tool(name: &str, tool_kind: Option<&str>) -> bool {
     let re = SHELL_RE.get_or_init(|| {
         invariants::regex(
             r"(?i)^(?:bash|shell|powershell|pwsh|cmd|run_command|run_terminal_cmd|execute_command)$",
-        )
+        ).clone()
     });
     re.is_match(name)
         || matches!(
@@ -61,25 +61,25 @@ pub(crate) fn is_edit_command(command: &str) -> bool {
 
     let text = command.trim();
     if EDIT_VERBS
-        .get_or_init(|| invariants::regex(r"^(?:apply_patch|patch|edit|write)(?-u:\b)"))
+        .get_or_init(|| invariants::regex(r"^(?:apply_patch|patch|edit|write)(?-u:\b)").clone())
         .is_match(text)
     {
         return true;
     }
     if SED_HEAD
-        .get_or_init(|| invariants::regex(r"^sed(?-u:\b)"))
+        .get_or_init(|| invariants::regex(r"^sed(?-u:\b)").clone())
         .is_match(text)
     {
         return SED_IN_PLACE
-            .get_or_init(|| invariants::regex(r"\s(?:-[a-zA-Z]*i[a-zA-Z.]*|--in-place(?-u:\b))"))
+            .get_or_init(|| invariants::regex(r"\s(?:-[a-zA-Z]*i[a-zA-Z.]*|--in-place(?-u:\b))").clone())
             .is_match(text);
     }
     if TEE_HEAD
-        .get_or_init(|| invariants::regex(r"^tee(?-u:\b)"))
+        .get_or_init(|| invariants::regex(r"^tee(?-u:\b)").clone())
         .is_match(text)
     {
         return TEE_FILE
-            .get_or_init(|| invariants::regex(r"^tee(?:\s+-[a-zA-Z-]+)*\s+[^-\s|]"))
+            .get_or_init(|| invariants::regex(r"^tee(?:\s+-[a-zA-Z-]+)*\s+[^-\s|]").clone())
             .is_match(text);
     }
     false
@@ -98,7 +98,7 @@ pub fn edit_tool_name(name: &str) -> bool {
     }
     if NOT_EDIT
         .get_or_init(|| {
-            invariants::regex(r"(?i)^(?:todowrite|todoread|todo_write|todo_read|write_agent|writeagent)$")
+            invariants::regex(r"(?i)^(?:todowrite|todoread|todo_write|todo_read|write_agent|writeagent)$").clone()
         })
         .is_match(trimmed)
     {
@@ -135,10 +135,10 @@ pub fn edit_tool_name(name: &str) -> bool {
         .collect()
     });
     let spaced = CAMEL_SPLIT
-        .get_or_init(|| invariants::regex(r"([a-z0-9])([A-Z])"))
+        .get_or_init(|| invariants::regex(r"([a-z0-9])([A-Z])").clone())
         .replace_all(trimmed, "$1 $2");
     let words: Vec<String> = NON_ALPHA
-        .get_or_init(|| invariants::regex(r"[^A-Za-z]+"))
+        .get_or_init(|| invariants::regex(r"[^A-Za-z]+").clone())
         .split(&spaced)
         .map(|w| w.to_ascii_lowercase())
         .collect();
@@ -621,7 +621,7 @@ fn approvals_section(
     }
 
     let denied_re =
-        DENIED_OR_PERM.get_or_init(|| invariants::regex(r"(?i)denied|permission"));
+        DENIED_OR_PERM.get_or_init(|| invariants::regex(r"(?i)denied|permission").clone());
     for event in events {
         if event.get("type").and_then(Value::as_str) != Some("adapter.diagnostic") {
             continue;
@@ -656,7 +656,7 @@ fn approvals_section(
     } else {
         let joined = lines.join("\n");
         MULTI_BLANK
-            .get_or_init(|| invariants::regex(r"\n\n\n+"))
+            .get_or_init(|| invariants::regex(r"\n\n\n+").clone())
             .replace_all(&joined, "\n\n")
             .into_owned()
     };
@@ -790,7 +790,7 @@ fn changes_section(calls: &[Call], pieces_replaced: &mut usize) -> String {
                 out.push(fenced(&scrubbed(&patch.text, pieces_replaced), "diff"));
             } else if let Some(rec) = recorded.as_deref()
                 && TOO_LARGE
-                    .get_or_init(|| invariants::regex(r"(?i)too large"))
+                    .get_or_init(|| invariants::regex(r"(?i)too large").clone())
                     .is_match(&format!(
                         "{} {rec}",
                         call.status.as_deref().unwrap_or("")
@@ -1503,7 +1503,7 @@ pub fn mission_record_markdown(source: &RecordSource<'_>) -> String {
 /// Runs of blank lines become one -- outside fenced blocks only: a command's output is kept as recorded.
 pub fn collapse_outside_fences(text: &str) -> String {
     static FENCE_START: OnceLock<Regex> = OnceLock::new();
-    let fence_re = FENCE_START.get_or_init(|| invariants::regex(r"^(`{3,}|~{3,})"));
+    let fence_re = FENCE_START.get_or_init(|| invariants::regex(r"^(`{3,}|~{3,})").clone());
     let mut kept: Vec<&str> = Vec::new();
     let mut fence: Option<String> = None;
     let mut blanks = 0usize;

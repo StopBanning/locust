@@ -253,3 +253,61 @@ fn job210_leaving_the_composer_cancels_its_retry_and_a_new_view_keeps_the_budget
     rt.frame(15.0);
     assert_eq!(host.calls(), 12, "showing the composer again does not reset the window's budget");
 }
+
+/// The actual Home/workroom composer sees the first list that arrives
+/// without starting a turn, and drops V1's command when V2 is discovered.
+#[test]
+fn job231_opencode_commands_reach_the_real_slash_menu_before_a_run_and_clear_on_v2(){
+    use locust_core::agents::{Auth,Found,Probe};
+    let root=std::env::temp_dir().join(format!("locust-opencode-pre-run-{}",locust_core::invariants::unique_nanos()));
+    let mut s=State::default();
+    crate::scenes::composer_base_scene(&mut s,false);
+    s.browser.initialized=true;
+    s.teammates[s.selected].runtime=Some("opencode".into());
+    s.data=Some(locust_core::store::Store::new(root.join("native"),root.join("electron")).unwrap());
+    let (sent,heard)=std::sync::mpsc::channel();
+    s.runtime_commands.test_reader=Some(std::sync::Arc::new(move|_,_,_,version,_|{
+        sent.send(version.map(str::to_owned)).unwrap();
+        let mut result=std::collections::BTreeMap::new();
+        if version==Some("1.18.27") {
+            result.insert("opencode".into(),vec![CommandInfo{name:"preflight".into(),description:"Read the fixture".into(),argument_hint:"target".into()}]);
+        }
+        result
+    }));
+    let mut rt=Box::new(rune::Runtime::new(s,crate::view,(1200.,1200.),rune::Env::new(true,1.)));
+    rt.on_key=Some(crate::on_key);
+    rt.poll=Some(|s,_,_|super::poll(s));
+    rt.frame(0.016);
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)).unwrap(),None);
+    let wait=|rt:&mut rune::Runtime<State>|{
+        let until=std::time::Instant::now()+Duration::from_secs(30);
+        while rt.state.runtime_commands_job.is_pending(){assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+        rt.frame(0.016);
+    };
+    wait(&mut rt);
+    let (x,y)=rt.find("composer").expect("actual message field");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    rt.paste("/pre");rt.frame(0.016);
+    assert_eq!(rt.state.draft.text,"/pre");
+    let ready=|v:&str|Found{id:"opencode".into(),display_name:"OpenCode".into(),installed:true,
+        version:Some(v.into()),auth:Auth::NotApplicable,ready:true,status:Probe::Ready,unsupported_note:None,through_cli:false,checking:false};
+    rt.update(|s,_|s.settings_panel.agents=Some(vec![ready("1.18.27")]));
+    rt.frame(0.016);
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)).unwrap().as_deref(),Some("1.18.27"));
+    wait(&mut rt);rt.settle_all();rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.help.as_deref()==Some("/preflight target — Read the fixture")),
+        "the actual runtime command is painted before any turn");
+    assert!(rt.state.flight.is_none());
+    rt.update(|s,_|s.settings_panel.agents=Some(vec![ready("2.1.1")]));
+    rt.frame(0.016);
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)).unwrap().as_deref(),Some("2.1.1"));
+    wait(&mut rt);rt.settle_all();rt.frame(0.016);
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.help.as_deref()==Some("/preflight target — Read the fixture")));
+    assert_eq!(rt.state.draft.text,"/pre");
+    rt.update(|s,_|s.settings_panel.agents=Some(vec![ready("1.18.27")]));
+    rt.frame(0.016);
+    assert_eq!(heard.recv_timeout(Duration::from_secs(30)).unwrap().as_deref(),Some("1.18.27"));
+    wait(&mut rt);rt.settle_all();rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.help.as_deref()==Some("/preflight target — Read the fixture")));
+    let _=std::fs::remove_dir_all(root);
+}

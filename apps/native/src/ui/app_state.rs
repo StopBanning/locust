@@ -314,6 +314,7 @@ pub(super) struct State {
     pub(super) agent_accounts: crate::agent_accounts_card::Card,
     /// The reply link last refused, and why (said beside it).
     pub(super) link_refusal: Option<(String, String)>,
+    pub(super) reply_link_refusal: Option<crate::reply_actions::ReplyLinkRefusal>,
     /// Web links a test pressed, kept instead of opened.
     pub(super) opened_links: Vec<String>,
     /// Side answers belong to the side turn and card, not even to another card with the same question id.
@@ -325,6 +326,7 @@ pub(super) struct State {
     pub(super) usage_line_job: Latest<Option<locust_core::usage::UsageSummary>>,
     /// Every account's latest usage reading (`usage_ledger::usage_windows`), for the model chip's card.
     pub(super) usage_readings: HashMap<String, String>,
+    pub(super) late_usage_revision: u64,
     pub(super) usage_readings_job: Latest<HashMap<String, String>>,
     /// Which runtimes are at their usage limit, read from every ledger off the window's thread at launch (setup's
     /// `load_composer_store`), set into `limited_runtimes` by poll (main.rs `take_limits`).
@@ -522,6 +524,7 @@ pub(super) struct State {
     // Stop's accepted transport reply does not finish the run. Keep its exact run key until the record settles.
     pub(super) stop_acknowledged: Option<String>,
     pub(super) status: String,
+    pub(super) workspace_notice: Option<String>,
     pub(super) status_tone: StatusTone,
     pub(super) row_notices: crate::row_notices::Panel,
     pub(super) load_error: Option<String>,
@@ -920,6 +923,7 @@ impl Default for State {
             remote_mcp_read: Default::default(),
             agent_accounts: Default::default(),
             link_refusal: None,
+            reply_link_refusal: None,
             opened_links: Vec::new(),
             side_question_answers: Default::default(),
             #[cfg(test)]
@@ -927,6 +931,7 @@ impl Default for State {
             usage_line: None,
             usage_line_job: Latest::default(),
             usage_readings: HashMap::new(),
+            late_usage_revision: 0,
             usage_readings_job: Latest::default(),
             limits_job: Latest::default(),
             picker_usage_job: Latest::default(),
@@ -1044,6 +1049,7 @@ impl Default for State {
             stopping_receipt_pending: false,
             stop_acknowledged: None,
             status: "Loading teammates…".into(),
+            workspace_notice: None,
             status_tone: StatusTone::Muted,
             row_notices: Default::default(),
             load_error: None,

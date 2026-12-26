@@ -17,6 +17,14 @@ impl<S: 'static> Runtime<S> {
         Ok(())
     }
 
+    /// Headless host equivalent of a native picker failure. The real
+    /// dialog callback receives the same failed result on the next frame.
+    pub fn resolve_file_dialog_failure(&mut self, why:impl Into<String>)->Result<(),FileDialogError>{
+        let id=self.file_dialog.as_ref().ok_or_else(||FileDialogError("no file dialog is open".into()))?.id;
+        self.answer_file_dialog(id,Err(FileDialogError(why.into())));
+        Ok(())
+    }
+
     /// Takes a handler's request. One dialog at a time: a request while one is open is
     /// answered with an error rather than queued, so a double click opens one dialog.
     pub(crate) fn request_file_dialog(&mut self, request: Request) {

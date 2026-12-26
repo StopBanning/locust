@@ -559,3 +559,28 @@ fn code_corner(width:f32,dark:bool) {
 fn job229_code_actions_are_in_the_card_corner_and_leave_code_scrollable() {
     for width in [260.0,720.0] { for dark in [true,false] {code_corner(width,dark);} }
 }
+
+// ThreadItems.tsx:577–578, shell.css:10429–10436.
+#[test]
+fn job233_runtime_gap_is_a_mono_note_with_its_own_left_rule() {
+    let mut s=State::default();
+    s.draft.text="<truncated 99 bytes>".into();
+    let mut rt=Box::new(Runtime::with_text(s,|s,_| reply_with(s,&s.draft.text,false,false,true,true,&Palette::new(true)),
+        (720.0,400.0),Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.frame(0.016);
+    let all=rt.elements();
+    let rail=all.iter().find(|e|e.key.as_deref()==Some("runtime-gap-0")).expect("gap is drawn");
+    let note=all.iter().find(|e|e.text.as_deref()==Some("99 bytes the runtime did not keep")).unwrap();
+    let style=note.text_style.unwrap();
+    let l=crate::look::controls::Look::new(true);
+    let px=l.t.px("text-mono-label");
+    assert_eq!(style.family,l.ty.mono.family);
+    assert!((style.size-px).abs() < 0.01);
+    assert!((style.tracking-0.02*px).abs() < 0.01);
+    assert_eq!(note.text_color,Some(l.c("text-muted")));
+    assert!((note.rect[0]-rail.rect[0]-10.0).abs()<0.5,"left rule plus eight-point inset");
+    assert!((note.rect[1]-rail.rect[1]-6.0).abs()<0.5,"six-point vertical inset");
+    let edge=all.iter().find(|e|e.key.as_deref()==Some("runtime-gap-rule-0")).unwrap();
+    assert_eq!(edge.rect[2],2.0);
+    assert_eq!(edge.fill,l.c("border-control"));
+}

@@ -994,7 +994,7 @@ pub(super) fn task_state(l: &Look, words: String, tone: &str, pending: bool) -> 
     let mut out = row().w_full().center_y().gap(l.t.px("space-3"));
     if pending {
         out = out.child(el().key("cloud-task-pending-dot").size(7.0, 7.0).radius(crate::look::shape::CLAUDE_CLOUD_PANEL_TASK_STATE_CLOUD_TASK_PENDING_DOT).fill(l.c("amber")).a11y_hidden()
-            .looping(rune::LoopSpec::opacity(crate::look::motion::CLOUD_TASK_BREATH_SECONDS, crate::look::motion::CLOUD_TASK_BREATH_DELAY_SECONDS, 0.35, 1.0)));
+            .looping(rune::LoopSpec::opacity(crate::look::motion::CLOUD_TASK_BREATH_SECONDS, crate::look::motion::CLOUD_TASK_BREATH_DELAY_SECONDS, 0.35, 1.0).max_fps(crate::look::motion::SLOW_LOOP_FPS)));
     }
     out.child(text(words).font(description(l)).color(l.c(tone)).shrink().wrap())
 }

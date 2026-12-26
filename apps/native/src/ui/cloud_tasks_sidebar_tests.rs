@@ -184,6 +184,8 @@ fn sidebar_shows_folder_cloud_task_count_and_opens_cloud_panel_from_another_scre
         rt.find("sidebar-place-cloud-tasks").is_some(),
         "sidebar should show the Cloud tasks badge"
     );
+    let badge=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("sidebar-place-cloud-tasks")).unwrap();
+    assert_eq!(badge.help.as_deref(),Some("Cloud tasks — what Codex Cloud is doing, or did, for this folder"));
     assert_eq!(
         text_for(&rt, "sidebar-cloud-tasks-count").as_deref(),
         Some("2"),

@@ -180,3 +180,11 @@ fn an_ordinary_comparison_asks_the_judge_about_models_not_setups() {
         "{words:?}"
     );
 }
+
+#[test]
+fn job231_d_judge_luck_note_is_ui_twelve_not_mono() {
+    let mut rt=Runtime::new(state(true,false),|s,_|view(s,&Palette::new(true)),(1280.0,4000.0),Env::new(true,1.0));
+    rt.frame(0.0);
+    let note=rt.elements().into_iter().find(|e|e.text.as_deref().is_some_and(|t|t.starts_with("One run of each setup can be luck."))).unwrap();
+    assert_eq!(note.text_style,Some(type_::LABEL));
+}

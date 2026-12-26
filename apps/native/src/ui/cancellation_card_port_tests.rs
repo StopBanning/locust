@@ -97,7 +97,9 @@ fn the_receipt_grid_and_uncertainty_note_match_the_css() {
     let value = words(&items, "1 planned step");
     // shell.css:2826–2849 sets a max-content label column then 16px. Last override :25913–25951
     // puts every heading in UI 12/600, secondary ink.
-    let widest = rune::text::measure("Never started", &[], type_::FACT_LABEL, None).0;
+    // CSS max-content uses the actual glyph advance, not the ceiled
+    // raster bounds. Position the 16-point gap from that fractional edge.
+    let widest = rune::text::advance("Never started", type_::FACT_LABEL);
     near(never.rect[2], widest);
     near(value.rect[0] - never.rect[0], widest + 16.0);
     for label in [finished, cut, never] {
@@ -338,4 +340,19 @@ fn the_stopped_notices_keep_padding_outside_their_text_boxes() {
         assert_eq!(record.text_color, Some(l.c("text-muted")));
         assert_eq!(finish.text_color, Some(l.c("amber-text")));
     }
+}
+
+
+#[test]
+fn job231_cancellation_values_cap_at_sixty_unrounded_zero_advances(){
+    let _font=rune::text::with_families("Inter","Inter");
+    let mut rt=Runtime::new(Summary{settled:vec!["word ".repeat(200)],interrupted:vec!["unfinished".into()],..Default::default()},|s,_|
+        col().w_full().child(card(s,true,None,&Palette::new(true))),
+        (1200.0,2000.0),Env::new(true,1.0));
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let nodes=rt.elements();
+    let index=nodes.iter().position(|e|e.key.as_deref()==Some("stopped-fact-Finished")).unwrap();
+    let value=nodes.iter().filter(|e|e.parent==Some(index)).nth(1).unwrap();
+    let cap=rune::text::advance("0",type_::BODY)*60.0;
+    assert!((value.rect[2]-cap).abs()<0.6,"the actual capped value {:?}, exact {cap}",value.rect);
 }

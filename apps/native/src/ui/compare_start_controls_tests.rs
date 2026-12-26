@@ -891,13 +891,25 @@ fn placeholder_of(rt: &Runtime<State>) -> Option<String> {
         .and_then(|(_, n)| n.placeholder().map(str::to_owned))
 }
 
+/// The real adapter writes its resumed thread id to the terminal event.
+fn recorded_compare_session(store:&Store,mission:&str)->String {
+    let ledger=locust_core::ledger::read_ledger(&store.write_path(mission).unwrap()).unwrap();
+    assert!(!ledger.unreadable);
+    ledger.records.iter().rev().find_map(|r|{
+        let ev=&r["event"];
+        (ev["type"].as_str()==Some("run.completed")).then(||ev["payload"]["runtimeThreadId"].as_str()).flatten()
+    }).expect("the completed runtime event names its session").to_owned()
+}
+
 #[test]
 fn the_message_box_under_a_comparison_asks_every_column_of_it() {
-    let (_dirs, store, mut rt) = window();
+    let (_dirs, store, mut rt) = boxed_window();
     let hooks = stand_in(&store);
     compare_on(&mut rt);
     let first = sent(&mut rt, &store, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
+    let sessions:Vec<String>=first.slots.iter().map(|col|recorded_compare_session(&store,&col.mission_ids[0])).collect();
+    assert_ne!(sessions[0],sessions[1],"the fake runtime must give each initial column its own real session");
     assert!(shown(&rt, "compare-scroll") && shown(&rt, "composer-box"), "the comparison, and the box under it");
     let (page, bx) = (one(&rt, "compare-scroll").rect, one(&rt, "composer-box").rect);
     assert!(page[1] + page[3] <= bx[1], "one over the other: {page:?} {bx:?}");
@@ -923,6 +935,13 @@ fn the_message_box_under_a_comparison_asks_every_column_of_it() {
     assert_eq!(rt.state.draft.text, "");
     assert_eq!(rt.state.composer_note, None);
     pump(&mut rt, "both columns to answer again", all_slots_answered);
+    for (col,session) in again.slots.iter().zip(&sessions){
+        let ledger=locust_core::ledger::read_ledger(&store.write_path(&col.mission_ids[1]).unwrap()).unwrap();
+        assert_eq!(ledger.records[0]["metadata"]["continuesFrom"]["missionId"], col.mission_ids[0]);
+        assert_eq!(ledger.records[0]["metadata"]["continuesFrom"]["runtimeThreadId"],session.as_str());
+        assert_eq!(recorded_compare_session(&store,&col.mission_ids[1]),*session,
+            "the follow-up resumed its own previous runtime session, not the other column's");
+    }
 }
 
 #[test]
@@ -992,4 +1011,47 @@ fn words_typed_under_a_comparison_wait_there_and_not_at_home() {
     rt.update(|s, _| crate::sidebar::open_comparison(s, &first.compare_id));
     settle(&mut rt);
     assert_eq!(rt.state.draft.text, "Half a thought");
+}
+
+// Job235 D rank49: Composer.tsx:2848–2864; shell.css:13389–13400,
+// 18270–18276,18299–18307. This later rule removes the generic menu's
+// max-height and overflow clip. The actual track paint must not be masked
+// by the panel, not just a state bit saying it is open.
+#[test]
+fn job235_d_compared_effort_menu_keeps_244_point_card_and_visible_overflow() {
+    let (_dirs,store,mut rt)=window();
+    let _hooks=native::hooks::install(store,None);
+    compare_on(&mut rt);with_levels(&mut rt);
+    click(&mut rt,"compare-effort-0");
+    let l=crate::look::controls::Look::new(true);
+    let menu=one(&rt,"compare-effort-menu");let head=one(&rt,"effort-head");
+    let ends=one(&rt,"effort-ends");let track=one(&rt,"effort-track");
+    let near=|a:f32,b:f32|(a-b).abs()<0.2;
+    assert!(near(menu.rect[2],244.0));
+    assert_eq!((menu.border_width,menu.radius),(1.0,11.0));
+    assert_eq!(menu.border,l.c("border-strong"));assert_eq!(menu.fill,l.c("bg-raised-2"));
+    assert!(near(head.target[0]-menu.target[0],13.0));
+    assert!(near(head.target[1]-menu.target[1],13.0));
+    assert!(near(ends.target[1]-head.target[1]-head.target[3],8.0));
+    assert!(near(track.target[1]-ends.target[1]-ends.target[3],4.0));
+    assert_eq!(&track.target[2..],&[216.0,20.0],"the inline EffortSlider sets its own 216-point track");
+    let [x,y,w,h]=menu.rect;
+    let actual=rt.instances.iter().find(|i|i.params[1]==rune::render::KIND_RECT
+        && i.rect.iter().zip(track.rect).all(|(a,b)|near(*a,b))
+        && i.fill.iter().zip(l.c("effort-track").premul(1.0)).all(|(a,b)|(*a-b).abs()<0.004)).expect("painted track");
+    assert!(actual.clip[0]<x-0.5&&actual.clip[1]<y-0.5&&actual.clip[2]>x+w+0.5&&actual.clip[3]>y+h+0.5,
+        "the generic menu mask must not truncate the actual effort track paint: panel {:?}, clip {:?}",menu.rect,actual.clip);
+    // A model with a footer and Fast control still mounts its whole own panel.
+    click(&mut rt,"compare-effort-1");
+    let menu=one(&rt,"compare-effort-menu");let fast=one(&rt,"effort-fast");
+    assert!(fast.visible[3]>=fast.rect[3]-0.1);
+    assert!(near(menu.target[1]+menu.target[3]-fast.target[1]-fast.target[3],13.0));
+    let natural_height=menu.target[3];
+    // 220 × .6 = 132: the generic right menu's cap would now be
+    // shorter than this panel. The standalone later rule expressly omits it.
+    assert!(natural_height>132.0,"the fixture must exercise the generic height cap: {natural_height}");
+    rt.set_viewport((1100.0,220.0),1.0);settle(&mut rt);
+    let short=one(&rt,"compare-effort-menu");
+    assert!(near(short.target[3],natural_height),"the standalone menu retains its natural height on a short window: {:?}",short.target);
+    assert!(rt.state.compare.active_id.is_none(),"a menu read starts nothing");
 }

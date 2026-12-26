@@ -4,16 +4,23 @@
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SendBlocked {
     pub nothing_installed: bool,
+    /// The list of agents to install stands above the box: Home's own.
+    pub install_list_above: bool,
     pub runtime_ready: bool,
     pub route_can_run: bool,
     pub busy: bool,
     pub empty: bool,
 }
 
-/// Why Send is grey, or `None` when it is live. Priority matches Electron.
+/// Why Send is grey, or `None` when it is live. Priority matches Electron, and so do the words but one: away from Home
+/// there is no list above the box, so the person is sent to Settings (Electron names the list there too).
 pub fn send_blocked_reason(blocked: SendBlocked) -> Option<&'static str> {
     if blocked.nothing_installed {
-        return Some("Nothing can run yet — install an AI agent from the list above.");
+        return Some(if blocked.install_list_above {
+            "Nothing can run yet — install an AI agent from the list above."
+        } else {
+            "Nothing can run yet — install an AI agent in Settings."
+        });
     }
     if !blocked.runtime_ready {
         return Some(
@@ -44,6 +51,7 @@ mod tests {
     fn clear() -> SendBlocked {
         SendBlocked {
             nothing_installed: false,
+            install_list_above: true,
             runtime_ready: true,
             route_can_run: true,
             busy: false,
@@ -72,6 +80,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_box_with_no_list_above_it_points_to_settings() {
+        let alone = SendBlocked { nothing_installed: true, ..clear() };
+        assert_eq!(send_blocked_reason(alone), Some("Nothing can run yet — install an AI agent from the list above."));
+        let alone = SendBlocked { install_list_above: false, ..alone };
+        assert_eq!(send_blocked_reason(alone), Some("Nothing can run yet — install an AI agent in Settings."));
+        // Installed but signed out is its own sentence, which already points there.
+        assert_eq!(send_blocked_reason(SendBlocked { nothing_installed: false, runtime_ready: false, ..alone }),
+            Some("The model this is set to is not ready on this machine. Pick another above, or set it up in Settings."));
+    }
+
     // apps/desktop/src/renderer/src/a-disabled-send-says-why.test.ts:33
     // case: names an empty box only when that is the real reason
     #[test]
@@ -91,6 +110,7 @@ mod tests {
     fn install_wins_when_everything_wrong() {
         let all = SendBlocked {
             nothing_installed: true,
+            install_list_above: true,
             runtime_ready: false,
             route_can_run: false,
             busy: true,

@@ -825,7 +825,9 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
     }
 
     if on || status.has_key {
-        let mut acts = row().key("account-acts").w_full().gap(4.0).min_h(24.0);
+        // YourAccountSettings.tsx:148 and shell.css:25331: actions wrap,
+        // keeping both controls reachable as the measure decreases.
+        let mut acts = row().key("account-acts").w_full().gap(4.0).min_h(24.0).center_y().flex_wrap();
         if on {
             acts = acts.child(
                 crate::phone_section::phone_boxed(&l, "Sync now", busy || status.syncing)
@@ -849,7 +851,8 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                 .w_full()
                 .gap(24.0)
                 .min_h(24.0)
-                .pt(l.t.px("space-3"))
+                // shell.css:25336: both margin AND padding separate this ask.
+                .mt(l.t.px("space-3")).pt(l.t.px("space-3"))
                 .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
                 .items_end()
                 .child(
@@ -867,8 +870,8 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                         ),
                 )
                 .child(
-                    row()
-                        .gap(4.0)
+                    row().key(format!("account-ask-actions-{}", ask.room))
+                        .gap(4.0).flex_wrap()
                         .child(
                             armed::button(s, &l, armed::Action::Approve {
                                 room: ask.room.clone(), match_code: ask.match_code.clone(),
@@ -946,6 +949,25 @@ mod tests {
     fn account_switch(els: &[ElementInfo]) -> Option<&ElementInfo> {
         els.iter()
             .find(|e| e.key.as_deref() == Some("account-switch") && e.role == "switch")
+    }
+
+    // YourAccountSettings.tsx:148, shell.css:25331. Actual narrow account
+    // panel with both actions mounted, no recovery operation sent.
+    #[test]
+    fn job233_f_account_actions_wrap_in_the_narrow_panel() {
+        let mut s=State::default();
+        s.settings_panel.account.status=YourAccountStatus {
+            signed_in: Some(SignedInAccount {login:"sample".into()}), sync:AccountSyncState::On,
+            has_key:true, ..Default::default()
+        };
+        let mut rt=Box::new(Runtime::new(s, |s,_| section(s,&Palette::new(true)),
+            (180.0,1200.0), Env::new(true,1.0)));
+        rt.frame(0.0); rt.settle_all(); rt.frame(0.0);
+        let els=rt.elements();
+        let get=|key:&str|els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap().target;
+        let sync=get("account-sync-now"); let delete=get("account-delete-copy"); let acts=get("account-acts");
+        assert!(delete[1]>sync[1],"two actions stack instead of escaping the card");
+        assert!(delete[0]+delete[2]<=acts[0]+acts[2]+0.1);
     }
 
     #[test]
@@ -1196,6 +1218,9 @@ mod tests {
             delete_el.rect[1],
             ask_el.rect[1]
         );
+        let acts = els.iter().find(|e| e.key.as_deref() == Some("account-acts")).unwrap();
+        assert!((ask_el.target[1] - acts.target[1] - acts.target[3] - 6.0).abs() < 0.1,
+            "shell.css:25336 reserves six points above the ask’s rule, independent of its padding");
     }
 }
 

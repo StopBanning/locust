@@ -34,15 +34,8 @@ const MOST_REDIRECTS: usize = 3;
 const TIMEOUT_SECS: u64 = 20;
 
 /// A pattern compiled once (a tree can list thousands of files), from source literals only.
-fn re(pattern: &'static str) -> regex::Regex {
-    static SEEN: Mutex<Vec<(&'static str, regex::Regex)>> = Mutex::new(Vec::new());
-    let mut seen = crate::invariants::lock(&SEEN);
-    if let Some((_, r)) = seen.iter().find(|(p, _)| *p == pattern) {
-        return r.clone();
-    }
-    let r = crate::invariants::regex(pattern);
-    seen.push((pattern, r.clone()));
-    r
+fn re(pattern: &'static str) -> &'static regex::Regex {
+    crate::invariants::regex(pattern)
 }
 fn skill_name_ok(name: &str) -> bool {
     re(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").is_match(name)

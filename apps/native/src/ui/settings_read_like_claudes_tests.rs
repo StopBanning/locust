@@ -148,7 +148,9 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             assert_eq!(row.rect[1] - line.rect[1], 14.0);
         } else {
             let rule = rule.unwrap_or_else(|| panic!("no {key}-hairline"));
-            let ink = if *page == SettingsPageId::Teammates {
+            // shell.css:25606–25610,25635–25640: both joined Settings
+            // groups use the inset primary-ink rule, not the ordinary hairline.
+            let ink = if matches!(*page, SettingsPageId::Teammates | SettingsPageId::Appearance) {
                 crate::look::tokens(true).color("text-primary").alpha(0.08)
             } else { hairline };
             assert_eq!(rule.fill, ink, "{name}: the hairline");
@@ -334,6 +336,9 @@ fn each_section_electron_folds_says_how_it_works_under_it_and_opens_on_its_own_w
         rt.frame(1.0);
         let all = shown(&rt);
         let said: Vec<_> = all.iter().filter_map(|e| e.text.clone()).collect();
+        if *key == "chat-apps" {
+            assert!(said.iter().any(|p| p.contains("app — Discord’s gateway") && p.contains("long requests — so")));
+        }
         for paragraph in *words {
             // Screens.tsx:2802–2827 is a tag and a separate note, not one string; shell.css:26156–26181 sets
             // the first-letter spelling. Require both pieces without treating the old separator as renderer copy.

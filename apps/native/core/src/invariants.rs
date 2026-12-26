@@ -18,42 +18,52 @@ thread_local! {
     static HANDED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many regexes [`regex`] has handed out on this thread. Each is a clone with an empty search cache, so a path
-/// searched on every rebuild of a window takes none (its regexes are [`static_regex!`]s): tests read this before and
-/// after such a path.
+/// How many times [`regex`] was asked for a pattern on this thread. Each asks a table, so a path searched on every
+/// rebuild of a window takes none (its regexes are [`static_regex!`]s): tests read this before and after such a path.
 pub fn regexes_handed_out() -> usize {
     HANDED_OUT.with(std::cell::Cell::get)
 }
 
-pub fn regex(pattern: &'static str) -> regex::Regex {
+pub fn regex(pattern: &'static str) -> &'static regex::Regex {
     // Callers supply only source literals (or entries in literal arrays), exercised by tests.
     // A bad pattern is a programming error; no external input can make compilation fail.
     //
-    // Built once per thread and handed out as a clone: a Regex's clones share the compiled program, so a clone is a
-    // reference count, where building one parses and compiles the pattern again. This is called from some 340 places,
-    // several of them on every frame or every ledger line, and it used to build the pattern every time.
+    // Built once for the whole program and kept: the patterns are the ones written in the source, so the table stops
+    // growing. The one regex itself is handed out, never a clone. A clone shares the compiled program but starts with an
+    // empty search cache, and filling those was most of what a search cost while a long conversation was drawn.
+    static BUILT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<&'static str, &'static regex::Regex>>> =
+        std::sync::LazyLock::new(Default::default);
     thread_local! {
-        static BUILT: std::cell::RefCell<std::collections::HashMap<&'static str, regex::Regex>> = Default::default();
+        // This thread's own copy of the table, so a pattern it has asked for before takes no lock.
+        static KNOWN: std::cell::RefCell<std::collections::HashMap<&'static str, &'static regex::Regex>> = Default::default();
     }
     HANDED_OUT.with(|n| n.set(n.get() + 1));
-    BUILT.with(|built| {
-        built
-            .borrow_mut()
-            .entry(pattern)
-            .or_insert_with(|| regex::Regex::new(pattern).expect("valid source regex"))
-            .clone()
+    KNOWN.with(|known| {
+        *known.borrow_mut().entry(pattern).or_insert_with(|| {
+            *lock(&BUILT)
+                .entry(pattern)
+                .or_insert_with(|| Box::leak(Box::new(regex::Regex::new(pattern).expect("valid source regex"))))
+        })
     })
 }
 
 #[cfg(test)]
 mod regex_tests {
     #[test]
-    fn a_pattern_is_built_once_and_its_clones_match_as_the_first_did() {
+    fn a_pattern_is_built_once_and_matches_the_same_each_time() {
         let a = super::regex(r"(?i)\bquota (?:exceeded|exhausted)\b");
         let b = super::regex(r"(?i)\bquota (?:exceeded|exhausted)\b");
         assert!(a.is_match("Quota exhausted") && b.is_match("quota exceeded") && !b.is_match("quota resets"));
         // Two patterns never share an entry.
         assert!(!super::regex(r"^a$").is_match("b") && super::regex(r"^b$").is_match("b"));
+    }
+
+    #[test]
+    fn every_caller_on_every_thread_is_handed_the_same_regex() {
+        const P: &str = r"^one of a kind$";
+        let here = super::regex(P);
+        assert!(std::ptr::eq(here, super::regex(P)), "a second ask takes the first one's search cache with it");
+        assert!(std::ptr::eq(here, std::thread::spawn(|| super::regex(P)).join().unwrap()));
     }
 
     #[test]

@@ -1256,7 +1256,7 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
     assert!(msg_texts.contains("docs/report.md"), "{msg_texts}");
     assert!(msg_texts.contains("the rollup you asked for"), "{msg_texts}");
     assert!(
-        msg_texts.contains("Not shown as a file: //server/share/bad.md -- a file is handed over by its path on this computer, and this is not one."),
+        msg_texts.contains("Not shown as a file: //server/share/bad.md — a file is handed over by its path on this computer, and this is not one."),
         "{msg_texts}"
     );
     // Copy and Save a copy sit beside each file (Thread.tsx's handed files). A file not written is said, nothing copied.
@@ -2737,7 +2737,7 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
 fn a_listed_conversation_takes_a_short_name_while_the_window_runs() {
     let (_dirs, store, mut rt) = window();
     let _hook = native::hooks::install(store.clone(), None);
-    rt.state.auto_names.model = Some(|_| Some("receipt tax rounding".into()));
+    rt.state.auto_names.model = Some(|_, _| Some("receipt tax rounding".into()));
     let ledger = store.ledger_dir().unwrap();
     std::fs::create_dir_all(&ledger).unwrap();
     let first = "The PDF receipt rounds the tax per line instead of once per order, so totals are a cent off. Find it.";
@@ -3238,8 +3238,32 @@ fn a_dropped_free_model_is_said_before_the_send() {
     let composer = elements.iter().find(|e| e.key.as_deref() == Some("composer-box")).unwrap();
     assert_eq!(notice.role, "status", "the real composer announces the dropped model as a status");
     assert_eq!(switch.role, "button", "the single switch is an exposed button");
+    // Composer.tsx:1815–1818 uses `.lc-notice.is-offer .lc-button`;
+    // the late shell.css:8678–8680 override sets 28px, not the base 30.
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(switch.rect[3],28.0);
+    assert_eq!(switch.border_width,1.0);
+    assert_eq!(switch.border,l.c("border-control"));
+    assert_eq!(switch.fill,l.c("bg-control"));
+
     assert!(notice.rect[1] < composer.rect[1], "the offer sits before the box");
     assert!(switch.path.starts_with(&format!("{}/", notice.path)));
+    let mark=elements.iter().find(|e|e.key.as_deref()==Some("model-dropped-mark")).unwrap();
+    let words=elements.iter().find(|e|e.key.as_deref()==Some("model-dropped-words")).unwrap();
+    let near=|a:f32,b:f32| (a-b).abs()<0.2;
+    // shell.css:8640–8651,8662–8681: the plain notice's 12/8 padding,
+    // 1px card edge, 8px gap and bottom margin, 13px icon + prose.
+    assert_eq!((notice.fill,notice.border,notice.border_width,notice.radius),(rune::Color::TRANSPARENT,l.c("border-card"),1.0,8.0));
+    assert_eq!(&mark.rect[2..],&[13.0,13.0]);
+    assert_eq!(mark.text_color,Some(l.c("text-muted")));
+    assert_eq!(words.text_color,Some(l.c("text-muted")));
+    assert_eq!(words.text_style.unwrap().size,13.0);
+    assert!(near(mark.target[0]-notice.target[0],13.0),"left: {:?} {:?}",mark.target,notice.target);
+    assert!(near(words.target[0]-mark.target[0]-mark.target[2],8.0),"icon-to-text gap");
+    assert!(near(switch.target[0]-words.target[0]-words.target[2],8.0),"text-to-button gap");
+    assert!(near(switch.target[1]-notice.target[1],9.0),"top pad and border");
+    assert!(near(notice.target[1]+notice.target[3]-switch.target[1]-switch.target[3],9.0),"bottom pad and border");
+    assert!(near(composer.target[1]-notice.target[1]-notice.target[3],8.0),"notice's bottom margin is in its shared composer stack: {:?} {:?}",notice.target,composer.target);
     let offer = text_in(&rt, "model-dropped-offer").join(" ");
     assert!(
         offer.contains("OpenCode no longer offers Longcat 2.5 Preview Free."),
@@ -5320,7 +5344,7 @@ fn a_key_asked_for_is_kept_from_its_card_and_listed_in_the_teammates_form() {
     pump(&mut rt, "the key names are read", |s| s.keys.names.contains_key("tm_mira"));
     settle(&mut rt);
     let card = text_in(&rt, "key-card").join(" ");
-    assert!(card.contains("Mira asks for a key: STRIPE_KEY -- To make test charges") && card.contains("Kept encrypted on this computer, for Mira alone"), "{card}");
+    assert!(card.contains("Mira asks for a key: STRIPE_KEY — To make test charges") && card.contains("Kept encrypted on this computer, for Mira alone"), "{card}");
     assert!(card.contains("OPENAI_API_KEY is a name an agent or this computer reads for itself") && rt.find("key-card-value-OPENAI_API_KEY").is_none(), "a reserved name gets no box: {card}");
     click(&mut rt, "key-card-value-STRIPE_KEY");
     rt.update(|s, _| s.keys.drafts.entry(("tm_mira".into(), "STRIPE_KEY".into())).or_default().replace_text("locust-made-up-key-value-0042"));
@@ -8232,3 +8256,6 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     crate::join_engine_with(true,false,||panic!("never choose a second owner behind the definite fallback")).unwrap();
     assert!(dirs.0.is_dir());
 }
+
+#[path = "window_drive_first_hour_232_tests.rs"]
+mod window_drive_first_hour_232_tests;

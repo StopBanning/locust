@@ -96,7 +96,8 @@ fn with_no_native_folder_yet_the_list_is_asked_again_for_the_native_engine() {
     let mut s = State::default();
     let release = first_read(&s);
     team_lands(&mut s);
-    release.send(()).unwrap();
+    // Replaced before its worker had started, the first read is dropped unrun and nobody listens any more.
+    let _ = release.send(());
     assert!(!list_answer(&s).contains(&"m_first_read".to_owned()), "the read asked before the engine was known is replaced");
 }
 

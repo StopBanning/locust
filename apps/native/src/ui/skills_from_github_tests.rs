@@ -295,3 +295,22 @@ fn job227_skill_pack_repository_and_pick_all_are_keyboard_controls() {
     let store=rt.state.data.as_ref().unwrap();
     assert!(SkillLibrary::for_store(store,Box::new(Offline)).list().is_empty());
 }
+
+#[test]
+fn job231_d_kept_skill_has_the_dot_tag_not_a_code_pill() {
+    let skill=PreviewSkill { name:"made-up".into(),folder:"".into(),bytes:0,files:vec![],description:None,held:None,kept_at:Some(SHA.into()) };
+    for dark in [true,false] {
+        let mut rt=Runtime::new(skill.clone(),|s,cx|col().w_full().child(skill_row(s,SHA,false,&Palette::new(cx.system_dark()))),
+            (720.0,300.0),Env::new(dark,1.0));
+        rt.frame(0.0);
+        let all=rt.elements();
+        let get=|key:&str|all.iter().find(|e| e.key.as_deref()==Some(key)).unwrap();
+        let dot=get("skill-kept-dot-made-up");
+        let words=get("skill-kept-text-made-up");
+        assert_eq!(words.text.as_deref(),Some("Kept"));
+        let sty=words.text_style.unwrap();
+        assert_eq!(sty.size,12.0);
+        assert_eq!(sty.weight,500.0);
+        assert!((words.target[0]-dot.target[0]-12.0).abs()<0.5);
+    }
+}

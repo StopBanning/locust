@@ -28,6 +28,7 @@ fn teammate(root: &Path) -> Teammate {
     }
 }
 
+#[inline(never)]
 fn window_state() -> (Dirs, Store, State) {
     let root = std::env::temp_dir().join(format!(
         "locust-compare-drive-{}-{}",
@@ -77,9 +78,16 @@ fn window() -> (Dirs, Store, Runtime<State>) {
     (dirs,store,rt)
 }
 
-fn boxed_window() -> (Dirs,Store,Box<Runtime<State>>){
+// Construct the large State and Runtime in their own stack frames. Only the
+// boxed Runtime remains in the caller when it draws the first frame.
+#[inline(never)]
+fn boxed_window_unsettled() -> (Dirs,Store,Box<Runtime<State>>){
     let (dirs,store,s)=window_state();
-    let mut rt=Box::new(Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0)));
+    (dirs,store,Box::new(Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0))))
+}
+
+fn boxed_window() -> (Dirs,Store,Box<Runtime<State>>){
+    let (dirs,store,mut rt)=boxed_window_unsettled();
     rt.frame(0.0);
     (dirs,store,rt)
 }
@@ -1236,9 +1244,9 @@ fn compare_view_cursor_route_without_catalog_keeps_its_previous_name() {
     assert!(text_in(&rt, "compare-head-a").contains(&"Gemini 4 Argon Low".to_owned()));
 }
 
-fn whole_compare_window(blind: bool, long_answer: bool) -> (Dirs, Runtime<State>) {
+fn whole_compare_window(blind: bool, long_answer: bool) -> (Dirs, Box<Runtime<State>>) {
     use locust_core::compare::{CompareRoute, CompareSlotId};
-    let (dirs, store, mut rt) = window();
+    let (dirs, store, mut rt) = boxed_window();
     let mut compare = recorded_comparison(&store);
     compare.blind = blind;
     compare.changes = true;
@@ -2125,4 +2133,27 @@ fn job223_compare_unknown_reopen_button_does_not_send(){
     assert!(locust_core::compare::begin_operation(&store,&id).is_ok());
     assert!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().next().is_none(),"acknowledgement never launches an agent");
     assert!(rt.find("compare-reopen-unknown").is_none());
+}
+
+// CompareView.tsx:506–509. A real comparison's known empty terminal judge
+// says so; an absent ledger is not an empty answer, and a running one starts.
+#[test]
+fn job232_empty_finished_judge_has_its_quiet_sentence_not_before(){
+    let (_dirs,store,mut s)=window_state();
+    let cs=locust_core::compare::CompareStore::from_store(&store).unwrap();
+    let c=cs.create(locust_core::compare::CreateCompareInput{
+        teammate_id:Some("tm_codec".into()),prompt:"Fixture".into(),routes:(0..2).map(|i|locust_core::compare::CompareRoute::new("codex",&format!("fixture-{i}"))).collect(),
+        changes:false,changes_in:None,blind:false,base:None,rerun_of:None
+    }).unwrap();
+    let c=cs.judge(&c.compare_id,locust_core::compare::CompareRoute::new("codex","fixture-judge"),"fixture-empty-judge",None,vec![]).unwrap();
+    s.compare.active_id=Some(c.compare_id.clone());s.compare.compares=vec![c];
+    let mut rt=Box::new(Runtime::new(s,|s,_|crate::compare_view::view(s,&Palette::new(true)),(1280.,900.),Env::new(true,1.)));
+    rt.frame(0.);
+    let quiet=|rt:&Runtime<State>|rt.elements().iter().any(|e|e.text.as_deref()==Some("No answer was recorded.")&&e.path.contains("compare-judge-view"));
+    assert!(!quiet(&rt),"not yet read is not no answer");
+    rt.update(|s,_|{s.compare.snapshots.insert("fixture-empty-judge".into(),ledger::Snapshot{running:true,..Default::default()});});rt.frame(0.05);
+    assert!(!quiet(&rt));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Starting the judge…")));
+    rt.update(|s,_|{s.compare.snapshots.insert("fixture-empty-judge".into(),ledger::Snapshot::default());});rt.frame(0.05);
+    assert!(quiet(&rt));
 }

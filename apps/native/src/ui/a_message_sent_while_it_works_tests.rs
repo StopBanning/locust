@@ -312,3 +312,35 @@ fn job224_old_steer_button_cannot_take_the_replacement_queue_words(){
     assert_eq!(rt.state.queue_rows,vec![queued_row("new","New words.",vec![])]);
     assert!(!rt.state.steering.is_pending());
 }
+
+// Composer.tsx:1918–1977, shell.css:17869–17947: the queue's preview
+// is bounded; full words and the order of its real controls are retained.
+#[test]
+fn job232_queue_preview_is_right_aligned_clamped_and_keeps_held_caption_with_actions(){
+    let words=format!("{}\nSecond line\nThird line\nFourth line\nFifth line\nSixth line","Long enough to fill the whole preview. ".repeat(20));
+    let (_scene,mut s)=scene(false,Some(&words));
+    s.queue_rows[0].held=Some("may already have been sent".into());
+    let rt=Box::new(window(s));
+    let all=rt.elements();
+    let get=|key:&str|all.iter().find(|e| !e.exiting && e.key.as_deref()==Some(key)).unwrap();
+    let strip=get("queued");let bubble=get("queued-bubble");
+    let shown=all.iter().find(|e|e.text.as_deref()==Some(words.as_str())).unwrap();
+    let l=crate::look::controls::Look::new(true);
+    assert!(bubble.rect[2]<=strip.rect[2]*0.78+0.5);
+    assert!((bubble.rect[0]+bubble.rect[2]-strip.rect[0]-strip.rect[2]).abs()<0.75);
+    assert!(shown.rect[3]<=3.0*13.5*type_::LEADING+0.75);
+    assert_eq!(bubble.border,l.c("border-strong"));
+    assert_eq!(bubble.radius,l.t.px("radius-card"));
+    let [x,y,w,h]=bubble.rect;
+    let snap=[x.round(),y.round(),(x+w).round()-x.round(),(y+h).round()-y.round()];
+    assert!(rt.instances.iter().any(|i|i.params[1]==rune::render::KIND_DASHED &&
+        i.rect.iter().zip(snap).all(|(a,b)|(*a-b).abs()<0.6)),"the drawn border is dashed");
+    assert!((bubble.rect[2]-strip.rect[2]*0.78).abs()<1.5,"a long preview reaches its actual cap");
+    let meta=get("queued-meta");
+    let note=all.iter().find(|e|e.text.as_deref()==Some("May already have been sent")).unwrap();
+    assert_eq!(note.text_color,Some(l.c("amber-text")));
+    let edit=get("queued-edit");let discard=get("queued-discard");
+    assert!(note.path.starts_with(&format!("{}/",meta.path)) && edit.path.starts_with(&format!("{}/",meta.path)));
+    assert!(note.rect[0]<edit.rect[0] && edit.rect[0]<discard.rect[0]);
+    assert!(rt.state.queue_rows[0].text==words,"only preview clipped");
+}

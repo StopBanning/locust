@@ -359,7 +359,7 @@ pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> E
     // bottom, so a thread that loads in its place took that state and opened above its newest message (the dot's job 36
     // full run, window_drive_tests::scrolling_up_shows_way_down_working_says_so_and_pressing_returns_to_bottom).
     col().key("idle-teammate-scroll").w_full().grow(1.0).min_h(0.0)
-        .px(l.t.px("space-6"))
+        .px(crate::home_panel::empty_side_inset(&l))
         .py(l.t.px("space-8"))
         .items_center()
         .scroll(ScrollSpec { stick_bottom: false })

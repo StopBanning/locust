@@ -200,3 +200,21 @@ fn capture_job162_working_box_edge() {
         "--at", "1.0", "--theme", &theme, "--script", &script];
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+#[test]
+fn job233_failed_send_is_a_terminal_red_status_card_not_bare_caption() {
+    let mut s=state("");
+    s.status_tone=StatusTone::Red;
+    s.status="The made up run could not start.".into();
+    let rt=window(s);
+    let notice=element(&rt,"composer-status");
+    let l=crate::look::controls::Look::of(&Palette::new(true));
+    assert_eq!(notice.border,l.c("red-border"));
+    assert_eq!(notice.fill,l.c("red-tint"));
+    assert_eq!(notice.border_width,1.0);
+    let icon=element(&rt,"composer-status-icon").rect;
+    let words=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("The made up run could not start.")).expect("full error words");
+    assert_eq!(icon[2],13.0);
+    assert!(words.rect[0]>=icon[0]+icon[2]+l.t.px("space-4")-0.5);
+    assert_eq!(words.text_style.unwrap().size,type_::BODY.size);
+}

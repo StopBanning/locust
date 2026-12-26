@@ -110,7 +110,7 @@ use atlas::{MAX_OVERFLOW_PAGES, MAX_STEADY_PAGES};
 pub(crate) use glyph_emit::GLIDE_PHASES;
 use line_break::break_lines_with_blocks;
 mod pretty;
-use span::{PILL_BOX, SPAN_EDGE_BOX};
+use span::{PILL_BOX, SPAN_EDGE_BOX, TAIL_RULE_BOX};
 use system_fonts::{
     LoadedFiles, SYMBOL_FAMILIES, SYMBOL_FONT_FILES, family_list, load_families, load_installed, load_system_mono, named_list, names_system_mono,
     register_cjk_fallbacks, register_script_fallbacks,
@@ -546,7 +546,7 @@ impl TextSystem {
         // Each pill's label range, and the room before and after it in device px; boxes keep
         // the pill's index in their id, so ranges that fail the checks keep no chip.
         let pm = PillMetrics::new(style.size);
-        let pills: Vec<(usize, std::ops::Range<usize>, u32, u32)> = pills
+        let pills: Vec<(usize, std::ops::Range<usize>, u32, u32, bool)> = pills
             .iter()
             .enumerate()
             .map(|(i, p)| {
@@ -557,10 +557,11 @@ impl TextSystem {
                         (b.margin_before+b.padding,b.padding+b.dot.map_or(0.0,|(size,gap,_)|size+gap))
                     } else { (pm.lead(p.icon.is_some()), pm.trail()) },
                 };
-                (i, r, (lead * scale).round() as u32, (trail * scale).round() as u32)
+                let tail = p.start == p.end && p.status.is_some() && r.start == text.len();
+                (i, r, (lead * scale).round() as u32, if tail { 0 } else { (trail * scale).round() as u32 }, tail)
             })
-            .filter(|(_, r, ..)| {
-                !r.is_empty() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end) && !text.as_bytes()[r.clone()].contains(&b'\n')
+            .filter(|(_, r, _, _, tail)| {
+                (*tail || !r.is_empty()) && text.is_char_boundary(r.start) && text.is_char_boundary(r.end) && !text.as_bytes()[r.clone()].contains(&b'\n')
             })
             .collect();
         let inline_edges = spans.iter().any(|s| s.bg_inline_radius.is_some() && s.bg_pad > 0.0);
@@ -826,7 +827,15 @@ impl TextSystem {
             // Boxes before and after a pill's label make room for its chip. The label may break
             // like any text; `break_lines_with_blocks` moves a split pill whole to the next line
             // and lets it wrap only when it is wider than a line, as a browser wraps a span.
-            for (i, r, lead, trail) in &pills {
+            for (i, r, lead, trail, tail) in &pills {
+                if *tail {
+                    b.push_inline_box(parley::InlineBox {
+                        id: TAIL_RULE_BOX | *i as u64,
+                        kind: parley::InlineBoxKind::InFlow, index: r.end, width:*lead as f32,
+                        height:0.0, baseline:None, vertical_align:parley::VerticalAlign::BASELINE,
+                    });
+                    continue;
+                }
                 for (side, index, width) in [(0, r.start, *lead), (1, r.end, *trail)] {
                     b.push_inline_box(parley::InlineBox {
                         id: PILL_BOX | (*i as u64) << 1 | side,

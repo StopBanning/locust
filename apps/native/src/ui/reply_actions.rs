@@ -55,8 +55,8 @@ pub(crate) fn highlight_reply_code(
         if is(&["bash", "sh", "shell", "zsh", "console", "shellscript"]) {
             return rune_kit::syntax::shell_with_arguments(code);
         }
-        let highlighted = rune_kit::syntax::highlight(language, code);
         if is(&["json", "jsonc"]) {
+            let highlighted = rune_kit::syntax::highlight(language, code);
             // The Shiki JSON grammars make keys keywords, colon/comma punctuation, and
             // leave the enclosing braces/brackets in the code block's foreground.
             let mut tokens = Vec::with_capacity(highlighted.len());
@@ -76,8 +76,16 @@ pub(crate) fn highlight_reply_code(
             }
             return tokens;
         }
-        highlighted.to_vec()
+        crate::look::code_ink::reply_scopes(language, code)
     }
+}
+
+/// Shared by the thread and Compare. A closure's captured live state is
+/// not part of Rune's type-based highlighter identity unless named here.
+pub(crate) fn reply_highlighter(live: bool) -> rune_kit::syntax::Highlighter {
+    rune_kit::syntax::Highlighter::new(move |language, code| {
+        highlight_reply_code(live, language, code)
+    }).key(live)
 }
 
 /// A file's language from its name (`codeColors.ts` `languageOfPath`): `cart.py` -> `Some("py")`,
@@ -859,9 +867,19 @@ fn reply_with_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool,
             if start < offset {
                 out = out.child(reply_markdown_at(s, &body[start..offset], live, false, can_draft, pictures, p, &mut code_offset, true, side));
             }
-            out = out.child(text(format!("{bytes} bytes the runtime did not keep"))
-                .key(format!("runtime-gap-{offset}"))
-                .role("note").font(type_::LABEL).color(p.muted).w_full().wrap());
+            // ThreadItems.tsx:577–578 and shell.css:10429–10436 at 3f8b2e0b2.
+            // The surrounding reply stack already supplies the eight-point gap.
+            let l = crate::look::controls::Look::of(p);
+            let px = l.t.px("text-mono-label");
+            let font = rune::TextStyle { weight: 400.0, ..l.ty.label }
+                .lh(px * type_::LEADING).tracking(0.02 * px);
+            out = out.child(col().key(format!("runtime-gap-{offset}")).w_full()
+                .child(el().key(format!("runtime-gap-rule-{offset}"))
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(2.0).fill(l.c("border-control")).a11y_hidden())
+                .child(col().w_full().pl(10.0).pr(8.0).py(6.0)
+                    .child(text(format!("{bytes} bytes the runtime did not keep"))
+                        .role("note").font(font).color(l.c("text-muted")).w_full().wrap())));
             start = offset + line.len();
         }
         offset += line.len();
@@ -890,16 +908,15 @@ pub(super) fn live_reply_markdown_for_tests(s: &State, body: &str, p: &Palette) 
     reply_markdown(s, body, true, true, true, true, p)
 }
 
-/// Sizes a rasterised math PNG (drawn at 2x in `math_tex::render_png`) to its point dimensions so
-/// `Markdown`'s layout does not measure the image at full column width and push the reply off-screen (LIVE2 #1).
+/// A displayed equation keeps its glyph dimensions, even when it is much
+/// wider than the reply. MathTex.tsx:31–33; shell.css:22392–22398:
+/// the equation scrolls within its own line, not the conversation.
 pub(super) fn math_image_size(px: [u32; 2], max_w: f32) -> Option<(f32, f32)> {
     let [pw, ph] = px;
-    if pw == 0 || ph == 0 {
-        return None;
-    }
-    let scale = 2.0_f32;
-    let mut w = pw as f32 / scale;
-    let mut h = ph as f32 / scale;
+    if pw == 0 || ph == 0 { return None; }
+    let mut w = pw as f32 / 2.0;
+    let mut h = ph as f32 / 2.0;
+    // Inline mathematics is still a word in a wrapping paragraph.
     if w > max_w {
         h *= max_w / w;
         w = max_w;
@@ -907,14 +924,12 @@ pub(super) fn math_image_size(px: [u32; 2], max_w: f32) -> Option<(f32, f32)> {
     Some((w, h))
 }
 
-fn math_image_el(image: &rune::Image, alt: &str) -> Option<El> {
-    let (w, h) = math_image_size(image.size()?, super::thread_view::THREAD_MAX)?;
-    Some(
-        el().role("image")
-            .label(if alt.is_empty() { "Math" } else { alt })
-            .size(w, h)
-            .pixels(image.pixels()),
-    )
+fn math_image_el(image: &rune::Image, alt: &str, scale: f32) -> Option<El> {
+    let (w, h) = math_image_size(image.size()?, f32::INFINITY)?;
+    Some(col().w_full().min_w(0.0).scroll_x().child(
+        el().role("image").label(if alt.is_empty() { "Math" } else { alt })
+            .size(w * scale, h * scale).pixels(image.pixels()),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1184,12 +1199,48 @@ fn status_help(url: &str, can_draft: bool) -> Option<String> {
     Some(format!("Change the status of {item}"))
 }
 
+#[derive(Clone)]
+pub(super) struct ReplyLinkRefusal {
+    scope: Option<String>,
+    reply: u64,
+    url: String,
+    why: String,
+}
+
+fn reply_link_scope(s: &State, side: Option<&crate::beside::BesideFiles>) -> Option<String> {
+    side.map(|side| side.key_prefix()).or_else(|| crate::conversation_draft_key(s))
+}
+
 fn handle_scoped_reply_link(s:&mut State,url:&str,can_draft:bool,chip_reply:u64,tx:&mut Tx,side:Option<&crate::beside::BesideFiles>){
     if let Some(side)=side {
         if !side.active(s){return;}
-        if let Some(target)=file_target(url){side.open(s,target);}
-        else if locust_core::published_links::is_web_link(url){crate::published_cards::open_web_link(s,url);}
-    }else{handle_reply_link(s,url,can_draft,chip_reply,tx);}
+        if let Some(target)=file_target(url){
+            // RoomScreen.tsx:1308–1315 passes no onOpenFile, and
+            // ThreadItems.tsx:76–82 refuses a non-web address in place.
+            if side.is_room() {
+                s.reply_link_refusal=Some(ReplyLinkRefusal{scope:reply_link_scope(s,Some(side)),reply:chip_reply,
+                    url:url.into(),why:locust_core::published_links::NOT_OPENED.into()});
+            }else {side.open(s,target);}
+            return;
+        }
+        // Beside has no status editing or arbitrary-scheme action. Preserve its
+        // original web-only road, even when a URL happens to look like a mark.
+        if !locust_core::published_links::is_web_link(url){return;}
+    }
+    if side.is_some() || (crate::markdown_prep::status_of_link(url).is_none() && !crate::markdown_prep::is_own_mark(url) && file_target(url).is_none()) {
+        let scope = reply_link_scope(s, side);
+        crate::published_cards::open_web_link(s,url);
+        // ThreadItems.tsx:71–99: the web call's refusal belongs beside the link
+        // that was pressed, not to PublishedCards or the next reply.
+        if s.reply_link_refusal.as_ref().is_some_and(|old| old.scope==scope && old.reply==chip_reply && old.url==url) {
+            s.reply_link_refusal=None;
+        }
+        if let Some((address,why))=&s.link_refusal {
+            if address==url {
+                s.reply_link_refusal=Some(ReplyLinkRefusal{scope,reply:chip_reply,url:address.clone(),why:why.clone()});
+            }
+        }
+    } else if side.is_none() {handle_reply_link(s,url,can_draft,chip_reply,tx);}
 }
 
 fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64, tx: &mut Tx) {
@@ -1487,6 +1538,10 @@ fn render_inline_math_para(
         - rune::text::measure("xx", &[], font, None).0)
     .max(3.0);
     let (lh, text_base) = body_text_metrics(font);
+    // shell.css:22400–22402 uses em units for the equation in the
+    // paragraph. Preserve the standard-size raster and scale its actual
+    // box and baseline with the paragraph's reading size.
+    let math_scale = font.size / type_::prose_px("standard");
     let mut items: Vec<El> = Vec::new();
     let mut i = 0usize;
     let mut pending_prefix: Option<String> = None;
@@ -1534,7 +1589,8 @@ fn render_inline_math_para(
                         let image = cache.load(bytes.clone());
                         let _ = image.wait();
                         let px = image.size()?;
-                        let (w, h) = math_image_size(px, super::thread_view::THREAD_MAX)?;
+                        let (w, h) = math_image_size(px, super::thread_view::THREAD_MAX / math_scale)?;
+                        let (w,h) = (w * math_scale, h * math_scale);
                         let scale_y = h / (px[1] as f32 / 2.0);
                         let base = *baseline * scale_y;
                         let d: f32 =
@@ -1721,16 +1777,29 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
         .collect();
     let framed: std::collections::HashSet<String> = pictures.keys().cloned().collect();
     let style = reply_style(p, &s.settings_panel.settings.reply_size);
+    let display_math_scale = type_::prose_px(&s.settings_panel.settings.reply_size) / type_::prose_px("standard");
     let dark = p.dark;
     let page = *p;
     let secondary = p.secondary;
 
     let file_menu_owner = if side.is_some(){None}else{inline_file_menu::owner(s)};
-    let link_status=crate::pull_request_chip::reply_statuses(s,body,p);
+    let standings=crate::pull_request_chip::reply_statuses(s,body,p);
+    let refusal=s.reply_link_refusal.as_ref().filter(|held| held.scope==reply_link_scope(s,side) && held.reply==chip_reply).cloned();
+    let amber=crate::look::controls::Look::of(p).c("amber-text");
+    let link_status:rune_kit::markdown::LinkStatus=std::rc::Rc::new(move |url,base| {
+        if let Some(held)=refusal.as_ref().filter(|r|r.url==url) {
+            // A plain annotation, not a standing badge. shell.css:16403–16406.
+            return Some((format!(" {}",held.why),held.why.clone(),rune::InlineStatusStyle{
+                margin_before:base*0.86*0.4,padding:0.0,height:0.0,rise:0.0,
+                bg:Color::TRANSPARENT,fg:amber,dot:None,
+            }));
+        }
+        standings(url,base)
+    });
     let side_page_controls = side.is_none();
     // A whole page in a teammate's reply runs in it (ThreadItems.tsx:438-441).
     let stages = std::rc::Rc::new(std::cell::RefCell::new(if side.is_none() && pictures_linked { crate::reply_page_ui::stages(s, &prepared, p) } else { Default::default() }));
-    let render_md_chunk = |chunk: String, chunk_base: usize| -> El {
+    let render_md_chunk = |chunk: String, chunk_base: usize, last_chunk: bool| -> El {
         let frame_palette = page;
         let picture_palette = page;
         let feedback = feedback.clone();
@@ -1747,6 +1816,10 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             .prose_lines()
             .prose_paragraph_gaps()
             .streaming(live)
+            // ThreadItems.tsx:450,592,601,607; shell.css:1883–1889. The
+            // mark is a single laid-out inline rule, not a blinking timer or text.
+            .streaming_tail_rule((live && last_chunk && !more_reply).then(||
+                (7.0, 2.0, 1.5, crate::look::controls::Look::of(p).c("lime"))))
             .selectable(true)
             .on_inline_code_secondary(inline_file_menu::span_id, move |s: &mut State, id, at, _| {
                 file_label_menu(s, file_menu_owner.as_ref(), id, at);
@@ -1768,7 +1841,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
             .image_frame(move |shown, frame| {
                 if frame.src.starts_with(crate::math_tex::MATH_SRC_PREFIX) {
-                    return math_image_el(frame.image, frame.alt).unwrap_or(shown);
+                    return math_image_el(frame.image, frame.alt, display_math_scale).unwrap_or(shown);
                 }
                 // A picture from the conversation's folder is a rounded card with its caption; math stays inline.
                 if !framed.contains(frame.src) {
@@ -1789,7 +1862,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                 let _ = image.wait();
                 Some(image)
             })
-            .highlight(move |language, code| highlight_reply_code(live, language, code))
+            .highlighter(reply_highlighter(live))
             .diagram_frame({
                 let tabs = diagram_tabs.clone();
                 let side_key=side.map(|side|side.key_prefix());
@@ -1902,21 +1975,22 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let body_el = if segments.len() == 1
         && matches!(segments.first(), Some(ReplySegment::Markdown(_)))
     {
-        render_md_chunk(prepared, 0)
+        render_md_chunk(prepared, 0, true)
     } else {
         let mut stack = col().w_full();
         let prose_font = type_::prose(&s.settings_panel.settings.reply_size);
         let blank = |line: &&str| line.trim_matches([' ', '\t']).is_empty();
         let mut previous = None;
         let mut chunk_base = 0;
-        for seg in segments {
+        let total=segments.len();
+        for (at, seg) in segments.into_iter().enumerate() {
             let (starts_prose, ends_prose, leading, trailing, shown) = match seg {
                 ReplySegment::Markdown(md) => {
                     let (first, last) = rune_kit::markdown::prose_edges(&md, live);
                     let leading = md.lines().take_while(blank).count();
                     let trailing = md.lines().rev().take_while(blank).count();
                     let count = crate::diagram::count_framed_blocks(&md);
-                    let shown = render_md_chunk(md, chunk_base);
+                    let shown = render_md_chunk(md, chunk_base, at+1==total);
                     chunk_base += count;
                     (first, last, leading, trailing, shown)
                 }
@@ -2346,3 +2420,7 @@ mod file_view_history_tests;
 #[cfg(test)]
 #[path = "file_view_chrome_tests.rs"]
 mod file_view_chrome_tests;
+
+#[cfg(test)]
+#[path = "job234_stream_caret_tests.rs"]
+mod job234_stream_caret_tests;

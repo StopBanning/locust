@@ -164,3 +164,15 @@ fn job216_remote_mcp_switch_waits_for_the_first_real_state() {
     rt.frame(0.0);
     assert!(get(&rt.elements(), "remote-mcp-switch").focusable);
 }
+
+#[test]
+fn job231_d_remote_mcp_note_measures_unrounded_ch() {
+    // Real Settings row and lede, whose text is long enough for the 58ch cap.
+    let rt=settings(true);
+    let all=rt.elements();
+    let note=get(&all,"remote-mcp-lede");
+    let sty=note.text_style.unwrap();
+    // .lc-settings__note 58ch, shell.css:25730–36, measured by the same face.
+    let expected=58.0*rune::text::advance("0",sty);
+    assert!((note.target[2]-expected).abs()<0.6, "{} != {expected}",note.target[2]);
+}

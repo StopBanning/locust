@@ -227,8 +227,8 @@ fn how_it_works_stays_under_the_lede_and_opens_the_three_explanations() {
     assert!(rt.find("how-it-works-between-teammates-text").is_some());
     let tree = rt.elements();
     assert!(tree.iter().any(|n| n.text.as_deref().is_some_and(|t| t.starts_with("When a teammate writes to another"))));
-    assert!(tree.iter().any(|n| n.text.as_deref().is_some_and(|t| t.starts_with("Each teammate answers on their own route"))));
-    assert!(tree.iter().any(|n| n.text.as_deref().is_some_and(|t| t.starts_with("A teammate does one thing at a time"))));
+    assert!(tree.iter().any(|n| n.text.as_deref().is_some_and(|t| t.starts_with("Each teammate answers on their own route") && t.contains("not the sender’s — which"))));
+    assert!(tree.iter().any(|n| n.text.as_deref().is_some_and(|t| t.starts_with("A teammate does one thing at a time") && t.contains("useless — “stop"))));
     assert!(tree.iter().find(|n| n.key.as_deref() == Some("settings-relay-box")).unwrap().rect[1] > closed_y);
 }
 

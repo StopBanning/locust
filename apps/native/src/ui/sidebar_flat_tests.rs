@@ -573,8 +573,15 @@ fn job207_conversation_menu(rt: &mut Runtime<State>) {
 fn job207_conversation_rename_keys_save_or_abandon_the_durable_title() {
     let (_dir, store, mut rt, _) = job207_naming_window();
     for (key, words) in [(Key::Escape,"Not kept"), (Key::Enter,"Kept title")] {
+        let before = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("recent-m_one")).unwrap().rect;
         job207_conversation_menu(&mut rt);
         press(&mut rt,"row-menu-item-rename");
+        let els = rt.elements();
+        let after = els.iter().find(|e| e.key.as_deref()==Some("recent-m_one")).unwrap().rect;
+        let field = els.iter().find(|e| e.key.as_deref()==Some("rename-draft")).unwrap().rect;
+        assert!((before[1]-after[1]).abs()<0.6 && (before[3]-after[3]).abs()<0.6);
+        assert!((field[3]-28.0).abs()<0.6 && field[1]>=after[1] && field[1]+field[3]<=after[1]+after[3]+0.6);
+        assert!(rt.find("rename-save").is_none(), "no second editor below the list");
         job207_fill_name(&mut rt,"rename-draft",words);
         job207_name_key(&mut rt,key.clone());
         assert!(rt.find("rename-draft").is_none(), "editor closed");
@@ -591,6 +598,9 @@ fn job207_project_rename_keys_save_or_abandon_the_durable_name() {
     for (key, words, expect) in [(Key::Escape,"Not kept","Old project"), (Key::Enter,"Kept project","Kept project")] {
         press(&mut rt,&format!("group-menu-{gid}"));
         press(&mut rt,&format!("group-rename-{gid}"));
+        let input=rt.elements().into_iter().find(|e| e.key.as_deref()==Some(&format!("group-rename-input-{gid}"))).unwrap();
+        assert!((input.rect[3]-26.0).abs()<0.6);
+        assert!(rt.find(&format!("group-rename-save-{gid}")).is_none());
         job207_fill_name(&mut rt,&format!("group-rename-input-{gid}"),words);
         job207_name_key(&mut rt,key);
         assert!(rt.find(&format!("group-rename-input-{gid}")).is_none(), "editor closed");
@@ -863,4 +873,88 @@ fn job209_click_pins_without_waiting_and_cancels_the_delayed_hover_close() {
     rt.frame(0.0);
     rt.frame(0.400);
     assert!(rt.find("rail-flyout").is_none(), "unpinning does not revive a delayed hover");
+}
+
+// Sidebar.tsx:721–727,904–908: a deliberate move of the keyboard to Search is
+// also a save; it is not a second save after Escape.
+#[test]
+fn job231_inline_rename_commits_on_blur_in_both_rows() {
+    let (_dir,store,mut rt,gid)=job207_naming_window();
+    job207_conversation_menu(&mut rt);
+    press(&mut rt,"row-menu-item-rename");
+    job207_fill_name(&mut rt,"rename-draft","Conversation from blur");
+    press(&mut rt,"sidebar-search");
+    for _ in 0..8 { rt.frame(0.05); }
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.focused && e.key.as_deref()==Some("sidebar-search")), "Search really took the keyboard");
+    assert!(rt.find("rename-draft").is_none());
+    assert_eq!(org::load_org(&store).titles.get("m_one").map(String::as_str),Some("Conversation from blur"));
+    press(&mut rt,&format!("group-menu-{gid}"));
+    press(&mut rt,&format!("group-rename-{gid}"));
+    job207_fill_name(&mut rt,&format!("group-rename-input-{gid}"),"Project from blur");
+    press(&mut rt,"sidebar-search");
+    for _ in 0..8 { rt.frame(0.05); }
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.focused && e.key.as_deref()==Some("sidebar-search")), "Search really took the keyboard");
+    assert!(rt.find(&format!("group-rename-input-{gid}")).is_none());
+    assert_eq!(org::load_org(&store).groups.iter().find(|g|g.group_id==gid).unwrap().name,"Project from blur");
+}
+
+// Sidebar.tsx:703–728,890–910,1774–1791; shell.css:10821–10830,
+// 10846–10862,20248–20255,20751–20757. Press each real entry and inspect
+// the mounted focused field and its frame, not a second demonstration field.
+#[test]
+fn job237_sidebar_names_keep_the_shared_input_frame_in_their_own_rows() {
+    let (_dir, store, mut rt, gid)=job207_naming_window();
+    let settled=|rt:&mut Runtime<State>| {
+        for _ in 0..12 {rt.frame(0.016);}
+        rt.settle_all();rt.frame(0.016);
+    };
+    let elem=|rt:&Runtime<State>,key:&str|rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"));
+    let near=|a:f32,b:f32|assert!((a-b).abs()<0.35,"{a} vs {b}");
+    let check=|rt:&Runtime<State>, key:&str, h:f32| {
+        let field=elem(rt,key);
+        let l=crate::look::controls::Look::new(true);
+        assert_eq!(field.role,"textbox");
+        assert!(field.focused && field.visible[2]>0.0 && field.visible[3]>0.0,"{key}: actual focused field {:?}",field.rect);
+        assert_eq!(field.fill,l.c("bg-raised"));
+        assert_eq!(field.radius,8.0);
+        assert_eq!(field.border,l.c("focus-edge"));
+        near(field.border_width,1.0);
+        near(field.rect[3],h);
+        assert_eq!(field.text_style.as_ref().map(|s|s.size),Some(13.0));
+        assert!(rt.presented_pose(key).unwrap().shadows().iter().any(|s|s.spread==3.0&&s.color==l.c("focus-glow")));
+        let probe=rt.layout_audit().into_iter().find(|p|p.path==field.path).expect("actual shaped text field");
+        let (_,inner)=probe.text_width.expect("the field has a shaped line");
+        near(field.rect[2]-inner,14.0); // 6px padding + 1px border each side
+        field.rect
+    };
+    // Existing conversation rename: the input lives in the same row, leaving
+    // room for the 32px menu seat, at the 6px left margin.
+    job207_conversation_menu(&mut rt);
+    press(&mut rt,"row-menu-item-rename");settled(&mut rt);
+    let field=check(&rt,"rename-draft",28.0);let row=elem(&rt,"recent-m_one").rect;
+    near(field[0]-row[0],6.0);
+    near(row[0]+row[2]-field[0]-field[2],32.0);
+    job207_name_key(&mut rt,Key::Escape);
+    // Existing named project's field has the 6px sides, 4px top/bottom.
+    press(&mut rt,&format!("group-menu-{gid}"));
+    press(&mut rt,&format!("group-rename-{gid}"));settled(&mut rt);
+    let field=check(&rt,&format!("group-rename-input-{gid}"),26.0);
+    let row=elem(&rt,&format!("group-header-{gid}")).rect;
+    near(field[0]-row[0],6.0);near(field[1]-row[1],4.0);
+    near(row[0]+row[2]-field[0]-field[2],6.0);near(row[1]+row[3]-field[1]-field[3],4.0);
+    job207_name_key(&mut rt,Key::Escape);
+    // New project is first in the list, with only the named input, not a
+    // caption and Save button appended underneath the conversation list.
+    job207_conversation_menu(&mut rt);
+    press(&mut rt,"row-menu-item-move-to-project");
+    press(&mut rt,"row-menu-sub-item-new-project");settled(&mut rt);
+    let field=check(&rt,"rename-draft",26.0);
+    let row=elem(&rt,"sidebar-new-project-row").rect;
+    near(field[0]-row[0],6.0);near(field[1]-row[1],4.0);
+    assert!(field[1]+field[3]<=elem(&rt,&format!("group-header-{gid}")).rect[1]);
+    assert!(rt.find("rename-save").is_none());
+    job207_fill_name(&mut rt,"rename-draft","Not created");
+    press(&mut rt,"sidebar-search");settled(&mut rt);
+    assert!(rt.find("rename-draft").is_none(),"blur abandons the uncreated project");
+    assert_eq!(org::load_org(&store).groups.len(),1);
 }

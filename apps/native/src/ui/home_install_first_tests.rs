@@ -132,5 +132,10 @@ fn with_nothing_installed_the_agents_say_to_press_install_as_the_row_has_it() {
     let mut found = vec![missing("opencode", "OpenCode")];
     found.extend(others());
     let at = home(found);
-    assert!(at.shown.contains("The quickest start is OpenCode: press its Install, no account"), "{}", at.shown);
+    // Screens.tsx:2357–2362 is the source of the old lede; it is Settings
+    // only. FirstLaunch.tsx:540–548,702–704,770–820 names the actual
+    // install row and the reason the recommended first agent is free.
+    assert!(at.shown.contains("Connected accounts") && at.shown.contains("4 known · none installed yet"), "{}", at.shown);
+    assert!(at.shown.contains("Install OpenCode") && at.shown.contains("no account needed"), "{}", at.shown);
+    assert!(!at.shown.contains("The quickest start is OpenCode"), "{}", at.shown);
 }

@@ -1069,11 +1069,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .map(|f| f.name.as_str())
         .or_else(|| teammate.map(|t| t.name.as_str()))
         .unwrap_or("Locust");
-    let initial = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect::<String>())
-        .unwrap_or_else(|| "?".into());
+    let face_id = s.flight.as_ref().map(|f| f.teammate_id.as_str())
+        .or_else(|| teammate.map(|t| t.id.as_str())).unwrap_or("quick-locust");
+    let l = crate::look::controls::Look::new(p.dark);
 
     let header = row()
         .key("quick-header")
@@ -1081,11 +1079,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .center_y()
         .gap(10.0)
         .child(
-            el().size(22.0, 22.0)
-                .radius(crate::look::shape::QUICK_TILE)
-                .center()
-                .fill(p.raised)
-                .child(text(initial).font(type_::LABEL).color(p.secondary)),
+            // The same teammate's face as working_line, not its initial.
+            row().key("quick-header-face").child(crate::look::faces::face(None, face_id, name, None, 22.0, false, &l)),
         )
         .child(
             text(name)
@@ -2204,6 +2199,15 @@ mod tests {
         // The face is the teammate's own drawn bot (look::faces::face for `codec`), not the old initial in a disc.
         assert!(all.iter().any(|e| e.key.as_deref() == Some("bot-static-codec-34")), "the face drawn is Codec's");
         assert!(!all.iter().any(|e| e.text.as_deref() == Some("Codec is working…")), "the old plain line is gone");
+    }
+
+    #[test]
+    fn job232_quick_header_draws_the_teammates_face() {
+        let all = drawn(working(Instant::now()));
+        let header = all.iter().find(|e| e.key.as_deref() == Some("quick-header")).unwrap();
+        let face = all.iter().find(|e| e.key.as_deref() == Some("bot-static-codec-22")).expect("Codec's face in header");
+        assert!(rect_in(face.rect, header.rect), "{:?} in {:?}", face.rect, header.rect);
+        assert_eq!((face.rect[2], face.rect[3]), (22.0, 22.0));
     }
 
     // Lane check of small-2 row 4: shell.css:10321-10326 drops only the sweep's highlight under `prefers-reduced-motion:

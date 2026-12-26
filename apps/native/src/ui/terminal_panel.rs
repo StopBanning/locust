@@ -20,6 +20,7 @@ pub(super) struct Panel {
     /// TerminalPanel.tsx:55–71 creates once at mount; hiding the panel keeps that mount and any pending shell.
     mounted: bool,
     open_job: Option<Latest<(OpenTerminal, OpenPermit)>>,
+    speech_was_open: bool,
     opening: OpenHost,
     #[cfg(test)]
     test_open: Option<std::sync::Arc<TestOpen>>,
@@ -68,6 +69,9 @@ impl From<terminal::Terminal> for Tab {
 impl Tab {
     fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.term.as_mut().map_or(Ok(()), |term| term.input(bytes))
+    }
+    fn key_input(&mut self, bytes: &[u8], echo: &str) -> Result<(), String> {
+        self.term.as_mut().map_or(Ok(()), |term| term.key_input(bytes, echo))
     }
     fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
         self.term.as_mut().map_or(Ok(()), |term| term.resize(cols, rows))
@@ -329,6 +333,7 @@ fn poll_open(s: &mut State) -> bool {
         Ok((term, shell)) => {
             term.set_colors(s.terminal.colors.get());
             s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
+            clear_active_announcement(s);
             s.terminal.tabs.push(term.into());
             s.terminal.meta.push(TabMeta { shell, exit_written: false });
             s.terminal.active = s.terminal.tabs.len() - 1;
@@ -629,8 +634,19 @@ fn ask_terminal_back(s: &mut State, can_ask: bool) {
 pub(super) fn poll_workers(s: &mut State) -> bool {
     poll_open(s) | poll_close_tabs(s) | poll_command_jobs(s)
 }
+/// Losing the active screen clears only its live region; expected typed
+/// echo is independent of focus, and other tabs keep their own output.
+pub(super) fn clear_active_announcement(s: &State) {
+    if let Some(t) = s.terminal.tabs.get(s.terminal.active) {
+        crate::invariants::lock(&t.screen).clear_announcement();
+    }
+}
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_workers(s) | s.terminal.open;
+    if !s.terminal.open && s.terminal.speech_was_open {
+        clear_active_announcement(s);
+    }
+    s.terminal.speech_was_open = s.terminal.open;
     // Take a landed answer before sending another request. Latest would otherwise drop it.
     let can_ask = !s.terminal.catchup.is_pending();
     if can_ask && let Some(result) = s.terminal.catchup.take() {
@@ -659,6 +675,9 @@ pub(super) fn poll(s: &mut State) -> bool {
             meta.exit_written = true;
             changed = true;
         }
+    }
+    if s.terminal.open && let Some(t) = s.terminal.tabs.get(s.terminal.active) {
+        crate::invariants::lock(&t.screen).publish_announcement();
     }
     for e in &mut s.terminal.commands {
         if let Some(r) = &mut e.running {
@@ -733,8 +752,9 @@ pub(super) fn commands(s: &State, p: &Palette) -> El {
         .w_full()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
-        .gap(l.t.px("space-4"))
-        .px(l.t.px("space-6"));
+        // CommandEntry uses the same bubble/column edge as the person's message
+        // (OwnCommand.tsx:47–48); this log already sits in the measured column.
+        .gap(l.t.px("space-4"));
     if own_command::bang(&s.draft.text).is_some() {
         out = out.child(
             text(own_command::MODE_NOTE)
@@ -889,11 +909,22 @@ fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Opti
     // xterm's theme (TerminalPanel.tsx:15-16): primary ink on the chrome ground, primary selection ink on the selected
     // ground, and a primary cursor whose accent is the ground.
     let (ink, ground) = (l.c("text-primary"), l.c("bg-chrome"));
-    let mut out = col().gap(0.);
-    for y in 0..rows.get() {
+    // xterm 6.0.0 AccessibilityManager.ts:65–73,177–196: expose each
+    // visible buffer row once (including an empty row), not one glyph per
+    // accessibility node. The position is in the retained buffer, not the
+    // viewport; drawing and pointer handling of the individual cells stay.
+    let history = screen.scrollback_len();
+    let first = history.saturating_sub(screen.scrollback());
+    let total = history + usize::from(rows.get());
+    let mut out = col().gap(0.).role("list").key("terminal-output");
+    for (y, spoken) in screen.rows(0, cols.get()).enumerate() {
+        let position = first + y + 1;
+        let y = y as u16;
         let words: Vec<String> = (0..cols.get()).map(|x| screen.cell(y, x).map(|c| c.contents().to_owned()).unwrap_or_default()).collect();
         let links = links_in(&words);
-        let mut line = row().gap(0.).h(cell_h);
+        let mut line = row().gap(0.).h(cell_h).role("listitem")
+            .label(if spoken.is_empty() { "\u{a0}".to_owned() } else { spoken })
+            .position_in_set(position, total);
         for x in 0..cols.get() {
             if let Some(c) = screen.cell(y, x) {
                 if c.is_wide_continuation() {
@@ -928,7 +959,8 @@ fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Opti
                 .color(fg)
                 .fill(bg)
                 .w(if c.is_wide() { cell_w * 2. } else { cell_w })
-                .h(cell_h);
+                .h(cell_h)
+                .a11y_hidden();
                 if !reporting && let Some((_, _, url)) = links.iter().find(|(a, b, _)| (*a..=*b).contains(&(x as usize))) {
                     let url = url.clone();
                     cell = cell.cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut State, tx: &mut Tx| open_link(s, &url, tx));
@@ -1020,7 +1052,11 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Left => b"\x1b[D".to_vec(),
         _ => return false,
     };
-    if let Err(e) = t.input(&data) {
+    let echo = match &event.key {
+        Key::Text(words) if !event.mods.ctrl && !event.mods.cmd => words.as_str(),
+        _ => "",
+    };
+    if let Err(e) = t.key_input(&data, echo) {
         s.terminal.error = Some(e);
     }
     true
@@ -1029,8 +1065,8 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 fn paste_into(s: &mut State, data: &str) {
     if let Some(t) = s.terminal.tabs.get_mut(s.terminal.active) {
         let bracketed = crate::invariants::lock(&t.screen).screen().bracketed_paste();
-        let data = if bracketed { format!("\x1b[200~{data}\x1b[201~") } else { data.to_owned() };
-        if let Err(e) = t.input(data.as_bytes()) {
+        let wire = if bracketed { format!("\x1b[200~{data}\x1b[201~") } else { data.to_owned() };
+        if let Err(e) = t.key_input(wire.as_bytes(), data) {
             s.terminal.error = Some(e);
         }
     }
@@ -1177,7 +1213,7 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
     }
     head = head.child(
         head_action(&l, &crate::look::icons::CLOSE, "terminal-hide", "Hide terminal", "Hide terminal (shells keep running)", false)
-            .on_press(|s: &mut State| s.terminal.open = false),
+            .on_press(|s: &mut State| { clear_active_announcement(s); s.terminal.open = false; }),
     );
     // `.lc-terminal__tabs`: a strip that scrolls sideways, a hairline under it; each tab and its close at 8 of padding.
     let mut tabs = row().key("terminal-tabs").w_full().scroll_x().border_sides([0., 0., 1., 0.], l.c("border-hairline"))
@@ -1200,6 +1236,9 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State| {
+                if s.terminal.active != i && let Some(old) = s.terminal.tabs.get(s.terminal.active) {
+                    crate::invariants::lock(&old.screen).clear_announcement();
+                }
                 s.terminal.active = i;
                 s.terminal.selection = None;
             });
@@ -1301,7 +1340,18 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         // The screen Arc is the tab's stable identity even when an earlier
         // tab is removed and its list index changes.
         body = body.focus_on_change(format!("terminal:{:p}", std::sync::Arc::as_ptr(&t.screen)));
-        body = body.child(grid(crate::invariants::lock(&t.screen).screen(), &l, s.terminal.selection, reporting));
+        let screen = t.screen.clone();
+        body = body.on_focus_change(move |_: &mut State, within, _| {
+            if !within { crate::invariants::lock(&screen).clear_announcement(); }
+        });
+        let parser = crate::invariants::lock(&t.screen);
+        let (revision, announcement) = parser.pending_announcement();
+        body = body.child(grid(parser.screen(), &l, s.terminal.selection, reporting))
+            // A semantic-only, zero-paint region: actual terminal cells stay
+            // untouched. User requests polite rather than xterm's assertive.
+            .child(el().absolute(0., 0.).w(1.).h(1.).key("terminal-announcement").role("group")
+                .child(el().w(1.).h(1.).key(format!("terminal-speech-{revision}"))
+                    .role("status").live_region(rune::LiveRegion::Polite).label(announcement)));
         panel = panel.child(body);
     } else if let Some(parser) = &s.terminal.preview {
         panel = panel.child(body.child(grid(parser.screen(), &l, None,false)));
@@ -1670,3 +1720,7 @@ mod terminal_toggle_port_tests;
 #[cfg(test)]
 #[path = "own_command_port_tests.rs"]
 mod own_command_port_tests;
+
+#[cfg(test)]
+#[path = "terminal_a11y_tests.rs"]
+mod terminal_a11y_tests;

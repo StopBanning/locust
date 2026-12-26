@@ -229,3 +229,50 @@ fn job208_a_question_radio_says_which_answer_was_picked() {
     assert_eq!(checked(&rt, "question-q1-option-0"), Some(rune::accesskit::Toggled::False));
     assert_eq!(checked(&rt, "question-q1-option-1"), Some(rune::accesskit::Toggled::True));
 }
+
+// ApprovalCard.tsx:112–137, shell.css:18918–18974: actual radio surface,
+// key seat, type and chosen tint (not Decision cards).
+#[test]
+fn job232_runtime_question_draws_green_choices_and_real_keycaps(){
+    let mut rt=Box::new(window());
+    rt.update(|s,_| {
+        s.pending_approvals[0].questions[0].header=Some("Storage".into());
+        s.pending_approvals[0].questions[0].options[0].description=Some("Keep previous rows".into());
+    });
+    rt.frame(0.05);
+    let l=crate::look::controls::Look::new(true);
+    let keyed=|rt:&Runtime<State>,key:&str|rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some(key)).unwrap();
+    let first=keyed(&rt,"question-q1-option-0");
+    let key=keyed(&rt,"question-q1-key-0");
+    assert_eq!(first.fill,l.c("bg-raised-2"));
+    assert_eq!(first.border,l.c("border-control"));
+    assert_eq!(first.radius,l.t.px("radius-control"));
+    assert!((key.rect[2]-18.).abs()<0.5 && (key.rect[3]-18.).abs()<0.5);
+    assert!((key.rect[0]-first.rect[0]-9.).abs()<=1.0);
+    let words=rt.elements();
+    let label=words.iter().find(|e|e.text.as_deref()==Some("Postgres")).unwrap();
+    let desc=words.iter().find(|e|e.text.as_deref()==Some("Keep previous rows")).unwrap();
+    assert_eq!(label.text_style.unwrap().size,13.5);
+    assert_eq!(desc.text_style.unwrap().size,13.);
+    assert_eq!(desc.text_color,Some(l.c("text-muted")));
+    let (x,y)=rt.find("question-q1-option-0").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    assert_eq!(chosen(&rt,"q1").as_deref(),Some("Postgres"));
+    let first=keyed(&rt,"question-q1-option-0");
+    assert_eq!(first.fill,l.c("green-tint"));
+    assert_eq!(first.border,l.c("green"));
+    // Hover has its own chosen border. It must not mask the resting one:
+    // shell.css:18932–18940 chooses green after hover has gone away too.
+    rt.pointer_move(-20.0,-20.0);
+    for _ in 0..12 { rt.frame(0.05); }
+    let first=keyed(&rt,"question-q1-option-0");
+    assert_eq!(first.border,l.c("green"),"chosen edge when the pointer has gone");
+    let [lx,ly,lw,lh]=first.rect;
+    let (x,y)=(lx.round(),ly.round());
+    let rect=[x,y,(lx+lw).round()-x,(ly+lh).round()-y];
+    let same=|a:[f32;4],b:[f32;4]|a.into_iter().zip(b).all(|(a,b)|(a-b).abs()<0.002);
+    assert!(rt.instances.iter().any(|i| same(i.rect,rect) && (i.params[0]-1.0).abs()<0.01
+        && same(i.fill,l.c("green-tint").premul(1.0)) && same(i.border,l.c("green").premul(1.0))),
+        "the chosen radio paints the one-pixel green resting edge on its own green tinted box");
+
+}

@@ -250,7 +250,9 @@ fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p
             .role("button")
             .focusable(true)
             .expanded(open)
-            .hover(l.c("hover-surface"))
+            .px(11.0).py(5.0).radius(crate::look::shape::CARDS_FOR_MISSION_PEER_THREAD)
+            .fill(if open{l.c("chip-bg")}else{Color::TRANSPARENT})
+            .hover(l.c(if open{"chip-bg-hover"}else{"hover-surface"}))
             .on_key(move |s: &mut State, event, tx| {
                 if event.key != Key::Enter || event.mods != rune::Mods::default() { return false; }
                 if !tx.key_repeat() { toggle_by_key(s, &tk_by_key); }
@@ -265,7 +267,7 @@ fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p
             .child(text(peer_name.clone()).key("peer-header-name").font(l.ty.label)
                 .color(peer_ink(&l, peer_hue(s, &peer_id))));
         if let Some(age) = (count == 1).then(|| waited_label(&group[0].posted_at, now)).flatten() {
-            toggle_row = toggle_row.child(text(age).key("peer-age").font(l.ty.label.mono()).color(l.c("text-muted")));
+            toggle_row = toggle_row.child(text(age).key("peer-age").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")));
         }
         if let Some(snip) = snippet
             && !snip.is_empty()
@@ -326,31 +328,25 @@ fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p
                     .text
                     .clone()
                     .unwrap_or_else(|| "This message is no longer in the workroom.".to_owned());
-                if let Some(target_mission) = received_in.get(&msg.message_id).cloned() {
-                    msg_col = msg_col.child(
-                        text(body)
-                            .font(l.ty.body)
-                            .color(l.c("text-primary"))
-                            .w_full()
-                            .wrap()
-                            .role("button")
-                            .focusable(true)
-                            .help("Open the conversation this message reached")
-                            .hover(l.c("hover-surface"))
-                            .on_press_tx(move |s: &mut State, tx| {
-                                if navigate{open_mission_by_id(s, target_mission.clone(), tx);}
-                            }),
-                    );
-                } else {
-                    msg_col = msg_col.child(
-                        text(body)
-                            .font(l.ty.body)
-                            .color(l.c("text-primary"))
-                            .w_full()
-                            .wrap()
-                            .selectable(true),
-                    );
-                }
+                // PeerThread.tsx:222–234, shell.css:15619–15632. A
+                // peer's words sit in their own prose bubble, not in the
+                // UI caption face. A missing record is explicitly muted italic.
+                let font=type_::prose(&s.settings_panel.settings.reply_size);
+                let missing=msg.text.is_none();
+                let mut bubble=text(body).key(format!("peer-bubble-{}",msg.message_id)).w_full()
+                    .px(l.t.px("space-6")).py(l.t.px("space-5"))
+                    .radius(l.t.px("radius-card")).fill(l.c("bg-bubble-peer"))
+                    .font(if missing{font.italic()}else{font})
+                    .color(l.c(if missing{"text-muted"}else{"text-primary"})).wrap_anywhere().pretty_lines();
+                if let Some(target_mission)=received_in.get(&msg.message_id).cloned(){
+                    bubble=bubble.role("button").focusable(true)
+                        .help("Open the conversation this message reached")
+                        .hover(l.c("hover-surface-strong"))
+                        .on_press_tx(move |s:&mut State,tx:&mut Tx|{
+                            if navigate{open_mission_by_id(s,target_mission.clone(),tx);}
+                        });
+                }else{bubble=bubble.selectable(true);}
+                msg_col=msg_col.child(bubble);
                 card = card.child(row().key(format!("peer-message-{}", msg.message_id)).items_start().gap(10.0)
                     .child(peer_face(s, &msg.from_id, &msg.from_name, 26.0, &l).key("peer-message-face")) // botSizes.ts:37
                     .child(msg_col.grow(1.0).min_w(0.0)));

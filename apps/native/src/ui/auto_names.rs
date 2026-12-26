@@ -21,7 +21,7 @@ pub(super) struct AutoNames {
     passed: HashSet<String>,
     /// A test's model; without one a test asks nothing.
     #[cfg(test)]
-    pub(super) model: Option<fn(&str) -> Option<String>>,
+    pub(super) model: Option<fn(&str, &str) -> Option<String>>,
 }
 
 enum Landed {
@@ -35,12 +35,12 @@ impl AutoNames {
     }
 
     #[cfg(not(test))]
-    fn asker(&self) -> Option<fn(&str) -> Option<String>> {
+    fn asker(&self) -> Option<fn(&str, &str) -> Option<String>> {
         cfg!(target_os = "macos").then_some(names::ask_this_mac)
     }
 
     #[cfg(test)]
-    fn asker(&self) -> Option<fn(&str) -> Option<String>> {
+    fn asker(&self) -> Option<fn(&str, &str) -> Option<String>> {
         self.model
     }
 }

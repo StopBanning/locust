@@ -84,7 +84,7 @@ fn says_what_was_found_once_there_is_something_to_say() {
     ]);
     let view = boot_view(&state, BootPhase::Settled, 900);
     assert_eq!(view.rows[0].result.as_deref(), Some("ready · 0.153.0"));
-    assert!(view.summary.contains("1 ready · 2 needs you"), "{}", view.summary);
+    assert!(view.summary.contains("1 ready · 2 need you"), "{}", view.summary);
     assert!(view.summary.contains("nothing pooled, proxied, or sent anywhere you have not connected"), "{}", view.summary);
 }
 

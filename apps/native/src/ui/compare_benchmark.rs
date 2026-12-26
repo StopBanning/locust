@@ -189,12 +189,18 @@ pub(super) fn section(s: &State, origin: &Compare, p: &Palette, l: &Look) -> El 
                 if owns_benchmark(s, &id) { start_benchmark_rerun(s, times); }
             }
         };
+        // CompareBenchmark.tsx:81–82, App.tsx:5425 (3f8b2e0b2):
+        // an unanswered start holds both actions. The cleanup refusal remains
+        // pressable and explains why it cannot go, as before.
+        let busy = s.compare.rerun_start.is_pending();
+        let three = (if reran { controls::button(l, "Run 3 more times", Tone::Neutral, busy) }
+             else { controls::primary_button(l, "Run 3 more times", busy) })
+                .key("benchmark-run-3");
+        let one = controls::button(l, "Run once more", Tone::Neutral, busy)
+                .key("benchmark-run-1");
         actions(vec![
-            (if reran { controls::button(l, "Run 3 more times", Tone::Neutral, false) }
-             else { controls::primary_button(l, "Run 3 more times", false) })
-                .key("benchmark-run-3").on_press(run_action(3)),
-            controls::button(l, "Run once more", Tone::Neutral, false)
-                .key("benchmark-run-1").on_press(run_action(1)),
+            if busy { three } else { three.on_press(run_action(3)) },
+            if busy { one } else { one.on_press(run_action(1)) },
         ])
     };
 

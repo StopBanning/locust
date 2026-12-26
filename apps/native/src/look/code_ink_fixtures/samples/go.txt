@@ -1,0 +1,33 @@
+package main
+
+import (
+    "fmt"
+    "os"
+    "strings"
+)
+
+type Task struct {
+    ID int
+    Name string
+    Done bool
+}
+
+// Save the unfinished rows.
+func save(path string, tasks []Task) error {
+    var lines []string
+    for _, task := range tasks {
+        if task.Done {
+            continue
+        }
+        lines = append(lines, fmt.Sprintf("%d: %s", task.ID, task.Name))
+    }
+    return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0644)
+}
+
+func main() {
+    rows := []Task{{ID: 7, Name: "Café", Done: false}}
+    if err := save("./report.txt", rows); err != nil {
+        fmt.Fprintln(os.Stderr, err)
+        os.Exit(1)
+    }
+}

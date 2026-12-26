@@ -541,6 +541,39 @@ mod tests {
     use locust_core::bot_spec::draw_size_for;
     use serde_json::Value;
 
+    /// A wrapper is not an independent frame source. Sample the actual production
+    /// wrapper under another surface's paints, once it has lifted and at its long
+    /// rest. Neither pose owns a deadline (the real stage owns the face's frames).
+    #[test]
+    fn job235_bounce_wrapper_moves_and_rests_without_owning_a_wake() {
+        let mut rt = rune::Runtime::new((), |_, _| rune::col().child(
+            bounce_face(rune::el().key("bounce-sample").size(34.0, 34.0), true, false)),
+            (100.0, 100.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.settle_all();
+        let rested = rt.presented("bounce-sample").unwrap().0[1];
+        let mut lifted = false;
+        let mut held = false;
+        for _ in 0..180 {
+            rt.frame(1.0 / 60.0);
+            let node = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("bounce-sample")).unwrap();
+            let phase = node.loop_phase.expect("the actual wrapper owns the offset");
+            assert_eq!(rt.wake_deadline(), None, "companion wrapper asked for a wake at {phase}");
+            if (0.10..0.40).contains(&phase) {
+                lifted |= node.rect[1] < rested - 0.1;
+            }
+            if (0.50..0.95).contains(&phase) {
+                assert!((node.rect[1] - rested).abs() < 0.01, "CSS rest has no offset");
+                held = true;
+            }
+        }
+        assert!(lifted && held, "the painted wrapper showed both poses");
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.05);
+        assert!((rt.presented("bounce-sample").unwrap().0[1] - rested).abs() < 0.01);
+        assert_eq!(rt.wake_deadline(), None);
+    }
+
     /// Electron's avatar.ts, run over 100 ids by scripts/face-goldens.mjs: the same parts, shape and face for each.
     #[test]
     fn faces_match_electron_for_a_hundred_ids() {

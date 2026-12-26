@@ -243,7 +243,8 @@ pub fn boot_view(state: &BootState, phase: BootPhase, now: u64) -> BootView {
     let answered = rows.iter().filter(|r| r.result.is_some()).count();
     let summary = match state.finished {
         Some((_, ready, needs_you)) => format!(
-            "{ready} ready · {needs_you} needs you · nothing pooled, proxied, or sent anywhere you have not connected"
+            "{ready} ready · {needs_you} {} you · nothing pooled, proxied, or sent anywhere you have not connected",
+            if needs_you == 1 { "needs" } else { "need" }
         ),
         None => String::new(),
     };
@@ -381,6 +382,11 @@ mod tests {
             view.summary,
             "1 ready · 1 needs you · nothing pooled, proxied, or sent anywhere you have not connected"
         );
+        for count in [0, 2, 8] {
+            state.finished = Some((100, 1, count));
+            assert_eq!(boot_view(&state, BootPhase::Probing, 100).summary,
+                format!("1 ready · {count} need you · nothing pooled, proxied, or sent anywhere you have not connected"));
+        }
         assert_eq!(view.rows[0].result.as_deref(), Some("ready · 1.2.3"));
         assert_eq!(view.rows[1].result, None);
     }

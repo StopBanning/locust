@@ -180,11 +180,23 @@ fn says_waiting_for_your_ok_on_the_routine_row() {
 
 #[test]
 fn asks_with_the_next_step_in_its_own_words_and_two_answers_ready_to_press() {
-    let all = draw(screen(vec![waiting()], None));
+    let mut rt = Runtime::new(screen(vec![waiting()], None), crate::view, (1200.0, 6000.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let all: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
     assert!(any_text(&all, "Waiting for your OK · Step 2 of 2"));
     assert!(any_text(&all, "Step 2: Push the branch and open a pull request."));
-    assert!(all.iter().any(|e| e.key.as_deref() == Some("routine-go-ahead-rt_ship") && e.text.as_deref() == Some("Go ahead with step 2")));
-    assert!(all.iter().any(|e| e.key.as_deref() == Some("routine-stop-rt_ship") && e.text.as_deref() == Some("Stop here")));
+    // RoutineRecovery.tsx:78–83: both are labelled button controls. The
+    // shared primary/ghost helper draws the label as a real child of the
+    // keyed hit target (instead of making its text the hit target).
+    for (key, words) in [("routine-go-ahead-rt_ship", "Go ahead with step 2"), ("routine-stop-rt_ship", "Stop here")] {
+        let button = all.iter().find(|e| e.key.as_deref() == Some(key)).expect(key);
+        assert_eq!(button.role, "button");
+        assert_eq!(button.label.as_deref(), Some(words));
+        assert!(button.focusable);
+        assert!(all.iter().any(|e| e.path.starts_with(&format!("{}/", button.path)) && e.text.as_deref() == Some(words)));
+        let fact = rt.layout_audit().into_iter().find(|p| p.path == button.path).expect("the actual target");
+        assert!(fact.pressable && fact.centre_hits, "{key} accepts the press");
+    }
     assert!(!any_text(&all, "I reviewed"));
     assert!(!any_text(&all, "Waiting for your review"));
     assert!(any_text(&all, "the routine runs again from step 1 when you press Run"));
@@ -221,7 +233,7 @@ fn is_set_per_step_from_step_2_on_in_the_routine_editor_for_one_teammate_too() {
     edit(&mut s, waiting());
     let all = draw(s);
     assert!(!all.iter().any(|e| e.key.as_deref() == Some("routine-step-ok-0")), "step 1 has nothing to wait after");
-    assert!(all.iter().any(|e| e.key.as_deref() == Some("routine-step-ok-1") && e.text.as_deref().is_some_and(|t| t.contains("Wait for my OK first"))));
+    assert!(all.iter().any(|e| e.key.as_deref() == Some("routine-step-ok-1") && e.label.as_deref() == Some("Wait for my OK first") && e.role == "checkbox"));
     // And it is kept for one teammate: the store keeps askFirst from step 2 on, with no hand-off to anyone.
     assert_eq!(
         locust_core::routines::progress::kept_hand_offs(&json!([{"askFirst": true}, {"askFirst": true}]), "codec"),
@@ -572,12 +584,10 @@ fn a_scheduled_routine_in_approve_each_says_on_its_card_that_it_waits_for_you() 
     assert!(shown(&draw(screen(vec![r], None)), "routine-waits-rt_1").is_none());
 }
 
-// NOT ELECTRON'S OWN RULE FOR THESE BUTTONS. There they are a `.lc-segmented` control (RoutineDialog.tsx:282-294), on
-// `--lc-segment-track` and `--lc-segment-thumb` (shell.css:3608-3615,3640-3644), which Liquid glass leaves alone. Here
-// they are still plain buttons on the raised and the selected ground, and those two are washes in Liquid glass (25407,
-// 25409; light 25425,25427): they follow their page, not stay solid on it, until the control itself is ported.
+// RoutineDialog.tsx:282–294 and shell.css:3608–3644: the selected choice
+// is raised on its own opaque track, in Standard AND Liquid.
 #[test]
-fn the_editors_choices_are_washes_only_in_liquid() {
+fn the_editors_choices_use_the_same_segmented_track_in_both_looks() {
     use locust_core::workspace_settings::LookChoice;
     for dark in [true, false] {
         for liquid in [true, false] {
@@ -587,10 +597,225 @@ fn the_editors_choices_are_washes_only_in_liquid() {
             s.settings_panel.liquid_offered = true;
             s.settings_panel.look = if liquid { LookChoice::Liquid } else { LookChoice::Standard };
             let all = draw(s);
-            let fill = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).fill;
-            let p = if liquid { Palette::new(dark).on_glass() } else { Palette::new(dark) };
-            assert_eq!((fill("routine-may-read"), fill("routine-may-change")), (p.selected, p.raised), "dark {dark}, Liquid {liquid}");
-            assert_eq!(p.raised.a < 1.0, liquid);
+            let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+            let l = crate::look::controls::Look::new(dark);
+            let track = get("routine-may-track");
+            let picked = get("routine-may-read");
+            let other = get("routine-may-change");
+            assert_eq!(track.fill, l.c("segment-track"));
+            assert_eq!(track.radius, 9.0);
+            assert_eq!(picked.fill, l.c("segment-thumb"));
+            assert_eq!(other.fill, Color::TRANSPARENT);
+            assert_eq!(picked.rect[3], 24.0);
+            assert_eq!(other.rect[3], 24.0);
+            assert_eq!(picked.role, "radio");
+            assert!(picked.focusable && other.focusable);
+            assert!((other.rect[0] - picked.rect[0] - picked.rect[2] - 2.0).abs() < 0.1);
         }
     }
+}
+
+// The actual editor, not a detached style specimen: Shell.css:10821–10844,
+// 17201–17271, 3608–3644. The field, resize knob, remove and checkbox have
+// their own keyed seats, and the count stays a single spoken string.
+#[test]
+fn job231_step_grid_has_number_field_compact_remove_and_checkbox_box() {
+    let mut s = screen(vec![], None);
+    let mut r = routine(None);
+    r["steps"] = json!(["Read notes.", "Report it."]);
+    edit(&mut s, r);
+    let all = draw(s);
+    let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+    let line = get("routine-step-row-0");
+    let n = get("routine-step-number-0");
+    let area = get("routine-step-0");
+    let remove = get("routine-step-remove-0");
+    assert!(n.rect[0] < area.rect[0] && area.rect[0] < remove.rect[0], "{:?} {:?} {:?}", n.rect, area.rect, remove.rect);
+    assert!((area.rect[1] - remove.rect[1]).abs() < 0.1, "field and Remove occupy one row");
+    assert_eq!(line.rect[0], n.rect[0]);
+    // shell.css:17201–17212 fixes the step number column at 1.4rem.
+    assert!((n.rect[2] - 1.4 * type_::BODY_INHERITED.size).abs() < 0.6, "number column: {:?}", n.rect);
+    assert_eq!(area.rect[3], 52.0);
+    assert_eq!(area.radius, 8.0);
+    assert_eq!(area.border_width, 1.0);
+    assert!(remove.rect[2] < 80.0, "compact Remove, not a row");
+    assert_eq!(remove.rect[3], 32.0);
+    assert!(get("routine-step-resize-0").rect[2] >= 16.0);
+    let style = get("routine-step-count").text_style.unwrap();
+    assert_eq!(style.size, 13.0);
+    assert_eq!(style.weight, 600.0);
+    assert_eq!(get("routine-step-count").text.as_deref(), Some("Steps 2 of 12"));
+    let check = get("routine-step-check-0");
+    let box_ = get("routine-step-check-0-box");
+    assert_eq!(check.role, "checkbox");
+    assert_eq!(check.label.as_deref(), Some("Checker: must approve"));
+    assert_eq!(box_.rect[2..], [13.0,13.0]);
+    assert!(check.rect[0] >= area.rect[0]);
+}
+
+#[test]
+fn job231_editor_schedule_and_inputs_use_shared_control_chrome_and_note_types() {
+    let mut s = file_routine("accept-edits");
+    s.routines.input_rows.push(InputDraft {
+        key: field("choice"), label: field("Choice"), kind: "choice".into(),
+        required: true, options: field("A\nB"), default_val: field("A"),
+    });
+    let all = draw(s);
+    let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(get("routine-schedule-track").fill, l.c("segment-track"));
+    assert_eq!(get("routine-schedule-kind-files").fill, l.c("segment-thumb"));
+    assert_eq!(get("routine-schedule-kind-off").rect[3], 24.0);
+    assert_eq!(get("routine-in-copy-track").fill, l.c("segment-track"));
+    assert_eq!(get("routine-goal-track").fill, l.c("segment-track"));
+    let value = get("routine-schedule-value-files");
+    assert_eq!((value.rect[3], value.radius, value.border_width), (34.0, 8.0, 1.0));
+    assert!(value.rect[2] < get("routine-schedule").rect[2]);
+    assert!((value.rect[2] - 220.0).abs() < 0.6, "file schedule field keeps its compact seat: {:?}", value.rect);
+    let key = get("routine-input-key-0");
+    let label = get("routine-input-label-0");
+    assert!(key.rect[1] < label.rect[1]);
+    assert_eq!((key.rect[3], key.radius, key.border_width), (34.0, 8.0, 1.0));
+    assert_eq!(get("routine-input-options-0").rect[3], 88.0);
+    assert_eq!(get("routine-input-req-0-box").rect[2..], [13.0,13.0]);
+    let note = get("routine-input-instructions");
+    assert_eq!(note.text_style.unwrap().size, 13.0);
+    assert_eq!(note.text_style.unwrap().line_height, 19.5);
+    assert_eq!(note.text_color, Some(l.c("text-muted")));
+}
+
+#[test]
+fn job231_pending_review_draws_its_amber_box_and_typed_actions() {
+    let mut r = held();
+    r["routineId"] = json!("rt_held");
+    let all = draw(screen(vec![r],None));
+    let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+    let l = crate::look::controls::Look::new(true);
+    let box_ = get("routine-recovery-rt_held");
+    assert_eq!(box_.fill, l.c("amber-tint"));
+    assert_eq!((box_.border,box_.border_width), (l.c("amber-border"), 1.0));
+    assert_eq!(box_.radius, l.t.px("radius-card"));
+    assert_eq!(get("routine-reviewed-rt_held-box").rect[2..], [13.0,13.0]);
+    let action = get("routine-keep-schedule-rt_held");
+    assert_eq!(action.rect[3], 32.0);
+    assert_eq!(action.border, l.c("border-strong"));
+}
+
+#[test]
+fn job231_hook_url_has_the_readonly_input_and_separate_ghost_buttons() {
+    let mut s = file_routine("ask");
+    s.routines.schedule = json!({"kind":"hook"});
+    s.routines.hook_state = Some(("rt_1".into(),
+        locust_core::routine_hooks::RoutineHookState::url("https://example.test/fixture")));
+    let all = draw(s);
+    let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}"));
+    let l = crate::look::controls::Look::new(true);
+    let link = get("routine-hook-url");
+    let copy = get("routine-hook-copy");
+    let new = get("routine-hook-new");
+    assert_eq!(link.role, "textbox");
+    assert_eq!(link.label.as_deref(), Some("Routine link"));
+    assert_eq!(link.text.as_deref(), Some("https://example.test/fixture"));
+    assert_eq!((link.rect[3], link.radius, link.border_width), (34.0, 8.0, 1.0));
+    assert_eq!((copy.rect[3], new.rect[3]), (32.0, 32.0));
+    assert_eq!(copy.border, l.c("border-strong"));
+    assert!(link.rect[0] < copy.rect[0] && copy.rect[0] < new.rect[0]);
+    assert_eq!(get("routine-hook-section").fill, Color::TRANSPARENT);
+}
+
+#[test]
+fn job231_template_picker_uses_final_ui_caption_and_description_leading() {
+    let mut s = screen(vec![], None);
+    s.routines.templates_open = true;
+    let all = draw(s);
+    let meta = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("routine-template-meta-"))).unwrap();
+    let summary = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("routine-template-what-"))).unwrap();
+    assert_eq!(meta.text_style.unwrap().size, type_::LABEL.size);
+    assert_eq!(meta.text_style.unwrap().family, type_::LABEL.family);
+    assert_eq!(summary.text_style.unwrap().size, 13.0);
+    assert!((summary.text_style.unwrap().line_height - 18.85).abs() < 0.01);
+    assert!(summary.rect[1] >= meta.rect[1]);
+}
+
+#[test]
+fn job231_editor_names_then_permissions_goal_place_steps_schedule_and_inputs() {
+    let all = draw(file_routine("accept-edits"));
+    let y = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect[1];
+    let order = ["routine-editor-name", "routine-runs-it", "routine-may-track",
+        "routine-goal-track", "routine-in-copy-track", "routine-step-count",
+        "routine-schedule-track", "routine-inputs", "routine-steps-note"];
+    assert!(order.windows(2).all(|pair| y(pair[0]) < y(pair[1])), "{:?}", order.map(y));
+    let note = all.iter().find(|e| e.key.as_deref() == Some("routine-steps-note")).unwrap();
+    assert!(note.text.as_deref().unwrap().starts_with("Each step runs only after the one before it finishes."));
+    assert_eq!(note.text_style.unwrap().line_height, 19.5);
+}
+
+#[test]
+fn job231_roster_routine_title_ellipsizes_above_the_controls_and_meta_is_thirteen() {
+    let mut s = State::default();
+    crate::scenes::people_scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let mut r = routine(None);
+    r["name"] = json!("A long made-up routine title ".repeat(20));
+    s.routines.file = json!({"schemaVersion":1,"routines":[r]});
+    let mut rt = Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let get = |key| elements.iter().find(|e| e.key.as_deref() == Some(key)).expect(key);
+    let title = get("team-routine-title-rt_1");
+    let meta = get("team-routine-meta-rt_1");
+    let when = get("team-routine-when-rt_1");
+    let line = get("team-routine-title-line-rt_1");
+    let detail = get("team-routine-detail-rt_1");
+    let run = get("team-routine-run-rt_1");
+    assert_eq!(title.text_style.unwrap().size, 13.5);
+    assert_eq!(meta.text_style.unwrap().size, 13.0);
+    assert_eq!(when.text_style.unwrap().size, 13.0);
+    let audit=rt.layout_audit();
+    assert!(audit.iter().find(|e|e.path==title.path).unwrap().cuts_text);
+    assert!((line.rect[2]-detail.rect[2]).abs()<1.0);
+    assert!((title.rect[1]-meta.rect[1]).abs()<2.0, "meta is inline with the title");
+    assert!(run.rect[1]>=detail.rect[1]+detail.rect[3]-0.5, "controls get their own row, never steal name width");
+}
+
+#[test]
+fn job231_routine_cards_and_editor_name_both_remembered_duplicate_folders_by_id() {
+    let f = folder("duplicate-labels");
+    let store = crate::store::Store::new(f.0.join("native"), f.0.join("electron")).unwrap();
+    let first=f.0.join("First").join("Shared");
+    let second=f.0.join("Second").join("Shared");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let a=locust_core::folders::use_folder(&store,&first,"2026-01-01T00:00:01Z").unwrap();
+    let b=locust_core::folders::use_folder(&store,&second,"2026-01-01T00:00:02Z").unwrap();
+    let mut one=routine(None);one["workspaceId"]=json!(a.id);one["routineId"]=json!("rt_first");
+    let mut two=routine(None);two["workspaceId"]=json!(b.id);two["routineId"]=json!("rt_second");
+    store.save_json("routines.json",&json!({"schemaVersion":1,"routines":[one,two]})).unwrap();
+    let mut s=screen(vec![],None);s.data=Some(store.clone());
+    open(&mut s);
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !land_shelf_refresh(&mut s) {
+        assert!(std::time::Instant::now()<until,"shelf worker did not return");
+        std::thread::yield_now();
+    }
+    let mut rt=Runtime::new(s,crate::view,(1200.0,1800.0),Env::new(true,1.0));
+    rt.frame(0.0);
+    let info=|rt:&Runtime<State>,key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).unwrap();
+    let first=info(&rt,"routine-folder-rt_first");
+    let second=info(&rt,"routine-folder-rt_second");
+    assert_eq!(first.text.as_deref(),Some(" · in Shared (First)"));
+    assert_eq!(second.text.as_deref(),Some(" · in Shared (Second)"));
+    assert_eq!(first.help.as_deref(),Some(a.path.as_str()));
+    assert_eq!(second.help.as_deref(),Some(b.path.as_str()));
+    let (x,y)=rt.find("routine-edit-rt_second").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    let label=info(&rt,"routine-schedule-folder");
+    assert_eq!(label.text.as_deref(),Some(" On a schedule it runs in Shared (Second)."));
+    assert_eq!(label.help.as_deref(),Some(b.path.as_str()));
+    assert_eq!(rt.state.routines.entry["workspaceId"],b.id);
+    // A failed read must not discard a previously read list. No new path authority or record is minted.
+    std::fs::write(store.root().join(locust_core::folders::FOLDERS_FILE),b"not-json").unwrap();
+    rt.update(|s,_| {let revision=s.routines.read_revision;land_team_read(s,revision,read_for_team(&store));});
+    rt.frame(0.016);
+    assert_eq!(info(&rt,"routine-schedule-folder").text.as_deref(),Some(" On a schedule it runs in Shared (Second)."));
 }

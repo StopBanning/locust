@@ -825,8 +825,12 @@ pub(crate) fn start_owner_worker(
     spawn: impl FnOnce(Box<dyn FnOnce() + std::marker::Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let room_startup = crate::rooms::reserve_owner_startup(root);
+    let profile = root.to_path_buf();
     spawn(Box::new(move || {
         let _room_startup = room_startup;
+        // Only the server which secured the profile's engine lock reaches
+        // this startup worker. Fallback windows do not sweep another owner.
+        crate::skills::sweep_abandoned_copies(&profile);
         owner.chat_startup();
     }))
 }

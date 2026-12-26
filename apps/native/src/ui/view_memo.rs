@@ -17,6 +17,8 @@ pub(crate) struct ViewMemo {
     /// The teammates file as this build read it. `people::team` reads and parses teammates.json from disk on every call,
     /// and the pull request chip and Review changes asked for it on every build.
     team: RefCell<Option<Option<Rc<serde_json::Value>>>>,
+    /// The recorded cloud turns as this build read them: every turn drawn asks, and each ask looked at two files on disk.
+    cloud_turns: RefCell<Option<CloudTurns>>,
     /// Whether a row the last build drew shimmers (`sidebar::shimmering`). Kept past the build, unlike the rest: the poll
     /// asks it on every poll, and answering it there built the sidebar's whole list each time (154 of the poll's 230
     /// samples). Any change that could turn it rebuilds the window, which sets it again.
@@ -34,7 +36,37 @@ pub(crate) struct ViewMemo {
     /// The teammates file as last read, with the size and time it had on disk then. Kept across builds: a build whose
     /// file has not changed since takes it from here, so a window at work reads the file only when someone changes it.
     team_file: RefCell<Option<(TeamStamp, Rc<serde_json::Value>)>>,
+    // If an apparently ordinary column registered live/page work, keep
+    // it cold instead of skipping that per-build registration.
+    column_unreusable: Cell<Option<(u64,u64)>>,
+    /// The exact generation/ledger/aperture classifier is independent of
+    /// ordinary draft letters. Never retain its answer across that version.
+    column_eligibility: Cell<Option<((u64,u64),bool)>>,
+    // The prefix may retain the same root's earlier siblings, but the
+    // suffix always builds. Only this plain cursor crosses the retained
+    // boundary; no deferred card or registration is ever retained.
+    prefix_border: Cell<Option<((u64,u64),crate::messages::ColumnBorder)>>,
+    prefix_unreusable: Cell<Option<(u64,u64)>>,
+    #[cfg(test)]
+    pub(super) prefix_hits: Cell<usize>,
+    #[cfg(test)]
+    pub(super) prefix_attempts: Cell<usize>,
+    #[cfg(test)]
+    pub(super) prefix_rows: Cell<usize>,
+    #[cfg(test)]
+    pub(super) tail_rows: Cell<usize>,
+
+    // Every registration call, not merely the final map's length or value.
+    column_registrations: Cell<u64>,
+    #[cfg(test)]
+    pub(super) column_cold: Cell<bool>,
+    #[cfg(test)]
+    pub(super) column_builds: Cell<usize>,
+    #[cfg(test)]
+    pub(super) column_hits: Cell<usize>,
 }
+
+type CloudTurns = Option<Rc<std::collections::BTreeMap<String, locust_core::cloud_turns::PublicCloudTurn>>>;
 
 /// What a file on disk looked like when it was read: its length and when it last changed.
 pub(crate) type TeamStamp = (u64, std::time::SystemTime);
@@ -47,6 +79,7 @@ impl Drop for Open<'_> {
         self.0.open.set(false);
         self.0.recent.borrow_mut().take();
         self.0.team.borrow_mut().take();
+        self.0.cloud_turns.borrow_mut().take();
     }
 }
 
@@ -55,11 +88,91 @@ impl ViewMemo {
     pub(crate) fn open(&self) -> Open<'_> {
         self.recent.borrow_mut().take();
         self.team.borrow_mut().take();
+        self.cloud_turns.borrow_mut().take();
         self.open.set(true);
         self.live_register.set((false, false));
         self.pages.borrow_mut().clear();
         self.reply_pages.borrow_mut().clear();
         Open(self)
+    }
+
+    pub(super) fn column_eligible(&self, version:(u64,u64), check:impl FnOnce()->bool)->bool {
+        if let Some((held,eligible))=self.column_eligibility.get() && held==version {
+            return eligible;
+        }
+        let eligible=check();
+        self.column_eligibility.set(Some((version,eligible)));
+        eligible
+    }
+
+    /// Retains the earlier children of the original column root. The
+    /// caller appends the live tail to that root; Rune's cached(root)
+    /// shares prior children and El::child appends the new siblings.
+    pub(super) fn finished_prefix(&self,version:(u64,u64),build:impl FnOnce()->crate::messages::PrefixDraw)
+        -> crate::messages::PrefixDraw
+    {
+        #[cfg(test)]
+        self.prefix_attempts.set(self.prefix_attempts.get()+1);
+        if !self.open.get() || self.prefix_unreusable.get()==Some(version) {
+            return build();
+        }
+        #[cfg(test)]
+        if self.column_cold.get(){return build();}
+        let registered=self.column_registrations.get();
+        let Some((_,held))=self.prefix_border.get().filter(|(v,_)|*v==version) else {
+            // Establish the actual border in a cold build before a memo
+            // can possibly return retained children.
+            let result=build();
+            if result.2.is_some() || result.3.is_some() || self.column_registrations.get()!=registered {
+                self.prefix_unreusable.set(Some(version));
+            } else {self.prefix_border.set(Some((version,result.1)));}
+            return result;
+        };
+        let border=Cell::new(held);
+        let deferred=RefCell::new((None,None));
+        let built=Cell::new(false);
+        let root=rune::memo::cached_prefix(version,|| {
+            built.set(true);
+            let (root,next,stopped,carry)=build();
+            border.set(next);
+            if stopped.is_some() || carry.is_some() || self.column_registrations.get()!=registered {
+                self.prefix_unreusable.set(Some(version));
+                *deferred.borrow_mut()=(stopped,carry);
+            } else {self.prefix_border.set(Some((version,next)));}
+            root
+        });
+        #[cfg(test)]
+        if !built.get(){self.prefix_hits.set(self.prefix_hits.get()+1);}
+        let (stopped,carry)=deferred.into_inner();
+        (root,border.get(),stopped,carry)
+    }
+
+    /// Only the main static column calls this. Rune preserves the original
+    /// unkeyed identity and retained handlers. Dynamic registration is
+    /// checked on the real build; a registering column is never reused.
+    pub(super) fn static_column(&self, version:(u64,u64), build: impl FnOnce() -> rune::El) -> rune::El {
+        if !self.open.get() || self.column_unreusable.get()==Some(version) {
+            return build();
+        }
+        #[cfg(test)]
+        if self.column_cold.get() { return build(); }
+        let built=Cell::new(false);
+        let registered=self.column_registrations.get();
+        let el=rune::memo::cached(version, || {
+            built.set(true);
+            #[cfg(test)]
+            self.column_builds.set(self.column_builds.get()+1);
+            let el=build();
+            // This is also a fail-closed backstop if a new kind registers a
+            // page or live line without the static-kind predicate knowing it.
+            if self.column_registrations.get()!=registered {
+                self.column_unreusable.set(Some(version));
+            }
+            el
+        });
+        #[cfg(test)]
+        if !built.get() { self.column_hits.set(self.column_hits.get()+1); }
+        el
     }
 
     /// The value kept for this build, made by `make` the first time it is asked for. Outside a build, `make` every time.
@@ -100,6 +213,19 @@ impl ViewMemo {
         made
     }
 
+    /// The recorded cloud turns, read once per build; outside a build, read every time.
+    pub(crate) fn cloud_turns(&self, read: impl FnOnce() -> CloudTurns) -> CloudTurns {
+        if !self.open.get() {
+            return read();
+        }
+        if let Some(kept) = self.cloud_turns.borrow().as_ref() {
+            return kept.clone();
+        }
+        let made = read();
+        *self.cloud_turns.borrow_mut() = Some(made.clone());
+        made
+    }
+
     /// Records whether the build drew a shimmering row; the build starts with `false`.
     pub(crate) fn set_shimmer(&self, shimmers: bool) {
         self.shimmer.set(Some(shimmers));
@@ -118,6 +244,7 @@ impl ViewMemo {
     /// stateful scheduling handlers.
     pub(crate) fn drew_live_register(&self, has_clock: bool) -> bool {
         if !self.open.get() { return false; }
+        self.column_registrations.set(self.column_registrations.get().wrapping_add(1));
         self.live_register.set((true, has_clock));
         true
     }
@@ -126,12 +253,14 @@ impl ViewMemo {
     pub(crate) fn drew_page(&self, key: &str, page: impl FnOnce() -> Option<crate::page_card_ui::Drawn>) -> bool {
         if !self.open.get() { return false; }
         let Some(page) = page() else { return false };
+        self.column_registrations.set(self.column_registrations.get().wrapping_add(1));
         self.pages.borrow_mut().insert(key.to_owned(), page);
         true
     }
 
     /// Which drawing of the reply page `source` this is, in the build under way.
     pub(crate) fn nth_reply_page(&self, source: u64) -> usize {
+        self.column_registrations.set(self.column_registrations.get().wrapping_add(1));
         let mut seen = self.reply_pages.borrow_mut();
         let nth = seen.entry(source).or_default();
         *nth += 1;
@@ -191,3 +320,7 @@ thread_local! {
 #[cfg(test)]
 #[path = "view_memo_tests.rs"]
 mod view_memo_tests;
+
+#[cfg(test)]
+#[path="conversation_memo_tests.rs"]
+mod conversation_memo_tests;

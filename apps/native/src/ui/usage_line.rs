@@ -24,25 +24,14 @@ pub(super) fn poll(s: &mut State) -> bool {
     true
 }
 
-/// Same daily receipts as the full line. Preserve its existing drawing;
-/// the compact chip has the exact CSS spark (shell.css:23888–23915).
-fn spark(summary: &UsageSummary, l: &crate::look::controls::Look, compact: bool) -> El {
+/// UsageLine.tsx:45–55: the full line and folded chip mount the same Spark.
+/// shell.css:23888–23915 sets the geometry and today's ink for both.
+fn spark(summary: &UsageSummary, l: &crate::look::controls::Look) -> El {
     let tall = 14.0_f32;
-    let mut spark = row().gap(if compact { 1.0 } else { 1.5 }).h(tall).items_end().key("usage-line-spark").a11y_hidden();
+    let mut spark = row().gap(1.0).h(tall).items_end().key("usage-line-spark").a11y_hidden();
     for bar in spark_bars(&summary.days, &summary.today) {
-        let h = if bar.turns == 0 {
-            if compact { 2.0 } else { 1.5 }
-        } else if compact {
-            ((bar.height * 100.0).round() as f32 * 0.01 * tall).max(2.0)
-        } else {
-            (bar.height as f32 * tall).max(2.0)
-        };
-        let colour = if compact {
-            // The today selector follows the empty selector in the stylesheet.
-            if bar.today { l.c("text-secondary") } else if bar.turns == 0 { l.c("border-strong") } else { l.c("text-faint") }
-        } else {
-            if bar.today { l.c("text-primary") } else if bar.turns == 0 { l.c("border-hairline") } else { l.c("text-muted") }
-        };
+        let h = if bar.turns == 0 { 2.0 } else { ((bar.height * 100.0).round() as f32 * 0.01 * tall).max(2.0) };
+        let colour = if bar.today { l.c("text-secondary") } else if bar.turns == 0 { l.c("border-strong") } else { l.c("text-faint") };
         let title = format!("{}: {}", day_label(&bar.date), plural(bar.turns, "turn"));
         spark = spark.child(el().w(3.0).h(h).radius(crate::look::shape::USAGE_LINE_LINE_SPARK).fill(colour)
             .key(format!("usage-line-day-{}", bar.date)).label(title.clone()).help(title));
@@ -65,7 +54,7 @@ pub(super) fn chip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
         .radius(l.t.px("radius-control")).shrink_weight(0.0)
         .gap(8.0).px(6.0).py(1.0).center_y()
         .hover(l.c("hover-surface")).hover_group_focus().hover_motion(hover, hover)
-        .child(spark(summary, l, true))
+        .child(spark(summary, l))
         .child(text("Usage").key("usage-chip-word").font(type_::BODY)
             .color(l.c("text-secondary")).group_color(l.c("text-primary")))
         .on_press_tx(open)
@@ -76,15 +65,15 @@ pub(super) fn line(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     if s.home.usage_chip.get() { return None; }
     let summary: &UsageSummary = s.usage_line.as_ref().filter(|u| u.turns > 0)?;
     let facts = usage_line_facts(summary);
-    let spark = spark(summary, l, false);
+    let spark = spark(summary, l);
     Some(
         row()
             .w_full()
-            .gap(10.0)
+            .gap(9.0)
             .center_y()
             .key("usage-line")
-            .child(text("Usage").font(l.ty.control).color(l.c("text-primary")))
-            .child(text("last 30 days").font(l.ty.body).color(l.c("text-muted")))
+            .child(text("Usage").key("usage-line-label").font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING)).color(l.c("text-secondary")))
+            .child(text("last 30 days").key("usage-line-note").font(type_::HOME_ACCOUNTS_NOTE).color(l.c("text-muted")))
             .child(rune::spacer())
             .child(
                 row()
@@ -125,6 +114,24 @@ mod tests {
             (1215., 800.), Env::new(dark, 1.));
         rt.frame(0.);
         rt
+    }
+
+    // UsageLine.tsx:45–68, shell.css:6467–6492,23888–23915,26060.
+    #[test]
+    fn job233_f_the_full_usage_line_uses_home_heading_and_shared_spark() {
+        for dark in [true,false] {
+            let rt=drawn(dark);let els=rt.elements();let l=crate::look::controls::Look::new(dark);
+            let get=|key:&str|els.iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+            let label=get("usage-line-label");let note=get("usage-line-note");
+            let heading=label.text_style.unwrap();let note_style=note.text_style.unwrap();
+            assert_eq!((heading.size,heading.weight,heading.family),(13.0,600.0,type_::BODY.family));
+            assert_eq!(label.text_color,Some(l.c("text-secondary")));
+            assert_eq!((note_style.size,note_style.family),(11.0,type_::HOME_ACCOUNTS_NOTE.family));
+            assert!((note.target[0]-label.target[0]-label.target[2]-9.0).abs()<0.1);
+            let first=get("usage-line-day-2026-09-10");let second=get("usage-line-day-2026-09-11");let today=get("usage-line-day-2026-10-09");
+            assert_eq!(&first.target[2..],&[3.0,2.0]);assert!((second.target[0]-first.target[0]-4.0).abs()<0.1);
+            assert_eq!(first.fill,l.c("border-strong"));assert_eq!(today.fill,l.c("text-secondary"));
+        }
     }
 
     // case: UsageLine.tsx:60,69–76: the facts and Details name the button; the explanation is its title.

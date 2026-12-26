@@ -23,7 +23,51 @@ impl<S: 'static> Runtime<S> {
     }
     pub(crate) fn live_visible(&self) -> bool { self.surface_visible }
     pub fn live_pending(&self) -> bool {
-        self.surface_visible && (self.live_dirty || self.live_wake.pending.load(std::sync::atomic::Ordering::Acquire))
+        self.surface_visible && (self.live_dirty || self.live_wake.has_pending())
+    }
+
+    /// Opt-in headless diagnostic: attribute actual source notifications to
+    /// their retained element keys and publisher call sites, without
+    /// changing the wake lane. No release storage or global counters.
+    pub fn audit_live_publications(&self, on: bool) {
+        #[cfg(debug_assertions)]
+        self.live_wake.audit_publications(on);
+        let _ = on;
+    }
+
+    /// Drains the diagnostic interval. Several nodes can intentionally
+    /// subscribe to the same value (a shared working band, for example).
+    pub fn take_live_publication_audit(&self) -> Vec<(String, String, &'static str, u32, usize)> {
+        #[cfg(debug_assertions)]
+        {
+            let counts = self.live_wake.take_publications();
+            if counts.is_empty() { return Vec::new(); }
+            let mut keys: std::collections::HashMap<u64, Vec<(String, String)>> = Default::default();
+            for node in &self.nodes {
+                for bound in node.live.iter() {
+                    keys.entry(bound.source.id()).or_default().push((node.path.clone(), format!("{:?}", bound.property)));
+                }
+                if let Some(text) = node.text.as_ref().and_then(|t| t.live.as_ref()) {
+                    keys.entry(text.source.id()).or_default().push((node.path.clone(), "Text".into()));
+                }
+                if let Some(pixels) = node.vis.cold.get().and_then(|v| v.pixels.as_ref()) {
+                    keys.entry(pixels.source.id()).or_default().push((node.path.clone(), "Pixels".into()));
+                }
+            }
+            let mut out = Vec::new();
+            for ((source, file, line), count) in counts {
+                if let Some(nodes) = keys.get(&source) {
+                    for (key, property) in nodes {
+                        out.push((key.clone(), property.clone(), file, line, count));
+                    }
+                } else {
+                    out.push(("(no current node)".into(), if source == 0 { "external" } else { "unmounted" }.into(), file, line, count));
+                }
+            }
+            out
+        }
+        #[cfg(not(debug_assertions))]
+        { Vec::new() }
     }
 
     pub(super) fn subscribe_live(&mut self) {
@@ -65,7 +109,13 @@ impl<S: 'static> Runtime<S> {
     /// a bound value): a concurrent publication either lands in this frame or keeps a wake for
     /// the next. Never clear after reading (lost wake race). Hidden hosts keep the wake for show.
     pub(super) fn take_live_wake(&self) -> bool {
-        self.surface_visible && self.live_wake.pending.swap(false, std::sync::atomic::Ordering::AcqRel)
+        self.surface_visible && self.live_wake.take_all()
+    }
+
+    /// After this frame's layout, only consume paint-ready notifications,
+    /// immediately before sampling. Any layout or later paint stays pending.
+    pub(super) fn take_live_paint_wake(&self) -> bool {
+        self.surface_visible && self.live_wake.take_paint()
     }
 
     pub(super) fn latch_live(&mut self, pending: bool) -> bool {

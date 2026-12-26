@@ -187,6 +187,7 @@ impl<S: 'static> Runtime<S> {
         let found = Found { query: query.clone(), spans: self.finding.ends.clone(), fresh, first };
         self.finding.heard = Some((query, self.finding.ends.clone()));
         let mut one = self.transaction();
+        crate::runtime::cx::non_text_edit();
         f(states!(self), &found, &mut one);
         action::merge(tx, one);
         true

@@ -55,9 +55,10 @@ pub const HOME_COVER_BEAT_WAKE_PAD_SECONDS: f64 = 0.03;
 pub const HOME_COVER_BOT_FLOAT_SECONDS: f64 = 3.8;
 pub const HOME_COVER_DOZE_WAKE_PAD_MS: u64 = 20;
 pub const HOME_COVER_LIGHTING_FRAME_FPS: f64 = 30.0;
-pub const HOME_COVER_SLEEP_FRAME_FPS: f64 = 30.0;
 /// shell.css:5084.
 pub const HOME_COVER_SPINNER_TURN_SECONDS: f64 = 4.0;
+/// How often a slow glow or breath is drawn: it takes seconds to change, so a fast screen's full rate shows nothing more.
+pub const SLOW_LOOP_FPS: f32 = 30.0;
 /// shell.css:10309 (.lc-sweep).
 pub const LIVE_WORD_SWEEP_SECONDS: f64 = 2.0;
 /// shell.css:5683.
@@ -242,3 +243,8 @@ pub(crate) const VOICE_PREVIEW_COMPLETION_POLL: std::time::Duration = std::time:
 
 /// shell.css:11898–11914.
 pub const TEAM_ROSTER_ACTIONS_SECONDS: f32 = 0.12;
+
+
+// FirstLaunch.tsx:749,753, shell.css:7627–7635: discovery's muted dot pulses while checking.
+pub const HOME_RUNTIME_CHECK_SECONDS: f32 = 1.0;
+pub const HOME_RUNTIME_CHECK_FPS: f32 = 30.0;

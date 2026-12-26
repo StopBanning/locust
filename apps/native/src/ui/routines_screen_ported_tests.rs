@@ -279,10 +279,13 @@ fn a_routine_is_one_line_face_name_chip_run_then_its_actions() {
     for pair in rects.windows(2) {
         assert!((pair[1][0] - (pair[0][0] + pair[0][2]) - gap).abs() < 0.5, "one line, a gap apart: {pair:?}");
     }
-    let top = rects[1][1];
-    assert!((face[1] - top - length(&l, decl(".lc-automations .lc-routinerow > .lc-face", "margin-top"))).abs() < 0.5);
-    for r in &rects[2..] {
-        assert!((r[1] - top).abs() < 0.5, "every cell starts at the name's top: {r:?} vs {top}");
+    // Job232 fixes Electron's unequal-height boxes pinned to the top
+    // (shell.css:17393–17410). Their first line shares Run's centre.
+    let centre=|r:[f32;4]|r[1]+r[3]/2.0;
+    let title=info(&rt,"routine-title-rt_a").rect;
+    let seat=centre(rects[3]);
+    for r in [face,title,rects[2],rects[4]] {
+        assert!((centre(r)-seat).abs()<0.6,"first-line seat {r:?} vs {seat}");
     }
     let line = info(&rt, "routine-line-rt_a").rect;
     let actions = rects[4];
@@ -530,9 +533,10 @@ fn a03_the_login_clock_uses_the_screen_edge_not_the_card_inset() {
     let clock = info(&rt, "routines-login-clock").rect;
     let list = info(&rt, "routine-list").rect;
     let clock_inset = length(&l, decl(".lc-automations > .lc-routinelist", "margin-left"));
-    assert!((note[0] - shelf[0]).abs() < 0.1, "the note starts at the screen edge: note={note:?}, screen={shelf:?}");
-    assert!((clock[0] - shelf[0]).abs() < 0.1, "the clock starts at the screen edge");
-    assert!((list[0] - clock[0] - clock_inset).abs() < 0.1, "only the card keeps its inset");
+    // Job232 fixes the screen-edge foot in Electron (11605–11612).
+    assert!((note[0] - shelf[0]-clock_inset).abs() < 0.1, "the note starts at the list inset: note={note:?}, screen={shelf:?}");
+    assert!((clock[0] - shelf[0]-clock_inset).abs() < 0.1, "the clock starts at the list inset");
+    assert!((list[0] - clock[0]).abs() < 0.1, "the card and its foot share the inset");
     let words = info(&rt, "routines-login-words").rect;
     let gap = length(&l, decl(".lc-screen__note", "gap"));
     assert!((words[0] - clock[0] - clock[2] - gap).abs() < 0.1, "words follow the clock at the reference gap");

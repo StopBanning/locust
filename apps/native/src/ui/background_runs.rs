@@ -854,7 +854,7 @@ fn run_row(s: &State, l: &Look, run: &BackgroundRun, now: chrono::DateTime<chron
         let dot = if s.reduced_motion.get() {
             dot
         } else {
-            dot.looping(rune::LoopSpec::opacity(crate::look::motion::BACKGROUND_RUNNING_DOT_BREATH_SECONDS, crate::look::motion::BACKGROUND_RUNNING_DOT_BREATH_DELAY_SECONDS, 0.35, 1.0))
+            dot.looping(rune::LoopSpec::opacity(crate::look::motion::BACKGROUND_RUNNING_DOT_BREATH_SECONDS, crate::look::motion::BACKGROUND_RUNNING_DOT_BREATH_DELAY_SECONDS, 0.35, 1.0).max_fps(crate::look::motion::SLOW_LOOP_FPS))
         };
         state_line = state_line.child(dot);
     }

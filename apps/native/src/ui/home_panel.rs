@@ -126,12 +126,11 @@ pub(super) struct CoverZzz {
     pub opacity: [rune::Live<f32>; 3],
     pub offset: [rune::Live<[f32; 2]>; 3],
     pub since: Option<f64>,
-    wake: Option<i64>,
 }
 
 impl Default for CoverZzz {
     fn default() -> Self {
-        Self { opacity: std::array::from_fn(|_| rune::Live::new(0.0)), offset: std::array::from_fn(|_| rune::Live::new([0.0; 2])), since: None, wake: None }
+        Self { opacity: std::array::from_fn(|_| rune::Live::new(0.0)), offset: std::array::from_fn(|_| rune::Live::new([0.0; 2])), since: None }
     }
 }
 
@@ -220,12 +219,6 @@ pub(super) fn open_boot(s: &mut State) {
         boot_view::BootPhase::Probing,
         now,
     ));
-    s.nothing_installed = s
-        .home
-        .boot
-        .finished
-        .map(|(_, ready, _)| ready == 0)
-        .unwrap_or(true);
 }
 
 /// SplashApp.tsx:31–43 and main/index.ts (3f8b2e0b2):11222–11261.
@@ -375,6 +368,22 @@ fn ready_for_changelog(s: &State) -> bool {
         agents.iter().any(|a| a.ready && a.status == locust_core::agents::Probe::Ready)
             || s.agent_accounts.accounts.iter().any(|a| a.state == locust_core::agent_accounts::AccountState::Ready)
     })
+}
+
+/// App.tsx:8905–8906,9954–9964: a chosen teammate is still a
+/// recipient when no agent is ready, but the idle workroom shows Home until
+/// a ready agent appears. An opened transcript or a first send owns its
+/// workroom regardless of discovery. Some callers have an independently
+/// ready route before a discovery request exists; a missing answer is not
+/// evidence against it.
+pub(super) fn workroom_home(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Home)
+        || (crate::pages::is(s, crate::pages::Page::Conversation)
+            && s.load_error.is_none() && !crate::terminal_panel::has_shown_run(s)
+            && selected_conversation(s).is_some_and(|(_, conversation)| conversation.turns.is_empty())
+            && (s.settings_panel.agents.is_some() || s.settings_panel.agents_job.is_pending()
+                || s.settings_panel.agents_discovery_error || !s.selected_ready)
+            && !ready_for_changelog(s))
 }
 
 /// App.tsx:8987–8988. An open dialog remains open through the seen write until the person closes it.
@@ -665,7 +674,7 @@ pub(super) fn opened(s: &mut State, id: &str) {
     if seen {
         save_unseen(s);
     }
-    if crate::pages::is(s, crate::pages::Page::Home) {
+    if workroom_home(s) {
         crate::pages::show(s, crate::pages::Page::Conversation);
     }
     if crate::pages::is(s, crate::pages::Page::Board) {
@@ -847,7 +856,7 @@ fn make_template(store: &store::Store, template: &starters::TeamTemplate, save: 
 
 fn apply_template(s: &mut State, template_id: &str) {
     // A press painted just before another press, discovery change or roster refresh has to ask again.
-    if !crate::pages::is(s, crate::pages::Page::Home) || !templates_reachable(s) || s.home.template_job.is_some() {
+    if !workroom_home(s) || !templates_reachable(s) || s.home.template_job.is_some() {
         return;
     }
     let Some(template) = starters::template_by_id(template_id) else { return };
@@ -919,7 +928,7 @@ fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
                 .key("home-templates-new-plus").a11y_hidden())
             .child(text(NEW_TEAMMATE).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
             .on_press(|s: &mut State| {
-                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
+                if workroom_home(s) && templates_reachable(s) {
                     crate::people_panel::open_home_new(s);
                 }
             }));
@@ -1141,7 +1150,7 @@ fn cover_pointer(s: &mut State, pointer: Option<rune::PointerEvent>, tx: &mut Tx
 pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
     use locust_core::home_cover::{DOZE_AFTER_MS, LightingPlan, hopper_wakes};
 
-    if !crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || !cover_ready(s) {
+    if !workroom_home(s) || crate::pages::is(s, crate::pages::Page::Boot) || crate::pages::is(s, crate::pages::Page::Board) || !cover_ready(s) {
         s.home.cover_clock.set_playing(false, cover_now());
         s.home.cover_pointer_at = None;
         return false;
@@ -1153,7 +1162,6 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         s.home.cover_pointer_at = None;
         s.home.cover_frame_wake = None;
         s.home.cover_bot_wake = None;
-        s.home.cover_zzz.wake = None;
         return std::mem::take(&mut s.home.cover_was_playing);
     }
     let now = cover_now();
@@ -1229,10 +1237,16 @@ fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let elapsed = s.home.cover_clock.elapsed(now);
     let (worker, thinker, _) = locust_core::cover_script::cover_beats(elapsed);
     let changed = s.home.cover_last_beats.get() != Some((worker.name, thinker.name));
+    // The cover's paused clock already supplies its existing pose samples.
+    // Keep that exact cadence: moving the grid changed the actual cover
+    // paint at the same wall times. Only the redundant wake is removed.
     let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, BOT_FRAMES_PER_SECOND, &mut s.home.cover_bot_wake) else {
         return changed;
     };
-    tx.wake_after(wake);
+    // This same paint frame also samples the sleeping marks. Their
+    // authored CSS steps are sampled on every actual frame, not capped
+    // here: the existing 30Hz wake is only their floor.
+    tx.paint_after(wake);
     let pane_top = f64::from(s.home.cover_pane_origin[1]);
     let pane_bottom = s.home.fit.pane_height.map_or(f64::INFINITY, |height| pane_top + height);
     for (motion, box_) in s.home.cover_bots.get_mut().iter_mut().zip(s.home.cover_face_boxes) {
@@ -1249,9 +1263,10 @@ fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock, and asks for the next step at the faces' 30
-/// a second while the cover plays. The clock is held while the cover rests, so the z's hold too (`.is-resting`).
-fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
+/// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock
+/// at every paint, including other owners' frames. The cover's shared
+/// paint wake provides the same nominal 30Hz it had before.
+fn step_zzz(s: &mut State, now: f64, _tx: &mut Tx) {
     use locust_core::home_cover::zzz_frame;
     // The z's are drawn only over a ready cover's sleeper (`asleep` in `cover`): while the cover lights, nothing moves.
     if s.home.cover_sleeper.awake || !cover_ready(s) {
@@ -1266,11 +1281,6 @@ fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
         let z = zzz_frame(i, age, reduced);
         s.home.cover_zzz.opacity[i].set(z.opacity as f32);
         s.home.cover_zzz.offset[i].set([(z.dx * k) as f32, (z.dy * k) as f32]);
-    }
-    if cover_playing(s)
-        && let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, crate::look::motion::HOME_COVER_SLEEP_FRAME_FPS, &mut s.home.cover_zzz.wake)
-    {
-        tx.wake_after(wake);
     }
 }
 
@@ -1615,7 +1625,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         });
         if ready && (!sleeper || s.home.cover_sleeper.awake) {
             slot = slot.on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if !crate::pages::is(s, crate::pages::Page::Home)
+                if !workroom_home(s)
                     || !cover_ready(s) || (sleeper && !s.home.cover_sleeper.awake)
                 {
                     tx.live_only();
@@ -1653,7 +1663,7 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
             .on_layout_tx(move |s: &mut State, _, tx| {
                 // The exiting pane may still get layout while its replacement is on screen.
                 // Do not restart the unmounted canvas clock (the-home-cover-rests-after-inactivity.test.ts:120).
-                if !crate::pages::is(s, crate::pages::Page::Home) {
+                if !workroom_home(s) {
                     return;
                 }
                 let now = cover_now();
@@ -1688,7 +1698,7 @@ fn cover_beam(m: locust_core::home_cover::CoverBox, k: f32, active: bool) -> El 
             rune::canvas(beam_light(side))
                 .size(side, side)
                 .absolute((w - side) / 2.0, (h - side) / 2.0)
-                .looping(rune::LoopSpec::rotation(crate::look::motion::HOME_COVER_SPINNER_TURN_SECONDS))
+                .looping(rune::LoopSpec::rotation(crate::look::motion::HOME_COVER_SPINNER_TURN_SECONDS).max_fps(crate::look::motion::SLOW_LOOP_FPS))
                 .key("home-cover-beam-light"),
         );
     }
@@ -1969,7 +1979,7 @@ fn home_agents_folded(s: &State, shown: &[&locust_core::agents::Found]) -> bool 
 
 fn home_starters_shown(s: &State) -> bool {
     // FirstLaunch.tsx:646–652,871–873. The same decision folds accounts and mounts starters.
-    crate::pages::is(s, crate::pages::Page::Home) && home_agents_folded(s, &shown_home_agents(s))
+    workroom_home(s) && home_agents_folded(s, &shown_home_agents(s))
 }
 
 fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&locust_core::agents::Found]) -> El {
@@ -2023,7 +2033,7 @@ fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&lo
             .hover(l.c("hover-surface")).hover_group().hover_motion(hover, hover)
             .child(text("Show all").font(type_::BODY).color(l.c("text-secondary")).group_color(l.c("text-primary")))
             .on_press(|s: &mut State| {
-                if crate::pages::is(s, crate::pages::Page::Home) { s.home.agents_open = true; }
+                if workroom_home(s) { s.home.agents_open = true; }
             }),
     )
 }
@@ -2050,21 +2060,21 @@ pub(super) fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> O
             .child(path_line))
         .child(crate::look::controls::button(l, CHOOSE_FOLDER, crate::look::controls::Tone::Neutral, false)
             .border_layout().key("home-choose-folder").on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if crate::pages::is(s, crate::pages::Page::Home) && (s.home.folder_path.is_none() || s.home.folder_invented) {
+                if workroom_home(s) && (s.home.folder_path.is_none() || s.home.folder_invented) {
                     crate::restored_folders_card::choose_workspace(s, tx);
                 }
             })))
 }
 
 /// `@media (max-height: 860px)` (shell.css:23992): the window is this tall or less. False before it is measured.
-fn window_short() -> bool {
+pub(super) fn window_short() -> bool {
     rune::memo::layout_with("app-window", |r| r[3] <= SHORT_WINDOW_HEIGHT).unwrap_or(false)
 }
 
 /// A team card's minimum height, vertical padding and left padding (shell.css:7339, the tight rule at 23856 and the
 /// short window's at 24007): the tight rule is the more specific, so it keeps its height and padding; the short
 /// window's rule still gives the left padding its 12.
-fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
+pub(super) fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
     let left = if short { 12.0 } else { 14.0 };
     match (tight, short) {
         (true, _) => (66.0, 8.0, left),
@@ -2117,6 +2127,12 @@ fn cover_placed(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
 /// `--lc-thread-max-width: clamp(760px, 68vw, 840px)`: the floor, for a window not measured yet.
 const HOME_COLUMN_FLOOR: f32 = 760.0;
 
+/// The same permanent symmetric scrollbar seat on FirstLaunch and IdleTeammate.
+/// shell.css:3342–3379 (space-6 and stable both-edges),18074–18085 (10px track).
+pub(super) fn empty_side_inset(l: &crate::look::controls::Look) -> f32 {
+    l.t.px("space-6") + crate::look::content_scrollbar(l.dark).strip()
+}
+
 /// Home's column at this window width (tokens.css:679).
 fn home_column_width(window: f32) -> f32 {
     (window * 0.68).clamp(HOME_COLUMN_FLOOR, 840.0)
@@ -2150,10 +2166,13 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
                 .child(text(s.teammates.len().to_string()).font(type_::HOME_SECTION_HEAD).color(l.c("text-muted")).ml(10.0).key("home-team-count")),
         )
         .child(rune::spacer())
-        .child(chip_button(l, &format!("+  {NEW_TEAMMATE}")).key("home-new-teammate").on_press(|s: &mut State| {
-            crate::people_panel::open(s);
-            if crate::pages::is(s, crate::pages::Page::Home) {
-                crate::pages::show(s, crate::pages::Page::Conversation);
+        .child(chip_surface(l, NEW_TEAMMATE).key("home-new-teammate")
+            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))
+                .key("home-new-teammate-plus").a11y_hidden())
+            .child(text(NEW_TEAMMATE).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+            .on_press(|s: &mut State| {
+            if workroom_home(s) {
+                crate::people_panel::open_home_new(s);
             }
         }));
     // `.lc-hometeam__grid`: `repeat(3, minmax(0, 1fr))` with a `--lc-space-3` gap; one column at 600px of section or
@@ -2171,7 +2190,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
         one = one.child(home_team_card(s, l, p, mate, &faces));
     }
     if crate::scout_cards::invite_offer_active(s) {
-        one = one.child(crate::scout_cards::invite_team_tile(l));
+        one = one.child(crate::scout_cards::invite_team_tile(s, l));
     }
     section.child(one)
 }
@@ -2179,8 +2198,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
 /// `.lc-chipbutton` (shell.css:21846-21876): Home's New teammate, the composer's chip outside the composer -- 36 high,
 /// a pill on `--lc-chip-bg` with its inner ring and top highlight, the icon first (`padding: 0 14px 0 11px; gap: 6px`),
 /// `--lc-chip-text` at 12px on a 14px line, `--lc-chip-bg-hover` under the pointer, a 2px lime ring on focus.
-/// The plus is still typed into the words ("+  New teammate"), not Electron's 13px `plus` icon (HomeTeam.tsx:97):
-/// empty_home_team_tests pins those words on the team's head.
+/// The team's head uses its own 13px plus icon (HomeTeam.tsx:97).
 fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
     chip_surface(l, words)
         .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
@@ -2495,7 +2513,7 @@ fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
         away_or_board_button(entry, move |s: &mut State| {
             // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
             s.open_when_listed = Some((mission_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
-            if crate::pages::is(s, crate::pages::Page::Home) {
+            if workroom_home(s) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
         })
@@ -2511,7 +2529,7 @@ fn away_rows(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
             .help(format!("{}: due {when}, Locust was closed", item.name));
         list = list.child(away_or_board_button(entry, |s: &mut State| {
             crate::routines_panel::open(s);
-            if crate::pages::is(s, crate::pages::Page::Home) {
+            if workroom_home(s) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
         }));
@@ -2677,7 +2695,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(28.0)
+        .px(empty_side_inset(&l))
         .items_center()
         // `.lc-empty__inner { margin-top: auto; margin-bottom: auto }` (shell.css:5003): centred when there is room,
         // and when there is none the spacers are nothing and the page scrolls from its top.
@@ -3076,9 +3094,9 @@ fn board_card(
         }
         let (allow_id, deny_id) = (ask.approval_id.clone(), ask.approval_id.clone());
         let busy = s.approval_replies.contains_key(&ask.approval_id);
-        let allow = crate::look::controls::primary_button(l, ALLOW_ONCE, busy).label(format!("Allow {name} to run this once"))
+        let allow = crate::look::controls::primary_button_wrapped(l, ALLOW_ONCE, busy).label(format!("Allow {name} to run this once"))
             .key(format!("board-allow-{mission_id}"));
-        let deny = crate::look::controls::ghost_button(l, DENY).label(format!("Deny {name} this command"))
+        let deny = crate::look::controls::ghost_button_wrapped(l, DENY).label(format!("Deny {name} this command"))
             .key(format!("board-deny-{mission_id}"));
         if busy {
             // Both answers belong to the same in-flight request, not to the
@@ -3271,9 +3289,9 @@ fn changelog_button(s: &State, l: &crate::look::controls::Look, key: &'static st
 
 fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
     let family = type_::WHATS_NEW_NOTE;
-    let one_ch = rune::text::measure("0", &[], family, None).0;
+    let measure = crate::look::controls::ch_width(family,58.0);
     text(note.to_owned()).key("whats-new-note").font(family).color(l.c("text-secondary"))
-        .self_start().w_full().max_w(58.0 * one_ch).pretty_lines()
+        .self_start().w_full().max_w(measure).pretty_lines()
 }
 
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.
@@ -3918,14 +3936,43 @@ mod finish_review_tests {
 pub(super) fn choose_folder(tx: &mut Tx) {
     let options = rune::FileDialogOptions { title: "Choose a project folder".into(), ..Default::default() };
     tx.open_folder(options, |s: &mut State, answer, tx| {
-        let Ok(Some(path)) = answer else { return };
-        if s.data.is_none() { return; }
+        s.workspace_notice=None;
+        let path=match answer {
+            Ok(Some(path))=>path,
+            Ok(None)=>return,
+            Err(_)=>{
+                s.workspace_notice=Some("The folder could not be chosen. The workspace is unchanged.".into());
+                return;
+            }
+        };
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         if let Err(e) = crate::pages::open_project_folder(s, &path, &now, tx) {
-            s.status = e;
-            s.status_tone = StatusTone::Amber;
+            s.workspace_notice=Some(e);
         }
     });
+}
+
+/// App.tsx:10796–10802 and shell.css:4977–4985,10609–10617.
+/// The picker failure keeps the same words in the main column; only a
+/// project-less window needs the direct Choose folder retry.
+pub(super) fn workspace_notice_view(s:&State,p:&Palette)->Option<El>{
+    let words=s.workspace_notice.as_ref()?;
+    let l=crate::look::controls::Look::of(p);
+    let amber=l.c("amber-text");
+    let mut notice=row().key("workspace-picker-notice").w_full().min_w(0.0).center_y().gap(l.t.px("space-3"))
+        .pl(l.t.px("space-4")).border_sides([0.0,0.0,0.0,2.0],l.c("border-card")).border_layout()
+        .role("alert").child(crate::look::controls::glyph(&l,&crate::look::icons::SHIELD,12.0,Some(amber)).a11y_hidden())
+        .child(text(words.clone()).font(type_::BODY).color(amber).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
+    if s.home.folder_path.is_none(){
+        notice=notice.child(crate::look::controls::button(&l,"Choose folder",crate::look::controls::Tone::Neutral,false)
+            .key("workspace-picker-retry").shrink_weight(0.0)
+            .on_press_tx(|s:&mut State,tx:&mut Tx|{
+                if s.home.folder_path.is_none() && s.workspace_notice.is_some() {
+                    crate::restored_folders_card::choose_workspace(s,tx);
+                }
+            }));
+    }
+    Some(notice)
 }
 
 #[cfg(test)]
@@ -4650,3 +4697,28 @@ mod home_board_pet_tests;
 #[cfg(test)]
 #[path = "team_templates_parity_tests.rs"]
 mod team_templates_parity_tests;
+
+#[cfg(test)]
+mod away_when_history_lands_tests {
+    use super::*;
+
+    /// Home opens before any history is read, so "since you were away" has nothing to count; the window's own look
+    /// takes it up once the first conversations are in, and only once.
+    #[test]
+    fn the_away_line_is_read_again_when_the_first_history_lands() {
+        let mut s = State::default();
+        crate::home_panel::home_reference_scene(&mut s);
+        s.demo = false;
+        let rows = std::mem::take(&mut s.recent);
+        assert!(!rows.is_empty(), "the scene has conversations");
+        show_home(&mut s);
+        assert!(s.home.away_waits);
+        let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0)));
+        rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+        rt.frame(0.0);
+        assert!(rt.state.home.away_waits, "nothing has landed yet");
+        rt.update(move |s, tx| { s.recent = rows; crate::poll(s, 0.1, tx); });
+        rt.frame(0.016);
+        assert!(!rt.state.home.away_waits, "the window's look takes it up");
+    }
+}

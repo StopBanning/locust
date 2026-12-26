@@ -794,3 +794,58 @@ fn another_comparisons_keep_also_holds_the_visible_retry() {
     drop(rt);
     let _ = std::fs::remove_dir_all(root);
 }
+
+// PromptRail.tsx:99–107: the rail is withheld in .lc-compare even if
+// there are enough asks, a vertical scroll and ample room. The actual
+// focused comparison is wider, but still not an ordinary thread.
+#[test]
+fn job237_a_long_focused_comparison_scrolls_its_real_questions_without_a_prompt_rail() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut rt=job237_long_comparison_window();
+    let no_rail=|rt:&Runtime<State>| {
+        assert!(rt.elements().iter().all(|e|e.exiting||!e.key.as_deref().is_some_and(|k|k.starts_with("prompt-rail-"))),
+            "comparison has no prompt rail even with many turns");
+    };
+    let see=|rt:&Runtime<State>,key:&str|info(rt,key).visible[3]>0.5;
+    assert!(see(&rt,"compare-question"));
+    assert!(!see(&rt,"compare-question-11"),"the last ask is genuinely outside the viewport");
+    no_rail(&rt);
+    let width=info(&rt,"compare-col-a").rect[2];
+    press(&mut rt,"compare-focus-a");
+    for _ in 0..20 {rt.frame(0.05);}
+    let wider=info(&rt,"compare-col-a").rect[2];
+    assert!(wider>width+100.0&&wider>1000.0,"focused width {wider}, split {width}");
+    assert!(has(&rt,"compare-rail-b"));
+    no_rail(&rt);
+    let [x,y,w,h]=info(&rt,"compare-scroll").rect;
+    rt.wheel_xy(x+w/2.0,y+h/2.0,0.0,-100_000.0);
+    rt.frame(0.032);rt.frame(0.2);
+    assert!(see(&rt,"compare-question-11"),"the real compare scroller reaches the late ask");
+    assert!(!see(&rt,"compare-question"),"and leaves the earlier ask out of view");
+    no_rail(&rt);
+    eprintln!("comparison split {width}, focused {wider}, scroller {w}×{h}, late question {:?}",info(&rt,"compare-question-11").rect);
+}
+
+#[inline(never)]
+fn job237_long_comparison_window()->Box<Runtime<State>> {
+    let mut rt=Box::new(unsettled_screen(|s|{
+        for i in 1..12 {
+            let id=format!("made-up-history-{i}");
+            cmp(s).slots[0].mission_ids.push(id.clone());
+            let prompt=format!("Content of follow-up {i}");
+            let answer=format!("Answer {i}: {}","This is recorded text, not a new run. ".repeat(30));
+            s.compare.snapshots.insert(id.clone(),ledger::Snapshot{
+                tip:id.clone(),items:vec![
+                    ledger::Item::User(prompt.clone()),
+                    ledger::Item::Assistant{item_id:format!("said-{i}"),text:answer,r#final:true}
+                ],
+                timings:vec![locust_core::time_marker::TurnTiming{before_item:0,..Default::default()}],
+                turn_metas:vec![ledger::Metadata{mission_id:id,prompt,..Default::default()}],
+                ..Default::default()
+            });
+        }
+    }));
+    rt.set_viewport((1400.0,720.0),1.0);
+    for _ in 0..12 {rt.frame(0.05);}
+    rt
+}

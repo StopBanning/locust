@@ -118,6 +118,10 @@ pub fn published_of(address: &str, words: Option<&str>) -> Option<Published> {
 
 /// Every known thing the reply names, in the order it names them, each once; none inside a code block.
 pub fn published_in(reply: &str) -> Vec<Published> {
+    // Asked of every reply drawn, on every key pressed: one that names no such address has nothing to look for.
+    if !reply.contains("https://") {
+        return Vec::new();
+    }
     // A code block is code, not something published: blanked, keeping every offset.
     let fence = crate::invariants::regex(r"(?s)```.*?(?:```|\z)");
     let text = fence.replace_all(reply, |c: &regex::Captures| " ".repeat(c[0].len())).into_owned();

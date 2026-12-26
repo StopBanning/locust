@@ -521,7 +521,7 @@ pub(super) fn in_door_box(s: &State, p: &Palette, local_apps: El) -> El {
     let Some(remote) = section(s, p) else { return local_apps };
     let look = crate::look::controls::Look::of(p);
     // shell.css:25607–25622. The remote subrow belongs to this same group (Screens.tsx:3479–3488).
-    col().key("remote-mcp-door-box").w_full().max_w(680.0).px(16.0).py(14.0).mb(20.0).radius(crate::look::shape::REMOTE_MCP_CARD_IN_DOOR_BOX_REMOTE_MCP_DOOR_BOX)
+    col().key("remote-mcp-door-box").w_full().max_w(680.0).px(16.0).py(14.0).radius(crate::look::shape::REMOTE_MCP_CARD_IN_DOOR_BOX_REMOTE_MCP_DOOR_BOX)
         .fill(look.c("text-primary").alpha(0.035)).border(0.5, look.c("text-primary").alpha(0.07))
         .child(local_apps)
         .child(remote)
@@ -529,9 +529,7 @@ pub(super) fn in_door_box(s: &State, p: &Palette, local_apps: El) -> El {
 
 fn settings_note(l: &crate::look::controls::Look, words: impl Into<String>) -> El {
     // shell.css:25730–25735 (.lc-settings__note): 12px on 1.42 lines, at most 58ch.
-    let font = type_::LABEL.lh(12.0 * 1.42);
-    text(words.into()).font(font).color(l.c("text-secondary"))
-        .max_w(58.0 * rune::text::measure("0", &[], font, None).0).shrink().wrap()
+    crate::settings_panel::components::setting_lede(l, "", words).shrink()
 }
 
 fn copy_address(s: &State, l: &crate::look::controls::Look, address: String) -> El {

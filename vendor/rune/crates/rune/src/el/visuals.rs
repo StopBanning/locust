@@ -434,7 +434,9 @@ impl El {
         self
     }
     /// Clip this element and its descendants to its presented rounded rectangle. Its own outer
-    /// shadows (`El::box_shadow`) stay whole, as under CSS `overflow: hidden`. Follows
+    /// shadows (`El::box_shadow`) stay whole, as under CSS `overflow: hidden`. With a
+    /// layout border, descendants clip to its inner edge; the element's own paint
+    /// keeps its outer rounded box. Follows
     /// [`El::corners`] and [`El::continuous_corners`] when set on this element; otherwise rounds
     /// all four corners by `radius` points (capped at half the shorter edge). Filters run before
     /// this mask. Nested masks intersect without moving either rectangle's corners; complex
@@ -448,7 +450,8 @@ impl El {
     }
     /// Clip this element and its descendants to its presented rectangle with per-corner radii
     /// `[top_left, top_right, bottom_right, bottom_left]` in points, capped at half the shorter
-    /// edge and following [`El::continuous_corners`]. Unlike [`El::clip_rounded`], ignores the
+    /// edge and following [`El::continuous_corners`]. A layout border insets the
+    /// descendants' mask as in [`El::clip_rounded`]. Unlike that method, this ignores the
     /// element's paint radii. Hit testing still uses the rectangular clip bounds.
     pub fn clip_corners(mut self, radii: [f32; 4]) -> Self {
         let clamped = radii.map(|r| r.max(0.0));

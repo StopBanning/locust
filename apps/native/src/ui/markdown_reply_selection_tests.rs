@@ -82,8 +82,9 @@ fn a_markdown_reply_can_be_selected_and_copied_including_its_code() {
     }
 }
 
-fn job206_ask_window() -> rune::Runtime<State> {
-    let mut s = State::default();
+#[inline(never)]
+fn job206_ask_state() -> Box<State> {
+    let mut s = Box::new(State::default());
     crate::scenes::reply_code_scene(&mut s);
     s.browser.initialized = true;
     s.draft.replace_text("Keep these drafted words");
@@ -92,7 +93,20 @@ fn job206_ask_window() -> rune::Runtime<State> {
     if let ledger::Item::Assistant { text, .. } = &mut s.ledger.as_mut().unwrap().items[1] {
         for i in 0..36 { text.push_str(&format!("\n\nAnother line of the answer, paragraph {i}.")); }
     }
-    let mut rt = rune::Runtime::new(s, crate::view, (1215., 800.), rune::Env::new(true, 1.));
+    s
+}
+
+// Keep the large State construction and Runtime construction in separate
+// frames. In particular the nested-scroller witness must not mount a first
+// Runtime only to move its state into a second one on the test stack.
+#[inline(never)]
+fn job206_mount_ask(state: Box<State>, view: fn(&State, &mut Cx<State>) -> El) -> Box<rune::Runtime<State>> {
+    Box::new(rune::Runtime::new(*state, view, (1215., 800.), rune::Env::new(true, 1.)))
+}
+
+#[inline(never)]
+fn job206_ask_window() -> Box<rune::Runtime<State>> {
+    let mut rt = job206_mount_ask(job206_ask_state(), crate::view);
     rt.on_key = Some(crate::on_key);
     for _ in 0..20 { frame(&mut rt); }
     rt.update(|_, tx| tx.scroll_to_instant("messages", 0., 0.));
@@ -136,8 +150,7 @@ fn job226_scrolling_another_viewport_does_not_dismiss_the_thread_offer() {
             .child(col().w_full().h(800.0).child(crate::view(s, cx)))
             .child(el().h(160.0).w_full())
     }
-    let state = job206_ask_window().state;
-    let mut rt = rune::Runtime::new(state, view, (1215., 800.), rune::Env::new(true, 1.));
+    let mut rt = job206_mount_ask(job206_ask_state(), view);
     for _ in 0..20 { frame(&mut rt); }
     rt.update(|_, tx| tx.scroll_to_instant("messages", 0., 0.));
     for _ in 0..10 { frame(&mut rt); }

@@ -404,8 +404,8 @@ pub(super) fn viewer_action_active(l: &crate::look::controls::Look, icon: &'stat
 }
 
 /// `.lc-viewer` (shell.css:20883-20903 at 3f8b2e0b2): `--lc-viewer-width`, clamp(420px, 44vw, 520px) (tokens.css:655),
-/// held, a column on the chrome ground with a hairline on its left. The window does not float the panel in its compact
-/// layout as Electron's does (shell.css:9835-9842), so there it gives way before the conversation loses its message box.
+/// held, a column on the chrome ground with a hairline on its left. This also serves the beside-conversation frame;
+/// the main window places the Browser itself at the viewport's .has-changes width and floats it in compact.
 pub(super) fn viewer_pane(l: &crate::look::controls::Look, compact: bool) -> El {
     let pane = col().w_frac(0.44).max_w(520.);
     let pane = if compact { pane.min_w(240.).shrink() } else { pane.min_w(420.) };
@@ -766,7 +766,11 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         let mut strip = row().key(format!("browser-tab-row-{id}")).min_w(0.0).center_y().child(pick).child(close);
         if let Some((who, _)) = &owner {
             // `.lc-browser__tab.is-own { box-shadow: inset 0 -2px 0 var(--lc-tab-hue) }`: inside the tab, under it.
-            strip = strip.border_sides([0., 0., 2., 0.], tab_hue(&l, &s.browser.hues, who));
+            // Paint the owner's underline *above* the selected pick fill and close
+            // sibling, across the full tab. The old border painted beneath the pick.
+            strip = strip.child(el().key(format!("browser-tab-underline-{id}"))
+                .pin(Some(0.0), None, Some(0.0), Some(0.0)).h(2.0)
+                .fill(tab_hue(&l, &s.browser.hues, who)).a11y_hidden());
         }
         tabs = tabs.child(strip);
     }

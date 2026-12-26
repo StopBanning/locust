@@ -76,16 +76,14 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     let (id, name, folder) = &target;
     let l = crate::look::controls::Look::of(p);
     let open = s.review.as_ref().is_some_and(|r| r.teammate_id == *id && r.folder == *folder);
-    let mut icon = crate::look::controls::head_icon(
-        &crate::look::icons::DIFF,
-        &format!("Review {name}'s changes"),
-        &format!("Review changes: what {name} has saved on its own branch, whole or turn by turn"),
-    )
-    .on_press(move |s: &mut State| toggle(s, &target));
-    if open {
-        icon = icon.state(rune_kit::State::Pressed);
-    }
-    Some(crate::look::press::head_icon(&l, icon).key("review-changes-open"))
+    // App.tsx:10388–10394 and shell.css:15856–15879: this is the same
+    // header glyph as Changes, Terminal and Activity, including its open wash.
+    Some(crate::look::controls::head_glyph(
+        &l, &crate::look::icons::DIFF,
+        format!("Review {name}'s changes"),
+        format!("Review changes: what {name} has saved on its own branch, whole or turn by turn"),
+        open, false,
+    ).checked(open).key("review-changes-open").on_press(move |s: &mut State| toggle(s, &target)))
 }
 
 fn toggle(s: &mut State, target: &(String, String, PathBuf)) {
@@ -623,7 +621,9 @@ fn diff_card(
     reported: Option<(usize, usize)>, p: &Palette, review: Option<&Look>, scope: &str,
 ) -> El {
     let (a, d) = f.counts();
-    let mut head = row().w_full().center_y();
+    // Match the file header's 10px side inset in Changes itself
+    // (shell.css:8171–8184); the old shared Undo header touched the rail.
+    let mut head = row().w_full().px(10.0).center_y();
     if let Some(l) = review {
         // ReviewChanges.tsx:199–209, shell.css:21065–21084. The audit's path colour misses the more specific name rule.
         head = head.gap(l.t.px("space-2")).key(format!("review-file-head-{}", f.path))
