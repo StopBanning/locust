@@ -7,7 +7,8 @@ const B: &str = "scout";
 const CA: &str = "draft-a";
 const CB: &str = "draft-b";
 
-fn window(first_id: Option<&str>, words: &str, files: &[&str]) -> rune::Runtime<State> {
+#[inline(never)]
+fn attachment_state(first_id: Option<&str>, words: &str, files: &[&str]) -> State {
     let mut s = State::default();
     crate::scenes::team_scene(&mut s);
     crate::scenes::seed_picture_agents(&mut s);
@@ -20,6 +21,11 @@ fn window(first_id: Option<&str>, words: &str, files: &[&str]) -> rune::Runtime<
     sync_draft_key(&mut s);
     s.draft.replace_text(words);
     s.attached = files.iter().map(|f| (*f).to_owned()).collect();
+    s
+}
+
+fn window(first_id: Option<&str>, words: &str, files: &[&str]) -> rune::Runtime<State> {
+    let s = attachment_state(first_id, words, files);
     let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.15);
     rt
@@ -385,10 +391,16 @@ fn only_the_part_under_the_pointer_lights_up() {
             })
             .map(|i| i.fill).collect::<Vec<_>>()
     };
-    for dark in [true, false] {
-        let mut s = window(Some(CA), "", &["notes.md"]).state;
+    // Do not mount a first window just to move its large State into a
+    // second Runtime: two temporaries overflow the small test stack.
+    #[inline(never)]
+    fn hover_window(dark: bool) -> Box<rune::Runtime<State>> {
+        let mut s = attachment_state(Some(CA), "", &["notes.md"]);
         s.appearance = Some(dark);
-        let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0));
+        Box::new(rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0)))
+    }
+    for dark in [true, false] {
+        let mut rt = hover_window(dark);
         for _ in 0..3 { rt.frame(0.2); }
         let bright = crate::look::tokens(dark).color("text-primary");
         let lit = |fills: &[[f32; 4]]| fills.iter().any(|fill| [bright.premul(1.0), bright.premul_srgb(1.0)].iter()

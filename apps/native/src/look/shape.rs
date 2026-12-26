@@ -121,7 +121,6 @@ pub(crate) const DECISION_CARD_CARD_CORNER: f32 = 5.0;
 pub(crate) const DIFF_NOTES_UI_ROW_EXTRAS_CORNER: f32 = 6.0;
 pub(crate) const DIFF_NOTES_UI_ROW_EXTRAS_DIFF_NOTE_ADD: f32 = 4.0;
 pub(crate) const DIFF_NOTES_UI_SENT_NOTES_CORNER: f32 = 4.0;
-pub(crate) const DIFF_NOTES_UI_TILE_PILL: f32 = 999.0;
 pub(crate) const DIFF_VIEW_CODE_ROW_CORNER: f32 = 2.0;
 /// A removed line's hatch is cut square at its own row.
 pub(crate) const DIFF_VIEW_EDGE_CLIP: f32 = 0.0;
