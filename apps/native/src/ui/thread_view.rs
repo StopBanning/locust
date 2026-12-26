@@ -1197,31 +1197,64 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             composer_stack.child(tags.child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()))
         }); }
 
-        // Composer.tsx:2175,2190–2203: the count labels the group, and Remove names its own file.
+        // Composer.tsx:2175,2190–2218; shell.css:13816–13914. Each
+        // attachment wraps within the row and its own path yields before the
+        // action. Colin's requested native difference: open is a separate
+        // checked press; only the close control removes the draft entry.
         if !s.attached.is_empty() { composer_stack = apart(|| {
-            let mut chips = row().gap(6.0).w_full().key("composer-attachments").role("group")
+            let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
+                .px(l.t.px("space-2")).pb(l.t.px("space-2")).key("composer-attachments").role("group")
                 .label(format!("{} attached", composer::attachment_label(s.attached.len())));
             for path in &s.attached {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
-                let drawn_file = path.clone();
-                let drawn_target = conversation_draft_key(s);
-                // A PDF is a card: its name and how many pages, never its path (pdf_pages_ui, Electron PdfTile).
-                let face = if crate::pdf::is_pdf_path(path) { crate::pdf_pages_ui::card(s, path, p) } else { text(name).font(type_::LABEL).color(p.text) };
-                chips = chips.child(
-                    el().padding(4.0)
-                        .radius(crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP)
-                        .fill(p.raised)
-                        .border(1.0, p.hairline)
-                        .key(format!("remove-attachment-{path}"))
-                        .role("button").focusable(true).label(format!("Remove {path}"))
-                        .help(format!("{path} — click to remove"))
-                        .child(face)
-                        .on_press(move |s: &mut State| {
-                            if conversation_draft_key(s) == drawn_target {
-                                s.attached.retain(|held| held != &drawn_file);
-                            }
-                        }),
-                );
+                let picked=path.clone();
+                let drawn_target=conversation_draft_key(s);
+                let drawn_workspace=crate::composer_wiring::attachment_workspace(s);
+                let picture_workspace=crate::activity_drawers::foot_workspace(s).map(std::path::PathBuf::from);
+                let thumbnail=(locust_core::image_files::is_image_path(path) && picture_workspace==drawn_workspace)
+                    .then(|| crate::step_pictures::thread_picture(s,path)).flatten()
+                    .and_then(|image| {
+                        let [w,h]=image.size()?;
+                        let (w,h)=(w.max(1) as f32,h.max(1) as f32);
+                        let scale=(40.0/w).max(40.0/h);
+                        let (w,h)=(w*scale,h*scale);
+                        let radius=crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP;
+                        Some(el().key(format!("attachment-image-{path}")).size(40.0,40.0).shrink_weight(0.0)
+                            .radius(radius).clip_rounded(radius)
+                            .child(el().absolute((40.0-w)/2.0,(40.0-h)/2.0).size(w,h).pixels(image.pixels())))
+                    });
+                let has_thumb=thumbnail.is_some();
+                let face=if crate::pdf::is_pdf_path(path) {
+                    crate::pdf_pages_ui::card(s,path,p)
+                } else {
+                    row().gap(l.t.px("space-2")).center_y().min_w(0.0).shrink()
+                        .child(thumbnail.unwrap_or_else(||crate::look::controls::glyph(&l,&crate::look::icons::FILE,13.0,Some(l.c("text-secondary")))))
+                        .child(text(name).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
+                            .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
+                };
+                let opening=path.clone();
+                let open_target=drawn_target.clone();
+                let open_workspace=drawn_workspace.clone();
+                let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y()
+                    .role("button").label(format!("Open {path}")).help(path.clone()).focusable(true)
+                    .child(face).on_press(move |s:&mut State| {
+                        if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
+                            && crate::composer_wiring::attachment_workspace(s)==open_workspace {
+                            crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
+                        }
+                    });
+                let remove=row().key(format!("remove-attachment-{path}")).center().size(16.0,16.0).shrink_weight(0.0)
+                    .role("button").focusable(true).label(format!("Remove {path}")).help(format!("{path} — click to remove"))
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))))
+                    .on_press(move |s:&mut State| {
+                        if conversation_draft_key(s)==drawn_target {
+                            s.attached.retain(|held|held!=&picked);
+                        }
+                    });
+                chips=chips.child(row().key(format!("attachment-tile-{path}")).max_w(260.0).min_w(0.0).shrink()
+                    .gap(l.t.px("space-2")).center_y().py(4.0).pl(if has_thumb {4.0}else{8.0}).pr(8.0)
+                    .radius(l.t.px("radius-control")).fill(l.c("bg-raised-2")).border(1.0,l.c("border-control")).border_layout()
+                    .hover_group().hover_border(l.c("border-strong")).child(open).child(remove));
             }
             composer_stack.child(chips)
         }); }

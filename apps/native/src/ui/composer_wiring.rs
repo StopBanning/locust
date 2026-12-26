@@ -739,7 +739,7 @@ pub(super) struct AttachmentOrigin {
     cloud_copy: bool,
 }
 
-fn attachment_workspace(s: &State) -> Option<std::path::PathBuf> {
+pub(super) fn attachment_workspace(s: &State) -> Option<std::path::PathBuf> {
     s.home.folder_path.as_ref().map(std::path::PathBuf::from).or_else(|| {
         let teammate = selected_conversation(s).map(|(teammate, _)| teammate);
         let (current, new) = crate::thread_view::conversation_folders(s, teammate);
