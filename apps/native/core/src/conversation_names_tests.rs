@@ -29,7 +29,7 @@ const RECEIPT: &str = "You are starting a lane in shop/receipts. The PDF receipt
 #[test]
 fn an_answer_is_a_name_when_it_is_the_messages_own_words() {
     let named = |answer: &str, message: &str| tidy(answer, message);
-    assert_eq!(named("fix pdf receipt tax rounding", RECEIPT).as_deref(), Some("Fix pdf receipt tax rounding"));
+    assert_eq!(named("fix pdf receipt tax rounding", RECEIPT).as_deref(), Some("Fix PDF receipt tax rounding"));
     assert_eq!(named("\"Build failing with linker errors.\"\n", "this build keeps failing with linker errors, fix it").as_deref(), Some("Build failing with linker errors"));
     assert_eq!(named("Title: iPhone export", "the iphone export is broken").as_deref(), Some("iPhone export"));
     assert_eq!(named("Tests für Rechnungslogik", "Schreib mir bitte Tests für die Rechnungslogik").as_deref(), Some("Tests für Rechnungslogik"));
@@ -132,4 +132,19 @@ fn a_helper_that_hangs_or_refuses_is_no_answer_and_does_not_hold_the_caller() {
     assert_eq!(ask(&helper("hangs", "exec sleep 60"), 1), None);
     assert!(began.elapsed() < std::time::Duration::from_secs(30));
     assert_eq!(ask(&dir.0.join("missing"), 1), None);
+}
+
+/// Measured on macOS 27.2: the model drops the capitals of names, and sometimes adds the language it was told to keep.
+#[test]
+fn a_name_spells_words_as_the_person_did_and_adds_no_language() {
+    let name = |answer: &str, message: &str| tidy(answer, message).unwrap();
+    assert_eq!(name("trip to lisbon with kids", "Plan a three day trip to Lisbon with two kids, we like food"), "Trip to Lisbon with kids");
+    assert_eq!(name("Conflict in pr after rebase", "Why does my PR say it has conflicts when I just rebased it"), "Conflict in PR after rebase");
+    assert_eq!(name("differences between postgres and sqlite", "Summarize the differences between Postgres and SQLite for a small app"), "Differences between Postgres and SQLite");
+    assert_eq!(name("readme.md project explanation", "Read README.md and tell me what this project does in simple words"), "README.md project explanation");
+    // "Flicker" only opened its sentence, in either place; and shouting is not spelling.
+    assert_eq!(name("Window flicker on resize", "The window is broken. Flicker shows when I resize it"), "Window flicker on resize");
+    assert_eq!(name("Build failing on main", "WHY IS THE BUILD FAILING ON MAIN AGAIN TODAY"), "Build failing on main");
+    assert_eq!(name("lighthouse story in english", "Write a long story about a lighthouse, eight paragraphs"), "Lighthouse story");
+    assert_eq!(name("Translate contract in English", "Translate this contract so it is in English please"), "Translate contract in English");
 }

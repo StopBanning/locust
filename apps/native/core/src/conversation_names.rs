@@ -82,6 +82,31 @@ fn words_of(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The words the person wrote with a capital that is theirs, as they wrote them, by their small letters: "Lisbon", "PR",
+/// "SQLite", "README.md". Not a word that only opens a sentence, and nothing from a message that capitalizes most words.
+fn spelled(message: &str) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    let (mut capital, mut all) = (0, 0);
+    for line in message.lines() {
+        let mut opens = true;
+        for piece in line.split_whitespace() {
+            let word = piece.trim_matches(|c: char| !c.is_alphanumeric());
+            if word.is_empty() {
+                continue;
+            }
+            let first = word.starts_with(char::is_uppercase);
+            all += 1;
+            capital += usize::from(first);
+            let inside = word.chars().skip(1).any(char::is_uppercase);
+            if inside || (first && !opens && word != "I") {
+                found.insert(word.to_lowercase(), word.to_owned());
+            }
+            opens = piece.ends_with(['.', '!', '?', ':']);
+        }
+    }
+    if capital * 2 > all { HashMap::new() } else { found }
+}
+
 /// The model's answer as a name, or none when it is not one: more than a line, a sentence's length, or words that are
 /// mostly not the message's own. That last is what a small model gets wrong: it put a Japanese and a Spanish message's
 /// titles into English, and made up a title for a poem it had been asked for. A word counts as the message's when they
@@ -94,6 +119,9 @@ pub fn tidy(answer: &str, message: &str) -> Option<String> {
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = line.strip_prefix("Title:").unwrap_or(&line).trim();
     let line = line.trim_matches(['"', '\'', '`', '*', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}']).trim_end_matches('.').trim();
+    // Told to keep the message's language, it sometimes says which that is: "Lighthouse story in english".
+    let told_language = line.len().checked_sub(" in english".len()).filter(|at| line.is_char_boundary(*at) && line[*at..].eq_ignore_ascii_case(" in english"));
+    let line = told_language.filter(|_| !typed(message).to_lowercase().contains("english")).map_or(line, |at| &line[..at]);
     if line.is_empty() || line.chars().count() > LONGEST || line.contains('<') {
         return None;
     }
@@ -108,6 +136,15 @@ pub fn tidy(answer: &str, message: &str) -> Option<String> {
     if told.is_empty() || own * 2 <= told.len() {
         return None;
     }
+    // The model writes "trip to lisbon" for a message about Lisbon.
+    let theirs = spelled(&typed(message));
+    let line = line.split(' ').map(|word| {
+        let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+        match theirs.get(&bare.to_lowercase()) {
+            Some(own) if !bare.is_empty() => word.replacen(bare, own, 1),
+            _ => word.to_owned(),
+        }
+    }).collect::<Vec<_>>().join(" ");
     let mut letters = line.chars();
     let first = letters.next()?;
     // "iPhone" is left as it is; any other first letter is raised.

@@ -225,7 +225,7 @@ fn heard(s: &mut State) -> mpsc::Receiver<(Option<String>, String)> {
 }
 
 // Electron App.tsx:7355-7362 (0.551): a message waits behind the live run on screen and no other, so several
-// conversations with one teammate go at once. queueHome's own answers, with a run elsewhere, are in queue_tests.rs.
+// conversations with one teammate go at once. queueHome's own answers, with a run elsewhere, are in composer/queue.rs.
 #[test]
 fn a_finished_conversation_takes_a_message_while_its_teammate_works_in_another() {
     let disk = Disk::new(json!([]));
