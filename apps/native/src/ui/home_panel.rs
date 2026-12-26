@@ -126,12 +126,11 @@ pub(super) struct CoverZzz {
     pub opacity: [rune::Live<f32>; 3],
     pub offset: [rune::Live<[f32; 2]>; 3],
     pub since: Option<f64>,
-    wake: Option<i64>,
 }
 
 impl Default for CoverZzz {
     fn default() -> Self {
-        Self { opacity: std::array::from_fn(|_| rune::Live::new(0.0)), offset: std::array::from_fn(|_| rune::Live::new([0.0; 2])), since: None, wake: None }
+        Self { opacity: std::array::from_fn(|_| rune::Live::new(0.0)), offset: std::array::from_fn(|_| rune::Live::new([0.0; 2])), since: None }
     }
 }
 
@@ -1163,7 +1162,6 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         s.home.cover_pointer_at = None;
         s.home.cover_frame_wake = None;
         s.home.cover_bot_wake = None;
-        s.home.cover_zzz.wake = None;
         return std::mem::take(&mut s.home.cover_was_playing);
     }
     let now = cover_now();
@@ -1239,10 +1237,16 @@ fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let elapsed = s.home.cover_clock.elapsed(now);
     let (worker, thinker, _) = locust_core::cover_script::cover_beats(elapsed);
     let changed = s.home.cover_last_beats.get() != Some((worker.name, thinker.name));
+    // The cover's paused clock already supplies its existing pose samples.
+    // Keep that exact cadence: moving the grid changed the actual cover
+    // paint at the same wall times. Only the redundant wake is removed.
     let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, BOT_FRAMES_PER_SECOND, &mut s.home.cover_bot_wake) else {
         return changed;
     };
-    tx.wake_after(wake);
+    // This same paint frame also samples the sleeping marks. Their
+    // authored CSS steps are sampled on every actual frame, not capped
+    // here: the existing 30Hz wake is only their floor.
+    tx.paint_after(wake);
     let pane_top = f64::from(s.home.cover_pane_origin[1]);
     let pane_bottom = s.home.fit.pane_height.map_or(f64::INFINITY, |height| pane_top + height);
     for (motion, box_) in s.home.cover_bots.get_mut().iter_mut().zip(s.home.cover_face_boxes) {
@@ -1259,9 +1263,10 @@ fn step_cover_bots(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock, and asks for the next step at the faces' 30
-/// a second while the cover plays. The clock is held while the cover rests, so the z's hold too (`.is-resting`).
-fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
+/// Puts the sleeper's z's where `lcCoverZzz` has them on the cover's clock
+/// at every paint, including other owners' frames. The cover's shared
+/// paint wake provides the same nominal 30Hz it had before.
+fn step_zzz(s: &mut State, now: f64, _tx: &mut Tx) {
     use locust_core::home_cover::zzz_frame;
     // The z's are drawn only over a ready cover's sleeper (`asleep` in `cover`): while the cover lights, nothing moves.
     if s.home.cover_sleeper.awake || !cover_ready(s) {
@@ -1276,11 +1281,6 @@ fn step_zzz(s: &mut State, now: f64, tx: &mut Tx) {
         let z = zzz_frame(i, age, reduced);
         s.home.cover_zzz.opacity[i].set(z.opacity as f32);
         s.home.cover_zzz.offset[i].set([(z.dx * k) as f32, (z.dy * k) as f32]);
-    }
-    if cover_playing(s)
-        && let Some(wake) = crate::working_shimmer::next_grid_wake(elapsed, crate::look::motion::HOME_COVER_SLEEP_FRAME_FPS, &mut s.home.cover_zzz.wake)
-    {
-        tx.wake_after(wake);
     }
 }
 
