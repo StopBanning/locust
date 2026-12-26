@@ -447,6 +447,10 @@ fn job226_long_room_post_counts_are_ellipsized_before_the_face_buttons(){
             t.id.clone()
         }).collect();
         s.rooms.rooms[0].posts[0].to=ids;
+        // RoomScreen.tsx:1023–1049: the header counts run states, not the
+        // addressed recipients (which live inside the person's own bubble).
+        // Make a genuinely long live summary instead of a long To caption.
+        for transcript in s.rooms.transcripts.values_mut(){transcript.phase="running".into();}
     });settle(&mut rt);
     let els=rt.elements();
     let counts=els.iter().find(|e|e.key.as_deref()==Some("room-post-time-audit-room-post")).unwrap();

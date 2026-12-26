@@ -479,7 +479,7 @@ fn shows_its_time_because_otherwise_it_reads_as_inserted_into_the_past() {
     let first_clock = expected(&first.at);
     let late_clock = expected(turns[2].at);
     let rt = render(room_state(vec![first, later], turns, 6, None));
-    assert!(text_of(&rt, "room-post-time-post_1").unwrap().contains(&first_clock));
+    assert!(text_of(&rt, "room-post-caption-post_1").unwrap().contains(&first_clock));
     assert!(rt.presented("room-exchange-time-post_1-m_wren1").is_none());
     assert!(rt.presented("room-exchange-time-post_1-m_gem1").is_none());
     assert_eq!(text_of(&rt, "room-exchange-time-post_1-m_wren2").as_deref(), Some(late_clock.as_str()));
