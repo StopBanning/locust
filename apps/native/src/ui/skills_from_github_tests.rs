@@ -300,7 +300,7 @@ fn job227_skill_pack_repository_and_pick_all_are_keyboard_controls() {
 fn job231_d_kept_skill_has_the_dot_tag_not_a_code_pill() {
     let skill=PreviewSkill { name:"made-up".into(),folder:"".into(),bytes:0,files:vec![],description:None,held:None,kept_at:Some(SHA.into()) };
     for dark in [true,false] {
-        let mut rt=Runtime::new(skill.clone(),move|s,_|col().w_full().child(skill_row(s,SHA,false,&Palette::new(dark))),
+        let mut rt=Runtime::new(skill.clone(),|s,cx|col().w_full().child(skill_row(s,SHA,false,&Palette::new(cx.system_dark()))),
             (720.0,300.0),Env::new(dark,1.0));
         rt.frame(0.0);
         let all=rt.elements();

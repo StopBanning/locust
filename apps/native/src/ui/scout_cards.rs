@@ -2962,8 +2962,11 @@ pub(super) mod tests {
     fn job231_d_board_scout_long_action_wraps_inside_card() {
         let mut card=board_wait_card_now(true);
         card.fact.draft.as_mut().unwrap().name="A rather long made-up teammate name".into();
-        let s=board_test_state(vec![card.clone()],false);
-        let mut rt=Runtime::new(s,move|s,_| col().w_full().child(board_wait_card(s,&card,&Look::new(true))),
+        let s=board_test_state(vec![card],false);
+        let mut rt=Runtime::new(s,|s,_| {
+            let card=&s.scout.state.as_ref().unwrap().cards[0];
+            col().w_full().child(board_wait_card(s,card,&Look::new(true)))
+        },
             (180.0,800.0),Env::new(true,1.0));
         rt.frame(0.0);
         let send=scout_element(&rt,"board-scout-send-card_now");
