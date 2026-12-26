@@ -129,7 +129,7 @@ fn job239_three_streamed_code_fences_keep_the_words_and_positions_when_colour_ar
     for (lang,source) in [
         ("typescript","const total = sum(items.map(item => item.price));"),
         ("python","def total(items): return sum(item.price for item in items)"),
-        ("rust","fn total(input: Vec<u32>) -> u32 { input.iter().sum() }"),
+        ("shellscript",r#"printf '%s\n' "$root" | sort -u"#),
     ] {job239_stream_one_code_fence(lang,source);}
 }
 #[inline(never)]
@@ -158,18 +158,19 @@ fn job239_stream_one_code_fence(lang:&str,source:&str) {
     };
     let mut boundaries:Vec<_>=source.char_indices().enumerate().filter_map(|(n,(at,_))|(n>0&&n%10==0).then_some(at)).collect();
     boundaries.push(source.len());
-    let mut last=None;
     for end in boundaries {
         let prefix=&source[..end];
         rt.update(|s,_|s.draft.replace_text(format!("```{lang}\n{prefix}")));
         rt.settle_all();rt.frame(0.016);
-        let (rect,glyphs)=drawn(&rt,prefix);
+        let (_,glyphs)=drawn(&rt,prefix);
         expect(&glyphs.iter().map(|g|g.1).collect::<Vec<_>>(),foreground,"live streamed code");
         assert!(highlight_reply_code(true,Some(lang),prefix).is_empty());
-        last=Some((rect,glyphs));
     }
-    let (before,bare)=last.unwrap();
-    rt.update(|s,_|{s.demo=false;s.draft.replace_text(format!("```{lang}\n{source}\n```"));});
+    rt.update(|s,_|s.draft.replace_text(format!("```{lang}\n{source}\n```")));
+    rt.settle_all();rt.frame(0.016);
+    let (before,bare)=drawn(&rt,source);
+    expect(&bare.iter().map(|g|g.1).collect::<Vec<_>>(),foreground,"a closed fence in a live reply is still plain");
+    rt.update(|s,_|{s.demo=false;});
     rt.settle_all();rt.frame(0.016);
     let (after,colored)=drawn(&rt,source);
     assert_eq!(before,after,"{lang} source glyph box stays put");
