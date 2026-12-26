@@ -128,6 +128,7 @@ fn job233_sandbox_receipt_is_an_outline_and_unreported_failure_uses_text_red() {
     let l=crate::look::controls::Look::new(true);
     let failure = word(&rt,"failed");
     assert_eq!(failure.text_color, Some(l.c("red-text")));
+    assert_eq!(word(&rt,"Write").text_style.unwrap().size,10.5);
     let badge = keyed(&rt,"steps/sandbox/sandbox");
     let text = word(&rt,"sandbox did not start");
     assert_eq!(badge.fill,rune::Color::TRANSPARENT);
