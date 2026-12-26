@@ -232,6 +232,37 @@ pub fn install_package(id: &str) -> Option<String> {
     }
 }
 
+/// The makers' own installers, for a computer with no npm. Electron carries an npm for one (main/bundled-npm.ts, "Locust
+/// did nothing until he installed Node.js"); this app carries no Node, and these need none. OpenCode stays on the release
+/// npm's `opencode-ai` gives, so that Install puts the same agent on every computer.
+const MAKER_LINES: &[(&str, &str)] = &[
+    ("claude", "curl -fsSL https://claude.ai/install.sh | bash"),
+    ("codex", "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"),
+    ("opencode", "curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 1.19.6"),
+];
+
+/// The line of `id`'s own maker, where it has one: a Mac and Linux. Windows has no such shell.
+pub fn maker_line(id: &str) -> Option<&'static str> {
+    if cfg!(windows) { return None; }
+    MAKER_LINES.iter().find(|(agent, _)| *agent == id).map(|(_, line)| *line)
+}
+
+/// Whether `line` is one of the makers' own, whole.
+pub(crate) fn is_maker_line(line: &str) -> bool {
+    MAKER_LINES.iter().any(|(_, own)| *own == line)
+}
+
+/// The line Install runs for `id` here: npm's, or its maker's where npm cannot be run.
+pub fn install_line(id: &str, npm: bool) -> Option<String> {
+    let line = install_command(id)?;
+    Some(if npm { line } else { maker_line(id).map_or(line, str::to_owned) })
+}
+
+/// Whether `id` can only be installed through an npm this computer has not got.
+pub fn waits_for_npm(id: &str, npm: bool) -> bool {
+    !npm && install_command(id).is_some() && maker_line(id).is_none()
+}
+
 /// installSentence: what a NOT INSTALLED row says, standing on its own (no terminal in it: the row's Install does it).
 pub fn install_sentence(id: &str, display_name: &str) -> String {
     let Some(facts) = runtime_install_facts(id) else {

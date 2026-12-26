@@ -28,6 +28,9 @@ pub(crate) struct ViewMemo {
     /// The new web pages whose cards the last build drew open, by their row's key. Kept past the build: a page runs only
     /// while its card is drawn (page_card_ui.rs).
     pages: RefCell<std::collections::BTreeMap<String, crate::page_card_ui::Drawn>>,
+    /// How many times the build under way has drawn each whole page a reply holds: the same page twice in a conversation
+    /// is two pages.
+    reply_pages: RefCell<std::collections::HashMap<u64, usize>>,
     /// The teammates file as last read, with the size and time it had on disk then. Kept across builds: a build whose
     /// file has not changed since takes it from here, so a window at work reads the file only when someone changes it.
     team_file: RefCell<Option<(TeamStamp, Rc<serde_json::Value>)>>,
@@ -55,6 +58,7 @@ impl ViewMemo {
         self.open.set(true);
         self.live_register.set((false, false));
         self.pages.borrow_mut().clear();
+        self.reply_pages.borrow_mut().clear();
         Open(self)
     }
 
@@ -124,6 +128,14 @@ impl ViewMemo {
         let Some(page) = page() else { return false };
         self.pages.borrow_mut().insert(key.to_owned(), page);
         true
+    }
+
+    /// Which drawing of the reply page `source` this is, in the build under way.
+    pub(crate) fn nth_reply_page(&self, source: u64) -> usize {
+        let mut seen = self.reply_pages.borrow_mut();
+        let nth = seen.entry(source).or_default();
+        *nth += 1;
+        *nth - 1
     }
 
     pub(crate) fn drawn_pages(&self) -> std::collections::BTreeMap<String, crate::page_card_ui::Drawn> {

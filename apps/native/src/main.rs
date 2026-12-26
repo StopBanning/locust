@@ -352,6 +352,8 @@ mod link_open;
 mod folder_line_pick;
 #[path = "ui/named_project_send.rs"]
 mod named_project_send;
+#[path = "ui/reply_figure.rs"]
+mod reply_figure;
 #[path = "ui/reply_page_ui.rs"]
 mod reply_page_ui;
 #[path = "ui/file_view_page.rs"]

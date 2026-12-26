@@ -73,6 +73,11 @@ whatever "Update Codex CLI and Copilot CLI on their own" (Settings > AI agents)
 says; the switch decides only whether a version 12 hours old is installed on
 its own. Claude Code, OpenCode and Cursor Agent keep themselves current, with
 their own connections.
+The Rust preview carries no npm. On a Mac or Linux computer without one, Install
+runs the maker's own installer instead, and the button shows its line first:
+`https://claude.ai/install.sh`, `https://chatgpt.com/codex/install.sh` or
+`https://opencode.ai/v2/install`. Each downloads its agent from its maker's own
+release addresses (OpenCode's, from the npm registry).
 
 **The pet gallery.** The catalog of pets and the files of a pet you take, over
 https, from `openpets.dev` under `/pets/` and nowhere else, with no redirects

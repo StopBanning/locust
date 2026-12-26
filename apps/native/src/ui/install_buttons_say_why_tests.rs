@@ -47,6 +47,7 @@ fn panel(connected: usize, npm_missing: bool) -> rune::Runtime<State> {
         runtime("claude", "Claude Code", false),
         runtime("opencode", "OpenCode", false),
         runtime("cursor", "Cursor", false),
+        runtime("copilot", "GitHub Copilot", false),
     ];
     draw_home(runtimes, npm_missing)
 }
@@ -75,7 +76,9 @@ fn says_so_even_after_a_runtime_has_connected() {
     let rt = panel(1, true);
     let said = words(&rt);
     assert!(said.contains("Node.js is not on this machine"), "{said}");
-    assert!(said.contains("cannot run"), "{said}");
+    // Which ones: Electron's npm of its own runs them all (main/bundled-npm.ts), Native's makers' installers some.
+    let whole = if cfg!(windows) { "Claude Code, OpenCode and GitHub Copilot need it to install." } else { "GitHub Copilot needs it to install." };
+    assert!(said.contains(whole), "{said}");
 }
 
 #[test]
@@ -178,6 +181,7 @@ fn with_installed() -> rune::Runtime<State> {
         runtime("opencode", "OpenCode", false),
         codex,
         runtime("cursor", "Cursor", false),
+        runtime("copilot", "GitHub Copilot", false),
     ];
     draw_home(runtimes, false)
 }
