@@ -415,3 +415,48 @@ fn pictures_in_an_exit_wake_until_it_ends() {
     assert_eq!(wakes.load(Relaxed), 2, "gone pictures stay asleep");
     assert!(!rt.live_pending());
 }
+
+#[test]
+fn job238_midframe_paint_is_consumed_but_a_publication_after_sampling_is_not_lost() {
+    use crate::Live;
+    let alpha = Live::new(1.0f32);
+    let mut rt = Runtime::new(alpha.clone(), |a,_| el().key("actual-alpha").size(16.0,16.0)
+        .fill(Color::WHITE).live_opacity(a), (32.0,32.0), Env::new(true,1.0));
+    let wakes = counting_waker(&mut rt);
+    rt.frame(0.0);
+    let at = alpha.clone();
+    MID_FRAME.with(|hook| *hook.borrow_mut() = Some(Box::new(move || { at.snap(0.5); })));
+    rt.frame(0.01);
+    assert_eq!(rt.presented("actual-alpha").unwrap().1, 0.5);
+    assert!(!rt.live_pending(), "this exact value was drawn already");
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let next = alpha.clone();
+    POST_LATCH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || { next.snap(0.25); })));
+    rt.frame(0.01);
+    assert_eq!(rt.presented("actual-alpha").unwrap().1, 0.5, "the publication was after the sample");
+    assert!(rt.live_pending(), "never acknowledge a publication the current sample missed");
+    rt.frame(0.01);
+    assert_eq!(rt.presented("actual-alpha").unwrap().1, 0.25);
+    assert!(!rt.live_pending());
+}
+
+#[test]
+fn job238_equal_pixels_publish_nothing_and_a_repaint_is_not_a_resize() {
+    use crate::Pixels;
+    let px = Pixels::new();
+    px.set(2,1,vec![255;8]);
+    let mut rt = Runtime::new(px.clone(), |p,_| el().key("actual-pixels").size(16.0,8.0).pixels(p),
+        (32.0,32.0), Env::new(true,1.0));
+    let wakes = counting_waker(&mut rt);
+    rt.frame(0.0);
+    px.set(2,1,vec![255;8]);
+    assert!(!rt.live_pending(), "identical RGBA does not change the actual drawable");
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let same_size = px.clone();
+    MID_FRAME.with(|hook| *hook.borrow_mut() = Some(Box::new(move || same_size.set(2,1,vec![32;8]))));
+    rt.frame(0.01);
+    assert_eq!(px.rgba(), vec![32;8]);
+    assert_eq!(rt.presented("actual-pixels").unwrap().0[2..], [16.0,8.0]);
+    assert!(!rt.live_pending(), "fixed-size pixels land in this paint");
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
+}

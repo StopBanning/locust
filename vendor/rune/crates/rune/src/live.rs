@@ -517,3 +517,33 @@ mod tests {
         assert_eq!(c.get().r, 1.0);
     }
 }
+
+#[cfg(test)]
+mod job238_wake_lane_tests {
+    use super::*;
+
+    #[test]
+    fn job238_a_pending_layout_and_a_later_paint_cannot_be_spent_by_the_earlier_latch() {
+        let wake = Wake::new(Arc::new(|| {}));
+        let value = Live::new(1.0f32);
+        let pixels = crate::Pixels::new();
+        let _value_sub = value.source.subscribe(&wake);
+        let _pixel_sub = pixels.source.subscribe(&wake);
+        value.snap(0.5);
+        pixels.set(2, 2, vec![255;16]);
+        assert!(wake.take_paint());
+        assert!(wake.has_pending(), "the late image resize was not sampled by the paint latch");
+        assert!(!wake.take_paint(), "only the layout remains");
+        assert!(wake.take_all());
+        assert!(!wake.has_pending());
+        value.snap(0.25);
+        assert!(wake.take_paint());
+        // A distinct later publication (from another thread) cannot be
+        // erased by a stale acknowledgement of the preceding sample.
+        let later = value.clone();
+        std::thread::scope(|scope| { scope.spawn(|| { later.snap(0.125); }); });
+        assert!(wake.has_pending());
+        assert!(wake.take_paint());
+        assert!(!wake.has_pending());
+    }
+}

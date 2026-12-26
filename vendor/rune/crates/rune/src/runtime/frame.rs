@@ -687,6 +687,8 @@ impl<S: 'static> Runtime<S> {
         // is different and may still be needed on the next frame.
         let paint_woke = self.take_live_paint_wake();
         let live_animating = self.latch_live(live_woke || paint_woke || self.live_pending());
+        #[cfg(test)]
+        if let Some(publish) = tests::POST_LATCH.with(|hook| hook.borrow_mut().take()) { publish(); }
         if let Some(trace) = tx.trace.take() {
             for event in trace.events { self.trace_event(event); }
             for (name, kind, value) in trace.channels { self.trace_channel(name, kind, value); }

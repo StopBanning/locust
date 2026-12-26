@@ -196,3 +196,70 @@ fn measure_a_focused_window_with_one_moving_face() {
         frames as f64 / wall
     );
 }
+
+// The same public Rune road the changing face and body use. A value set
+// during the poll is already latched in this frame, not a reason to request a
+// second display frame. A subsequent publication still wakes the window.
+struct Job238Draw {
+    opacity: rune::Live<f32>,
+    pixels: rune::Pixels,
+    armed: bool,
+}
+fn job238_draw_state() -> Job238Draw {
+    let pixels = rune::Pixels::new();
+    pixels.set(2,1,vec![255;8]);
+    Job238Draw { opacity: rune::Live::new(1.0), pixels, armed: false }
+}
+fn job238_draw_view(s: &Job238Draw, _: &mut rune::Cx<Job238Draw>) -> rune::El {
+    rune::col().child(rune::el().key("paint-238").size(20.0,20.0).fill(rune::Color::WHITE).live_opacity(&s.opacity))
+        .child(rune::el().key("pixels-238").size(20.0,10.0).pixels(&s.pixels))
+}
+fn job238_draw_poll(s: &mut Job238Draw, _: f64, _: &mut rune::Tx) -> bool {
+    if std::mem::take(&mut s.armed) {
+        s.opacity.snap(0.5);
+        s.pixels.set(2,1,vec![128;8]);
+    }
+    false
+}
+#[test]
+fn job238_drawn_face_property_and_body_picture_in_the_same_frame_need_no_followup() {
+    let make = || Runtime::new(job238_draw_state(), job238_draw_view, (100.0,100.0), Env::new(true,1.0));
+    let mut poll = make();
+    let mut external = make();
+    poll.poll = Some(job238_draw_poll);
+    poll.frame(0.0);
+    external.frame(0.0);
+    poll.state.armed = true;
+    external.state.opacity.snap(0.5);
+    external.state.pixels.set(2,1,vec![128;8]);
+    poll.frame(0.05);
+    external.frame(0.05);
+    assert_eq!(poll.presented("paint-238"), external.presented("paint-238"));
+    assert_eq!(poll.presented("paint-238").unwrap().1, 0.5);
+    assert_eq!(poll.instances.iter().map(|i|(i.rect,i.fill,i.params)).collect::<Vec<_>>(),
+        external.instances.iter().map(|i|(i.rect,i.fill,i.params)).collect::<Vec<_>>());
+    assert!(!poll.live_pending(), "fixed-box values and same-size picture already drawn");
+    assert!(!external.live_pending());
+    poll.state.opacity.snap(0.25);
+    assert!(poll.live_pending(), "the next publication still wakes");
+    poll.frame(0.05);
+    assert_eq!(poll.presented("paint-238").unwrap().1, 0.25);
+    assert!(!poll.live_pending());
+}
+
+#[test]
+fn job238_an_identical_body_picture_does_not_wake_but_a_new_picture_does() {
+    let mut rt = Runtime::new(job238_draw_state(), job238_draw_view, (100.0,100.0), Env::new(true,1.0));
+    let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = wakes.clone();
+    rt.set_live_waker(std::sync::Arc::new(move || { counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }));
+    rt.frame(0.0);
+    rt.state.pixels.set(2,1,vec![255;8]);
+    assert!(!rt.live_pending(), "equal actual RGBA is not a new body");
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 0);
+    rt.state.pixels.set(2,1,vec![128;8]);
+    assert!(rt.live_pending());
+    rt.frame(0.05);
+    assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(!rt.live_pending());
+}
