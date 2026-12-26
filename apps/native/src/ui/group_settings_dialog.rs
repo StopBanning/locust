@@ -386,7 +386,7 @@ mod tests {
         // In a new conversation with Codec, not on Home, whose box is nobody's.
         s.selected = 0;
         s.conversations.insert("tm_codec".into(), Default::default());
-        s.page = crate::pages::Page::Conversation;
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
         (dir, s)
     }
 

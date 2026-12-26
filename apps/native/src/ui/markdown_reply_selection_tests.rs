@@ -239,7 +239,7 @@ fn tab_reaches_a_selections_button_once_and_shift_tab_passes_it() {
     fn view(_: &(), _: &mut rune::Cx<()>) -> El {
         let button = |key: &'static str| el().key(key).size(80., 24.).role("button").focusable(true).on_press(|_: &mut ()| {});
         col().w_full().h_full().padding(10.).gap(10.)
-            .child(text("some words to select").key("words").font(rune::TextStyle::new(14., 400.)).selectable(true))
+            .child(text("some words to select").key("words").font(crate::look::type_::BODY).selectable(true))
             .child(button("before"))
             .child(button("offered").keeps_text_selection().selection_action())
             .child(button("after"))

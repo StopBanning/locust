@@ -7342,12 +7342,17 @@ fn recent_routes_reach_the_picker_in_history_order_and_choose_their_runtime() {
     let claude=rt.presented("recent-model-claude-fable").unwrap().0;
     assert!(codex[1]<claude[1],"the newest route is first");
     let said=|key:&str|rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap().label;
-    assert!(said("recent-model-codex-synthetic-model").is_some_and(|l|l.ends_with(", in use")),"a screen reader hears which one is in use");
+    // Nobody has picked one yet, so no row is marked: a shortcut says only its name.
+    assert!(said("recent-model-codex-synthetic-model").is_some_and(|l|l.contains("synthetic-model")&&!l.contains("in use")));
     assert!(said("recent-model-claude-fable").is_some_and(|l|!l.is_empty()&&!l.contains("in use")));
     assert!(text_in(&rt,"model-menu").iter().any(|t|t=="Recent"));
     click(&mut rt,"recent-model-claude-fable");
     assert_eq!(rt.state.picks["tm_codec"].runtime.as_deref(),Some("claude"));
     assert_eq!(rt.state.picks["tm_codec"].model,"fable");
+    if rt.presented("model-menu").is_none(){click(&mut rt,"model-chip");}
+    rt.frame(0.016);
+    let picked=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("recent-model-claude-fable")).unwrap().label;
+    assert!(picked.is_some_and(|l|l.ends_with(", in use")),"a screen reader hears which one was picked");
 }
 
 // main/torn-ledger.test.ts: the records' damage, read with the list, reaches the window and is said under it.

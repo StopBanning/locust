@@ -539,7 +539,7 @@ fn the_session_an_agent_opened_is_kept_and_never_drawn() {
     assert!(!drawn(&t).contains("session opened") && drawn(&t).contains("the file says hi"), "{}", drawn(&t));
     let t = fold(vec![opened(), event("run.completed", json!({}))]);
     assert!(!drawn(&t).contains("session opened"), "{}", drawn(&t));
-    assert!(t.events.iter().any(|(_, e)| e["payload"]["code"] == "acp.session"), "the record keeps it");
+    assert!(t.events_in_view().any(|e| e["payload"]["code"] == "acp.session"), "the record keeps it");
 }
 
 // missionView.test.ts "everything a teammate said in one turn": Electron's `turnText`, here `turn_text_of`.
