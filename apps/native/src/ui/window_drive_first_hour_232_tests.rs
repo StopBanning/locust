@@ -44,6 +44,9 @@ fn ask(rt: &mut Runtime<State>, service: &'static DiscoveryService) {
         assert!(std::time::Instant::now()<until,"discovery had no answer");
         std::thread::yield_now();
     }
+    // Latest can settle between the poll and is_pending. The answer is
+    // still in its slot until the next actual poll takes it.
+    rt.update(|s,_| { crate::agents_section::poll(s); });
     settle(rt);
 }
 
@@ -246,6 +249,8 @@ fn job232_d_pending_and_failed_discovery_are_not_confirmed_absence() {
             assert!(std::time::Instant::now()<deadline);
             std::thread::yield_now();
         }
+        // Landing on the worker is not the same as taking the answer.
+        rt.update(|s,_| { crate::agents_section::poll(s); });
         settle(rt);
     };
     land(&mut rt);
