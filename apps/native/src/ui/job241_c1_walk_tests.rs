@@ -353,9 +353,27 @@ fn organize_conversation(keyboard: bool) {
     let choose = |rt: &mut Runtime<State>, _action: &str, words: &str, shortcut: &str| {
         if keyboard {
             tab_to(rt, &seat);
+            if shortcut == "r" {
+                key(rt, Key::Text("r".into()));
+                assert!(rt.find("rename-draft").is_none(), "a letter on a closed Actions menu must do nothing");
+            }
             key(rt, Key::ContextMenu);
             settle(rt);
             seen(rt, words);
+            if shortcut == "r" {
+                rt.repeat_key(Key::Text("r".into()).into()); settle(rt);
+                assert!(rt.find("rename-draft").is_none(), "a held shortcut did not rename");
+                rt.key(KeyEvent { key: Key::Text("r".into()), mods: rune::Mods { alt: true, ..Default::default() } }); settle(rt);
+                assert!(rt.find("rename-draft").is_none(), "a modified shortcut did not rename");
+            }
+            if shortcut == "t" || shortcut == "k" {
+                // Only the offered shortcut is live, not the other operation.
+                let before = org::load_org(&store).settled;
+                key(rt, Key::Text(if shortcut == "t" { "k" } else { "t" }.into()));
+                settle(rt);
+                assert_eq!(org::load_org(&store).settled, before);
+                seen(rt, words);
+            }
             key(rt, Key::Text(shortcut.to_owned()));
             settle(rt);
         } else {
