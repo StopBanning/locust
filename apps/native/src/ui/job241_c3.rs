@@ -269,7 +269,9 @@ fn task19_missing_recorded_folder_refuses_the_send_and_keeps_words(){
     for keyboard in [false,true]{
         let p=Profile::new();save_team(&p);let gone=p.0.join("gone");std::fs::create_dir_all(&gone).unwrap();
         let known=locust_core::folders::use_folder(&p.1,&gone,"2026-12-01T00:00:00Z").unwrap();
-        let _host=native::hooks::install(p.1.clone(),None);
+        // Even if the refusal is broken, admission can reach only a local
+        // stand-in, never a provider installed on this machine.
+        let _host=native::hooks::install(p.1.clone(),Some((PathBuf::from("python3"),vec![format!("{}/scripts/fixtures/m1-app-server.py",env!("CARGO_MANIFEST_DIR")),"cards-review-notes".into()])));
         let id="mission_job241_gone";seed_turn(&p,id,"codex",&known.id,false);
         let mut rt=engine_window(&p,0);settled(&mut rt);open_record(&mut rt,id,keyboard);
         assert!(words(&rt,"Earlier reply."));
