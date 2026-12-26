@@ -467,3 +467,46 @@ fn compare_ink_stays_muted_on_a_keyboard_revealed_row_and_changes_on_hover() {
         check_ink(&rt, muted);
     }
 }
+
+// AgentMark.tsx:74–79 and shell.css:6882–6887,6930–6938: an expired
+// window has the label, then a full-row reset caption, NOT a percent
+// column or a fake bar. Measure the shared card after hovering Home.
+#[test]
+fn job235_home_expired_usage_window_keeps_the_reset_caption_in_its_full_row() {
+    let mut rt=reset_card_home_window();
+    let (x,y)=rt.find("home-agents-mark-claude").expect("Home's own Claude mark");
+    rt.pointer_move(x,y);
+    for _ in 0..8 {rt.frame(0.05);}
+    assert!(rt.find("home-agents-mark-claude-details").is_some());
+    let label=shape(&rt,"usage-meter-0-name");
+    let meter=shape(&rt,"usage-meter-0");
+    let reset=rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t|t.starts_with("reset since"))).unwrap();
+    assert!(rt.find("usage-meter-0-figure").is_none());
+    assert!(rt.find("usage-meter-0-track").is_none());
+    assert!((reset.rect[1]-label.rect[1]-label.rect[3]-4.0).abs()<0.6);
+    assert!((reset.rect[0]-meter.rect[0]).abs()<0.6);
+    assert!((reset.rect[2]-meter.rect[2]).abs()<0.6);
+    assert_eq!(reset.text_color,Some(crate::look::controls::Look::new(true).c("text-secondary")));
+    eprintln!("expired Home usage: label {:?}, reset {:?}, window {:?}",label.rect,reset.rect,meter.rect);
+}
+
+#[inline(never)]
+fn reset_card_home_window()->Box<rune::Runtime<State>> {
+    use locust_core::agents::{Auth,Found,Probe};
+    let mut s=State::default();
+    home_reference_scene(&mut s);
+    s.demo=true;
+    s.home.splash_open=false;
+    s.browser.initialized=true;
+    let found=|id:&str,name:&str|Found {
+        id:id.into(),display_name:name.into(),version:Some("1.2.3".into()),installed:true,ready:true,
+        status:Probe::Ready,auth:Auth::Authenticated,unsupported_note:None,through_cli:false,checking:false,
+    };
+    s.settings_panel.agents=Some(vec![found("codex","Codex CLI"),found("claude","Claude Code")]);
+    s.usage_readings.insert(locust_core::agent_accounts::usage_key("claude",None),
+        "weekly window 64% used · resets 2020-11-04T06:36:18.000Z · as of 2020-11-03T10:00:00.000Z".into());
+    let mut rt=Box::new(rune::Runtime::with_text(s,crate::view,(1215.0,2000.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    for _ in 0..20 {rt.frame(0.1);}
+    rt
+}

@@ -2127,6 +2127,12 @@ fn cover_placed(s: &State) -> (locust_core::home_cover::CoverPlace, f64) {
 /// `--lc-thread-max-width: clamp(760px, 68vw, 840px)`: the floor, for a window not measured yet.
 const HOME_COLUMN_FLOOR: f32 = 760.0;
 
+/// The same permanent symmetric scrollbar seat on FirstLaunch and IdleTeammate.
+/// shell.css:3342–3379 (space-6 and stable both-edges),18074–18085 (10px track).
+pub(super) fn empty_side_inset(l: &crate::look::controls::Look) -> f32 {
+    l.t.px("space-6") + crate::look::content_scrollbar(l.dark).strip()
+}
+
 /// Home's column at this window width (tokens.css:679).
 fn home_column_width(window: f32) -> f32 {
     (window * 0.68).clamp(HOME_COLUMN_FLOOR, 840.0)
@@ -2689,7 +2695,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(28.0)
+        .px(empty_side_inset(&l))
         .items_center()
         // `.lc-empty__inner { margin-top: auto; margin-bottom: auto }` (shell.css:5003): centred when there is room,
         // and when there is none the spacers are nothing and the page scrolls from its top.

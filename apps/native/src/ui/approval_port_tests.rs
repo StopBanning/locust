@@ -280,3 +280,54 @@ fn an_unreadable_patch_uses_electrons_description_ink_and_paragraph() {
     assert_eq!(note.text_color, Some(crate::look::controls::Look::new(true).c("text-secondary")));
     assert!((note.rect[3] - type_::BODY.line_height).abs() < 0.5);
 }
+
+
+// The real note and rule status are distinct call sites in ApprovalCard.tsx:559,580.
+// Compare their final painted glyph line with independent greedy/pretty references.
+#[inline(never)]
+fn job236_approval_pretty_window() -> Box<Runtime<State>> {
+    let mut s=render_state();
+    s.pending_approvals[0].always_covers=Some("the named work files, local changes and their own drafts".into());
+    let id=s.pending_approvals[0].approval_id.clone();
+    s.approval_forms.entry(id).or_default().notice=Some("The saved rule was not changed. Your current approval is still here and your choice has not been sent.".into());
+    let mut rt=Box::new(Runtime::with_text(s,card_only,(900.0,1000.0),Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    rt
+}
+
+fn job236_assert_approval_note_pretty(key:&str) {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut rt=job236_approval_pretty_window();
+    let mut reference=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    for width in (380..=900).rev().step_by(4) {
+        rt.set_viewport((width as f32,1000.0),1.0);
+        rt.frame(0.0);
+        let note=item(&rt,key);
+        let text=note.text.as_deref().unwrap();
+        let [x,y,w,h]=note.rect;
+        let options=rune::text::RichLayoutOptions::new();
+        let greedy=reference.layout_rich_with(text,&[],type_::BODY,1.0,Some(w),options);
+        let pretty=reference.layout_rich_with(text,&[],type_::BODY,1.0,Some(w),options.pretty_lines());
+        let g=greedy.lines().last().map(|l|l.metrics().advance-l.metrics().hanging_advance).unwrap_or_default();
+        let p=pretty.lines().last().map(|l|l.metrics().advance-l.metrics().hanging_advance).unwrap_or_default();
+        if p<=g+13.0 {continue}
+        let last=y+h-type_::BODY.line_px();
+        let (lo,hi)=rt.instances.iter().filter(|i|{
+            let [left,top,wide,high]=i.rect;
+            i.params[1]==rune::render::KIND_GLYPH && i.fill[3]>0.0 && left>=x-2.0 && left+wide<=x+w+2.0
+                && top+high/2.0>=last && top+high/2.0<y+h
+        }).fold((f32::INFINITY,f32::NEG_INFINITY),|(lo,hi),i|(lo.min(i.rect[0]),hi.max(i.rect[0]+i.rect[2])));
+        assert!(lo.is_finite()&&hi.is_finite(),"missing last-line glyphs for {key}");
+        let ink=hi-lo;
+        assert!((ink-p).abs()<(ink-g).abs(),"{key} at {width}: actual ink {ink}, pretty {p}, greedy {g}");
+        eprintln!("{key} at {width}: actual box {:?}, ink {ink}, pretty {p}, greedy {g}",note.rect);
+        return;
+    }
+    panic!("no width distinguishes the painted {key} orphan");
+}
+
+#[test]
+fn job236_approval_scope_note_paints_pretty_lines() { job236_assert_approval_note_pretty("approval-note"); }
+#[test]
+fn job236_approval_rule_status_paints_pretty_lines() { job236_assert_approval_note_pretty("approval-notice"); }

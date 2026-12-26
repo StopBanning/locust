@@ -153,7 +153,8 @@ fn card_meters(
                     .fill(l.c("border-card")).a11y_hidden()
                     .child(el().key(format!("{meter_key}-fill")).w_frac(fraction).h(4.0).radius(crate::look::shape::USAGE_METER_FILL).fill(colour));
                 meter = meter
-                    .child(row().gap(8.0).items_baseline().child(name.grow(1.0).shrink().truncate()).child(figure))
+                    // shell.css:6882–6887: 1fr auto, no column gap.
+                    .child(row().items_baseline().child(name.grow(1.0).shrink().truncate()).child(figure))
                     .child(bar.w_full())
                     .children(window.resets_line().map(|said| text(said).font(card_caption).color(l.c("text-muted"))));
             }

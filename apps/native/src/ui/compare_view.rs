@@ -4327,7 +4327,7 @@ pub(super) fn comparison_effort_menu(s: &State, l: &crate::look::controls::Look)
     let panel = crate::effort_slider::standalone_effort_panel(s, l, &levels, Some(level.as_str()), &runtime, choose);
     let chip = format!("compare-slot-{idx}");
     Some(crate::window_glass::frosted_surface(s, l.dark,
-        crate::thread_view::menu_card(l, "compare-effort-menu", EFFORT_MENU_W, &chip))
+        crate::thread_view::menu_card_overflow_visible(l, "compare-effort-menu", EFFORT_MENU_W, &chip))
         .role("group").label(format!("Reasoning effort for model {}", slot_letter(idx)))
         .padding(l.t.px("space-5"))
         .anchored(chip, rune::Side::Top, rune::Align::End, l.t.px("space-4"))

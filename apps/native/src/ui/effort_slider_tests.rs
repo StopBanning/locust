@@ -331,9 +331,14 @@ fn the_model_pickers_foot_is_the_effort_control_on_the_models_default_level() {
     assert_eq!(keyed(&rt, "effort-notch-"), 3);
     // No level chosen: the model's default, medium (status.ts defaultEffort).
     assert!(said.iter().any(|t| t == "Medium"), "{said:?}");
-    // The track is as wide as the picker's foot, so the last stop is where its own dot is drawn.
-    let (track, last) = (rect(&rt, "effort-scale"), rect(&rt, "effort-notch-2"));
-    let (x, y) = (last[0] + last[2] / 2.0, track[1] + 10.0);
+    let track = rect(&rt, "effort-scale");
+    // The picker fills its slot (RoutePicker.tsx:740–744,
+    // shell.css:14311–14329). The high stop is not on the standalone
+    // panel's 216px track; press the real painted notch in this picker.
+    let high = rect(&rt, "effort-notch-2");
+    let (x, y) = (high[0] + high[2] / 2.0, high[1] + high[3] / 2.0);
+    assert!(x > track[0] + track[2] / 2.0 && x < track[0] + track[2]);
+    assert!(y > track[1] && y < track[1] + track[3]);
     assert!(track[0] + track[2] - x < 20.0, "the last stop is at the track's end");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -449,14 +454,15 @@ fn the_mounted_thumb_stretches_after_a_press_without_a_second_cap_or_tail() {
         return;
     }
     let review = std::env::var_os("LOCUST_KEEP_LIQUID_REVIEW").map(std::path::PathBuf::from);
-    let dir = review.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("locust-liquid-thumb-{}", std::process::id())));
+    let dir = review.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("locust-liquid-thumb-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
     std::fs::create_dir_all(&dir).unwrap();
     for theme in ["dark", "light"] {
         let run = |phase: &str| {
             let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", NAME])
                 .env("LOCUST_LIQUID_SLIDER_DIR", &dir).env("LOCUST_LIQUID_SLIDER_THEME", theme)
                 .env("LOCUST_LIQUID_SLIDER_PHASE", phase).output().unwrap();
-            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            assert!(result.status.success(), "{theme}/{phase}: headless renderer exited {}\nstdout: {}\nstderr: {}",
+                result.status, String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
             let img = Image::read_png(&dir.join(format!("{theme}-{phase}.png"))).unwrap();
             let tree: Value = serde_json::from_slice(&std::fs::read(dir.join(format!("{theme}-{phase}.json"))).unwrap()).unwrap();
             (img, tree)
@@ -519,4 +525,34 @@ fn the_mounted_thumb_stretches_after_a_press_without_a_second_cap_or_tail() {
         assert_eq!((a, b), (100, 115), "release settles to the high stop without a second source");
     }
     if review.is_none() { std::fs::remove_dir_all(&dir).unwrap(); }
+}
+
+// Job235 D rank56: EffortSlider.tsx:199–217, shell.css:18358–18376,
+// 18396–18398,18446–18459. The actual cursor changes with pointer
+// capture, and the single track and thumb follow the held point directly.
+#[test]
+fn job235_d_effort_track_uses_grabbing_cursor_until_the_real_release() {
+    let mut rt=Box::new(draw(&FIVE,"low"));
+    let track=rect(&rt,"effort-scale");
+    assert_eq!(&track[2..], &[216.0,20.0]);
+    let y=track[1]+10.0;
+    let x=track[0]+13.0;
+    rt.pointer_move(x,y);rt.frame(0.016);
+    assert_eq!(rt.cursor(),rune::Cursor::Pointer);
+    rt.pointer_down(x,y);rt.frame(0.016);
+    assert_eq!(rt.cursor(),rune::Cursor::Grabbing);
+    let moved=track[0]+110.0;
+    rt.pointer_move(moved,y+30.0);rt.frame(0.016);
+    assert_eq!(rt.cursor(),rune::Cursor::Grabbing,"the actual capture holds while outside its track");
+    let fill=rect(&rt,"effort-fill");
+    let thumb=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("effort-thumb")&&!e.exiting).unwrap();
+    assert!((fill[2]-110.0).abs()<0.1,"held fill follows at once");
+    assert!((thumb.target[0]+thumb.target[2]/2.0-moved).abs()<0.1,"single thumb target follows at once (liquid follows on its existing motion)");
+    assert_eq!(&thumb.target[2..], &[16.0,20.0]);
+    assert_eq!(thumb.radius,4.0);
+    assert_eq!(keyed(&rt,"effort-thumb"),1);
+    rt.pointer_up(moved,y);rt.frame(0.016);
+    rt.pointer_move(moved,y);rt.frame(0.016);
+    assert_eq!(rt.cursor(),rune::Cursor::Pointer,"release restores the actual pointer cursor");
+    assert_eq!(picked(&rt.state).as_deref(),Some("high"));
 }

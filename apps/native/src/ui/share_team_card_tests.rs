@@ -493,3 +493,72 @@ fn share_status_uses_the_description_line_height_and_secondary_ink() {
     assert_eq!(claim.text_color, Some(look.c("text-muted")));
     assert_eq!(status.text_color, Some(look.c("text-secondary")));
 }
+
+
+// TeamCard.tsx:92–98 / shell.css:22273–22282. The final (orphan) line is
+// measured from real painted glyphs, against the independent greedy and
+// pretty references at the actual current paragraph width. No source flag.
+fn shared_paragraph_last_ink(rt: &rune::Runtime<State>, rect: [f32; 4]) -> f32 {
+    let [x,y,w,h]=rect;
+    let bottom=y+h;
+    let line=type_::BODY.line_px();
+    let bounds=rt.instances.iter().filter(|i| {
+        let [left,top,wide,high]=i.rect;
+        i.params[1]==rune::render::KIND_GLYPH && i.fill[3]>0.0
+            && left>=x-2.0 && left+wide<=x+w+2.0
+            && top+high/2.0>=bottom-line && top+high/2.0<bottom
+    }).fold((f32::INFINITY,f32::NEG_INFINITY),|(lo,hi),i|
+        (lo.min(i.rect[0]),hi.max(i.rect[0]+i.rect[2])));
+    assert!(bounds.0.is_finite() && bounds.1.is_finite(),"no ink in last line {rect:?}");
+    bounds.1-bounds.0
+}
+
+#[inline(never)]
+fn share_pretty_window() -> Box<rune::Runtime<State>> {
+    let mut s=State::default();
+    s.people_panel.team=json!({"teammates":[
+        {"teammateId":"tm_share_fixture_a","name":"Wren","role":"Custom","roleTitle":"Shows receipts","hue":"lime"},
+        {"teammateId":"tm_share_fixture_b","name":"Newt","role":"Docs & QA","hue":"blue"}
+    ]});
+    open_share_card(&mut s);
+    let fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(rune::Runtime::with_text(s,|s,_|share_card_dialog(s,&Palette::new(true)),
+        (1000.0,800.0),rune::Env::new(true,1.0),fonts));
+    frame(&mut rt);
+    rt
+}
+
+#[inline(never)]
+fn share_pretty_reference(
+    rt:&rune::Runtime<State>,key:&str,types:&mut rune::text::TextSystem,
+) -> Option<(f32,f32,[f32;4])> {
+    let found=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    let value=found.text.as_deref().unwrap();
+    let width=found.rect[2];
+    let options=rune::text::RichLayoutOptions::new();
+    let greedy=types.layout_rich_with(value,&[],type_::BODY,1.0,Some(width),options);
+    let pretty=types.layout_rich_with(value,&[],type_::BODY,1.0,Some(width),options.pretty_lines());
+    let g=greedy.lines().last().map(|l|l.metrics().advance-l.metrics().hanging_advance).unwrap_or_default();
+    let p=pretty.lines().last().map(|l|l.metrics().advance-l.metrics().hanging_advance).unwrap_or_default();
+    (p>g+13.0).then_some((g,p,found.rect))
+}
+
+#[test]
+fn job235_share_status_uses_pretty_breaks_at_the_normal_dialog_width() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut rt=share_pretty_window();
+    rt.set_viewport((1120.0,1000.0),1.0);
+    let mut reference=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    for words in 1..=48 {
+        let message=format!("The team image was saved. {} The copy is ready to share.", "Review the saved image. ".repeat(words));
+        rt.update(|s,_|s.people_panel.share_card_said=Some(message));
+        for _ in 0..4 {rt.frame(0.05);}
+        if let Some((greedy,pretty,rect))=share_pretty_reference(&rt,"team-card-said",&mut reference) {
+            let drawn=shared_paragraph_last_ink(&rt,rect);
+            assert!((drawn-pretty).abs()<(drawn-greedy).abs(),"status: ink {drawn}, pretty {pretty}, plain {greedy}");
+            eprintln!("share status measured {:?}, last line ink {drawn}, pretty {pretty}, plain {greedy}",rect);
+            return;
+        }
+    }
+    panic!("no ordinary status whose orphan can move");
+}

@@ -459,3 +459,37 @@ fn job233_restore_notice_is_a_ruled_status_with_ordinary_ok() {
     press(&mut rt,"restore-notice-ok");
     assert!(rt.state.last_restore.is_none());
 }
+
+// App.tsx:10787–10792; shell.css:686–713. The status action has
+// ordinary neutral button geometry, not a special notice-chip inset.
+#[test]
+fn job236_restoration_receipt_ok_is_a_border_box_with_twelve_inside_and_dismisses() {
+    for dark in [true,false] {job236_measure_restoration_ok(dark);}
+}
+
+#[inline(never)]
+fn job236_measure_restoration_ok(dark:bool) {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut s=State::default(); s.appearance=Some(dark);
+    s.last_restore=Some(locust_core::profile_backup::RestoreOutcome{
+        ok:false,folder:"made-up-backup".into(),at:"2026-11-01T00:00:00Z".into(),
+        aside:None,counts:None,reason:Some("Fixture restore refused.".into())
+    });
+    let mut rt=Box::new(rune::Runtime::with_text(s,|s,_|col().w_full().children(crate::backup_section::restore_notice_banner(s,&Palette::new(s.appearance.unwrap_or(true)))),
+        (900.0,400.0),rune::Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    let all=rt.elements();let l=crate::look::controls::Look::new(dark);
+    let b=all.iter().find(|e|e.key.as_deref()==Some("restore-notice-ok")).unwrap();
+    let word=all.iter().find(|e|e.text.as_deref()==Some("OK")).unwrap();
+    let report=all.iter().find(|e|e.key.as_deref()==Some("restore-notice")).unwrap();
+    assert_eq!((b.rect[3],b.radius,b.border_width,b.border,b.fill),(30.0,l.t.px("radius-control"),1.0,l.c("border-control"),l.c("bg-control")));
+    assert_eq!(word.text_style,Some(l.ty.body));
+    assert_eq!(word.text_color,Some(l.c("text-secondary")));
+    let left=word.rect[0]-b.rect[0];let right=b.rect[0]+b.rect[2]-word.rect[0]-word.rect[2];
+    assert!((left-13.0).abs()<0.6&&(right-13.0).abs()<0.6,"actual internal offsets {left}/{right}, button {:?}",b.rect);
+    assert!((b.rect[1]+b.rect[3]/2.0-word.rect[1]-word.rect[3]/2.0).abs()<0.6);
+    assert!((report.rect[0]+report.rect[2]-b.rect[0]-b.rect[2]).abs()<0.6);
+    eprintln!("Restoration OK dark={dark} {:?}; label {:?}; inside {left}/{right}",b.rect,word.rect);
+    press(&mut rt,"restore-notice-ok");
+    assert!(rt.find("restore-notice").is_none());
+}

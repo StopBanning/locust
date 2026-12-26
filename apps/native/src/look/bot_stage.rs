@@ -329,6 +329,9 @@ struct StageInner {
     reduced_snap_pending: bool,
     /// When the faces last stepped (ms), so every poll asks for the same next step.
     stepped_ms: f64,
+    /// The shared 15/30Hz grid slot this stage has already requested. A
+    /// different cadence (or a sleeping stage) must not borrow an old slot.
+    paint_step: Option<(u32, i64)>,
     wake_count: u64,
     old_tweens: OldTweensCleanup,
     #[cfg(test)]
@@ -350,6 +353,7 @@ impl Default for StageInner {
             buddies: HashMap::new(),
             reduced_snap_pending: false,
             stepped_ms: f64::NEG_INFINITY,
+            paint_step: None,
             wake_count: 0,
             old_tweens: OldTweensCleanup::new(),
             #[cfg(test)]
@@ -1150,6 +1154,13 @@ impl BotStage {
     }
 
     pub fn poll(&self, now_s: f64, reduced_motion: bool, focused: bool, tx: &mut Tx) -> bool {
+        self.poll_with_band(now_s, reduced_motion, focused, false, tx)
+    }
+
+    /// The main window's working band shares the clock with the face stage.
+    /// Detached Buddy retains its own cadence, and callers with no band pass
+    /// false. This changes requested paint times, not the sampled pose math.
+    pub fn poll_with_band(&self, now_s: f64, reduced_motion: bool, focused: bool, band: bool, tx: &mut Tx) -> bool {
         let mut inner = self.inner.borrow_mut();
         inner.now_s = now_s;
         let awake_until = inner.awake_until;
@@ -1158,6 +1169,7 @@ impl BotStage {
         inner.buddies.retain(|_, slot| slot.seen_this_frame);
 
         if reduced_motion {
+            inner.paint_step = None;
             if inner.reduced_snap_pending {
                 inner.reduced_snap_pending = false;
                 for slot in inner.bots.values_mut() {
@@ -1173,6 +1185,7 @@ impl BotStage {
         inner.reduced_snap_pending = true;
 
         if !focused {
+            inner.paint_step = None;
             return false;
         }
 
@@ -1256,6 +1269,7 @@ impl BotStage {
         }
 
         if !any_full && !any_subtle {
+            inner.paint_step = None;
             // Every face rests: nothing is drawn, and the one wake asked for is when a face's life next changes
             // (faceLife.ts's timers). Asked again by every poll until then, it is the same deadline (`wake_after`).
             if let Some(at) = rest_wake {
@@ -1283,9 +1297,29 @@ impl BotStage {
         if step_due {
             inner.stepped_ms = now_ms;
         }
-        let next_ms = (inner.stepped_ms + step_ms as f64 - now_ms).clamp(1.0, step_ms as f64);
-        tx.paint_after(Duration::from_secs_f64(next_ms / 1000.0));
-        inner.wake_count += 1;
+        if any_full && inner.full_step_ms != FULL_STEP_MS {
+            // The ghost's deliberately faster full-frame presentation is
+            // not part of the window's ordinary 15/20/30 shared rhythm.
+            inner.paint_step = None;
+            let next_ms = (inner.stepped_ms + step_ms as f64 - now_ms).clamp(1.0, step_ms as f64);
+            tx.paint_after(Duration::from_secs_f64(next_ms / 1000.0));
+            inner.wake_count += 1;
+        } else {
+            let rate = if any_full { 30 } else { 15 };
+            let next = crate::working_shimmer::grid_step(now_s, f64::from(rate)) + 1;
+            let band_rate = 1000 / crate::working_shimmer::FRAME_MS as i64;
+            // At a common grid point the band owns the wake. It has the
+            // same target (not another frame a few nanoseconds later).
+            // An unscheduled slot remains unscheduled in this stage so it
+            // can be taken here if the band disappears in the meantime.
+            if !(band && (next * band_rate).rem_euclid(i64::from(rate)) == 0)
+                && inner.paint_step != Some((rate, next))
+            {
+                inner.paint_step = Some((rate, next));
+                tx.paint_after(Duration::from_secs_f64((next as f64 / f64::from(rate) - now_s).max(0.0)));
+                inner.wake_count += 1;
+            }
+        }
 
         if !step_due {
             return false;
@@ -1689,3 +1723,37 @@ mod a_live_face_keeps_its_eyes_alive_while_awake_tests;
 #[cfg(test)]
 #[path = "a_resting_face_draws_nothing_between_its_moments_tests.rs"]
 mod a_resting_face_draws_nothing_between_its_moments_tests;
+
+#[cfg(test)]
+mod job236_shared_paint_tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(not(debug_assertions), ignore = "names the wake source (the release build omits it)")]
+    fn job236_stage_shares_band_slots_without_changing_a_sampled_pose() {
+        let separate = BotStage::default();
+        let shared = BotStage::default();
+        let mut alone_asks = 0;
+        let mut shared_asks = 0;
+        for n in 0..180 {
+            let now = f64::from(n) / 60.0;
+            for (stage, band, count) in [(&separate, false, &mut alone_asks), (&shared, true, &mut shared_asks)] {
+                stage.begin_frame();
+                stage.snapshot_bot("job236-face", "job236-face", FaceActivity::Working, None,
+                    BotMotionLevel::Full, false, false, false);
+                let (_, asks) = Tx::audit_wakes(|| stage.poll_with_band(now, false, true, band, &mut Tx::default()));
+                *count += asks.iter().filter(|(_,_,paint,_)| *paint).count();
+            }
+            // All authored state, including the eyes, flash, pose, lag and life
+            // clock remains identical when presented at the same timestamp.
+            assert_eq!(
+                format!("{:?}", separate.inner.borrow().bots["job236-face"].cached),
+                format!("{:?}", shared.inner.borrow().bots["job236-face"].cached),
+                "presentation at {now}"
+            );
+        }
+        assert!(alone_asks > 60 && alone_asks < 110, "one request per actual 30Hz slot: {alone_asks}");
+        assert!(shared_asks > 40 && shared_asks < alone_asks,
+            "shared deadlines are not requested again: {shared_asks}/{alone_asks}");
+    }
+}

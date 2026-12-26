@@ -1837,6 +1837,21 @@ fn inline_name(s: &State, p: &Palette, id: &str, key: String, label: &str) -> El
         .on_focus_change_before_next_input(move |s: &mut State, focused, _| { if !focused { save_name(s, &on_blur); } })
 }
 
+// Sidebar.tsx:773,1929,1942 and shell.css:383–389: these are the
+// sidebar's 11.5px meta words, not its ordinary 12px label. The group
+// is a single cut line; the empty-list note explicitly opts into pretty wrapping.
+fn sidebar_meta_note(words: String, key: String, group: bool, p: &Palette, l: &crate::look::controls::Look) -> El {
+    let note = text(words).key(key).font(type_::SIDEBAR_CAPTION.lh(type_::SIDEBAR_CAPTION.size * type_::LEADING))
+        .color(p.muted).w_full();
+    if group {
+        // shell.css:20499–20501.
+        note.pl(28.0).pr(l.t.px("space-3")).pt(l.t.px("space-2")).pb(l.t.px("space-3")).truncate()
+    } else {
+        // shell.css:11513–11517.
+        note.px(10.0).pb(l.t.px("space-4")).pretty_lines()
+    }
+}
+
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
     let p = &crate::window_glass::sidebar_palette(s, p.dark);
@@ -1996,8 +2011,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         } else {
             "No conversations yet. Pick a teammate, or write below and give it to one later.".to_owned()
         };
-        recent = recent.child(text(words).key("sidebar-empty-list").font(type_::LABEL)
-            .color(p.muted).w_full().px(10.0).pb(l.t.px("space-4")).pretty_lines());
+        recent = recent.child(sidebar_meta_note(words, "sidebar-empty-list".into(), false, p, &l));
     } else {
         let is_picked = |item: &SidebarMission| {
             let keys = conversation_keys(item);
@@ -2189,13 +2203,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 if !folded {
                     if in_group.is_empty() {
                         recent = recent.child(
-                            text(if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH })
-                                .font(type_::LABEL)
-                                .color(p.muted)
-                                .w_full()
-                                .pl(28.0).pr(l.t.px("space-3"))
-                                .pt(l.t.px("space-2")).pb(l.t.px("space-3"))
-                                .key(format!("group-empty-{gid}")).pretty_lines(),
+                            sidebar_meta_note(
+                                if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH }.into(),
+                                format!("group-empty-{gid}"), true, p, &l),
                         );
                     } else {
                         recent = append_rows(recent, &in_group);
@@ -2241,8 +2251,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             recent = recent.child(list_more_button(&l, not_drawn, budget));
         }
         if missions.is_empty() && !s.sidebar_query.text.trim().is_empty() {
-            recent = recent.child(text(NO_MATCH).key("sidebar-empty-list").font(type_::LABEL).color(p.muted)
-                .w_full().px(10.0).pb(l.t.px("space-4")).pretty_lines());
+            recent = recent.child(sidebar_meta_note(NO_MATCH.into(), "sidebar-empty-list".into(), false, p, &l));
         }
         recent = notes.child(recent);
     }

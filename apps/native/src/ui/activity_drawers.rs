@@ -839,7 +839,7 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         }
         let filename = authority.file_menu(s, path, activity_toggle(filename, key.clone(), label, open, &l).help(tooltip));
         let mut heading = row().w_full().center_y().hover(l.c("hover-surface")).child(filename);
-        if authority.show_disk_actions() && folder.is_some() {
+        if authority.can_open_here() && folder.is_some() {
             let open = authority.clone();
             let path = entry.file.path.clone();
             heading = heading.child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &crate::look::icons::MAXIMIZE).on_press(move |s: &mut State| {
@@ -949,7 +949,7 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
         line = line.child(text(tool.to_owned()).font(type_::LABEL).color(p.muted));
     }
     line = line.child(text("changed · seen on disk").font(type_::LABEL).color(p.muted));
-    if authority.show_disk_actions() && let Some(folder) = folder
+    if authority.can_open_here() && let Some(folder) = folder
         && crate::file_menu::inside_on_disk(&std::path::Path::new(folder).join(path), &[std::path::PathBuf::from(folder)])
     {
         let target = crate::reply_actions::FileTarget { path: path.to_owned(), start: 0, end: 0 };
@@ -1500,7 +1500,7 @@ fn doc_preview_with_disk(s: &State, key: &str, entry: &locust_core::activity_ent
         }
     };
     let mut foot = doc_foot(&l, key);
-    if authority.show_disk_actions() && authority.folder(s).is_some() {
+    if authority.can_open_here() && authority.folder(s).is_some() {
         foot = foot.child(doc_open(&l, key, &name, entry.file.path.clone(), authority.clone()));
     }
     if (clipped || entry.truncated) && kind != DocKind::Page {
@@ -1583,7 +1583,7 @@ impl CloudFileAuthority {
     }
 
     fn reveal(&self, s: &mut State, key: &str, path: &str) {
-        if let Some(side)=&self.beside {side.reveal(s,path);}
+        if let Some(side)=&self.beside {super::handed_files::reveal_beside_file_at(s,side,key,path);}
         else if let Some(column) = &self.column {
             column.reveal(s, key, path);
         } else if self.files_on_disk_now(s) {
@@ -1607,6 +1607,12 @@ impl CloudFileAuthority {
     fn of(s: &State, mission: Option<&str>) -> Self {
         let here = mission.and_then(|id| super::messages::cloud_files_here(s, id));
         Self { mission: mission.map(str::to_owned), here, ..Default::default() }
+    }
+
+    // RoomScreen.tsx:1308–1315 supplies no onOpenFile. Copy and Show
+    // still belong to the exact member's recorded folder.
+    fn can_open_here(&self)->bool {
+        self.show_disk_actions() && self.beside.as_ref().is_none_or(|side|!side.is_room())
     }
 
     fn show_disk_actions(&self) -> bool {
@@ -1651,11 +1657,11 @@ impl FilesPress {
     }
 
     fn new_beside(s:&State,turn:&[ledger::Item],scope:&str,side:&super::beside::BesideFiles)->Self {
-        let beside_source=s.beside.as_ref().and_then(|beside|{
+        let beside_source=side.items(s).and_then(|items|{
             let index=scope.rsplit('/').next()?.parse::<usize>().ok()?;
             let start=index.checked_sub(turn.len())?;
             let range=start..=index;
-            let rows=beside.items.get(range.clone())?;
+            let rows=items.get(range.clone())?;
             (rows[..turn.len()]==*turn && matches!(rows.last(),Some(ledger::Item::Trace(_))))
                 .then(||(range,std::sync::Arc::from(rows)))
         });
@@ -1666,7 +1672,7 @@ impl FilesPress {
     fn current(&self, s: &State) -> bool {
         if let Some(side)=&self.file_authority.beside {
             let Some((range,rows))=&self.beside_source else{return false;};
-            return side.active(s) && s.beside.as_ref().is_some_and(|pane|pane.items.get(range.clone())==Some(rows.as_ref()));
+            return side.active(s) && side.items(s).is_some_and(|items|items.get(range.clone())==Some(rows.as_ref()));
         }
         let Some(pane) = s.ledger.as_ref() else { return false };
         let Some((dir, range, rows)) = &self.source else { return false };
@@ -1846,8 +1852,10 @@ fn finished_file_row(
     // ActivityCard.tsx:609-646: Open, Copy and Show on every counted file, whatever the window knows of the folder; a
     // file it cannot reach is refused in words (ActivityCard.tsx:67 `readWholeFile`), never a press that does nothing.
     if guard.file_authority.show_disk_actions() {
-        heading = heading.child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &icons::MAXIMIZE)
-            .on_press(foot_open(guard, path, &key)));
+        if guard.file_authority.can_open_here() {
+            heading = heading.child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &icons::MAXIMIZE)
+                .on_press(foot_open(guard, path, &key)));
+        }
         if entry.file.status != "DELETED" {
             let epoch = guard.clone();
             let path = path.to_owned();
@@ -1980,13 +1988,13 @@ fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &F
     if !guard.file_authority.show_disk_actions() { return row; }
     let on_disk = guard.clone();
     let reveal = guard.clone();
-    row.child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &icons::MAXIMIZE).on_press(move |s: &mut State| {
+    let row=if guard.file_authority.can_open_here(){row.child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &icons::MAXIMIZE).on_press(move |s: &mut State| {
         if on_disk.file_authority.files_on_disk_now(s) {
             if on_disk.file_authority.beside.is_some(){if on_disk.row_current(s){on_disk.file_authority.open(s,&open_path)}}
             else{open_in_folder(s,open_root.as_deref(),&open_path,&open_key);}
         }
-    }))
-        .child(foot_icon(&l, format!("{key}/reveal"), format!("Show {shown} in the file manager"), &icons::FOLDER)
+    }))}else{row};
+    row.child(foot_icon(&l, format!("{key}/reveal"), format!("Show {shown} in the file manager"), &icons::FOLDER)
             .mr(l.t.px("space-4")).on_press(move |s: &mut State| {
                 if reveal.file_authority.files_on_disk_now(s) {
                     if reveal.file_authority.beside.is_some(){if reveal.row_current(s){reveal.file_authority.reveal(s,&scope_key,&file)}}
@@ -2082,7 +2090,7 @@ fn turn_foot_card_at(turn:&[ledger::Item],p:&Palette,s:&State,scope:&str,mission
                 _ => None,
             };
             list = list.child(shown);
-            if guard.file_authority.show_disk_actions() && let Some(path) = picture_path
+            if guard.file_authority.beside.is_none() && guard.file_authority.show_disk_actions() && let Some(path) = picture_path
                 && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
             {
                 list = list.child(pic);

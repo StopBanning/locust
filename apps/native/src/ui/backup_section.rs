@@ -109,7 +109,8 @@ pub(super) fn restore_notice_banner(s: &State, p: &Palette) -> Option<El> {
             )
             .child(
                 crate::look::controls::button(&l, "OK", crate::look::controls::Tone::Neutral, false)
-                    .key("restore-notice-ok")
+                    // shell.css:686–696: 12px padding *inside* the one-pixel border.
+                    .border_layout().key("restore-notice-ok")
                     .on_press(|s: &mut State| {
                         s.last_restore = None;
                     }),

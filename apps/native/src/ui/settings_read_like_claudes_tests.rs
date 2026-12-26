@@ -148,7 +148,9 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             assert_eq!(row.rect[1] - line.rect[1], 14.0);
         } else {
             let rule = rule.unwrap_or_else(|| panic!("no {key}-hairline"));
-            let ink = if *page == SettingsPageId::Teammates {
+            // shell.css:25606–25610,25635–25640: both joined Settings
+            // groups use the inset primary-ink rule, not the ordinary hairline.
+            let ink = if matches!(*page, SettingsPageId::Teammates | SettingsPageId::Appearance) {
                 crate::look::tokens(true).color("text-primary").alpha(0.08)
             } else { hairline };
             assert_eq!(rule.fill, ink, "{name}: the hairline");

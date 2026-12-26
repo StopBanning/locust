@@ -16,7 +16,8 @@ fn color(selector: &str, declared: &str) -> rune::Color {
 
 const DISC: &str = ".lc-composer__controls .lc-send";
 const SOLID: &str = ".lc-send:not(:disabled):not(.is-stop):not(.is-queue)";
-const QUEUE_HOVER: &str = ".lc-send.is-queue:not(:disabled):hover";
+// The later .lc-composer__controls rule has the same specificity as the queue hover rule.
+const QUEUE_HOVER: &str = ".lc-composer__controls .lc-send:not(:disabled):hover";
 
 fn running(draft: &str) -> State {
     let mut s = state(draft);
@@ -51,11 +52,17 @@ fn queue_stays_a_dark_disc_and_says_when_it_will_send() {
     // Its arrow in the disc's own ink at rest (`color: var(--lc-circle-fg)`), not the solid Send's.
     assert_eq!(element(&rt, "send-arrow").text_color, Some(color(DISC, "color")), "Queue's arrow is the disc's ink");
     assert!(bottle.focusable);
+    assert_eq!(&bottle.rect[2..], &[40.0, 40.0], "shell.css:22137–22145");
+    assert_eq!(bottle.radius, 20.0);
+    let arrow = element(&rt, "send-arrow");
+    assert_eq!(&arrow.rect[2..], &[16.0, 16.0]);
+    assert_eq!((arrow.rect[0] - bottle.rect[0], arrow.rect[1] - bottle.rect[1]), (12.0, 12.0));
     let (x,y) = rt.find("send").unwrap();
     rt.pointer_move(x,y);
     settle(&mut rt);
     assert!(paints_disc(&rt, color(QUEUE_HOVER,"background"), color(QUEUE_HOVER,"border-color")),
-        "Queue takes its own tint and edge under the pointer");
+        "Queue keeps its disc and edge: shell.css:22147–22151 wins over :8852–8855");
+    assert_eq!(element(&rt, "send-arrow").text_color, Some(color(QUEUE_HOVER, "color")));
 }
 
 // CSS-only: ready is the only state whose arrow takes the full ink; the disc stays the plain one.

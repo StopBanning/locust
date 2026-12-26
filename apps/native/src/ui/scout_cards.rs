@@ -2051,8 +2051,10 @@ pub(super) mod tests {
         let close=scout_element(&rt,"scout-invite-close");
         let head=scout_element(&rt,"dialog-head");
         let foot=scout_element(&rt,"dialog-foot");
-        let r=crate::look::shape::CONTROLS_DIALOG_SURFACE-1.0;
-        assert!(rt.instances.iter().any(|i|(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)&&i.radii==[0.0,0.0,r,r]),
+        // The foot is square; the frame's own clip cuts it to the inside of the rounded edge.
+        let inner=crate::look::shape::CONTROLS_DIALOG_SURFACE-1.0;
+        assert!(rt.instances.iter().any(|i|(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)&&i.radii==[0.0;4]
+            &&rune::render::unpack_clip_radii(i.fade[3])==[inner;4]),
             "the foot stays inside the frame's rounded edge");
         let later=scout_element(&rt,"scout-invite-not-now");
         let on=scout_element(&rt,"scout-invite-turn-on");
@@ -2086,6 +2088,38 @@ pub(super) mod tests {
         let reading = card_words.iter().position(|line| line == "Wren's watch is reading it…").expect("the reading note also credits them");
         assert!(take < reading);
         assert!(card_words.iter().any(|line| line == "Wren's watch · 6 min ago"), "the byline credits the same teammate");
+    }
+
+    // ScoutCards.tsx:117 and shell.css:7090: the byline occupies one
+    // unwrapped mono-caption line, at its own advance and on the right.
+    #[test]
+    fn job235_home_scout_byline_is_drawn_once_at_its_unwrapped_advance() {
+        let name="A longer name for the watcher";
+        let fonts=||rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+        let rt=job235_scout_byline_window(name);
+        let all=rt.elements();
+        let stamp=all.iter().find(|e|e.text.as_deref().is_some_and(|t|t.starts_with(&format!("{name} · ")))).unwrap();
+        let kind=all.iter().find(|e|e.text.as_deref()==Some("Needs you")).unwrap();
+        let caption=type_::SCOUT_CARD_STAMP;
+        assert_eq!(stamp.text_style,Some(caption));
+        assert_eq!(stamp.text_color,Some(Look::new(true).c("text-muted")));
+        let (w,h)=fonts().measure(stamp.text.as_deref().unwrap(),caption,1.0);
+        assert!((stamp.rect[2]-w).abs()<0.75 && (stamp.rect[3]-h).abs()<0.75,"stamp {:?}, unwrapped {w}x{h}",stamp.rect);
+        assert!(kind.rect[0]+kind.rect[2]<=stamp.rect[0]+0.5,"kind {:?}, stamp {:?}",kind.rect,stamp.rect);
+        assert!((kind.rect[1]+kind.rect[3]/2.0-stamp.rect[1]-stamp.rect[3]/2.0).abs()<0.75);
+        assert!(stamp.visible.iter().zip(stamp.rect).all(|(a,b)|(a-b).abs()<0.75),"stamp is clipped");
+        eprintln!("scout byline {:?}, unwrapped font advance {w}x{h}",stamp.rect);
+    }
+
+    #[inline(never)]
+    fn job235_scout_byline_window(name:&str)->Box<Runtime<State>> {
+        let mut s=board_test_state(vec![make_card("stamp",ScoutUrgency::Now,"A waiting check")],false);
+        s.teammates.iter_mut().find(|m|m.id=="tm_scout").unwrap().name=name.into();
+        s.scout.now_ms=Some(chrono::DateTime::parse_from_rfc3339("2026-04-12T10:06:00Z").unwrap().timestamp_millis());
+        let mut rt=Box::new(Runtime::with_text(s,home_sec_el_in_theme,(500.0,900.0),Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+        rt.frame(0.0);
+        rt
     }
 
     // case: ScoutCards.tsx:188–192 — a named region headed by the counted notices and a decorative eye.

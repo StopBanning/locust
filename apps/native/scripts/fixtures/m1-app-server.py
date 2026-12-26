@@ -8,7 +8,12 @@ if os.environ.get("M1_PID_FILE"):
         f.write(str(os.getpid()))
 scenario = sys.argv[1] if len(sys.argv) > 1 else 'success'
 # Compare has genuinely distinct ordinary models; the rest of the fake's callers still require its single original ID.
-synthetic_models = ('synthetic-model', 'synthetic-model-beta') if sys.argv[2:] == ['--compare-models'] else ('synthetic-model',)
+compare_sessions = sys.argv[2:] == ['--compare-models']
+synthetic_models = ('synthetic-model', 'synthetic-model-beta') if compare_sessions else ('synthetic-model',)
+# A new compare column owns its own Codex thread. The original fixed
+# id remains for all ordinary fixtures. A process's new thread is distinct
+# from the other compare children; a resume must read back that earlier id.
+thread_id = f'thread_fake_compare_{os.getpid()}' if compare_sessions else 'thread_fake'
 # M2: `resume` / `resume-interrupt` / `resume-failure` / `resume-refused` run the follow-up path (thread/resume, never
 # thread/start) with the follow-up prompt; the rest are the M1 scenarios.
 # M3b: `approve-allow` / `approve-deny` use Approve-each policy (untrusted + workspace-write).
@@ -56,7 +61,7 @@ elif scenario == 'panel-large-record':
 def send(v):
     print(json.dumps(dict(jsonrpc='2.0', **v)), flush=True)
 def notify(method, **params):
-    send(dict(method=method, params=dict(threadId='thread_fake', **params)))
+    send(dict(method=method, params=dict(threadId=thread_id, **params)))
 def item(done, **fields):
     notify('item/completed' if done else 'item/started', item=fields)
 def check_config(config, sandbox=SANDBOX, sealed=sealed_mode):
@@ -99,17 +104,21 @@ for line in sys.stdin:
         assert resuming or cards_mode or relay_mode or qa_mode, 'thread/resume outside a resume scenario'
         is_resumed_turn = True
         # codex-app-server-run.ts: reopen by the stored id, without the whole history, under the same policy.
-        assert p['threadId'] == 'thread_fake' and p['excludeTurns'] is True, p
+        if compare_sessions:
+            requested = p['threadId']
+            assert requested.startswith('thread_fake_compare_') and requested.removeprefix('thread_fake_compare_').isdigit(), p
+            thread_id = requested
+        assert p['threadId'] == thread_id and p['excludeTurns'] is True, p
         assert p['sandbox'] == SANDBOX and p['approvalPolicy'] == POLICY
         check_config(p.get('config', {}))
         assert p['model'] in synthetic_models
         if base == 'refused':
-            send(dict(id=msg['id'], error={'code': -32600, 'message': 'no rollout found for thread id thread_fake'}))
+            send(dict(id=msg['id'], error={'code': -32600, 'message': f'no rollout found for thread id {thread_id}'}))
         else:
-            send(dict(id=msg['id'], result={'thread':{'id':'thread_fake'}}))
+            send(dict(id=msg['id'], result={'thread':{'id':thread_id}}))
     elif method == 'thread/fork':
         is_forked_turn = True
-        send(dict(id=msg['id'], result={'thread':{'id':'thread_fake'}}))
+        send(dict(id=msg['id'], result={'thread':{'id':thread_id}}))
     elif method == 'thread/start':
         assert not resuming, 'a follow-up must resume, not start a new thread'
         expected_sandbox = p.get('sandbox') if scenario == 'cards-scout-fix' else SANDBOX
@@ -119,8 +128,9 @@ for line in sys.stdin:
         assert p['sandbox'] == expected_sandbox and p['approvalPolicy'] == POLICY, p
         is_sealed = (expected_sandbox == 'read-only') if scenario == 'cards-scout-fix' else sealed_mode
         check_config(p.get('config', {}), expected_sandbox, is_sealed)
-        send(dict(id=msg['id'], result={'thread':{'id':'thread_fake'}}))
+        send(dict(id=msg['id'], result={'thread':{'id':thread_id}}))
     elif method == 'turn/start':
+        if compare_sessions: assert p['threadId'] == thread_id, p
         assert p['summary'] == 'detailed' and p['approvalPolicy'] == POLICY, p
         # Native briefs folder / instructions / About you / memory before the person's words
         # (Electron workspace-brief + about-you + memory); the ledger still keeps the bare prompt.
@@ -195,7 +205,7 @@ for line in sys.stdin:
                     reply = "Done.\n\n<locust-next>\nClean the Linux cache too :: Do the same for the AppImage cache.\nTell people in What's new :: Add a line to the changelog.\n</locust-next>"
             elif scenario == 'cards-question':
                 # Codex's requestUserInput: a questions array; answered by id, an option by its label.
-                send(dict(id='question', method='item/tool/requestUserInput', params={'threadId':'thread_fake','turnId':'turn_fake','itemId':'q1','questions':[
+                send(dict(id='question', method='item/tool/requestUserInput', params={'threadId':thread_id,'turnId':'turn_fake','itemId':'q1','questions':[
                     {'id':'database','header':'Storage','question':'Which database should the fixture use?','isOther':False,'isSecret':False,
                      'options':[{'label':'SQLite','description':'No server to run'},{'label':'Postgres','description':None}]},
                     {'id':'notes','header':None,'question':'Anything to keep?','isOther':False,'isSecret':False,'options':None}]}))
@@ -409,10 +419,10 @@ for line in sys.stdin:
                 'planType': 'plus'}}))
     elif method == 'thread/goal/get':
         # A reopened thread asks after its standing goal; this one holds none.
-        assert p == {'threadId':'thread_fake'}, p
+        assert p == {'threadId':thread_id}, p
         send(dict(id=msg['id'], result={'goal': None}))
     elif method == 'turn/interrupt':
-        assert p == {'threadId':'thread_fake','turnId':'turn_fake'}
+        assert p == {'threadId':thread_id,'turnId':'turn_fake'}
         send(dict(id=msg['id'],result={}))
         notify('turn/completed', turn={'id':'turn_fake','status':'interrupted'})
     else:

@@ -442,7 +442,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .center_y()
                 .children(crate::issue_list::header_chip(s, p))
                 .child(pull_request_chip::control(s, p))
-                .child(commit_panel::control(s, p, header_is_narrow(cx)))
+                .child(commit_panel::control(s, p, header_is_narrow(cx) || crate::workroom_wide_viewer(s)))
                 .children(inspector_panel::control(s, p).map(head_icon_box))
                 .child(terminal_panel::toggle(s, p))
                 .children(review_changes::control(s, p).map(head_icon_box))
@@ -1062,16 +1062,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let next_model = next_id;
             composer_stack = apart(|| composer_stack.child(
                 row()
-                    // Composer.tsx:1825–1830, shell.css:8640–8651,8662–8681.
+                    // Composer.tsx:1815–1819, shell.css:8640–8651,8662–8681.
+                    // The composer stack already supplies the notice's eight-point
+                    // bottom margin; keep the visible card itself a CSS border box.
                     .key("model-dropped-offer").role("status").live_region(rune::LiveRegion::Polite)
                     .w_full().flex_wrap()
                     .gap(l.t.px("space-4"))
                     .px(l.t.px("space-5")).py(l.t.px("space-4"))
-                    .radius(l.t.px("radius-button")).border(1.0, l.c("border-card"))
+                    .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
                     .center_y()
-                    .child(crate::look::controls::glyph(&l, &crate::look::icons::ROUTE, 13.0, Some(l.c("text-muted"))))
+                    .child(crate::look::controls::glyph(&l, &crate::look::icons::ROUTE, 13.0, Some(l.c("text-muted"))).key("model-dropped-mark"))
                     .child(
-                        text(banner_text)
+                        text(banner_text).key("model-dropped-words")
                             .font(type_::BODY)
                             .color(l.c("text-muted"))
                             .grow(1.0).flex_basis(type_::BODY.size * 16.0).min_w(0.0)
@@ -1079,7 +1081,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     )
                     .child(
                         crate::look::controls::button(&l,&button_label,crate::look::controls::Tone::Neutral,false)
-                            .shrink_weight(0.0)
+                            .h(28.0).shrink_weight(0.0)
                             .key("model-dropped-switch")
                             .on_press(move |s: &mut State| {
                                 s.dropped_problem = None;
@@ -2299,11 +2301,16 @@ pub(crate) fn own_group_name(runtime: &str, name: &str) -> String {
 
 /// One `.lc-menu`, `width` wide, open over the chip keyed `chip`.
 pub(crate) fn menu_card(l: &crate::look::controls::Look, key: &str, width: f32, chip: &str) -> El {
+    menu_card_overflow_visible(l, key, width, chip).clip_rounded(MENU_RADIUS)
+}
+
+/// The same shell, without an overflow mask where a later Electron rule
+/// explicitly sets `overflow: visible` (the standalone effort menu, 18302).
+pub(crate) fn menu_card_overflow_visible(l: &crate::look::controls::Look, key: &str, width: f32, chip: &str) -> El {
     let mut card = col()
         .key(key.to_owned())
         .w(width)
         .radius(MENU_RADIUS)
-        .clip_rounded(MENU_RADIUS)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
         // CSS's border box: the edge takes its pixel, and the items start inside it.
@@ -2935,6 +2942,7 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
     let disabled = plus_disabled(s);
     let open = plus_is_open(s);
     let glyph = crate::look::controls::glyph(l, &PLUS_GLYPH, DROPLET_ICON, Some(l.c("chip-text")))
+        .key("plus-mark")
         .rotate(if open { PLUS_OPEN_TURN } else { 0.0 });
     let mut plus = droplet(l)
         .key("plus")
@@ -2943,6 +2951,9 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
         .label(if open { "Close the menu" } else { "Attach files or choose a folder" })
         .expanded(open)
         .focusable(!disabled)
+        // shell.css:21993–21996: both the main and satellite buttons have
+        // the same keyboard-only ring, 2px wide and 2px clear of the circle.
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
         .disabled(disabled);
     if !s.reduced_motion.get() {
         plus = plus.live_offset(&s.plus_dip.offset);
@@ -3059,6 +3070,7 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
             // PlusMenu.tsx:186–195: each mounted droplet is its own button in Tab order.
             .role("button")
             .focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .label(label.to_owned())
             .absolute(at.0, LIQUID_ABOVE + at.1)
     };

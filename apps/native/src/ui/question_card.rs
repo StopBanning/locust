@@ -298,7 +298,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
 
 /// A question Locust can show but not answer (QuestionElsewhere): the runtime takes the answer in its own window. No
 /// buttons -- a button here would claim an answer can go somewhere it cannot.
-fn answered_elsewhere(card: &approval::Request, place: &str, p: &Palette) -> El {
+pub(super) fn read_only_questions(card:&approval::Request,p:&Palette)->El {
     let mut out = col().w_full().gap(10.0).key("questions-elsewhere");
     for question in &card.questions {
         let mut block = col().w_full().gap(4.0).child(text(question.question.clone()).font(type_::BODY).color(p.text).w_full().wrap());
@@ -307,7 +307,10 @@ fn answered_elsewhere(card: &approval::Request, place: &str, p: &Palette) -> El 
         }
         out = out.child(block);
     }
-    out.child(
+    out
+}
+fn answered_elsewhere(card: &approval::Request, place: &str, p: &Palette) -> El {
+    read_only_questions(card,p).child(
         text(format!("Answer it in {place}\u{2019}s own window. Locust carries on as soon as {place} has your answer."))
             .key("questions-answer-in")
             .font(type_::LABEL)

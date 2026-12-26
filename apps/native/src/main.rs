@@ -3541,9 +3541,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: &mut Tx) -> bool {
     cover_watch::observe(s, now, rune::last_input());
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));
+    let band_moving = turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s));
     changed |= s
         .bot_stage
-        .poll(now, s.reduced_motion.get(), s.window_focused && tx.shown(), tx);
+        .poll_with_band(now, s.reduced_motion.get(), s.window_focused && tx.shown(), band_moving, tx);
     if changed
         && turn_motion_drawn(s, tx)
         && s.bot_stage.active_count() == 0
@@ -3552,7 +3553,7 @@ fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: 
     {
         tx.paint_after(wake);
     }
-    if turn_motion_drawn(s, tx) && (sidebar::shimmering_as_built(s) || live_word_moving(s)) {
+    if band_moving {
         if let Some(wake) = working_shimmer::next_step_wake(now, &mut s.band_wake) {
             tx.paint_after(wake);
         }
@@ -4419,6 +4420,23 @@ fn page_shown(s: &State) -> pages::Page {
     s.page
 }
 
+/// The same shell class that removes the ordinary button words in the
+/// workroom header (App.tsx:9366–9371, shell.css:7890–7894).
+fn workroom_wide_viewer(s:&State)->bool {
+    if !terminal_panel::shown_in_workroom(page_shown(s)) {return false;}
+    let browser_open=crate::invariants::lock(&s.browser.host).open;
+    s.terminal.open || browser_open || changes_panel::in_slot(s)
+}
+
+/// Compact's viewer and inspector are out of row flow (shell.css:9789–9796,
+/// 9835–9842). The matching reservation is made once by the workroom above.
+fn compact_side_drawer(pane:El,compact:bool,p:&Palette)->El {
+    if !compact {return pane;}
+    let mut pane=pane.pin(None,Some(0.0),Some(0.0),Some(0.0)).raise();
+    for shadow in look::controls::Look::of(p).t.shadows("shadow-drawer") {pane=pane.box_shadow(shadow);}
+    pane
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     look::configure_fonts(&s.settings_panel.settings, settings_panel::fonts_preview_mounted(s));
     phone_section::observe_system_theme(s,cx.system_dark());
@@ -4543,6 +4561,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The terminal shows on the workroom only, at its share of the window (App.tsx:11144, shell.css:7885-7887); in the
     // compact layout it floats over the right edge, and the conversation keeps clear of it (shell.css:9816).
     let terminal_shown = s.terminal.open && terminal_panel::shown_in_workroom(page_shown(s));
+    let browser_shown = terminal_panel::shown_in_workroom(page_shown(s))
+        && crate::invariants::lock(&s.browser.host).open;
     let changes_shown = changes_panel::in_slot(s);
     // App.tsx:11398–11400 holds the toggle on other screens without
     // drawing Activity there. Only a shown conversation has a run to inspect.
@@ -4557,8 +4577,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         && s.file_view.as_ref().is_some_and(|(target,_)|s.attached.contains(&target.path));
     let file_viewer_shown = (pages::is(s, pages::Page::Conversation) && s.compare.file_column.is_none()
         || compare_view::column_viewer_shown(s) || home_attachment_view) && reply_actions::viewer_in_slot(s);
-    let window = if terminal_shown || changes_shown || file_viewer_shown {
+    let wide_viewer = terminal_shown || browser_shown || changes_shown;
+    let window = if wide_viewer || file_viewer_shown {
         cx.layout_with("app-window", |r| r[2])
+    } else { None };
+    // App.tsx:9371 and shell.css:7885–7887,9807–9842. One width
+    // from the viewport; the wide .has-viewer.has-changes wins, then
+    // the ordinary viewer, then Activity's own width. Compact drawers
+    // are absolute and reserve precisely one matching content inset.
+    let compact_inset = if !compact {
+        None
+    } else if wide_viewer {
+        Some(terminal_panel::panel_width(window))
+    } else if file_viewer_shown {
+        Some(reply_actions::viewer_width(window))
+    } else if inspector.is_some() {
+        Some(look::tokens(p.dark).px("inspector-width"))
     } else { None };
     // shell.css:7885–7887,9816–9818: the Changes width is reserved once,
     // even in compact. The thread takes the remaining width.
@@ -4577,10 +4611,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(pane_receipts)
         .children(outside_composer.then(||home_panel::workspace_notice_view(s,&p)).flatten())
         .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
-    if file_viewer_shown && s.layout_compact.get() {
-        thread = thread.pr(reply_actions::viewer_width(window));
-    } else if terminal_shown && s.layout_compact.get() {
-        thread = thread.pr(terminal_panel::panel_width(window));
+    if let Some(inset)=compact_inset {
+        thread=thread.pr(inset);
     }
     // A side panel, the terminal or the sidebar taking or giving back room re-wraps the reply at once, as Electron does
     // (.lc-inspector and its neighbours have no transition, shell.css:9320). Sliding every line from its old place while
@@ -4589,7 +4621,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let thread = if thread_view::reply_rewraps(s, reply_width) { thread.instant_changes() } else { thread };
     let thread = pages::pane(s, thread, cx);
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
-    if let Some(browser) = browser_panel::view(s, &p) { right = right.child(browser); }
+    if browser_shown && let Some(browser) = browser_panel::view(s, &p) {
+        // BrowserPanel.tsx:202 mounts .lc-viewer; its parent's
+        // .has-changes sets the same viewport clamp as Terminal.
+        let width=terminal_panel::panel_width(window);
+        let browser=browser.w(width).min_w(width).max_w(width).shrink_weight(0.0);
+        right=right.child(compact_side_drawer(browser,compact,&p));
+    }
     if terminal_shown {
         right = right.child(terminal_panel::view_in(s, &p, window));
     }
@@ -4606,9 +4644,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if changes_shown {
         // .has-changes sets the same clamp as the wide Terminal viewer.
-        right = right.child(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window), cx));
+        right = right.child(compact_side_drawer(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window), cx),compact,&p));
     } else if let Some(inspector) = inspector {
-        right = right.child(inspector);
+        right = right.child(compact_side_drawer(inspector,compact,&p));
     }
     if file_viewer_shown {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
