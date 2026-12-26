@@ -179,8 +179,19 @@ fn mission_record(store: &Store, mission_id: &str) -> Option<MissionOutcomeRecor
         if line.is_empty() {
             continue;
         }
-        if let Ok(v) = serde_json::from_str::<Value>(line) {
-            events.push(v);
+        if let Ok(mut v) = serde_json::from_str::<Value>(line) {
+            // Electron index.ts:7766–7774 tracks the recovered mission's
+            // events, not the envelopes from its JSONL reader. The native
+            // writer likewise wraps each event in a mission.event record.
+            // The old bare-event form remains readable (the earlier room
+            // fixtures also exercise it); other ledger records are not events.
+            if v["recordType"] == "mission.event" {
+                if let Some(event) = v.as_object_mut().and_then(|record| record.remove("event")).filter(Value::is_object) {
+                    events.push(event);
+                }
+            } else if v.get("recordType").is_none() && v["type"].is_string() {
+                events.push(v);
+            }
         }
     }
     let phase = crate::carry_on::phase_of(&events)
