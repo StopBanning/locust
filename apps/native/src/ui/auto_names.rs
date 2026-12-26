@@ -14,6 +14,9 @@ pub(super) struct AutoNames {
     held: HashMap<String, Named>,
     read: bool,
     job: Latest<Landed>,
+    /// From asking until the answer is taken. The job itself is no longer pending once its answer has landed, and asking
+    /// again then would throw that answer away.
+    asking: bool,
     /// Asked this launch and left unanswered: no model here, or a file that would not take it.
     passed: HashSet<String>,
     /// A test's model; without one a test asks nothing.
@@ -85,15 +88,17 @@ fn next(s: &State) -> Option<(String, String, usize)> {
 
 /// Ask for the next name, if one is wanted and none is being asked for.
 pub(super) fn look(s: &mut State) {
-    if s.demo || s.auto_names.job.is_pending() {
+    if s.demo || s.auto_names.asking {
         return;
     }
     let (Some(store), Some(ask)) = (s.data.clone(), s.auto_names.asker()) else { return };
     if !s.auto_names.read {
+        s.auto_names.asking = true;
         s.auto_names.job.request((), move |()| Landed::Read(names::load(&store)));
         return;
     }
     if let Some((root, words, at)) = next(s) {
+        s.auto_names.asking = true;
         s.auto_names.job.request((), move |()| {
             let named = names::name(&store, &root, &words, at, &ask);
             Landed::Name(root, named)
@@ -104,6 +109,7 @@ pub(super) fn look(s: &mut State) {
 /// True when a name landed, so the list is drawn again.
 pub(super) fn poll(s: &mut State) -> bool {
     let Some(landed) = s.auto_names.job.take() else { return false };
+    s.auto_names.asking = false;
     let changed = match landed {
         Landed::Read(held) => {
             s.auto_names.read = true;
