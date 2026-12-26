@@ -902,7 +902,7 @@ fn attachment_source(folder: &std::path::Path, path: &str) -> Option<(std::path:
 
 pub(super) fn save_pasted_image(s: &mut State, png: &[u8]) -> Option<String> {
     if png.len() > composer::MAX_PASTED_BYTES {
-        s.composer_note = Some("That image is too large to attach.".into());
+        s.composer_note = Some("That is too large to paste. Attach it with the + button instead.".into());
         return None;
     }
     let store = s.data.as_ref()?;
