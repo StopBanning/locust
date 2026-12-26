@@ -212,3 +212,76 @@ fn task20_two_mounted_windows_start_hold_and_stop_only_their_own_turn(){
     assert!(record(&p,&second).contains("run.cancelled"));
     assert!(!locust_core::engine_api::api().running().iter().any(|id|id==&first||id==&second));
 }
+
+fn seed_turn(p:&Profile,id:&str,runtime:&str,workspace:&str,limit:bool){
+    use locust_core::ledger_write::LedgerWriter;
+    let mut w=LedgerWriter::create_runtime_with(&p.1,id,"Earlier prompt","synthetic-model",runtime,runtime,&[],None,
+        &serde_json::json!({"mode":"accept-edits","sandbox":"workspace-write","workspaceId":workspace})).unwrap();
+    if limit {
+        w.append("run.failed",serde_json::json!({"kind":"quota-exhausted","message":"You've hit your usage limit.","runtimeTerminal":"failed","process":{"exitCode":1,"signal":null,"stderr":"","stderrTruncated":false,"recordCount":1,"inputDeliveryFailed":false,"outputLimitExceeded":false,"oversizedRecordsDropped":0,"forcedTerminationAttempted":false,"terminationUnconfirmed":false,"startedAt":locust_core::ledger_write::now(),"finishedAt":locust_core::ledger_write::now()}}),None).unwrap();
+    } else {
+        w.append("message.delta",serde_json::json!({"itemId":"first-answer","operation":"append","text":"Earlier reply.","final":true}),None).unwrap();
+        w.append("run.completed",serde_json::json!({}),None).unwrap();
+    }
+    drop(w);locust_core::people::record_owner(&p.1,id,"tm_job241_0").unwrap();
+}
+fn open_record(rt:&mut Runtime<State>,id:&str,keyboard:bool){
+    let old=format!("recent-{id}");let new=format!("conversation-open-{id}");
+    rt.update(|s,_|crate::refresh_recent(s));
+    pump(rt,"record in actual sidebar",|rt|rt.find(&old).is_some()||rt.find(&new).is_some());
+    let key=if rt.find(&old).is_some(){old}else{new};activate(rt,&key,keyboard);
+    pump(rt,"record opened",|rt|rt.state.ledger.as_ref().is_some_and(|p|!p.loading&&p.snapshot.tip==id));
+}
+fn ready_codex()->locust_core::agents::Found{
+    use locust_core::agents::{Auth,Probe,Found};
+    Found{id:"codex".into(),display_name:"Codex CLI".into(),installed:true,version:None,auth:Auth::Authenticated,ready:true,status:Probe::Ready,unsupported_note:None,through_cli:true,checking:false}
+}
+fn carried_metas(p:&Profile,from:&str)->Vec<serde_json::Value>{
+    std::fs::read_dir(p.1.ledger_dir().unwrap()).unwrap().flatten().filter_map(|e|std::fs::read_to_string(e.path()).ok()).filter_map(|s|serde_json::from_str::<serde_json::Value>(s.lines().next()?).ok()).map(|v|v["metadata"].clone()).filter(|m|m["continuesFrom"]["missionId"]==from).collect()
+}
+// App.tsx:6543–6568 chooses the ready other agent; Thread.tsx:548–564,
+// 2120–2132 the limit card and its Carry on; the real stopped ledger is
+// the source of truth, not a synthetic carry directive bolted onto the UI.
+#[test]
+fn task18_a_recorded_limit_can_be_carried_on_by_the_offered_other_agent(){
+    for keyboard in [false,true]{
+        let p=Profile::new();save_team(&p);
+        let _host=native::hooks::install(p.1.clone(),Some((PathBuf::from("python3"),vec![format!("{}/scripts/fixtures/m1-app-server.py",env!("CARGO_MANIFEST_DIR")),"cards-review-notes".into()])));
+        let id="mission_job241_spent";seed_turn(&p,id,"claude","native",true);
+        let mut rt=engine_window(&p,0);rt.update(|s,_|s.settings_panel.agents=Some(vec![ready_codex()]));settled(&mut rt);
+        open_record(&mut rt,id,keyboard);
+        pump(&mut rt,"offered carry card",|rt|rt.find("carry-on-button").is_some());
+        assert!(words(&rt,"Carry on with Codex CLI")||rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|s|s.starts_with("Carry on with Codex"))));
+        assert!(record(&p,id).contains("quota-exhausted"));
+        assert!(carried_metas(&p,id).is_empty());
+        activate(&mut rt,"carry-on-button",keyboard);
+        pump(&mut rt,"other agent's answer",|rt|words(rt,"Hello world") && carried_metas(&p,id).len()==1);
+        let metas=carried_metas(&p,id);assert_eq!(metas.len(),1);assert_eq!(metas[0]["runtime"],"codex");assert_eq!(metas[0]["startedBy"]["kind"],"carry-on");
+        assert_eq!(metas[0]["mode"],"accept-edits");
+        assert!(record(&p,id).contains("quota-exhausted"),"the previous limit remains recorded");
+    }
+}
+
+// codex-mission.ts:1797 refuses the recorded folder, never silently runs
+// in the current project. Composer.tsx:2700–2702 keeps folder chip grey.
+#[test]
+fn task19_missing_recorded_folder_refuses_the_send_and_keeps_words(){
+    for keyboard in [false,true]{
+        let p=Profile::new();save_team(&p);let gone=p.0.join("gone");std::fs::create_dir_all(&gone).unwrap();
+        let known=locust_core::folders::use_folder(&p.1,&gone,"2026-12-01T00:00:00Z").unwrap();
+        let _host=native::hooks::install(p.1.clone(),None);
+        let id="mission_job241_gone";seed_turn(&p,id,"codex",&known.id,false);
+        let mut rt=engine_window(&p,0);settled(&mut rt);open_record(&mut rt,id,keyboard);
+        assert!(words(&rt,"Earlier reply."));
+        assert!(words(&rt,"gone"));
+        rt.window_focus(false);rt.frame(0.);
+        std::fs::remove_dir_all(&gone).unwrap();
+        rt.window_focus(true);settled(&mut rt);
+        assert!(words(&rt,"gone"),"recorded folder name stays, not the current project");
+        start_from_composer(&mut rt,keyboard,"Do not lose these words.");
+        pump(&mut rt,"folder refusal and returned draft",|rt|rt.state.draft.text=="Do not lose these words." && rt.state.status.contains("that folder is not there any more"));
+        assert!(rt.accessibility_json().to_string().contains("that folder is not there any more"));
+        assert!(carried_metas(&p,id).is_empty(),"no turn was started elsewhere");
+        assert_eq!(std::fs::read_dir(p.1.ledger_dir().unwrap()).unwrap().flatten().filter(|e|e.path().extension().is_some_and(|s|s=="jsonl")).count(),1);
+    }
+}
