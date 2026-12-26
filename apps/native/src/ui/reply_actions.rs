@@ -1854,7 +1854,11 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                 let _ = image.wait();
                 Some(image)
             })
-            .highlight(move |language, code| highlight_reply_code(live, language, code))
+            // The same words may go from live (plain) to settled (inked).
+            // Rune's highlighter cache keys closures by type, not captures.
+            .highlighter(rune_kit::syntax::Highlighter::new(move |language, code| {
+                highlight_reply_code(live, language, code)
+            }).key(live))
             .diagram_frame({
                 let tabs = diagram_tabs.clone();
                 let side_key=side.map(|side|side.key_prefix());

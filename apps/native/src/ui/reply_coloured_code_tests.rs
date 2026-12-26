@@ -144,7 +144,29 @@ fn job239_stream_one_code_fence(lang:&str,source:&str) {
         (800.0,400.0),Env::new(true,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
     rt.frame(0.0);
     let foreground=css_ink("foreground",true);
-    let drawn=|rt:&Runtime<State>,words:&str|{
+    let mut boundaries:Vec<_>=source.char_indices().enumerate().filter_map(|(n,(at,_))|(n>0&&n%10==0).then_some(at)).collect();
+    boundaries.push(source.len());
+    for end in boundaries {
+        let prefix=&source[..end];
+        rt.update(|s,_|s.draft.replace_text(format!("```{lang}\n{prefix}")));
+        rt.settle_all();rt.frame(0.016);
+        let (_,glyphs)=job239_drawn_code(&rt,lang,prefix);
+        expect(&glyphs.iter().map(|g|g.1).collect::<Vec<_>>(),foreground,"live streamed code");
+        assert!(highlight_reply_code(true,Some(lang),prefix).is_empty());
+    }
+    rt.update(|s,_|s.draft.replace_text(format!("```{lang}\n{source}\n```")));
+    rt.settle_all();rt.frame(0.016);
+    let (before,bare)=job239_drawn_code(&rt,lang,source);
+    expect(&bare.iter().map(|g|g.1).collect::<Vec<_>>(),foreground,"a closed fence in a live reply is still plain");
+    rt.update(|s,_|{s.demo=false;});
+    rt.settle_all();rt.frame(0.016);
+    let (after,colored)=job239_drawn_code(&rt,lang,source);
+    assert_eq!(before,after,"{lang} source glyph box stays put");
+    assert_eq!(bare.iter().map(|g|g.0).collect::<Vec<_>>(),colored.iter().map(|g|g.0).collect::<Vec<_>>(),"{lang}: no glyph moves on colouring");
+    assert_ne!(bare.iter().map(|g|g.1).collect::<Vec<_>>(),colored.iter().map(|g|g.1).collect::<Vec<_>>(),"{lang}: colours arrive on completion");
+}
+
+fn job239_drawn_code(rt:&Runtime<State>,lang:&str,words:&str)->([f32;4],Vec<([f32;4],[f32;4])>) {
         let e=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.trim_end()==words.trim_end()))
             .unwrap_or_else(||panic!("{lang}: missing streamed {words:?}"));
         let [x,y,w,h]=e.rect;
@@ -155,27 +177,28 @@ fn job239_stream_one_code_fence(lang:&str,source:&str) {
         glyphs.sort_by(|a,b|a.0[0].total_cmp(&b.0[0]));
         assert_eq!(glyphs.len(),words.chars().filter(|c|!c.is_whitespace()).count(),"actual glyph count {lang}: {words}");
         (e.rect,glyphs)
-    };
-    let mut boundaries:Vec<_>=source.char_indices().enumerate().filter_map(|(n,(at,_))|(n>0&&n%10==0).then_some(at)).collect();
-    boundaries.push(source.len());
-    for end in boundaries {
-        let prefix=&source[..end];
-        rt.update(|s,_|s.draft.replace_text(format!("```{lang}\n{prefix}")));
-        rt.settle_all();rt.frame(0.016);
-        let (_,glyphs)=drawn(&rt,prefix);
-        expect(&glyphs.iter().map(|g|g.1).collect::<Vec<_>>(),foreground,"live streamed code");
-        assert!(highlight_reply_code(true,Some(lang),prefix).is_empty());
-    }
-    rt.update(|s,_|s.draft.replace_text(format!("```{lang}\n{source}\n```")));
-    rt.settle_all();rt.frame(0.016);
-    let (before,bare)=drawn(&rt,source);
-    expect(&bare.iter().map(|g|g.1).collect::<Vec<_>>(),foreground,"a closed fence in a live reply is still plain");
-    rt.update(|s,_|{s.demo=false;});
-    rt.settle_all();rt.frame(0.016);
-    let (after,colored)=drawn(&rt,source);
-    assert_eq!(before,after,"{lang} source glyph box stays put");
-    assert_eq!(bare.iter().map(|g|g.0).collect::<Vec<_>>(),colored.iter().map(|g|g.0).collect::<Vec<_>>(),"{lang}: no glyph moves on colouring");
-    assert_ne!(bare.iter().map(|g|g.1).collect::<Vec<_>>(),colored.iter().map(|g|g.1).collect::<Vec<_>>(),"{lang}: colours arrive on completion");
+}
+
+// Also seed the cache with a *finished* block first. A subsequent live
+// reply with identical words must not borrow a settled scope answer.
+#[test]
+fn job239_finished_fence_does_not_colour_the_same_words_while_live() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let lang="typescript";
+    let source="const kept = sum([4, 8]);";
+    let mut s=State::default();
+    s.draft.replace_text(format!("```{lang}\n{source}\n```"));
+    s.demo=false;
+    let mut rt=Box::new(Runtime::with_text(s,|s,_|reply_in_thread(s,&s.draft.text,s.demo,false,&Palette::new(true)),
+        (800.0,400.0),Env::new(true,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);rt.settle_all();rt.frame(0.016);
+    let (before,colored)=job239_drawn_code(&rt,lang,source);
+    expect(&colored[..5].iter().map(|g|g.1).collect::<Vec<_>>(),css_ink("token-keyword",true),"finished keyword");
+    rt.update(|s,_|s.demo=true);rt.settle_all();rt.frame(0.016);
+    let (after,bare)=job239_drawn_code(&rt,lang,source);
+    assert_eq!(before,after,"same source box stays put");
+    assert_eq!(colored.iter().map(|g|g.0).collect::<Vec<_>>(),bare.iter().map(|g|g.0).collect::<Vec<_>>());
+    expect(&bare.iter().map(|g|g.1).collect::<Vec<_>>(),css_ink("foreground",true),"a new live block cannot inherit finished ink");
 }
 
 #[test]
