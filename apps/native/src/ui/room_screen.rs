@@ -1759,6 +1759,7 @@ struct BuiltAnswer<'a> {
 }
 
 const ROOM_POSTHEAD_HEIGHT: f32 = 38.0; // shell.css:4518–4531
+const ROOM_POSTHEAD_PIP_DIAMETER: f32 = 7.0; // shell.css:4571–4580
 
 fn view_post(
     s: &State,
@@ -1915,7 +1916,7 @@ fn view_post(
         pip = pip.hover_group().group_opacity(rest, hovered);
         if let Some((fill, edge)) = mark {
             pip = pip.child(el().key(format!("room-posthead-pip-{}-{}", post.post_id, st.teammate_id))
-                .size(7.0,7.0).radius(crate::look::shape::disc_radius(7.0)).fill(fill).border(1.0,edge)
+                .size(ROOM_POSTHEAD_PIP_DIAMETER, ROOM_POSTHEAD_PIP_DIAMETER).radius(crate::look::shape::disc_radius(ROOM_POSTHEAD_PIP_DIAMETER)).fill(fill).border(1.0,edge)
                 .absolute(20.0,20.0).a11y_hidden());
         }
         face_strip = face_strip.child(pip);
