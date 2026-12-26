@@ -273,6 +273,14 @@ fn job233_scout_settings_controls_use_compact_control_seats() {
         let words=rt.elements().into_iter().find(|words|words.path.starts_with(&format!("{}/",e.path)) && words.text.as_deref()==e.label.as_deref()).unwrap();
         assert!((e.target[2]-words.target[2]-14.0).abs()<0.6,"{:?} around {:?}",e.target,words.target);
         assert_eq!(words.text_style,Some(l.ty.control));
+        // Compare the actual painted box, not merely the declared control type.
+        let painted=rt.instances.iter().find(|i| i.params[1]!=rune::render::KIND_GLYPH
+            && i.rect.iter().zip(e.rect).all(|(a,b)| (a-b).abs()<0.75)
+            && i.border.iter().zip(l.c("border-control").premul(1.0)).all(|(a,b)| (a-b).abs()<0.001))
+            .expect("compact boxed control paints its own edge");
+        assert_eq!(painted.params[0],1.0);
+        assert!((painted.rect[2]-words.rect[2]-14.0).abs()<0.6,"painted {:?} around {:?}",painted.rect,words.rect);
+
     }
     assert!((change.target[0]-look.target[0]-look.target[2]-6.0).abs()<0.6);
     click_key(&mut rt,"scout-saw-open");
