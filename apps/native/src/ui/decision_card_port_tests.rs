@@ -401,7 +401,8 @@ fn the_decision_header_is_as_tall_as_a_row_lined_up_on_the_baseline() {
             let title = TextStyle { weight: 600.0, ..type_::said(px("var(--lc-text-body)")) };
             let meta = type_::said(px("var(--lc-text-mono-caption)")).mono();
             col().w_full().child(row().key("head").w_full().items_baseline()
-                .child(text("Wren needs a decision to continue").font(title))
+                .child(row().center_y().child(rune::icon(&crate::look::icons::DIFF, 13.0))
+                    .child(text("Wren needs a decision to continue").font(title)))
                 .child(text(*standing).font(meta)))
         }, (800.0, 600.0), Env::new(dark, 1.0), fonts);
         reference.frame(0.0);

@@ -230,9 +230,10 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let card_gap = l.t.px("space-4");
     let title_font = rune::TextStyle { weight: 600.0, ..decision_text(l.t.px("text-body")) };
     let standing_font = decision_text(l.t.px("text-mono-caption")).mono();
+    // The title is a flex row there, so its baseline is its first item's: the bottom edge of the 13-point icon.
     let head_h = {
-        let (a, b) = (rune::text::line_descent(title_font), rune::text::line_descent(standing_font));
-        (title_font.line_px() - a).max(standing_font.line_px() - b) + a.max(b)
+        let (under_icon, b) = ((title_font.line_px() - 13.0) / 2.0, rune::text::line_descent(standing_font));
+        (title_font.line_px() - under_icon).max(standing_font.line_px() - b) + under_icon.max(b)
     };
     let head = row()
         .key("decision-head")
