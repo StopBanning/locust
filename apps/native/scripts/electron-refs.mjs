@@ -349,6 +349,14 @@ const TURNS = {
       ['run.completed', {}]
     ]
   },
+  // scenes.rs thread_host_failure_scene: the turn stopped on Locust's own side, after a first sentence.
+  'host-failure': {
+    at: '2026-11-08T21:24:00.000Z',
+    prompt: 'Read the notes.',
+    phase: 'failed',
+    hostFailure: 'The connection to Codex dropped before it finished. Nothing it had done was undone.',
+    events: [['run.started', {}], reply('reply-host', 'Reading the notes now.')]
+  },
   // scenes.rs thread_end_scene: a finished Claude Code turn with 7 changed files (including new, deleted, and
   // unreported counts), a turn-owned memory, and an adapter diagnostic.
   end: {
@@ -500,6 +508,7 @@ const SCENES = {
   // attached_files_scene). A press on a tile is a decided difference; how it looks is not.
   'attached-files': { theme: 'dark', turn: 'attachment', attach: true, go: ['open-attachment', 'attach-files'] },
   'attached-files-light': { theme: 'light', turn: 'attachment', attach: true, go: ['open-attachment', 'attach-files'] },
+  'thread-host-failure': { theme: 'dark', turn: 'host-failure', go: ['open-host-failure'] },
   // A finished turn that changed files and remembered a thing (scenes.rs thread_end_scene).
   'thread-end': { theme: 'dark', turn: 'end', go: ['open-end'] },
   // A finished turn's files card in the order made, Open/Copy/Show on each counted file (scenes.rs thread_files_scene).
@@ -698,6 +707,7 @@ if (scene.turn) {
   const turn = TURNS[scene.turn]
   const began = turn.at ? new Date(turn.at) : turn.events[0][2] === undefined ? new Date() : new Date(Date.now() - turn.events[0][2] * 60000)
   missions.unshift(mission('synthetic-ledger', 'codec', turn.prompt, turn.phase ?? (turn.live ? 'interrupted' : 'completed'), began.toISOString(), turn.events, turn.sourceAdapter ?? 'made-up', turn.workspaceId ?? WS))
+  if (turn.hostFailure) missions[0].hostFailureMessage = turn.hostFailure
   if (turn.live) live.push('synthetic-ledger')
 }
 const owners = Object.fromEntries(missions.map((m) => [m.missionId, RECENT.find((r) => r[0] === m.missionId)?.[1] ?? 'codec']))
@@ -948,6 +958,7 @@ const STEPS = {
   'open-stopped': ['Check the project and run its tests.'],
   'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
   'open-attachment': ['Summarize it.'],
+  'open-host-failure': ['Read the notes.'],
   'attach-files': ['Attach files or choose a folder', 'Attach files'],
   'open-end': ['Update the receipt fixtures and summarize what changed.'],
   'open-folder': ['Check the build in Codex.'],

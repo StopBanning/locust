@@ -2647,6 +2647,37 @@ pub(super) fn thread_attachment_scene(s: &mut State) {
 }
 
 #[cfg(any(test, feature = "tooling"))]
+/// A turn that stopped on Locust's own side after a first sentence, beside electron-refs.mjs's `host-failure` turn.
+pub(super) fn thread_host_failure_scene(s: &mut State) {
+    thread_attachment_scene(s);
+    let prompt = "Read the notes.";
+    let at = "2026-11-08T21:24:00.000Z";
+    let why = "The connection to Codex dropped before it finished. Nothing it had done was undone.";
+    let mut transcript = ledger::Transcript::default();
+    transcript.apply(vec![
+        serde_json::json!({"event": {"sequence": 0, "type": "run.started", "occurredAt": at, "payload": {}}}),
+        serde_json::json!({"event": {"sequence": 1, "type": "message.delta", "occurredAt": at,
+            "payload": {"itemId": "reply-host", "operation": "replace", "text": "Reading the notes now.", "final": true}}}),
+        serde_json::json!({"recordType": "mission.host_failure", "occurredAt": at,
+            "failure": {"code": "runtime-transport-failed", "message": why, "occurredAt": at}}),
+    ]);
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.items = vec![ledger::Item::User(prompt.into())];
+        pane.items.extend(transcript.items);
+        pane.snapshot.items = pane.items.clone();
+        pane.snapshot.failed = true;
+        pane.snapshot.host_card = Some(why.into());
+        for meta in &mut pane.snapshot.turn_metas {
+            meta.prompt = prompt.into();
+        }
+    }
+    if let Some(row) = s.recent.first_mut() {
+        row.title = prompt.into();
+        row.state = "failed".into();
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
 /// Three files waiting above the message box, beside electron-refs.mjs's `attached-files`: words, a picture, and one
 /// brought in from outside the folder.
 pub(super) fn attached_files_scene(s: &mut State) {

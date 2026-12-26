@@ -309,7 +309,7 @@ pub(super) fn persistence_card(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::of(p);
     let gap = l.t.px("space-5");
     let small = l.t.px("space-3");
-    let mut body = col().w_full().px(gap).pb(gap)
+    let mut body = col().w_full()
         .child(text(failure.sentence.clone()).font(type_::BODY).color(l.c("text-secondary")).wrap_anywhere().mb(gap));
     // shell.css:18111–18143 and tokens.css:565–568. The grid label column
     // uses the widest label (NOT UNDONE, or AT RISK before admission).
@@ -350,13 +350,40 @@ pub(super) fn persistence_card(s: &State, p: &Palette) -> Option<El> {
         body = body.child(row().w_full().gap(small).center_y().flex_wrap().mt(small)
             .child(button).child(text(label).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).shrink().wrap_anywhere().selectable(true)));
     }
-    let card = col().key("ledger-persistence-card").w_full()
+    Some(red_card("ledger-persistence-card", locust_core::ledger_failure::TITLE, body, &l))
+}
+
+/// Whether this note is the host's word on why the newest turn ended (Thread.tsx:1972, 2050-2057). The agent's own
+/// last word and its notices are lines (missionView.ts:4186-4197).
+pub(super) fn ended_the_run(s: &State, items: &[Item], index: usize) -> bool {
+    let Item::Note { level, text } = &items[index] else { return false };
+    s.ledger.as_ref().is_some_and(|pane| {
+        let snap = &pane.snapshot;
+        level == "error" && snap.failed && !snap.running && snap.host_card.as_deref() == Some(text.as_str())
+            && turn_of(items, index).end == items.len()
+    })
+}
+
+/// "The run could not continue", and why in the host's own words (Thread.tsx:2050-2057). `press` is
+/// the one thing the person can do about it.
+pub(super) fn could_not_continue(why: &str, press: Option<El>, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let mut body = col().w_full().gap(l.t.px("space-3"))
+        .child(text(why.to_owned()).font(type_::BODY).color(l.c("text-secondary")).w_full().wrap_anywhere().selectable(true));
+    if let Some(press) = press { body = body.child(row().child(press)); }
+    red_card("run-could-not-continue", "The run could not continue", body, &l)
+}
+
+/// `.lc-card.is-terminal.is-red` with its head and body (shell.css:1890-1957).
+fn red_card(key: &str, title: &str, body: El, l: &crate::look::controls::Look) -> El {
+    let (gap, small) = (l.t.px("space-5"), l.t.px("space-3"));
+    let card = col().key(key.to_owned()).w_full()
         .fill(l.c("red-tint")).border(1.0, l.c("red-border")).border_layout().radius(l.t.px("radius-card"))
         .child(row().w_full().gap(small).center_y().px(gap).py(l.t.px("space-4"))
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 13.0, Some(l.c("text-primary"))))
-            .child(text(locust_core::ledger_failure::TITLE).font(l.ty.control).color(l.c("text-primary")).shrink().wrap()))
-        .child(body);
-    Some(l.t.shadows("shadow-terminal").into_iter().fold(card, El::box_shadow))
+            .child(crate::look::controls::glyph(l, &crate::look::icons::SHIELD, 13.0, Some(l.c("text-primary"))))
+            .child(text(title.to_owned()).font(l.ty.control).color(l.c("text-primary")).shrink().wrap()))
+        .child(col().w_full().px(gap).pb(gap).child(body));
+    l.t.shadows("shadow-terminal").into_iter().fold(card, El::box_shadow)
 }
 
 /// `DiagnosticLine`: the notice's sentence beside the card rule, the shield before it, nothing like "error:" in
