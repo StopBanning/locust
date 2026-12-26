@@ -522,3 +522,16 @@ fn the_default_general_sections_keep_their_controls_inside_the_pane_at_minimum_w
         }
     }
 }
+
+#[test]
+fn job232_short_workspace_uses_the_same_card_measure_as_the_other_pane(){
+    let mut rt=Box::new(window(SettingsPageId::Workspace,true,FontSmoothing::Off));
+    rt.update(|s,tx|{crate::settings_reference_scenes::workspace(s);s.settings_panel.landed=(Some(SettingsPageId::Workspace),None);tx.instant();});
+    rt.frame(0.016);
+    let work=element(&rt,"settings-project-card").rect;
+    rt.update(|s,tx|{crate::settings_reference_scenes::agents(s);s.settings_panel.landed=(Some(SettingsPageId::Runtimes),None);tx.instant();});
+    rt.frame(0.016);
+    let agents=element(&rt,"agents-settings-list").rect;
+    near(work[0],agents[0]);
+    near(work[2],agents[2]);
+}

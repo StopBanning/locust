@@ -276,7 +276,7 @@ pub(super) fn settings_section(s: &State, p: &Palette) -> El {
         .font(type_::TITLE.lh(type_::TITLE.size * 1.55)).color(l.c("text-primary"));
     crate::settings_panel::components::settings_box(&l, "settings-connectors-box",
         col().w_full().child(heading.mb(4.0)).child(lede.mb(10.0)).child(explanation(s, &l))
-            .child(line.mt(4.0)).child(section(s, p)))
+            .child(line.mt(l.t.px("space-4"))).child(section(s, p)))
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {

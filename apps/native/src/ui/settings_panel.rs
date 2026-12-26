@@ -2373,8 +2373,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let nav = col().key("settings-nav").role("navigation").label("Settings sections")
         .w(208.0).min_h(0.0).h_full().scroll(ScrollSpec { stick_bottom: false })
         .wheel_soft_stop().auto_scrollbar_lane(scrollbar.strip()).child(nav);
+    // A short Workspace page used to gain a full scrollbar lane over
+    // the other Settings cards. Keep that lane reserved there even while
+    // it fits (shell.css:6029–6036; Job232 corrects the width jump).
+    let workspace_lane=if page==Some(SettingsPageId::Workspace){scrollbar.strip()}else{0.0};
     let mut content = col().key("settings-pane").grow(1.0).min_h(0.0).min_w(0.0).h_full()
-        .pr(css.px("space-6")).scroll(ScrollSpec { stick_bottom: false }).wheel_soft_stop().auto_scrollbar_lane(scrollbar.strip());
+        .pr(css.px("space-6")+workspace_lane).scroll(ScrollSpec { stick_bottom: false }).wheel_soft_stop()
+        .auto_scrollbar_lane(if workspace_lane>0.0 {0.0}else{scrollbar.strip()});
     if let Some(page) = page {
         content = content.child(col().w_full().children(page_heading(page, &l)).child(page_body(s, p, page)).pb(22.0));
     }
