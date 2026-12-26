@@ -782,6 +782,14 @@ struct Job236Rates {
     still_loops: BTreeMap<String, usize>,
     still_live_due: usize,
     still_animating: usize,
+    clock_changes: usize,
+    clock_commits: u64,
+    animation_lanes: BTreeMap<&'static str, usize>,
+    still_animation_lanes: BTreeMap<&'static str, usize>,
+    loop_owners: BTreeMap<(String, &'static str), usize>,
+    still_loop_owners: BTreeMap<(String, &'static str), usize>,
+    track_owners: BTreeMap<(String, u16), usize>,
+    still_track_owners: BTreeMap<(String, u16), usize>,
 }
 #[inline(never)]
 fn job236_thread_window(thinking: bool) -> Box<Runtime<State>> {
@@ -796,6 +804,13 @@ fn job236_thread_window(thinking: bool) -> Box<Runtime<State>> {
             crate::scenes::live_event("run.started", serde_json::json!({})),
         ], 23);
     }
+    // The elapsed caption previously followed real wall seconds while this
+    // measurement advanced virtual animation time. A slower test run would
+    // count more caption rebuilds for the same nominal 3.5 seconds.
+    let started = chrono::DateTime::parse_from_rfc3339(
+        &s.ledger.as_ref().unwrap().snapshot.live.as_ref().unwrap().started_at
+    ).unwrap().timestamp_millis();
+    s.scene_live_now_ms = Some(started + 23_000);
     let mut rt = Box::new(Runtime::with_text(s, crate::view, (1215.0, 800.0),
         rune::Env::new(true, 1.0), rune::text::TextSystem::new(look::BASE_FONTS, look::FAMILIES)));
     rt.pointer_leave();
@@ -813,6 +828,7 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
     let mut out = Job236Rates::default();
     let mut previous = paint_signature(rt);
     let mut next_arrival = start + 0.10;
+    let live_clock = rt.state.scene_live_now_ms;
     let bounce_phase = |rt: &Runtime<State>| rt.elements().into_iter()
         .find(|e| !e.exiting && e.path.contains("/home-card-argon/") && e.loop_phase.is_some())
         .and_then(|e| e.loop_phase);
@@ -843,7 +859,16 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
         out.animating += usize::from(moving);
         out.loop_due += usize::from(rt.wake_audit_deadlines()[2].is_some_and(|at| at <= next + 1e-8));
         let delta = next - rt.clock;
+        if let Some(at) = live_clock {
+            rt.state.scene_live_now_ms = Some(at + ((next - start) * 1000.0).round() as i64);
+        }
+        let before_second = rt.state.live_clock_shown;
+        let before_commits = rt.stats.commits;
         let (_, requests) = frame(rt, delta);
+        if before_second != rt.state.live_clock_shown {
+            out.clock_changes += 1;
+            out.clock_commits += rt.stats.commits - before_commits;
+        }
         let phase = bounce_phase(rt);
         let still = matches!((previous_phase, phase), (Some(a), Some(b)) if a <= b && a >= 0.46);
         previous_phase = phase;
@@ -853,6 +878,23 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
             out.still_frames += 1;
             out.still_live_due += usize::from(live);
             out.still_animating += usize::from(moving);
+        }
+        for lane in rt.wake_audit_animations() {
+            *out.animation_lanes.entry(lane).or_default() += 1;
+            if still { *out.still_animation_lanes.entry(lane).or_default() += 1; }
+        }
+        for (path, lane) in rt.wake_audit_loop_owners() {
+            *out.loop_owners.entry((path.to_owned(), lane)).or_default() += 1;
+            if still { *out.still_loop_owners.entry((path.to_owned(), lane)).or_default() += 1; }
+        }
+        if rt.wake_audit_animations().contains(&"tracks") {
+            for (track,node,prop) in rt.scene.store().touched_tracks() {
+                if !rt.scene.store().is_active(track) { continue; }
+                if let Some((path,_)) = rt.element_path(node) {
+                    *out.track_owners.entry((path.to_owned(), prop.0)).or_default() += 1;
+                    if still { *out.still_track_owners.entry((path.to_owned(), prop.0)).or_default() += 1; }
+                }
+            }
         }
         for (file,line,paint,delay) in requests {
             let suffix = file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(file,|(_,p)|p),|(_,p)|p);
@@ -891,12 +933,20 @@ fn job236_count_every_working_window_owner_at_real_deadlines() {
         eprintln!("JOB236_HOME {out:?}");
         assert!(out.span > 1.0 && out.paints > 10);
         assert!(out.still_span > 0.5 && out.still_frames > 0, "the working wrapper's actual stationary interval was measured");
+        if std::env::var_os("JOB237_C_MEASURE_BASELINE").is_none() {
+            assert!(out.still_loop_owners.keys().any(|(path,lane)| path.contains("home-cover-bot-wren") && *lane == "authored-step"),
+                "the actual cover character sleeps to its next authored float step");
+            assert!(!out.still_loop_owners.keys().any(|(path,lane)| path.contains("home-cover-bot-wren") && *lane == "display"),
+                "the cover staircase cannot own a display-link frame");
+        }
     }
     {
         let mut rt = job236_thread_window(true);
         let out = job236_count_rate(&mut rt, false);
         eprintln!("JOB236_THINKING {out:?}");
         assert!(out.span > 1.0 && out.paints > 10);
+        assert!(out.clock_changes >= 2 && out.clock_changes <= 5, "the actual caption follows the test's virtual seconds");
+        assert!(out.clock_commits >= out.clock_changes as u64, "a visible second changing is a legitimate rebuild");
     }
     {
         let mut rt = job236_thread_window(false);
