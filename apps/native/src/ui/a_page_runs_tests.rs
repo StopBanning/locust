@@ -320,11 +320,13 @@ fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
     press(&mut rt, &group);
     settle_comparison(&mut rt);
     assert!(texts(&rt).contains("index.html"));
-    assert!(!a_diff_is_open(&texts(&rt)), "the same page stays folded below");
-    let file = rt.elements().into_iter().find(|e| e.label.as_deref().is_some_and(|label| label.starts_with("index.html ADDED"))).expect("its file row");
+    let file = rt.elements().into_iter().find(|e| !e.exiting && e.label.as_deref().is_some_and(|label| label.starts_with("index.html ADDED"))
+        && e.key.as_deref().is_some_and(|key| key.contains("compare-said-a/"))).expect("its file row");
+    assert_eq!(file.expanded, Some(false), "the pinned page itself stays folded below (other files may open normally)");
     let key = file.key.unwrap();
     press(&mut rt, &key);
     settle_comparison(&mut rt);
+    assert_eq!(rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str())).unwrap().expanded, Some(true));
     assert!(a_diff_is_open(&texts(&rt)), "the person may expressly open its change");
     assert_eq!(actual_pages(&rt.state).len(), 3, "opening the source does not run a second page");
 }
@@ -373,7 +375,7 @@ fn comparison_stage_reuses_capacity_and_refuses_the_next_page() {
     settle_comparison(&mut rt);
     assert_eq!(crate::invariants::lock(rt.state.page_cards.host().unwrap()).tabs.len(), 32);
     assert_eq!(actual_pages(&rt.state).len(), 2, "the next page cannot open a second host");
-    assert!(texts(&rt).contains("Close a browser tab before opening another."));
+    assert!(texts(&rt).contains("Close a browser tab before opening another."), "{}", texts(&rt));
 }
 
 #[test]
@@ -393,7 +395,7 @@ fn comparison_page_cannot_use_an_unrecorded_copy_or_outside_path() {
     assert_eq!(pages.len(), 1, "the other column's authority cannot be widened");
     assert_eq!(rt.state.view_memo.drawn_pages().len(), 2, "a different admitted cwd cannot register a page at all");
     assert_eq!(pages[0].1, b"<h1>Page a</h1>");
-    assert!(texts(&rt).contains("The page's folder could not be checked."));
+    assert!(texts(&rt).contains("The page's folder could not be checked."), "{}", texts(&rt));
 }
 
 #[test]
@@ -408,7 +410,7 @@ fn comparison_stage_checks_the_durable_slot_after_the_draw() {
     rt.update(|s, _| s.compare.snapshots.get_mut("madeup_c_0").unwrap().running = false);
     settle_comparison(&mut rt);
     assert_eq!(actual_pages(&rt.state).len(), 2);
-    assert!(texts(&rt).contains("The page's folder could not be checked."));
+    assert!(texts(&rt).contains("The page's folder could not be checked."), "{}", texts(&rt));
 }
 
 #[test]
@@ -419,7 +421,7 @@ fn comparison_stage_does_not_treat_an_unreadable_record_as_its_old_view() {
     rt.update(|s, _| s.compare.snapshots.get_mut("madeup_c_0").unwrap().running = false);
     settle_comparison(&mut rt);
     assert_eq!(actual_pages(&rt.state).len(), 2);
-    assert!(texts(&rt).contains(locust_core::compare::UNREADABLE));
+    assert!(texts(&rt).contains(locust_core::compare::UNREADABLE), "{}", texts(&rt));
 }
 
 #[test]

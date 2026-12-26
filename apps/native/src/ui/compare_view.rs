@@ -4777,6 +4777,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 let scroll = &mut s.compare.scroll;
                 scroll.columns[idx].foot_y = rect[1] + rect[3] + COLUMN_GAP;
                 scroll.columns[idx].place(scroll.port);
+                crate::page_card_ui::place(s);
                 tx.live_only();
             });
         let mut body = col()
@@ -4788,6 +4789,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 let scroll = &mut s.compare.scroll;
                 scroll.columns[idx].body = rect;
                 scroll.columns[idx].place(scroll.port);
+                crate::page_card_ui::place(s);
                 tx.live_only();
             })
             .children((!railed).then(|| column_answer(s, p, cmp, slot, newest_index, format!("compare-said-{letter}"), &col_names[idx], kept_page_name(cmp, &col_names))));
@@ -4907,6 +4909,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             let scroll = &mut s.compare.scroll;
             scroll.columns[idx].cell_y = rect[1] - COLUMN_PADDING;
             scroll.columns[idx].place(scroll.port);
+            crate::page_card_ui::place(s);
             tx.live_only();
         }));
         cols_row = cols_row.child(cell.children((!railed).then_some(body)));
@@ -5535,6 +5538,17 @@ impl PageOwner {
             mission: mission.to_owned(), cwd, workspace: meta.workspace_id.clone(), folder, copied, kept })
     }
     pub(super) fn mission(&self) -> &str { &self.mission }
+
+    /// Only the newest row's body slides below the pinned column heads.
+    /// Its natural scroll-layout rectangle is translated by the same live
+    /// value as the cell's children (the earlier rows have no such shift).
+    pub(super) fn body_shift(&self, s: &State) -> f32 {
+        let Some(compare) = s.compare.compares.iter().find(|cmp| self.record_matches(cmp)) else { return 0.0 };
+        if compare.slots.iter().map(|slot| slot.mission_ids.len()).max() != Some(self.at + 1) { return 0.0; }
+        compare.slots.iter().position(|slot| slot.slot == self.slot)
+            .map_or(0.0, |idx| s.compare.scroll.columns[idx].body_shift.get()[1])
+    }
+
 
     fn record_matches(&self, compare: &Compare) -> bool {
         compare.compare_id == self.compare

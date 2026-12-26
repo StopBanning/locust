@@ -280,7 +280,6 @@ fn stage_owned(s: &State, key: &str, drawn: Drawn, wait: impl Fn(&str) -> El) ->
     // Under the web view for as long as there is one, so that it only ever has to go, or come back.
     let frame = frame.child(el().key(format!("{key}/still")).absolute(0.0, 0.0).w_full().h_full().pixels(&held.pixels).a11y_hidden());
     let at = key.to_owned();
-    let compare = drawn.owner.comparison.is_some();
     let layout = move |s: &mut State, rect, tx: &mut Tx| {
         let moved = s.page_cards.rects.insert(at.clone(), rect) != Some(rect);
         let settled = s.page_cards.cards.get(&at).is_some_and(|card| match card.shown {
@@ -294,7 +293,11 @@ fn stage_owned(s: &State, key: &str, drawn: Drawn, wait: impl Fn(&str) -> El) ->
         }
         tx.live_only();
     };
-    let frame = if compare { frame.on_drawn_layout_tx(layout) } else { frame.on_layout_tx(layout) };
+    // Scroll layout is delivered during the glide, and on the first
+    // layout when a previously running cell gains its page. Compare adds
+    // the live body shift when placing the stage, rather than waiting
+    // until a drawn-layout spring has settled.
+    let frame = frame.on_layout_tx(layout);
     Some(Stage::Frame { frame, running })
 }
 
@@ -333,8 +336,14 @@ fn through(s: &State, owner: &Owner) -> [f32; 4] {
 }
 
 /// The part of the window where the page in this card, or its picture, shows.
+fn page_rect(s: &State, key: &str, owner: &Owner) -> Option<[f32; 4]> {
+    let mut rect = *s.page_cards.rects.get(key)?;
+    if let Some(comparison) = &owner.comparison { rect[1] += comparison.body_shift(s); }
+    Some(rect)
+}
+
 fn seen(s: &State, key: &str, owner: &Owner) -> Option<[f32; 4]> {
-    let place = Place { rect: *s.page_cards.rects.get(key)?, through: viewport(s, owner) };
+    let place = Place { rect: page_rect(s, key, owner)?, through: viewport(s, owner) };
     place.cut().map(|(seen, _)| seen)
 }
 
@@ -496,7 +505,7 @@ pub(super) fn place(s: &State) {
             Gives::Strip => through(s, &card.drawn.owner),
             Gives::All => [whole[0], whole[1], 0.0, 0.0],
         };
-        Some((tab, Place { rect: *s.page_cards.rects.get(key)?, through }))
+        Some((tab, Place { rect: page_rect(s, key, &card.drawn.owner)?, through }))
     }).collect();
     crate::invariants::lock(&host).places = Some(places);
     #[cfg(target_os = "macos")]
