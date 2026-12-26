@@ -711,7 +711,7 @@ pub fn send_circle(l: &Look, state: SendState, label: &str) -> El {
             glyph(l, &super::icons::ARROW_UP, SEND_ARROW_SIZE, Some(ink)).key("send-arrow")
         }
     };
-    let e = row().w(SEND_SIZE).h(SEND_SIZE).center().fill(fill);
+    let mut e = row().w(SEND_SIZE).h(SEND_SIZE).center().fill(fill);
     e = match state {
         SendState::Stop => e
             .radius(crate::look::shape::CONTROLS_SEND_CIRCLE_PILL)
