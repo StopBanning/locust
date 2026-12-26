@@ -48,12 +48,17 @@ pub(crate) fn reply_scopes(language: Option<&str>, code: &str) -> Vec<rune_kit::
     use rune_kit::syntax::{Paint, Syntax};
     let is = |names: &[&str]| language.is_some_and(|lang| names.iter().any(|name| lang.eq_ignore_ascii_case(name)));
     if is(&["html", "htm", "xml", "svg"]) {
-        let mut spans = rune_kit::syntax::html_source(code);
-        if is(&["xml", "svg"]) {
-            // Attribute assignment is plain in XML, unlike HTML.
-            spans.retain(|(r, p)| *p != Paint::Kind(Syntax::Keyword) || &code[r.clone()] != "=");
-        }
-        return spans;
+        // Replace the built-in cache entry with a source-scope entry in
+        // the same bounded Rune Kit cache. A file view can ask for the
+        // same text again on its next draw; do not scan it each time.
+        return rune_kit::syntax::Highlighter::new(|language, code| {
+            let mut spans = rune_kit::syntax::html_source(code);
+            if language.is_some_and(|lang| ["xml", "svg"].iter().any(|name| lang.eq_ignore_ascii_case(name))) {
+                // Attribute assignment is plain in XML, unlike HTML.
+                spans.retain(|(r, p)| *p != Paint::Kind(Syntax::Keyword) || &code[r.clone()] != "=");
+            }
+            spans
+        }).highlight(language, code).to_vec();
     }
     // An ordinary cached scanner still supplies the scopes. For diff, edit
     // the output copy in-place: no second allocation or text scan.
