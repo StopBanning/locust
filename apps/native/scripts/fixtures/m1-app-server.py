@@ -38,7 +38,7 @@ no_model = scenario in ('no-model', 'cards-carry-default')
 first_hour = scenario in ('first-hour', 'resume-first-hour')
 if approving or scenario in ('resume-undone', 'resume-model-effort') or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
     base = 'success'
-SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached', 'cards-carry-default')) else 'read-only'
+SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-point-walk', 'cards-attached', 'cards-carry-default')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
 if scenario == 'auto':
     SANDBOX = 'danger-full-access'
@@ -244,6 +244,20 @@ for line in sys.stdin:
                 with open('sent.txt', 'w') as f:
                     f.write(words)
                 reply = 'Read them.'
+            elif scenario == 'cards-point-walk':
+                if is_resumed_turn:
+                    assert 'About this part of fixture.html:' in words and '<h1>Fixture heading</h1>' in words and 'Keep the heading.' in words, words
+                    reply = 'I kept the heading.'
+                else:
+                    assert words.endswith('Make a fixture page.'), words
+                    os.makedirs('docs', exist_ok=True)
+                    source = '<!doctype html>\n<h1>Fixture heading</h1>\n'
+                    with open('docs/fixture.html','w') as made:
+                        made.write(source)
+                    changes = [{'path':'docs/fixture.html','kind':{'type':'add'},'diff':'@@ -0,0 +1,2 @@\n+<!doctype html>\n+<h1>Fixture heading</h1>\n'}]
+                    item(False,id='point-file',type='fileChange',changes=changes)
+                    item(True,id='point-file',type='fileChange',changes=changes,status='completed')
+                    reply = 'The fixture page is ready.'
             elif scenario == 'cards-reference-walk':
                 folder = os.path.realpath(os.path.join(os.path.dirname(os.getcwd()), 'reference-notes'))
                 if words.endswith('Read the second folder.'):

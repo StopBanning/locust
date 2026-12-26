@@ -387,3 +387,60 @@ fn change_look(keyboard: bool) {
 fn job242_b1_look_pointer() { if !in_child("job242_b1_look_pointer") { change_look(false); } }
 #[test]
 fn job242_b1_look_keyboard() { if !in_child("job242_b1_look_keyboard") { change_look(true); } }
+
+// The reply's activity file opens the real FileViewer. Only the embedded
+// page offers Point: a normal text file has no such control in Electron.
+fn reply_page_note(keyboard: bool) {
+    use crate::browser::Command;
+    use locust_core::browser_point::PointAnswer;
+    let (dirs, store, _hook, mut rt)=fixture("accept-edits","cards-point-walk");
+    enter_message(&mut rt,"Make a fixture page.",keyboard);
+    pump(&mut rt,"page recorded",|s|idle(s,1));
+    settle(&mut rt);
+    let file = dirs.0.join("work/docs/fixture.html");
+    let original = std::fs::read(&file).unwrap();
+    let mut open = rt.elements().into_iter().find(|e| !e.exiting && e.label.as_deref()==Some("Open docs/fixture.html")).and_then(|e|e.key);
+    if open.is_none() {
+        // The actual step group can be folded, offering the activity rows only once expanded.
+        let step = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|k|k.starts_with("activity-group-")) && e.role=="button").and_then(|e|e.key);
+        if let Some(step)=step { activate(&mut rt,&step,keyboard); }
+        open=rt.elements().into_iter().find(|e| !e.exiting && e.label.as_deref()==Some("Open docs/fixture.html")).and_then(|e|e.key);
+    }
+    activate(&mut rt,&open.expect("the reply names an openable file"),keyboard);
+    pump(&mut rt,"isolated page loaded",|s|s.file_view.as_ref().is_some_and(|(t,_)|t.path.ends_with("fixture.html")));
+    settle(&mut rt);
+    assert!(rt.find("file-reader/frame").is_some());
+    let host = crate::file_view_page::test_host(&rt.state).unwrap().clone();
+    let take = || crate::invariants::lock(&host).tabs.first_mut().unwrap().commands.drain(..).collect::<Vec<_>>();
+    let loaded = take().into_iter().find_map(|c|if let Command::Load(address)=c{Some(address)}else{None}).expect("one local preview load");
+    assert!(loaded.starts_with("locust-page://")&&loaded.ends_with("/fixture.html"),"{loaded}");
+    activate(&mut rt,"file-reader/point",keyboard);
+    settle(&mut rt);
+    assert!(focused(&rt,"file-reader/frame"));
+    seen(&rt,"Click a part of the page to ask about it. Esc stops.");
+    let [Command::Point{reply}]:[Command;1]=take().try_into().expect("one pointed-page request") else {panic!("not Point")};
+    let raw=json!({"selector":"h1","html":"<h1>Fixture heading</h1>","rect":{"x":4,"y":4,"width":70,"height":15},"viewport":{"width":520,"height":590}});
+    let picked=locust_core::browser_point::read_browser_point(&raw,&loaded).unwrap();
+    reply.send(PointAnswer::Picked{point:picked.point,png:None}).unwrap();
+    pump(&mut rt,"pointed part handed back",|s|s.draft.text.contains("Fixture heading"));
+    settle(&mut rt);
+    assert!(rt.find("file-reader/pagehint").is_none());
+    assert!(rt.state.draft.text.contains("About this part of fixture.html:"));
+    // Add a note through the actual message field, not a direct draft write.
+    if keyboard { tab_to(&mut rt,"composer"); } else { click(&mut rt,"composer"); }
+    assert!(focused(&rt,"composer"));
+    key(&mut rt,Key::End);
+    rt.paste("\n\nKeep the heading.");
+    rt.frame(0.016);
+    if keyboard { key(&mut rt,Key::Enter); } else { activate(&mut rt,"send",false); }
+    pump(&mut rt,"the note reached the fake",|s|idle(s,2));
+    assert!(has_answer(&rt.state,"I kept the heading."));
+    settle(&mut rt);
+    seen(&rt,"I kept the heading.");
+    assert_eq!(std::fs::read(&file).unwrap(),original);
+    assert_eq!(first_records(&store).len(),2);
+}
+#[test]
+fn job242_b1_reply_page_note_pointer() { if !in_child("job242_b1_reply_page_note_pointer") { reply_page_note(false); } }
+#[test]
+fn job242_b1_reply_page_note_keyboard() { if !in_child("job242_b1_reply_page_note_keyboard") { reply_page_note(true); } }
