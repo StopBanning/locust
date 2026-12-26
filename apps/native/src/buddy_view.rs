@@ -108,8 +108,8 @@ fn pet(s: &State, light_theme: bool) -> El {
         _ => None,
     };
     let drawing = buddy.unwrap_or_else(|| match (s.pet_image(), s.ghost_activity()) {
-        (Some(image), _) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
-        (None, Some(activity)) => ghost(s, activity, light_theme),
+        (Some(image), _) => hung(s, el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit)),
+        (None, Some(activity)) => hung(s, ghost(s, activity, light_theme)),
         (None, None) => el().size(PET, PET),
     });
     // The ghost hops and flips up into the room above it; only the pet itself is pressed, so a click on the empty
@@ -117,8 +117,13 @@ fn pet(s: &State, light_theme: bool) -> El {
     // The ghost moves a fraction of a pixel a frame (the float, the rig's bob and tilt): snapped to whole device pixels
     // it stepped one pixel every six or seven frames, which read as ~9 frames a second (Colin, 2 Dec: "it doesn't even
     // look like it's at 15 frames"). Unsnapped it glides, as Electron's canvas draws it.
-    let slot = col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().pixel_snap(false).child(el().key(PET_KEY).size(PET, PET).live_offset(&s.float_offset).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_clicked).on_drag(buddy::pet_dragged));
+    let slot = col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().pixel_snap(false).child(el().key(PET_KEY).size(PET, PET).live_offset(&s.float_offset).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_clicked).on_drag(buddy::pet_dragged).on_hover_change(buddy::pet_hovered).on_pointer_move_local(buddy::pet_pointed_at));
     slot.children(hearts(s)).children(zs(s))
+}
+
+/// `drawing`, swinging from its head as it is carried.
+fn hung(s: &State, drawing: El) -> El {
+    el().size(PET, PET).origin(0.5, 0.2).rotate((s.hand_tilt_now() as f32).to_radians()).instant_changes().child(drawing)
 }
 
 /// The z's of a dozing pixel buddy, rising from beside its head.

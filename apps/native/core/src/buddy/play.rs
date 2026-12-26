@@ -61,6 +61,11 @@ const PEEK: Act = act("peek", ["o", "o"], Some(BotMood::Curious), Some(Glance { 
 const BACK: Act = act("back", ["^", "^"], Some(BotMood::Glad), None, 1_600);
 const DOZE: Act = Act { state: BotAvatarState::Sleeping, ..act("doze", ["c", "c"], None, None, 0) };
 
+/// The wide eyes of a ghost picked up and carried.
+pub fn carried_face() -> EverydayFace {
+    EverydayFace { eyes: Some(["o", "o"]), mood: Some(BotMood::Perked), key: "carried".into(), state: Some(BotAvatarState::Default), glance: None, lively: true }
+}
+
 /// A pat, and what its hearts are scattered by.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pat {
