@@ -229,3 +229,36 @@ fn job208_a_question_radio_says_which_answer_was_picked() {
     assert_eq!(checked(&rt, "question-q1-option-0"), Some(rune::accesskit::Toggled::False));
     assert_eq!(checked(&rt, "question-q1-option-1"), Some(rune::accesskit::Toggled::True));
 }
+
+// ApprovalCard.tsx:112–137, shell.css:18918–18974: actual radio surface,
+// key seat, type and chosen tint (not Decision cards).
+#[test]
+fn job232_runtime_question_draws_green_choices_and_real_keycaps(){
+    let mut rt=Box::new(window());
+    rt.update(|s,_| {
+        s.pending_approvals[0].questions[0].header=Some("Storage".into());
+        s.pending_approvals[0].questions[0].options[0].description=Some("Keep previous rows".into());
+    });
+    rt.frame(0.05);
+    let l=crate::look::controls::Look::new(true);
+    let keyed=|rt:&Runtime<State>,key:&str|rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some(key)).unwrap();
+    let first=keyed(&rt,"question-q1-option-0");
+    let key=keyed(&rt,"question-q1-key-0");
+    assert_eq!(first.fill,l.c("bg-raised-2"));
+    assert_eq!(first.border,l.c("border-control"));
+    assert_eq!(first.radius,l.t.px("radius-control"));
+    assert!((key.rect[2]-18.).abs()<0.5 && (key.rect[3]-18.).abs()<0.5);
+    assert!((key.rect[0]-first.rect[0]-9.).abs()<=1.0);
+    let words=rt.elements();
+    let label=words.iter().find(|e|e.text.as_deref()==Some("Postgres")).unwrap();
+    let desc=words.iter().find(|e|e.text.as_deref()==Some("Keep previous rows")).unwrap();
+    assert_eq!(label.text_style.unwrap().size,13.5);
+    assert_eq!(desc.text_style.unwrap().size,13.);
+    assert_eq!(desc.text_color,Some(l.c("text-muted")));
+    let (x,y)=rt.find("question-q1-option-0").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    assert_eq!(chosen(&rt,"q1").as_deref(),Some("Postgres"));
+    let first=keyed(&rt,"question-q1-option-0");
+    assert_eq!(first.fill,l.c("green-tint"));
+    assert_eq!(first.border,l.c("green"));
+}

@@ -388,6 +388,22 @@ pub(crate) fn dialog_frame(
 #[path = "dialog_frame_port_tests.rs"]
 mod dialog_frame_port_tests;
 
+// Chromium checkbox, as in FeedbackDialog.tsx:159; this is not a toggle or a radio.
+// Keep the whole labelled row as the keyboard and pointer target.
+pub(crate) fn form_checkbox(l: &Look, key: &str, words: &str, checked: bool, caption: El) -> El {
+    let mut box_ = row().key(format!("{key}-box")).size(13.0, 13.0).center()
+        .radius(crate::look::shape::FEEDBACK_DIALOG_CONVERSATION_CHECKBOX_BOX)
+        .fill(if checked { rune::color::hex("#0075ff").unwrap() } else { Color::WHITE })
+        .border(1.0, if checked { Color::TRANSPARENT } else { rune::color::hex("#767676").unwrap() })
+        .a11y_hidden();
+    if checked {
+        box_ = box_.child(rune::icon(&crate::look::icons::CHECK, 11.0).color(Color::WHITE));
+    }
+    row().key(key.to_owned()).gap(6.0).center_y().role("checkbox").label(words.to_owned())
+        .checked(checked).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(box_).child(caption)
+}
+
 /// A screen or section title, set as the wordmark: bold capitals spaced wide.
 pub fn title(l: &Look, words: &str) -> El {
     text(words.to_uppercase()).font(l.ty.title).color(l.c("text-primary"))

@@ -665,7 +665,7 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
             float("routine-templates-dialog", raised_2, |s| show(s, Page::Routines), |s| s.routines.templates_open = true),
             float("group-settings-dialog", raised_2, nothing, |s| s.group_settings.open = true),
             float("feedback-sheet", raised_2, nothing, |s| s.feedback_dialog.open = true),
-            float("save-record-dialog", palette_raised, nothing, |s| { crate::save_record::open(s, "m1"); }),
+            float("save-record-dialog", raised_2, nothing, |s| { crate::save_record::open(s, "m1"); }),
         ]),
         ".lc-palette" => Here(vec![float("command-palette", raised_2, nothing, |s| s.palette_open = true)]),
         ".lc-menu" => Here(vec![
@@ -693,8 +693,8 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
             float("sidebar-source-content", raised, crate::sidebar_sources_open_scene, nothing),
         ]),
         ".lc-slash" => Here(vec![
-            float("slash-menu", palette_raised, crate::composer_slash_scene, nothing),
-            float("at-menu", palette_raised, |s| { crate::composer_base_scene(s, false); s.draft.replace_text("@README"); }, nothing),
+            float("slash-menu", raised_2, crate::composer_slash_scene, nothing),
+            float("at-menu", raised_2, |s| { crate::composer_base_scene(s, false); s.draft.replace_text("@README"); }, nothing),
             float("room-mention-popup", palette_raised, a_room, |s| s.rooms.draft.replace_text("@")),
         ]),
         ".lc-picker" => Here(vec![float("model-picker", raised_2, crate::menu_model_scene, nothing)]),

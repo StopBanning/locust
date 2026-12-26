@@ -429,3 +429,30 @@ fn job211_record_writer_does_not_hold_the_window_and_wakes_its_receipt() {
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("save-record-status") && e.text.as_deref() == Some(format!("Saved to {}.", target.display()).as_str())));
     assert!(!rt.state.save_record.busy);
 }
+
+// SaveRecordDialog.tsx:49–76 and shell.css:10705–10795,11262–11270,
+// 23372–23398: the actual dialog shares the frame, checkbox and buttons.
+#[test]
+fn job232_save_record_uses_the_shared_460_frame_and_checkbox(){
+    let fixture=Fixture::new(); recorded_turn(&fixture.store);
+    let _hooks=native::hooks::install(fixture.store.clone(),None);
+    let mut rt=Box::new(window(&fixture.store));
+    let l=Look::new(true);
+    let all=rt.elements();
+    let get=|key:&str|all.iter().find(|e|!e.exiting && e.key.as_deref()==Some(key)).unwrap();
+    let frame=get("save-record-dialog");
+    assert!((frame.rect[2]-460.).abs()<0.75);
+    assert_eq!(frame.fill,l.c("bg-raised-2"));
+    assert_eq!(frame.border,l.c("dialog-edge"));
+    assert_eq!(frame.radius,14.);
+    assert!((get("dialog-head").rect[3]-56.).abs()<0.75);
+    assert_eq!(get("dialog-title").text_style.unwrap().size,15.);
+    assert_eq!(get("save-record-claim").text_color,Some(l.c("text-muted")));
+    assert!((get("save-record-include-raw-box").rect[2]-13.).abs()<0.5);
+    assert_eq!(get("dialog-foot").fill,l.c("bg-raised"));
+    assert!((get("save-record-close").rect[0]-get("dialog-foot").rect[0]-20.).abs()<1.5);
+    press(&mut rt,"save-record-include-raw");
+    assert!(rt.state.save_record.include_raw);
+    press(&mut rt,"save-record-x");
+    assert!(!rt.state.save_record.open);
+}

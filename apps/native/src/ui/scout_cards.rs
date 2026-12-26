@@ -79,6 +79,8 @@ pub(super) struct Panel {
     pub log_aside_only: bool,
     pub log_shown: usize,
     pub goal_draft: Option<TextEdit>,
+    pub goal_resize: TextEdit,
+    pub notes_resize: TextEdit,
     pub goal_pending: Option<String>,
     pub notes_draft: Option<TextEdit>,
     pub notes_pending: Option<String>,
@@ -104,6 +106,12 @@ pub(super) struct Panel {
     pub log_job: Latest<Result<ScoutLogSnapshot, String>>,
     pub opencode_job: Latest<Vec<engine::Models>>,
     pub opencode_requested: bool,
+}
+
+fn scout_textarea_resize() -> TextEdit {
+    let mut edit = TextEdit::default();
+    edit.begin_textarea_resize();
+    edit
 }
 
 impl Default for Panel {
@@ -133,6 +141,8 @@ impl Default for Panel {
             log_aside_only: false,
             log_shown: SCOUT_SAW_PAGE,
             goal_draft: None,
+            goal_resize: scout_textarea_resize(),
+            notes_resize: scout_textarea_resize(),
             goal_pending: None,
             notes_draft: None,
             notes_pending: None,
