@@ -404,6 +404,17 @@ fn comparison_stage_checks_the_durable_slot_after_the_draw() {
 }
 
 #[test]
+fn comparison_stage_does_not_treat_an_unreadable_record_as_its_old_view() {
+    let (_temp, _store, mut rt) = comparison_pages(false, true, (1350.0, 1250.0));
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    std::fs::write(rt.state.data.as_ref().unwrap().root().join("compares.json"), "{unreadable").unwrap();
+    rt.update(|s, _| s.compare.snapshots.get_mut("madeup_c_0").unwrap().running = false);
+    settle_comparison(&mut rt);
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    assert!(texts(&rt).contains(locust_core::compare::UNREADABLE));
+}
+
+#[test]
 fn comparison_keep_withdraws_the_losing_page_and_only_uses_the_stamped_project() {
     use locust_core::compare::CompareSlotId;
     let (_temp, store, mut rt) = comparison_pages(false, false, (1350.0, 1250.0));
