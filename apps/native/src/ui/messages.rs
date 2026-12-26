@@ -1623,7 +1623,11 @@ fn run_with_edits_row(why: &str, action: &'static str, prompt: String, refused: 
         }
         note = note.child(fold);
     }
-    note
+    // The note is a column (including the optional runtime's words), so
+    // account for its indent *inside* the width of the enclosing reply.
+    // The ordinary row form's auto margin does not reserve width here.
+    row().w_full().min_w(0.0).pl(crate::look::shape::THREAD_FAILURE_NOTE_INDENT)
+        .child(note.ml(0.0).grow(1.0).shrink().min_w(0.0))
 }
 
 const RUNTIME_SAID: &str = "What the runtime said";
