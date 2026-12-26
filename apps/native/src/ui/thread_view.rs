@@ -446,7 +446,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .center_y()
                 .children(crate::issue_list::header_chip(s, p))
                 .child(pull_request_chip::control(s, p))
-                .child(commit_panel::control(s, p, header_is_narrow(cx)))
+                .child(commit_panel::control(s, p, header_is_narrow(cx) || crate::workroom_wide_viewer(s)))
                 .children(inspector_panel::control(s, p).map(head_icon_box))
                 .child(terminal_panel::toggle(s, p))
                 .children(review_changes::control(s, p).map(head_icon_box))
