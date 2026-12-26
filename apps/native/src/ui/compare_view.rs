@@ -5604,7 +5604,7 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
             if copies(cmp) && cmp.kept.as_ref().is_some_and(|kept| kept.slot != slot.slot) {
                 any = true;
                 reply = reply.child(text(format!("Its copy was removed when you kept {kept_name}, so the page it made is no longer on this computer. What it said about it is below."))
-                    .key(format!("{key}/copy-gone")).font(crate::look::type_::BODY).color(p.secondary).w_full().wrap_anywhere());
+                    .key(format!("{key}/copy-gone")).font(crate::look::type_::BODY).color(crate::look::controls::Look::of(p).c("text-muted")).w_full().wrap_anywhere());
                 column.pinned_page = Some(path);
             } else if crate::page_card_ui::comparison_here(s) {
                 let l = crate::look::controls::Look::of(p);
