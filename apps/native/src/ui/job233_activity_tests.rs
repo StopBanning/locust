@@ -7,15 +7,15 @@ fn tool(id: &str, name: &str, summary: &str, status: ledger::Status, mut detail:
     ledger::Item::Tool { name: name.into(), summary: summary.into(), status, detail: Box::new(detail) }
 }
 
-fn mount(items: Vec<ledger::Item>) -> Box<rune::Runtime<(State, Vec<ledger::Item>)>> {
+fn mount(items: Vec<ledger::Item>) -> Box<rune::Runtime<State>> {
     let s = State::default();
-    let mut rt = Box::new(rune::Runtime::new((s, items), |(s, items), _| {
-        col().w_full().child(activity_group(items, &Palette::new(true), s, "steps"))
+    let mut rt = Box::new(rune::Runtime::new(s, move |s, _| {
+        col().w_full().child(activity_group(&items, &Palette::new(true), s, "steps"))
     }, (820.0, 640.0), rune::Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
 }
-type Fixture = rune::Runtime<(State, Vec<ledger::Item>)>;
+type Fixture = rune::Runtime<State>;
 fn keyed(rt: &Fixture, key: &str) -> rune::ElementInfo {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
         .unwrap_or_else(|| panic!("missing element {key}"))
