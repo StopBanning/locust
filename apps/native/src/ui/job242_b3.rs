@@ -8,6 +8,7 @@ impl Profile {
         std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
         std::fs::create_dir_all(root.join("work")).unwrap();
         let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+        std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
         let row=json!({"teammateId":"tm_codec","name":"Codec","hue":"teal","role":"Code & Migrations","createdAt":"2026-10-01T00:00:00Z","folder":root.join("work"),"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}});
         assert!(locust_core::people::parsed_teammate(&row).is_some());
         store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[row],"missionOwners":{},"settings":{}})).unwrap();
