@@ -49,7 +49,7 @@ fn job234_stream_caret_is_the_actual_last_line_endpoint_not_a_timer() {
 
 #[test]
 fn job234_stream_code_and_empty_reply_have_one_caret_but_settled_code_has_none() {
-    for body in ["", "```text\nhello\nthere"] {
+    for body in ["```text\nhello\nthere", ""] {
         let rt=reply_window(body,true,460.0);
         let marks=rules(&rt);
         assert_eq!(marks.len(),1,"arriving body {body:?}: {marks:?}");
@@ -82,4 +82,15 @@ fn job234_static_markdown_does_not_accept_a_stream_rule_opt_in() {
     },(460.0,600.0),rune::Env::new(true,1.0)));
     rt.frame(0.0);
     assert!(rules(&rt).is_empty(),"opt-in cannot put a stream mark on settled text");
+}
+
+#[test]
+fn job234_stream_code_rule_uses_the_actual_last_code_line_at_rest() {
+    let rt=reply_window("```text\nhello\nthere",true,460.0);
+    let marks=rules(&rt);
+    assert_eq!(marks.len(),1,"the code path gets its own single rule");
+    let code=rt.elements().into_iter().find(|e|e.text.as_ref().is_some_and(|words|words.contains("hello\nthere"))).expect("actual code text");
+    assert!(marks[0][1]>code.rect[1]+code.text_style.unwrap().line_px(),"rule is on its second line: {marks:?}, {code:?}");
+    assert!(marks[0][1]+marks[0][3]<=code.rect[1]+code.rect[3]+1.0);
+    assert!(rules(&reply_window("```text\nhello\nthere",false,460.0)).is_empty());
 }

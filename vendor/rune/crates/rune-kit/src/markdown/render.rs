@@ -375,7 +375,7 @@ impl Renderer {
         if top_level && blocks.is_empty() && let Some((w,gap,h,ink))=self.tail_rule {
             let above = self.s.body.line_px() - rune::text::line_descent(self.s.body) - h;
             return c.child(row().w_full().h(self.s.body.line_px())
-                .child(el().size(w,h).offset(gap,above.max(0.0)).fill(ink).a11y_hidden()));
+                .child(el().size(w,h).offset(gap,above.max(0.0)).fill(ink).pixel_snap(false).a11y_hidden()));
         }
         let empty = BlockMap::None;
         for ((i, b), key) in blocks.iter().enumerate().zip(names) {
