@@ -36,6 +36,13 @@ pub(crate) fn settings_box(l: &Look, key: &str, content: El) -> El {
         }).child(content)
 }
 
+/// The inset settings rule: primary ink at 8%, not the app's ordinary
+/// hairline (shell.css:25606–25610,25635–25640). Each owner provides
+/// its inset and either a painted overlay or its allotted point of layout.
+pub(crate) fn joined_rule(l: &Look) -> El {
+    el().h(1.0).fill(l.c("text-primary").alpha(0.08)).a11y_hidden()
+}
+
 /// The chrome of a line joined to the next Settings section (shell.css:25628–25645).
 /// In the middle it starts with the inset rule, and only the first row has top corners.
 pub(crate) fn joined_box(l: &Look, key: &str, first: bool, top_pad: f32, content: El) -> El {
@@ -48,7 +55,7 @@ pub(crate) fn joined_box(l: &Look, key: &str, first: bool, top_pad: f32, content
         view = view.box_shadow(rune::Shadow { y: 0.5, color: edge, inset: true, ..Default::default() });
     } else {
         // CSS's 1px rule is paint, not a point of layout height.
-        view = view.child(el().pin(Some(16.0), Some(0.0), Some(16.0), None).h(1.0).fill(l.c("text-primary").alpha(0.08)));
+        view = view.child(joined_rule(l).pin(Some(16.0), Some(0.0), Some(16.0), None));
     }
     view.child(content)
 }
