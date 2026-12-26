@@ -524,6 +524,7 @@ pub(super) struct State {
     // Stop's accepted transport reply does not finish the run. Keep its exact run key until the record settles.
     pub(super) stop_acknowledged: Option<String>,
     pub(super) status: String,
+    pub(super) workspace_notice: Option<String>,
     pub(super) status_tone: StatusTone,
     pub(super) row_notices: crate::row_notices::Panel,
     pub(super) load_error: Option<String>,
@@ -1048,6 +1049,7 @@ impl Default for State {
             stopping_receipt_pending: false,
             stop_acknowledged: None,
             status: "Loading teammates…".into(),
+            workspace_notice: None,
             status_tone: StatusTone::Muted,
             row_notices: Default::default(),
             load_error: None,

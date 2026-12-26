@@ -3930,14 +3930,43 @@ mod finish_review_tests {
 pub(super) fn choose_folder(tx: &mut Tx) {
     let options = rune::FileDialogOptions { title: "Choose a project folder".into(), ..Default::default() };
     tx.open_folder(options, |s: &mut State, answer, tx| {
-        let Ok(Some(path)) = answer else { return };
-        if s.data.is_none() { return; }
+        s.workspace_notice=None;
+        let path=match answer {
+            Ok(Some(path))=>path,
+            Ok(None)=>return,
+            Err(_)=>{
+                s.workspace_notice=Some("The folder could not be chosen. The workspace is unchanged.".into());
+                return;
+            }
+        };
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         if let Err(e) = crate::pages::open_project_folder(s, &path, &now, tx) {
-            s.status = e;
-            s.status_tone = StatusTone::Amber;
+            s.workspace_notice=Some(e);
         }
     });
+}
+
+/// App.tsx:10796–10802 and shell.css:4977–4985,10609–10617.
+/// The picker failure keeps the same words in the main column; only a
+/// project-less window needs the direct Choose folder retry.
+pub(super) fn workspace_notice_view(s:&State,p:&Palette)->Option<El>{
+    let words=s.workspace_notice.as_ref()?;
+    let l=crate::look::controls::Look::of(p);
+    let amber=l.c("amber-text");
+    let mut notice=row().key("workspace-picker-notice").w_full().min_w(0.0).center_y().gap(l.t.px("space-3"))
+        .pl(l.t.px("space-4")).border_sides([0.0,0.0,0.0,2.0],l.c("border-card")).border_layout()
+        .role("alert").child(crate::look::controls::glyph(&l,&crate::look::icons::SHIELD,12.0,Some(amber)).a11y_hidden())
+        .child(text(words.clone()).font(type_::BODY).color(amber).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
+    if s.home.folder_path.is_none(){
+        notice=notice.child(crate::look::controls::button(&l,"Choose folder",crate::look::controls::Tone::Neutral,false)
+            .key("workspace-picker-retry").shrink_weight(0.0)
+            .on_press_tx(|s:&mut State,tx:&mut Tx|{
+                if s.home.folder_path.is_none() && s.workspace_notice.is_some() {
+                    crate::restored_folders_card::choose_workspace(s,tx);
+                }
+            }));
+    }
+    Some(notice)
 }
 
 #[cfg(test)]

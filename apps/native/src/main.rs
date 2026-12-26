@@ -4575,6 +4575,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(col().key("conversation-delete-error-lane").children(sidebar::delete_error_view(s, &p)))
         .child(if pane_note || pane_receipts.is_some() { thread.grow(1.0).min_h(0.0) } else { thread })
         .children(pane_receipts)
+        .children(outside_composer.then(||home_panel::workspace_notice_view(s,&p)).flatten())
         .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
     if file_viewer_shown && s.layout_compact.get() {
         thread = thread.pr(reply_actions::viewer_width(window));
