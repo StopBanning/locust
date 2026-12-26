@@ -262,7 +262,7 @@ fn queue_edit_discard(keyboard: bool) {
     assert!(composer::read_queue(&store).unwrap().is_empty());
     assert!(rt.find("queued-edit").is_none());
     // Actual Select All in the draft, not direct replacement.
-    rt.key(KeyEvent { key: Key::Text("a".into()), mods: rune::Mods { ctrl: true, ..Default::default() } });
+    rt.key(Key::Command('a').into());
     rt.frame(0.016);
     rt.paste("Second queued words.");
     rt.frame(0.016);
@@ -291,3 +291,62 @@ fn queue_edit_discard(keyboard: bool) {
 fn job241_c1_queue_edit_discard_pointer() { queue_edit_discard(false); }
 #[test]
 fn job241_c1_queue_edit_discard_keyboard() { queue_edit_discard(true); }
+
+// App.tsx:1209–1223,1590–1604 and Sidebar.tsx:1044–1056. Electron's
+// archive-like action is named Settle, and its inverse Bring back; it does
+// not delete the ledger. A conversation currently open stays in the list.
+fn organize_conversation(keyboard: bool) {
+    let (_dirs, store, _hook, mut rt) = fixture("ask", "success");
+    enter_message(&mut rt, "Synthetic prompt", keyboard);
+    pump(&mut rt, "the answer and sidebar row", |s| answered(s) && !s.recent.is_empty());
+    settle(&mut rt);
+    let mission = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+    let record_path = store.ledger_dir().unwrap().join(format!("{mission}.jsonl"));
+    let original = std::fs::read(&record_path).unwrap();
+    let row = format!("recent-{mission}");
+    let seat = format!("conversation-open-{mission}");
+    let choose = |rt: &mut Runtime<State>, action: &str, words: &str, shortcut: &str| {
+        if keyboard {
+            tab_to(rt, &seat);
+            key(rt, Key::ContextMenu);
+            settle(rt);
+            seen(rt, words);
+            key(rt, Key::Text(shortcut.to_owned()));
+            settle(rt);
+        } else {
+            let (x,y) = rt.find(&row).unwrap();
+            rt.secondary_down(x,y); rt.secondary_up(x,y);
+            settle(rt);
+            seen(rt, words);
+            click(rt, &format!("row-menu-item-{action}"));
+        }
+    };
+    choose(&mut rt, "rename", "Rename", "r");
+    assert!(rt.find("rename-draft").is_some(), "Rename opens the real name field");
+    if keyboard { tab_to(&mut rt, "rename-draft"); } else { click(&mut rt, "rename-draft"); }
+    assert!(focused(&rt, "rename-draft"));
+    key(&mut rt, Key::Command('a'));
+    rt.paste("Made-up task title");
+    rt.frame(0.016);
+    assert_eq!(rt.state.rename_draft.text, "Made-up task title");
+    key(&mut rt, Key::Enter);
+    settle(&mut rt);
+    seen(&rt, "Made-up task title");
+    assert_eq!(org::load_org(&store).titles.get(&mission).map(String::as_str), Some("Made-up task title"));
+    choose(&mut rt, "pin", "Pin to top", "p");
+    assert!(org::load_org(&store).pins.contains(&mission));
+    choose(&mut rt, "settle", "Settle", "t");
+    assert!(org::load_org(&store).settled.contains_key(&mission));
+    assert!(rt.find(&row).is_some(), "the open settled conversation remains reachable");
+    choose(&mut rt, "settle", "Bring back", "k");
+    assert!(!org::load_org(&store).settled.contains_key(&mission));
+    assert!(org::load_org(&store).pins.contains(&mission));
+    seen(&rt, "Made-up task title");
+    seen(&rt, "Hello world");
+    assert_eq!(std::fs::read(&record_path).unwrap(), original, "none of Rename, Pin, Settle or Bring back rewrites the conversation");
+}
+
+#[test]
+fn job241_c1_rename_pin_settle_and_bring_back_pointer() { organize_conversation(false); }
+#[test]
+fn job241_c1_rename_pin_settle_and_bring_back_keyboard() { organize_conversation(true); }
