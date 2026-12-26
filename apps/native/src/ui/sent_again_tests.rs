@@ -206,8 +206,10 @@ fn keeps_a_stopped_turn_that_said_something_or_that_was_followed_by_other_words(
 fn says_a_kept_turn_that_was_stopped_before_it_replied_was_stopped_and_only_that_one() {
     let (rt, d) = draw(&[stopped("Summarize the turns", "claude", &[]), said("Something else", "Done.")], "claude", false, false);
     let nodes=rt.elements();
-    let note=nodes.iter().find(|e|e.key.as_deref().is_some_and(|k|k.ends_with("-stopped-before-it-replied"))).unwrap();
     let words=nodes.iter().find(|e|e.text.as_deref()==Some("Stopped before it replied")).unwrap();
+    // message_column assigns the enclosing ledger row its stable item key.
+    // Measure the actual parent of these specific words, not a replaced key.
+    let note=&nodes[words.parent.expect("stopped note has a drawn parent")];
     assert_eq!(note.role,"note");
     assert_eq!(words.text_style.unwrap().size,type_::BODY.size);
     assert!((words.rect[0]-note.rect[0]-12.0).abs()<0.6);

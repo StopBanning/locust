@@ -2296,6 +2296,8 @@ pub(super) mod tests {
         let s = eligible_invite_state();
         assert!(invite_offer_active(&s));
         let mut home = render_state(s, |s, _| crate::home_panel::home_view(s, &Palette::new(true)));
+        // Read the settled painted card, after its entrance opacity has landed.
+        for _ in 0..30 { home.frame(0.05); }
         let elements = home.elements();
         let card = |key| elements.iter().position(|e| e.key.as_deref() == Some(key)).unwrap();
         assert!(card("home-card-lin") < card("scout-invite-card"));
@@ -2314,7 +2316,7 @@ pub(super) mod tests {
         assert!((dismiss[1]-seat[1]-6.0).abs() < 0.6);
         assert!(elements[card("scout-invite-go")].opacity < 0.01);
         assert!(home.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
-            i.rect.iter().zip(seat).all(|(a,b)| (*a-b).abs()<0.6)), "invitation's painted dashed outline");
+            i.rect.iter().zip(seat).all(|(a,b)| (*a-b).abs()<0.6)), "invitation's painted dashed outline: seat {seat:?}; dashed instances {:?}", home.instances.iter().filter(|i|i.params[1]==rune::render::KIND_DASHED).map(|i|i.rect).collect::<Vec<_>>());
 
         click_key(&mut home, "scout-invite-card");
         assert!(home.state.scout.invite_open);
