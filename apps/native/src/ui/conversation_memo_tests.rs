@@ -87,7 +87,7 @@ fn press(rt:&mut rune::Runtime<State>,key:&str){
 fn key(rt:&mut rune::Runtime<State>,key:rune::Key){rt.key(key.into());rt.frame(TICK);}
 
 #[derive(Debug,PartialEq,Eq)]
-struct Scene {tree:String,paint:String,pages:String,register:(bool,bool)}
+struct Scene {tree:String,paint:String,pages:String,register:(bool,bool),accessibility:serde_json::Value,keyboard:Vec<serde_json::Value>}
 /// Every instance as it is, except where a picture sits in the shared picture sheet: that depends on which picture was
 /// decoded first, not on what is drawn. Each place counts as the order its picture is first drawn in, so one picture
 /// standing in for another still shows.
@@ -104,7 +104,8 @@ fn drawn_instances(rt:&rune::Runtime<State>)->Vec<rune::render::Instance>{
 }
 fn scene(rt:&rune::Runtime<State>)->Scene{
     Scene{tree:format!("{:?}",rt.elements()),paint:format!("{:?}",drawn_instances(rt)),
-        pages:format!("{:?}",rt.state.view_memo.drawn_pages()),register:rt.state.view_memo.live_register()}
+        pages:format!("{:?}",rt.state.view_memo.drawn_pages()),register:rt.state.view_memo.live_register(),
+        accessibility:rt.accessibility_json(),keyboard:rt.keyboard_audit()}
 }
 fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
     let mut cold=window(turns,true,kind,dark);
@@ -127,6 +128,8 @@ fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
         assert!(now.tree==was.tree,"{kind} {turns} {dark} key {n}: tree differs");
         assert!(now.paint==was.paint,"{kind} {turns} {dark} key {n}: paint differs");
         assert_eq!(now.pages,was.pages);
+        assert_eq!(now.accessibility,was.accessibility,"{kind} {turns} {dark} key {n}: accessibility");
+        assert_eq!(now.keyboard,was.keyboard,"{kind} {turns} {dark} key {n}: protected focus order");
         assert_eq!(now.register,was.register);
     }
     assert_eq!(rt.state.draft.text,"seed");
@@ -466,6 +469,8 @@ fn compare_named_scene(name:&str,make:fn(&mut State))->bool {
         assert!(now.paint==was.paint,"{name} key {n}: exact paint instances: {}",first_difference(&now.paint,&was.paint));
         assert_eq!(now.register,was.register,"{name} key {n}: live register");
         assert_eq!(now.pages,was.pages,"{name} key {n}: drawn pages");
+        assert_eq!(now.accessibility,was.accessibility,"{name} key {n}: accessibility");
+        assert_eq!(now.keyboard,was.keyboard,"{name} key {n}: protected focus order");
     }
     if rt.state.ledger.as_ref().is_some_and(|p|p.snapshot.running)
         || rt.state.flight.is_some() || rt.state.view_memo.live_register().0
