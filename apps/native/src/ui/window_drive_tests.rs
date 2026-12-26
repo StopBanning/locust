@@ -2732,6 +2732,27 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
+/// The running window: its own list read asks for the name, and the row and the open conversation's title take it.
+#[test]
+fn a_listed_conversation_takes_a_short_name_while_the_window_runs() {
+    let (_dirs, store, mut rt) = window();
+    let _hook = native::hooks::install(store.clone(), None);
+    rt.state.auto_names.model = Some(|_| Some("receipt tax rounding".into()));
+    let ledger = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger).unwrap();
+    let first = "The PDF receipt rounds the tax per line instead of once per order, so totals are a cent off. Find it.";
+    write_synthetic_turn(&ledger, "mission_receipt", None, first, "Found it.", None, "2026-12-25T09:00:00.000Z");
+    rt.update(|s, _| {
+        s.layout_pref = "wide".into();
+        refresh_recent(s);
+    });
+    pump(&mut rt, "the short name", |s| crate::sidebar::recent_as_missions(s).iter().any(|m| m.title == "Receipt tax rounding"));
+    click(&mut rt, "recent-mission_receipt");
+    pump(&mut rt, "the conversation opened", |s| s.ledger.as_ref().is_some_and(|p| p.snapshot.tip == "mission_receipt" && !p.loading));
+    assert!(crate::sidebar::recent_as_missions(&rt.state).iter().all(|m| m.title == "Receipt tax rounding"), "open, it keeps the name");
+    on_quit(&mut rt.state, &mut Tx::default());
+}
+
 #[test]
 fn deleting_a_conversation_moves_every_turn_to_the_trash_and_an_electron_one_says_why_not() {
     let (dirs, store, mut rt) = window();

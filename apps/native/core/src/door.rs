@@ -1110,7 +1110,7 @@ impl Locust for Engine {
     fn conversation_titles(&self) -> serde_json::Map<String, Value> {
         crate::people::team_read_only(&self.store)
             .ok()
-            .and_then(|team| team["missionTitles"].as_object().cloned())
+            .map(|team| crate::conversation_names::beneath(team["missionTitles"].as_object().cloned().unwrap_or_default(), &self.store))
             .unwrap_or_default()
     }
 

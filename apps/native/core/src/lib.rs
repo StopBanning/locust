@@ -130,6 +130,7 @@ pub mod command_guard;
 pub mod command_plain;
 pub mod command_reach;
 pub mod commit_draft;
+pub mod conversation_names;
 pub mod panel_runs;
 pub mod compare;
 pub mod compare_chart;

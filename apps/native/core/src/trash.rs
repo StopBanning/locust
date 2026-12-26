@@ -203,6 +203,7 @@ pub fn empty_trash(store: &Store) -> Result<usize, String> {
     let ledger_dir = store.ledger_dir().map_err(|_| ERR_EMPTY.to_string())?;
     let (gone, ids) = empty_trash_dir(&ledger_dir)?;
     let _ = crate::references::forget(store, &ids);
+    let _ = crate::conversation_names::forget(store, &ids);
     let _ = crate::people::unassign_missions(store, &ids);
     let trashed: std::collections::HashSet<String> = ids.into_iter().collect();
     if let Ok(cmp_store) = crate::compare::CompareStore::from_store(store)
@@ -432,6 +433,22 @@ mod tests {
 
         assert_eq!(restore_mission(&ledger, "../escape").unwrap_err(), ERR_RESTORE);
         assert_eq!(restore_mission(&ledger, "").unwrap_err(), ERR_RESTORE);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn emptying_the_trash_takes_a_conversations_short_name_with_it() {
+        let (root, store) = temp_store();
+        let ledger = store.ledger_dir().unwrap();
+        for id in ["m_gone", "m_kept"] {
+            write_mission(&ledger, id, "2026-09-17T10:00:00.000Z", "a");
+            crate::conversation_names::keep(&store, id, &crate::conversation_names::Named { name: Some("Receipt tax rounding".into()), tried: 1 }).unwrap();
+        }
+        fs::create_dir_all(ledger.join(".trash")).unwrap();
+        fs::rename(ledger.join("m_gone.jsonl"), ledger.join(".trash/m_gone.jsonl")).unwrap();
+        empty_trash(&store).unwrap();
+        let left = crate::conversation_names::names(&store);
+        assert!(left.contains_key("m_kept") && !left.contains_key("m_gone"), "{left:?}");
         let _ = fs::remove_dir_all(root);
     }
 
