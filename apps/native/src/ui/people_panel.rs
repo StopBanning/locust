@@ -3919,7 +3919,7 @@ fn share_card_view(s: &State, p: &Palette) -> El {
         .child(text(TEAM_CARD_CLAIM).key("team-card-claim").font(type_::BODY).color(l.c("text-muted")).wrap());
     if let Some(said) = &s.people_panel.share_card_said {
         body = body.child(text(said.clone()).key("team-card-said").font(type_::BODY)
-            .color(l.c("text-secondary")).role("status").wrap());
+            .color(l.c("text-secondary")).role("status").pretty_lines());
     }
     let busy = s.people_panel.share_card_busy;
     let mut save = primary_button(&l, "Save image", busy).key("team-card-save");

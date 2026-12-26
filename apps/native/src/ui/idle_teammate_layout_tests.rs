@@ -171,3 +171,48 @@ fn the_start_screen_has_no_workroom_header_and_its_browser_and_terminal_sit_in_t
     assert!(terminal.path.contains("/thread-header-actions/"), "the held run owns Terminal: {}", terminal.path);
     assert!(terminal.rect[1] >= 38.0, "back in the workroom header: {:?}", terminal.rect);
 }
+
+// IdleTeammate.tsx:161–182; shell.css:3342–3379,4987–5012,18074–18085.
+// Native draws the real idle workroom beside Terminal, whose narrow seat
+// exercises stable horizontal gutters, not the unconstrained max width.
+#[test]
+fn job235_idle_teammate_beside_terminal_keeps_the_same_stable_insets() {
+    let mut rt=idle_narrow_window();
+    assert!(rt.find("terminal-panel").is_some());
+    let all=rt.elements();
+    let pane=only("idle-teammate-scroll",&all).rect;
+    let column=only("idle-column",&all).rect;
+    assert!(pane[2]<760.0+52.0,"Terminal did not constrain the workroom");
+    assert!((column[0]-pane[0]-26.0).abs()<0.75,"idle column {column:?} pane {pane:?}");
+    assert!((pane[0]+pane[2]-column[0]-column[2]-26.0).abs()<0.75);
+    for key in ["bot-idle-teammate","idle-name"] { near(only(key,&all).rect[0],column[0]); }
+    rt.set_viewport((1120.0,1240.0),1.0);
+    for _ in 0..20 {rt.frame(0.1);}
+    let tall=rt.elements();
+    let tall_pane=only("idle-teammate-scroll",&tall).rect;
+    let tall_column=only("idle-column",&tall).rect;
+    assert!((tall_column[0]-tall_pane[0]-26.0).abs()<0.75);
+    assert!((tall_pane[0]+tall_pane[2]-tall_column[0]-tall_column[2]-26.0).abs()<0.75);
+    assert!((tall_column[2]-column[2]).abs()<0.75,"the stable seat changed with height");
+    for key in ["bot-idle-teammate","idle-name","idle-description","idle-starters"] { near(only(key,&tall).rect[0],tall_column[0]); }
+    eprintln!("Idle beside terminal: short {column:?} in {pane:?}; tall {tall_column:?} in {tall_pane:?}");
+}
+
+#[inline(never)]
+fn idle_narrow_window()->Box<Runtime<State>> {
+    let mut s=State::default();
+    s.demo=true;
+    s.browser.initialized=true;
+    s.selected=0;
+    s.teammates=vec![Teammate {
+        id:"tm_idle".into(),name:"A teammate with a long name".into(),role:"Code & Migrations".into(),
+        runtime:Some("codex".into()),model:None,account:None,busy:false,runs_in:"accept-edits".into(),folder:None,
+    }];
+    s.conversations.insert("tm_idle".into(),Conversation::default());
+    s.terminal.preview=Some(crate::terminal::parser(6,40));
+    s.terminal.open=true;
+    let fonts=TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1120.0,720.0),Env::new(true,1.0),fonts));
+    for _ in 0..20 {rt.frame(0.1);}
+    rt
+}

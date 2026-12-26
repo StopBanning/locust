@@ -74,3 +74,56 @@ fn job231_empty_project_keeps_its_own_heading_even_without_conversations() {
     assert!(nodes.iter().any(|e| !e.exiting && e.key.as_deref()==Some("group-empty-g_test") && e.text.as_deref()==Some(NO_MATCH)));
     assert!(!nodes.iter().any(|e| !e.exiting && e.text.as_deref()==Some("Nothing in here yet.")));
 }
+
+// Sidebar.tsx:773,1929,1942; shell.css:383–389,11513–11517,20499–20501,
+// tokens.css:565. Measure the mounted text layout, not a type constant alone.
+#[test]
+fn job235_sidebar_meta_notes_keep_their_own_type_insets_and_wrapping() {
+    let _families = rune::text::with_families("Figtree", "Geist Mono");
+    let mut s = State::default();
+    s.demo = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| sidebar(s, &Palette::new(true)),
+        (280.0,800.0), rune::Env::new(true,1.0)));
+    let settle = |rt: &mut rune::Runtime<State>| {
+        for _ in 0..24 {rt.frame(0.016);}
+        rt.settle_all(); rt.frame(0.016);
+    };
+    let check = |rt: &rune::Runtime<State>, key: &str, words: &str, group: bool| {
+        let elements = rt.elements();
+        let note = elements.iter().find(|e|!e.exiting && e.key.as_deref()==Some(key)).expect(key);
+        assert_eq!(note.text.as_deref(),Some(words));
+        assert!(note.visible[2] > 0.0 && note.visible[3] > 0.0);
+        let style = note.text_style.expect("the visible note has a shaped font");
+        assert_eq!(style.size,11.5);
+        assert_eq!(style.family,rune::Family::Sans);
+        assert_eq!(note.text_color,Some(crate::look::tokens(true).color("text-muted")));
+        let probe=rt.layout_audit().into_iter().find(|p|p.path==note.path).expect("same visible text layout");
+        let (width, inner)=probe.text_width.expect("shaped words inside the note");
+        let near=|a:f32,b:f32|assert!((a-b).abs()<0.25,"{key}: {a} vs {b}");
+        near(note.rect[2]-inner,if group {34.0}else{20.0});
+        assert!(width<=inner+0.25);
+        assert_eq!(probe.wraps_text,!group);
+        assert_eq!(probe.cuts_text,group);
+        let line = 11.5*1.55;
+        if group {near(note.rect[3],line+4.0+6.0);}
+        else if words=="No conversations match that." {near(note.rect[3],line+8.0);}
+    };
+    settle(&mut rt);
+    check(&rt,"sidebar-empty-list","No conversations yet. They are kept here as they happen.",false);
+    rt.update(|s,_|s.sidebar_query.replace_text("not in this project"));
+    settle(&mut rt);
+    check(&rt,"sidebar-empty-list","No conversations match that.",false);
+    rt.update(|s,_|{
+        s.sidebar_query.replace_text("");
+        s.org.groups.push(locust_core::groups::Group::new("g_test".into(),"Made-up project".into(),
+            "2026-09-23T04:00:00.000Z".into(),String::new(),None));
+    });
+    settle(&mut rt);
+    check(&rt,"group-empty-g_test","Nothing in here yet.",true);
+    // The second search-empty rendering road with a group present.
+    rt.update(|s,_|s.sidebar_query.replace_text("not in this project"));
+    settle(&mut rt);
+    check(&rt,"sidebar-empty-list","No conversations match that.",false);
+    check(&rt,"group-empty-g_test","No conversations match that.",true);
+}

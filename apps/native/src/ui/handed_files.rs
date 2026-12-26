@@ -160,6 +160,22 @@ thread_local! {
     static TEST_REVEAL: std::cell::RefCell<Option<TestReveal>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(super) struct HeldFileActionTest;
+#[cfg(test)]
+impl Drop for HeldFileActionTest {
+    fn drop(&mut self){
+        TEST_FILE_ACTION.with(|slot|slot.borrow_mut().take());
+        TEST_REVEAL.with(|slot|slot.borrow_mut().take());
+    }
+}
+#[cfg(test)]
+pub(super) fn test_file_action(check:Option<TestFileAction>,reveal:TestReveal)->HeldFileActionTest {
+    TEST_FILE_ACTION.with(|slot|*slot.borrow_mut()=check);
+    TEST_REVEAL.with(|slot|*slot.borrow_mut()=Some(reveal));
+    HeldFileActionTest
+}
+
 fn ask_file_action(s: &mut State, scope: &str, action: FileAction) {
     let mut origin = FileActionOrigin::current(s, scope);
     origin.address.side = match &action {FileAction::Show(route)|FileAction::Copy(route,_)=>route.side.clone(),_=>None};
@@ -447,8 +463,11 @@ pub(super) fn reveal_viewer_file(s: &mut State) {
 }
 
 pub(super) fn reveal_beside_file(s:&mut State,side:&crate::beside::BesideFiles,path:&str){
+    reveal_beside_file_at(s,side,&side.key_prefix(),path);
+}
+pub(super) fn reveal_beside_file_at(s:&mut State,side:&crate::beside::BesideFiles,scope:&str,path:&str){
     if let Some(route)=HandedRoute::capture_beside(s,side,path){
-        ask_file_action(s,&side.key_prefix(),FileAction::Show(route));
+        ask_file_action(s,scope,FileAction::Show(route));
     }
 }
 pub(super) fn copy_beside_file(s:&mut State,side:&crate::beside::BesideFiles,scope:&str,path:&str){
@@ -490,7 +509,7 @@ pub(super) fn view_beside(s:&State,files:&[HandedFile],refused:&[RefusedFileLine
 /// The reply's own source, not the currently selected teammate's folder.
 fn elsewhere(s:&State,scope:&str,side:Option<&crate::beside::BesideFiles>)->Option<&'static str>{
     let meta=if let Some(side)=side{
-        s.beside.as_ref()?.metas.iter().find(|m|Some(m.mission_id.as_str())==side.mission())?
+        side.metadata(s)?
     }else{
         let pane=s.ledger.as_ref()?;
         let conversation=pane.conversation.conversation_id.as_deref().unwrap_or("preview");
@@ -522,7 +541,7 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
         let label = crate::look::type_::SIDEBAR_MONO_CAPTION;
         let name_style = label.lh(label.size * 1.55);
         let min_name = rune::text::advance("0", name_style) * PATH_MIN_CH;
-        let away=elsewhere(s,scope,side);
+        let away=elsewhere(s,scope,side).or_else(||side.filter(|side|side.folder().is_none()).map(|_|"This conversation has no folder."));
         let drawn_draft=crate::conversation_draft_key(s);
         for (idx, file) in files.iter().enumerate() {
             let display_path = if away.is_none() && protocol_tags::is_whole_path(&file.path) {
@@ -587,7 +606,7 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
                 .label(format!("Show {} in the file manager", file.path))
                 .on_press(move |s: &mut State| {
                     if elsewhere(s,&scope_owned,side_reveal.as_ref()).is_some(){return;}
-                    if let Some(side)=&side_reveal{side.reveal(s,&path)}else if crate::conversation_draft_key(s)==reveal_draft{reveal_handed_file(s, &scope_owned, &path);}
+                    if let Some(side)=&side_reveal{reveal_beside_file_at(s,side,&scope_owned,&path)}else if crate::conversation_draft_key(s)==reveal_draft{reveal_handed_file(s, &scope_owned, &path);}
                 });
             // THE NOTE IS IN THE HOVER (Thread.tsx HandedFiles), because the note is what truncates: the teammate's
             // own words about the file, then what a press does, so the cut-off half is never lost.

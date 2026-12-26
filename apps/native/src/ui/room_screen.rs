@@ -48,11 +48,28 @@ pub(super) struct RoomTranscriptView {
     pub live: Option<LiveTurn>,
 }
 
+/// The room's already-read, single mission record. Its ordering is prepared
+/// on the existing room reader, not rebuilt on every window look.
+#[derive(Clone,Debug)]
+pub(super) struct RoomAnswerRecord {
+    pub(super) meta:Option<ledger::Metadata>,
+    pub(super) items:std::sync::Arc<[Item]>,
+    pub(super) pieces:Vec<locust_core::steps_fold::Piece>,
+    pub(super) running:bool,
+}
+impl RoomAnswerRecord {
+    fn new(meta:Option<ledger::Metadata>,items:Vec<Item>,running:bool)->Self {
+        let pieces=locust_core::steps_fold::thread_pieces(&items,running);
+        Self{meta,items:items.into(),pieces,running}
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct RoomsSnapshot {
     pub rooms: Vec<PublicRoom>,
     pub readable: bool,
     pub transcripts: HashMap<String, RoomTranscriptView>,
+    pub(super) records:HashMap<String,RoomAnswerRecord>,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +99,7 @@ pub(super) struct RoomsState {
     pub rooms: Vec<PublicRoom>,
     pub readable: bool,
     pub transcripts: HashMap<String, RoomTranscriptView>,
+    pub(super) records:HashMap<String,RoomAnswerRecord>,
     pub load_job: Latest<Result<RoomsSnapshot, String>>,
     /// A post on its way: seconds, while every member is asked.
     pub action_job: Latest<Result<RoomActionOutcome, String>>,
@@ -603,6 +621,7 @@ pub(super) fn load_snapshot_for(
         }
     }
     let mut transcripts = HashMap::new();
+    let mut records=HashMap::new();
     let ledger_dir = store.ledger_dir().ok();
     for mid in mission_ids {
         let Some(ref dir) = ledger_dir else {
@@ -633,11 +652,14 @@ pub(super) fn load_snapshot_for(
         } else {
             None
         };
-        let (started_at, runtime, model) = match tr.metadata {
-            Some(m) => (m.created_at, m.runtime, m.model),
+        let (started_at, runtime, model) = match tr.metadata.as_ref() {
+            Some(m) => (m.created_at.clone(), m.runtime.clone(), m.model.clone()),
             None => (String::new(), String::new(), String::new()),
         };
         let live = is_live.then(|| tr.live.map(live_turn_from_line)).flatten();
+        // A malformed or foreign header never grants the room a file root.
+        let meta=tr.metadata.filter(|m|tr.error.is_none() && tr.issues.is_empty() && m.mission_id==mid);
+        records.insert(mid.clone(),RoomAnswerRecord::new(meta,tr.items,is_live));
         transcripts.insert(
             mid,
             RoomTranscriptView {
@@ -655,6 +677,7 @@ pub(super) fn load_snapshot_for(
         rooms,
         readable,
         transcripts,
+        records,
     })
 }
 
@@ -678,6 +701,7 @@ fn apply_snapshot(s: &mut State, snap: RoomsSnapshot) {
     s.rooms.readable = snap.readable;
     s.rooms.rooms = snap.rooms;
     s.rooms.transcripts = snap.transcripts;
+    s.rooms.records = snap.records;
     if let RoomView::Room(id) = &s.rooms.active
         && !s.rooms.rooms.iter().any(|r| &r.room_id == id)
     {
@@ -1269,8 +1293,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .gap(6.0)
         .center_y()
         .fill(l.c("bg-raised-2"))
-        // `overflow: hidden` cuts to the inside of the card's edge (shell.css:4154-4156): the band keeps off its corners.
-        .corners([0.0, 0.0, l.t.px("radius-card") - 1.0, l.t.px("radius-card") - 1.0])
+        // The card's rounded layout-border clip keeps this band off its edge (shell.css:4154–4156).
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout()
         .child(
             text(format!("{picked} of {total} teammate{plural} · each answers on its own model"))
@@ -1992,7 +2015,7 @@ fn view_post(
         };
 
         for ans in &answers {
-            let mut card = view_answer_card(s, post, ans, completed_count, is_columns, p, l);
+            let mut card = view_answer_card(s, room, post, ans, completed_count, is_columns, p, l);
             if is_columns {
                 card = card.min_w(SIDE_BY_SIDE_COL_MIN_W).grow(1.0).flex_basis(SIDE_BY_SIDE_COL_MIN_W).shrink_weight(0.0);
             }
@@ -2436,6 +2459,7 @@ fn view_exchange(
 
 fn view_answer_card(
     s: &State,
+    room: &PublicRoom,
     post: &RoomPost,
     ans: &BuiltAnswer<'_>,
     completed_count: usize,
@@ -2557,8 +2581,16 @@ fn view_answer_card(
     }else{
         card=card.child(header.child(acts.grow(1.0)));
     }
-    if !ans.text.is_empty() {
-        // Whole answer, never clamped or folded.
+    if let Some(record)=s.rooms.records.get(&ans.mission_id) {
+        card=card.child(room_answer_items(s,room,post,ans,record,p));
+        // A failed empty record still owns its old red receipt. If the
+        // record has that note, the shared item renderer says it once.
+        if ans.text.is_empty() && let Some(err)=&ans.note_error &&
+            !record.items.iter().any(|item|matches!(item,Item::Note{text,..} if text==err)){
+            card=card.child(text(err.clone()).font(l.ty.label).color(p.red).wrap());
+        }
+    }else if !ans.text.is_empty() {
+        // Held records of earlier format still have their whole prose.
         card = card.child(
             Markdown::new(&ans.text)
                 .selectable(true)
@@ -2569,6 +2601,90 @@ fn view_answer_card(
         card = card.child(text(err.clone()).font(l.ty.label).color(p.red).wrap());
     }
     card
+}
+
+// RoomScreen.tsx:1308–1315 passes faces=false, owner and decision=undefined.
+// Use the conversation's already factored activity/prose/file renderers,
+// not its middle-only message_column (which owns the composer and rail).
+#[inline(never)]
+fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'_>,record:&RoomAnswerRecord,p:&Palette)->El {
+    use locust_core::{steps_fold::Piece,protocol_tags};
+    let side=crate::beside::BesideFiles::drawn_room(s,&room.room_id,&post.post_id,ans.teammate_id,&ans.mission_id,record);
+    let scope=side.key_prefix();
+    let mut column=col().key(format!("room-answer-items-{}-{}",post.post_id,ans.teammate_id)).w_full().min_w(0.0).gap(crate::messages::COLUMN_GAP);
+    for piece in &record.pieces {
+        match piece {
+            Piece::Steps{group,..}=>{
+                let held:Vec<_>=group.items.iter().filter_map(|&at|record.items.get(at).cloned()).collect();
+                if !held.is_empty(){
+                    column=column.child(crate::activity_drawers::activity_group_beside(&held,p,s,&scope,group.position,&side));
+                }
+            },
+            Piece::Item(at)=>{
+                let Some(item)=record.items.get(*at)else{continue;};
+                let key=format!("{scope}/{at}");
+                match item {
+                    Item::Assistant{item_id,text,r#final}=>{
+                        let shown=protocol_tags::shown_text_shared(text);
+                        let finished=*r#final||!record.running;
+                        let live=locust_core::thread_view::streaming(*r#final,record.running);
+                        if !shown.is_empty(){
+                            column=column.child(crate::reply_actions::reply_beside(s,&shown,live,p,&side).key(key.clone()));
+                        }
+                        if finished {
+                            let files=protocol_tags::parse_file_blocks(text);
+                            let refused=protocol_tags::refused_file_lines(text);
+                            let file_scope=format!("{scope}-{at}-{item_id}");
+                            column=column.children(crate::handed_files::view_beside(s,&files,&refused,&file_scope,p,&side));
+                        }
+                    },
+                    Item::Plan{steps,proposed,..}=>{
+                        if *proposed || locust_core::steps_fold::touched_nothing(&record.items) {
+                            column=column.children(crate::activity_drawers::plan_answer(steps,&key,p));
+                        }else{
+                            column=column.child(crate::activity_drawers::activity_item_beside(item,p,s,&scope,&side));
+                        }
+                    },
+                    Item::Note{text:words,..} if ans.note_error.as_ref()==Some(words)=>{
+                        column=column.child(crate::messages::thread_note_of(text(words.clone()).font(type_::LABEL).color(p.red).wrap(),p).key(key));
+                    },
+                    Item::Note{text:words,..}|Item::Limit{text:words,..}=>{
+                        column=column.child(crate::messages::thread_note(words,p).key(key));
+                    },
+                    Item::Trace(_)=>{
+                        // Scope and exact source slice rechecked by the existing foot on press.
+                        let start=record.items[..*at].iter().rposition(|item|matches!(item,Item::User(_)|Item::CheckFix{..})).unwrap_or(0);
+                        column=column.children(crate::activity_drawers::turn_foot_card_beside(&record.items[start..*at],p,s,&format!("{scope}/{at}"),&side));
+                    },
+                    Item::Tool{..}|Item::Thought{..}=>{
+                        column=column.child(crate::activity_drawers::activity_item_beside(item,p,s,&scope,&side));
+                    },
+                    // The person's posted words already stand in the parent
+                    // post's bubble. A room member has no independent composer.
+                    _=>{}
+                }
+            }
+        }
+    }
+    // An admitted live answer may have a pending human card. This is a
+    // read-only projection; it cannot decide for the room member.
+    for card in s.engine_presentation.as_ref().into_iter().flat_map(|p|p.waiting.iter())
+        .filter(|card|record.running && card.mission_id==ans.mission_id){
+        column=column.child(crate::messages::thread_note(&card.summary,p));
+        if !card.detail.is_empty()&&card.detail!=card.summary{
+            column=column.child(crate::messages::thread_note(&card.detail,p));
+        }
+        if !card.questions.is_empty(){
+            column=column.child(crate::question_card::read_only_questions(card,p));
+        }
+    }
+    if record.running {
+        let live=s.rooms.transcripts.get(&ans.mission_id).and_then(|t|t.live.as_ref());
+        column=column.child(crate::working_shimmer::live_word(&live_turn_words(live),s.frame_clock,p.muted,
+            crate::look::controls::Look::of(p).c("text-name"),s.reduced_motion.get(),&s.peaks)
+            .key(format!("{scope}/live")).shrink().truncate());
+    }
+    column
 }
 
 fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {

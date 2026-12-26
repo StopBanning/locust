@@ -521,3 +521,54 @@ fn job209_review_has_the_electron_thirty_probe_limit() {
     assert!(calls.try_recv().is_err(), "thirty is a limit, not an idle interval");
     assert!(rt.find("review-changes").is_some());
 }
+
+// App.tsx:10388–10394; shell.css:15856–15879: a 30pt header button,
+// 15pt icon, primary ink and strong surface when the review is open.
+#[test]
+fn job236_review_changes_is_the_same_header_glyph_and_keeps_its_open_wash() {
+    for dark in [true,false] {
+        job236_review_header_theme(dark);
+    }
+}
+
+#[inline(never)]
+fn job236_review_header_theme(dark:bool) {
+    let (_dir, mut s)=fixture(false,None);
+    s.review=None;
+    s.review_test_host=Some(TestHost{
+        read:std::sync::Arc::new(||Answer::Read(Err("Made up unavailable branch".into()),Err("Made up unavailable landing".into()))),
+        busy:std::sync::Arc::new(||false),
+    });
+    let mut rt=Box::new(Runtime::with_text(s,|s,cx|{
+        col().w_full().h_full().children(control(s,&Palette::new(cx.env().system_dark)))
+    },(800.0,720.0),Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    let l=Look::new(dark);
+    rt.frame(0.0);
+    let measure=|rt:&Runtime<State>,open:bool| {
+        let elements=rt.elements();
+        let idx=elements.iter().position(|e|!e.exiting&&e.key.as_deref()==Some("review-changes-open")).unwrap();
+        let seat=&elements[idx];
+        let glyph=elements.iter().find(|e|!e.exiting&&e.parent==Some(idx)).expect("centred glyph");
+        assert_eq!(seat.rect[2..],[30.0,30.0]);
+        assert_eq!(glyph.rect[2..],[15.0,15.0]);
+        assert!((glyph.rect[0]-seat.rect[0]-7.5).abs()<0.5&&(glyph.rect[1]-seat.rect[1]-7.5).abs()<0.5);
+        assert_eq!(seat.radius,l.t.px("radius-control"));
+        assert_eq!(glyph.text_color,Some(l.c(if open{"text-primary"}else{"text-muted"})));
+        assert_eq!(rt.painted_fill("review-changes-open").map(|c|c.hex()),
+            Some(if open{l.c("hover-surface-strong")}else{rune::Color::TRANSPARENT}.hex()));
+        eprintln!("Review changes dark={dark}, open={open}, seat={:?}, glyph={:?}",seat.rect,glyph.rect);
+    };
+    rt.pointer_move(700.0,600.0);
+    rt.frame(1.0);
+    measure(&rt,false);
+    press(&mut rt,"review-changes-open");
+    assert!(rt.state.review.is_some());
+    rt.pointer_move(700.0,600.0);
+    for _ in 0..15 { rt.frame(0.05); }
+    measure(&rt,true);
+    press(&mut rt,"review-changes-open");
+    assert!(rt.state.review.is_none());
+    rt.pointer_move(700.0,600.0);
+    for _ in 0..15 { rt.frame(0.05); }
+    measure(&rt,false);
+}

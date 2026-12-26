@@ -577,3 +577,68 @@ fn per_corner_continuous_card_clips_image_child_and_nested_layers() {
     }
     assert_eq!(out[(48 * 128 + 64) * 4 + 3], 255, "interior remains opaque");
 }
+
+// A layout border is part of the element's own paint, but its padding
+// box is the overflow mask. This verifies the emitted layer/primitive
+// clip, with each side snapped in device pixels, without a GPU adapter.
+#[test]
+fn rounded_layout_border_keeps_outer_ring_and_insets_the_descendant_mask() {
+    fn view(layout: &bool, _: &mut Cx<bool>) -> El {
+        let p=el().absolute(10.0,8.0).size(80.0,48.0)
+            .corners([12.0,10.0,8.0,6.0]).clip_rounded(4.0).continuous_corners()
+            .border_sides([0.5,2.2,3.1,1.6],Color::BLACK);
+        let p=if *layout {p.border_layout()}else{p};
+        el().size(120.0,90.0).child(p.child(el().absolute(-10.0,-10.0).size(100.0,80.0).fill(Color::WHITE)))
+    }
+    for scale in [1.0,2.0] {
+        for layout in [false,true] {
+            let mut rt=Runtime::new(layout,view,(120.0,90.0),Env::new(true,scale));
+            rt.frame(0.0);
+            let outer=[10.0*scale,8.0*scale,90.0*scale,56.0*scale];
+            let r=[12.0*scale,10.0*scale,8.0*scale,6.0*scale];
+            let [top,right,bottom,left]=if !layout {[0.0;4]}else if scale==1.0 {[1.0,2.0,3.0,1.0]}else{[1.0,4.0,6.0,3.0]};
+            let expected=[outer[0]+left,outer[1]+top,outer[2]-right,outer[3]-bottom];
+            let radii=[-(r[0]-top.max(left)),-(r[1]-top.max(right)),-(r[2]-bottom.max(right)),-(r[3]-bottom.max(left))];
+            let child=rt.instances.iter().find(|i|i.params[1]==KIND_RECT&&i.fill==[1.0;4]).expect("painted child");
+            assert_eq!(child.clip,expected);
+            assert_eq!(unpack_clip_radii(child.fade[3]),radii);
+            let own=rt.instances.iter().find(|i|i.params[0]>0.0&&i.border==[0.0,0.0,0.0,1.0]).expect("painted ring");
+            assert_eq!(own.radii,r.map(|v|-v));
+            assert_eq!(own.rect,[outer[0],outer[1],80.0*scale,48.0*scale]);
+        }
+    }
+}
+
+#[test]
+fn a_zero_width_layout_border_does_not_change_the_rounded_paint_stream() {
+    fn view(layout:&bool,_:&mut Cx<bool>)->El {
+        let p=el().size(60.0,50.0).absolute(6.0,4.0).clip_corners([5.0,8.0,2.0,9.0]);
+        let p=if *layout {p.border_layout()}else{p};
+        el().size(80.0,70.0).child(p.child(el().absolute(-3.0,-3.0).size(70.0,60.0).fill(Color::WHITE)))
+    }
+    for scale in [1.0,2.0] {
+        let mut streams=Vec::new();
+        for layout in [false,true] {
+            let mut rt=Runtime::new(layout,view,(80.0,70.0),Env::new(true,scale));
+            rt.frame(0.0);
+            streams.push(bytemuck::cast_slice::<Instance,u8>(&rt.instances).to_vec());
+        }
+        assert_eq!(streams[0],streams[1]);
+    }
+}
+
+#[test]
+fn a_nested_layout_border_keeps_both_ancestor_and_inner_corner_centres() {
+    let mut rt=Runtime::new((),|_,_|el().size(110.0,90.0)
+        .child(el().absolute(10.0,10.0).size(80.0,60.0).clip_rounded(20.0)
+            .child(el().absolute(0.0,0.0).size(76.0,58.0).radius(12.0)
+                .border(2.0,Color::BLACK).border_layout().clip_rounded(12.0)
+                .child(el().absolute(-8.0,-8.0).size(90.0,80.0).fill(Color::WHITE)))),
+        (110.0,90.0),Env::new(true,1.0));
+    rt.frame(0.0);
+    assert!(rt.instances.iter().any(|i|i.params[1]==KIND_LAYER && i.clip==[10.0,10.0,90.0,70.0]
+        && unpack_clip_radii(i.fade[3])==[20.0;4]),"outer scope retains its original centre");
+    let child=rt.instances.iter().find(|i|i.params[1]==KIND_RECT&&i.fill==[1.0;4]).expect("painted child");
+    assert_eq!(child.clip,[12.0,12.0,84.0,66.0]);
+    assert_eq!(unpack_clip_radii(child.fade[3]),[10.0;4]);
+}

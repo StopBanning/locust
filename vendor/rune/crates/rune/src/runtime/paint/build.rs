@@ -231,8 +231,13 @@ impl<S: 'static> Runtime<S> {
                             let radius = (radius.max(0.0) * self.inh_scratch[p].scale * s).min(w.min(h) * 0.5);
                             if ancestor.vis.continuous_corners { -radius } else { radius }
                         });
+                        // A raised descendant is still inside the ancestor's layout border.
+                        let outer = ([x, y, x + w, y + h], radii);
+                        let (mask, radii) = border_paint::rounded_child_clip(outer, &ancestor.vis, s, self.inh_scratch[p].scale)
+                            .unwrap_or(outer);
                         let start = self.instances.len();
-                        let mut marker = Instance::begin_layer([x, y, w, h], [x, y, x + w, y + h], Default::default());
+                        let mut marker = Instance::begin_layer(
+                            [mask[0], mask[1], mask[2] - mask[0], mask[3] - mask[1]], mask, Default::default());
                         marker.round_clip_corners(radii);
                         self.instances.push(marker);
                         layers.push((p, start, self.surfaces.len()));
@@ -642,6 +647,12 @@ impl<S: 'static> Runtime<S> {
                 });
                 (r, radii)
             });
+            // Keep the outer rounded mask for the node's own paint and for
+            // any layer that groups its border and descendants. The tighter
+            // padding-box mask is handed down only after this node is painted,
+            // even if the outer mask was consumed by an isolation layer.
+            let outer_round = own_round;
+            let child_round = own_round.and_then(|m| border_paint::rounded_child_clip(m, &n.vis, s, sc));
             let mut hit_clip = intersect(pinh.clip, clip);
             if let Some((rect, _)) = own_round { hit_clip = intersect(hit_clip, rect); }
             let (mut hit_fade, mut hit_origin) = (pinh.fade, pinh.fade_origin);
@@ -1184,6 +1195,28 @@ impl<S: 'static> Runtime<S> {
             // A faded effect slot's layer carries its clip; the slot and the layer's end don't.
             if let Some(at) = faded_slot {
                 for instance in &mut self.instances[at..at + 2] { instance.fade = [0; 4]; }
+            }
+            if let Some((mask, radii)) = child_round {
+                // The outer clip can have missed all its own corners while
+                // an inherited rounded clip is still active. Do not replace
+                // that ancestor with the inner clip: their corner centres
+                // are distinct. Composite descendants through both, just as
+                // the ordinary nested-mask path does for the owner's paint.
+                if !skip_paint && rounded != outer_round && let Some((above, above_radii)) = rounded {
+                    let mut marker = Instance::begin_layer([r[0], r[1], w, h], above, Default::default());
+                    marker.fade = crate::render::pack_fade(fade, fade_origin, above);
+                    marker.round_clip_corners(above_radii);
+                    layers.push((i, self.instances.len(), self.surfaces.len()));
+                    self.instances.push(marker);
+                    if clip == above { clip = NO_CLIP; }
+                    fade = [0.0; 4];
+                    fade_origin = NO_CLIP;
+                }
+                // The packed rectangle/radii travel together. Any remaining
+                // rectangular cut is composed by the child's normal scope.
+                clip = intersect(clip, mask);
+                hit_clip = intersect(hit_clip, mask);
+                rounded = Some((mask, radii));
             }
             if self.track_marks {
                 self.marks.resize(self.instances.len(), mark);

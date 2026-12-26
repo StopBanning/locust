@@ -259,3 +259,104 @@ fn home_follows_later_content_growth_only_after_the_reader_scrolls_to_its_end() 
     settle_page(&mut rt);
     assert_eq!(rt.scroll_at_bottom("home-pane"), Some(false), "a new visit opens at its cover again");
 }
+
+// HomeCover.tsx:49–50,119,127,227–256,435–453,487–528; shell.css:
+// 5033–5059,23978–23985. The transparent cover must reserve the reach over
+// its own top, neither draw a second border nor clip a mascot above it.
+#[test]
+fn job235_home_machine_cover_keeps_the_real_cast_above_its_borderless_box() {
+    for (width,height) in [(1120.0,720.0),(1240.0,960.0)] {
+        let rt=reference_home_window(width,height);
+        let elements=rt.elements();
+        let get=|key:&str| elements.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap();
+        let cover=get("home-cover");
+        let sections=get("home-sections");
+        assert_eq!(cover.border_width,0.0);
+        assert_eq!(cover.fill,rune::Color::TRANSPARENT);
+        let fit=if height<=860.0 {0.86}else{1.0};
+        let draw=f64::from(cover.rect[3])/254.0/fit;
+        let reach=(48.0*draw*fit) as f32;
+        assert!((cover.rect[1]-sections.rect[1]-reach).abs()<0.75,"cover {:?}, sections {:?}, reach {reach}",cover.rect,sections.rect);
+
+        // Independent component canvas units. Short-window CSS transforms
+        // already rounded boxes around the centre, not re-rounding them.
+        let w=f64::from(cover.rect[2]);
+        let scale=(w.round()/960.0*1000.0).round()/1000.0;
+        let origin=((scale-draw)*960.0/2.0).round();
+        let x=|v:f64| (w*(1.0-fit)/2.0+(origin+(v*draw).round())*fit) as f32;
+        let y=|v:f64| ((v*draw).round()*fit) as f32;
+        let side=y(96.0);
+        for (key,gx,gy) in [("wren",245.0,-10.0),("atlas",432.0,-4.0),("sable",619.0,-2.0)] {
+            let face=get(&format!("home-cover-face-{key}"));
+            let [cx,cy,_,_]=cover.rect;
+            let expected=[cx+x(gx),cy+y(gy),side,side];
+            assert!(face.rect.iter().zip(expected).all(|(a,b)|(a-b).abs()<1.0),"{key}: actual {:?}, expected {expected:?}",face.rect);
+            assert!(face.rect[1]<cover.rect[1],"the mascot reaches over the transparent wrapper");
+            assert!(face.visible.iter().zip(face.rect).all(|(a,b)|(a-b).abs()<1.0),"{key}: clipped {:?} of {:?}",face.visible,face.rect);
+            eprintln!("home at {width}x{height}: {key} {:?}; cover {:?}; above {reach}",face.rect,cover.rect);
+        }
+        let m=get("home-cover-machine");
+        let expected=[cover.rect[0]+x(200.0),cover.rect[1]+y(86.0),y(560.0),y(162.0)];
+        assert!(m.rect.iter().zip(expected).all(|(a,b)|(a-b).abs()<1.0),"machine {:?} expected {expected:?}",m.rect);
+        assert!(m.rect[0]>=cover.rect[0]&&m.rect[0]+m.rect[2]<=cover.rect[0]+cover.rect[2]);
+        let beam_or_card=rt.instances.iter().any(|i|i.params[1]!=rune::render::KIND_GLYPH
+            && i.rect.iter().zip(cover.rect).all(|(a,b)|(a-b).abs()<0.75) && i.border[3]>0.0);
+        assert!(!beam_or_card,"the transparent outer cover painted a border");
+    }
+}
+
+#[inline(never)]
+fn reference_home_window(width:f32,height:f32)->Box<Runtime<State>> {
+    let mut s=State::default();
+    super::home_reference_scene(&mut s);
+    s.demo=true;
+    s.browser.initialized=true;
+    s.window_focused=true;
+    let fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(width,height),Env::new(true,1.0),fonts));
+    for _ in 0..24 {rt.frame(0.1);}
+    rt
+}
+
+// FirstLaunch.tsx:874 and shell.css:3342–3379,18074–18085,4987–5012.
+// A terminal is beside the same actual Home, not a fake narrow column.
+// In a constrained pane, the 16px padding and 10px stable track are
+// present at BOTH sides, even when growing the viewport removes overflow.
+#[test]
+fn job235_home_beside_terminal_keeps_its_symmetric_gutters_when_overflow_changes() {
+    let mut rt=reference_home_window(1600.0,720.0);
+    rt.update(|s,_| {
+        s.terminal.preview=Some(crate::terminal::parser(6,40));
+        s.terminal.open=true;
+        // A real roster large enough that 720px cannot fit, with no runs
+        // or external provider. The same data becomes roomy when resized.
+        for i in 0..12 {
+            s.teammates.push(crate::Teammate {
+                id:format!("tm_gutter_{i}"), name:format!("Teammate {i}"),role:"Custom".into(),
+                runtime:None,model:None,account:None,busy:false,runs_in:"ask".into(),folder:None,
+            });
+        }
+    });
+    for _ in 0..24 {rt.frame(0.1);}
+    assert!(rt.find("terminal-panel").is_some());
+    let (pane,column)=(rect(&rt,"home-pane"),rect(&rt,"home-column"));
+    assert!(pane[2]<840.0+52.0,"terminal actually constrains Home: {pane:?}");
+    let expected=pane[2]-2.0*(16.0+10.0);
+    assert!(expected>0.0);
+    assert!((column[2]-expected).abs()<0.75,"Home {:?} in {:?}; expected {expected}",column,pane);
+    assert!((column[0]-pane[0]-26.0).abs()<0.75);
+    assert!((pane[0]+pane[2]-column[0]-column[2]-26.0).abs()<0.75);
+    assert!(column[3]>pane[3],"the short Home actually overflows: {column:?} {pane:?}");
+    let before=column[1];
+    rt.wheel(pane[0]+pane[2]/2.0,pane[1]+pane[3]/2.0,-160.0);
+    for _ in 0..4 {rt.frame(0.1);}
+    assert!(rect(&rt,"home-column")[1]<before-1.0,"the actual Home scroll moved");
+    rt.set_viewport((1600.0,2000.0),1.0);
+    for _ in 0..24 {rt.frame(0.1);}
+    let (tall_pane,tall_col)=(rect(&rt,"home-pane"),rect(&rt,"home-column"));
+    assert!(tall_col[3]<=tall_pane[3]+0.75,"the tall Home fits: {tall_col:?} {tall_pane:?}");
+    assert!((tall_col[2]-column[2]).abs()<0.75,"width changed as overflow went away");
+    assert!((tall_col[0]-tall_pane[0]-26.0).abs()<0.75);
+    assert!((tall_pane[0]+tall_pane[2]-tall_col[0]-tall_col[2]-26.0).abs()<0.75);
+    eprintln!("Home beside terminal: short {column:?} in {pane:?}; tall {tall_col:?} in {tall_pane:?}");
+}

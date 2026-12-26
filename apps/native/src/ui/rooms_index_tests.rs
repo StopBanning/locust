@@ -333,5 +333,10 @@ fn job234_room_form_light_footer_stays_inside_its_card_edge() {
     let r=crate::look::tokens(false).px("radius-card")-1.0;
     let band=rt.instances.iter().find(|i|i.params[1]==rune::render::KIND_RECT&&i.fill==ground
         &&(0..4).all(|k|(i.rect[k]-foot.rect[k]).abs()<=1.0)).expect("the band is drawn");
-    assert_eq!(band.radii,[0.0,0.0,r,r]);
+    // The band's own box is square: the one real parent mask carries
+    // the inside radii, so the rail continues cleanly around both corners.
+    assert_eq!(band.radii,[0.0;4]);
+    let [x,y,w,h]=card;
+    assert_eq!(band.clip,[x.round()+1.0,y.round()+1.0,(x+w).round()-1.0,(y+h).round()-1.0]);
+    assert_eq!(rune::render::unpack_clip_radii(band.fade[3]),[r;4]);
 }

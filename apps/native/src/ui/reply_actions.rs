@@ -1206,7 +1206,15 @@ fn reply_link_scope(s: &State, side: Option<&crate::beside::BesideFiles>) -> Opt
 fn handle_scoped_reply_link(s:&mut State,url:&str,can_draft:bool,chip_reply:u64,tx:&mut Tx,side:Option<&crate::beside::BesideFiles>){
     if let Some(side)=side {
         if !side.active(s){return;}
-        if let Some(target)=file_target(url){side.open(s,target);return;}
+        if let Some(target)=file_target(url){
+            // RoomScreen.tsx:1308–1315 passes no onOpenFile, and
+            // ThreadItems.tsx:76–82 refuses a non-web address in place.
+            if side.is_room() {
+                s.reply_link_refusal=Some(ReplyLinkRefusal{scope:reply_link_scope(s,Some(side)),reply:chip_reply,
+                    url:url.into(),why:locust_core::published_links::NOT_OPENED.into()});
+            }else {side.open(s,target);}
+            return;
+        }
         // Beside has no status editing or arbitrary-scheme action. Preserve its
         // original web-only road, even when a URL happens to look like a mark.
         if !locust_core::published_links::is_web_link(url){return;}

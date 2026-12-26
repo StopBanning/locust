@@ -736,3 +736,75 @@ fn a_failure_on_locusts_own_side_is_a_card_and_the_agents_own_is_a_line() {
     assert_eq!(titles(&drawn(items(false), |snap| { snap.host_card = Some(why.into()); snap.running = true; })), 0, "not while it runs");
     assert_eq!(titles(&drawn(items(true), |snap| snap.host_card = Some(why.into()))), 0, "an earlier turn's failure is a line");
 }
+
+// Thread.tsx:1984–1991: the red receipt header is an inline SVG then one
+// literal space and the actual failure title. The SVG bottom shares the
+// UI line baseline, not the centre of a line-height box (shell.css:1898–1906).
+#[test]
+fn job236_persistence_failure_head_uses_one_inline_space_and_the_text_baseline() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let rt=job236_failed_window(true);
+    let nodes=rt.elements();
+    let shield=find(&nodes,"ledger-persistence-card-shield");
+    let title=find(&nodes,"ledger-persistence-card-title");
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(shield.rect[2..],[13.0,13.0]);
+    assert_eq!(title.text.as_deref(),Some(locust_core::ledger_failure::TITLE));
+    assert_eq!(title.text_style,Some(l.ty.control));
+    let space=rune::text::advance(" ",l.ty.control);
+    assert!((title.rect[0]-shield.rect[0]-shield.rect[2]-space).abs()<0.6,
+        "shield {:?}, title {:?}, one space {space}",shield.rect,title.rect);
+    let mut fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let line=fonts.layout_rich(title.text.as_deref().unwrap(),&[],l.ty.control,1.0,None);
+    let baseline=line.lines().next().unwrap().metrics().baseline;
+    assert!((shield.rect[1]+shield.rect[3]-title.rect[1]-baseline).abs()<0.75,
+        "shield {:?}, title {:?}, baseline {baseline}",shield.rect,title.rect);
+    eprintln!("failure shield {:?}; title {:?}; CSS space {space}; text baseline {baseline}",shield.rect,title.rect);
+}
+
+// Thread.tsx:760 and :763; shell.css:9461–9465. Although only the title
+// carries the redundant lc-mono class, both metadata spans are mono.
+// Measure both actual runs against the same mono advance and their line box.
+#[test]
+fn job236_durable_receipt_title_and_restoration_are_both_mono_metadata() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let rt=job236_failed_window(false);
+    let nodes=rt.elements();
+    let title=find(&nodes,"receipt-title");
+    let restored=nodes.iter().find(|e|e.text.as_deref()==Some("restored from local ledger")).unwrap();
+    let l=crate::look::controls::Look::new(true);
+    let mono=type_::COMMAND_NOTE.mono();
+    let mut fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    for words in [title,restored] {
+        let text=words.text.as_deref().unwrap();
+        let (w,h)=fonts.measure(text,mono,1.0);
+        let (plain,_)=fonts.measure(text,type_::COMMAND_NOTE,1.0);
+        assert!((plain-w).abs()>2.0,"independent faces really differ for {text}");
+        assert_eq!(words.text_style,Some(mono));
+        assert_eq!(words.text_color,Some(l.c("text-muted")));
+        assert!((words.rect[2]-w).abs()<0.75&&(words.rect[3]-h).abs()<0.75,"{text}: {:?} vs {w}×{h}",words.rect);
+        assert!(words.visible.iter().zip(words.rect).all(|(a,b)|(a-b).abs()<0.75),"{text} clipped");
+        eprintln!("durable metadata {text:?}: actual {:?}, mono {w}×{h}, UI width {plain}",words.rect);
+    }
+    assert!((title.rect[1]+title.rect[3]/2.0-restored.rect[1]-restored.rect[3]/2.0).abs()<0.75);
+}
+
+#[inline(never)]
+fn job236_failed_window(persistence:bool)->Box<rune::Runtime<State>> {
+    let mut s=State::default();
+    let snapshot=Snapshot{turn_metas:vec![meta()],tip:"mission_8f3a91c2d4".into(),failed:true,..Default::default()};
+    if persistence {
+        s.ledger_failures.insert(snapshot.tip.clone(),locust_core::ledger_failure::sentence(Some("The record could not be appended.")));
+    }
+    s.ledger=Some(LedgerPane {
+        cold_tip:None,
+        header:Teammate{id:"tm_wren".into(),name:"Wren".into(),role:"Engineer".into(),runtime:None,model:None,account:None,busy:false,runs_in:"local".into(),folder:None},
+        conversation:Conversation{conversation_id:Some(snapshot.tip.clone()),turns:Vec::new()},
+        items:failed_items(),dir:std::path::PathBuf::new(),worker:None,snapshot,due:0.0,loading:false,
+        after_tip:None,after_tip_deadline:None,backoff:0.0,
+    });
+    let mut rt=Box::new(rune::Runtime::with_text(s,|s,_|message_column(&s.ledger.as_ref().unwrap().items,"Wren",&Palette::new(true),s),
+        (800.0,1800.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    rt
+}

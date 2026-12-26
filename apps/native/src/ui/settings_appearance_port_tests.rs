@@ -241,3 +241,42 @@ fn boot_screen_is_a_standalone_box_at_wide_and_narrow_widths() {
         assert!(rt.find("settings-line-boot-screen-hairline").is_none());
     }
 }
+
+// shell.css:25606–25610,25635–25640: the joined settings inset is
+// primary ink at 8%, not the app's hairline. Inspect all actual dividers.
+#[test]
+fn job235_appearance_uses_the_shared_joined_rule_in_both_palettes() {
+    let _fonts = rune::text::with_families("Figtree", "Geist Mono");
+    for dark in [true,false] {
+        let mut rt=Box::new(window(rune::FontSmoothing::Off));
+        rt.set_viewport((1250.0,2200.0),1.0);
+        rt.update(|s,_| {
+            s.appearance=Some(dark);
+            s.settings_panel.theme=if dark {ThemeChoice::Dark} else {ThemeChoice::Light};
+            s.settings_panel.liquid_offered=true;
+        });
+        for _ in 0..24 {rt.frame(0.016);}
+        rt.settle_all();rt.frame(0.016);
+        let frame=elem(&rt,"settings-theme");
+        let theme=elem(&rt,"settings-theme-row");
+        // :13150–13152 has higher specificity than :25618. The heading
+        // is the preceding sibling, not the first themed switch section.
+        near(theme.rect[1]-frame.rect[1],4.0);
+        let ink=crate::look::tokens(dark).color("text-primary").alpha(0.08);
+        for name in ["settings-line-look","settings-line-reply-size","settings-line-reply-font","settings-line-code-font",
+            "settings-line-terminal-faces","settings-face-legend-row","settings-line-plush","settings-line-sidebar"] {
+            let rule=elem(&rt,&format!("{name}-hairline"));
+            assert!(rule.visible[2]>0.0 && rule.visible[3]>0.0,"{name} rule is not visible");
+            assert_eq!(rule.fill,ink,"{name}");
+            near(rule.rect[0],frame.rect[0]+16.0);
+            near(rule.rect[2],frame.rect[2]-32.0);
+            near(rule.rect[3],1.0);
+            let [x,y,w,h]=rule.rect;
+            let snapped=[x.round(),y.round(),(x+w).round()-x.round(),(y+h).round()-y.round()];
+            assert!(rt.instances.iter().any(|i| i.params[1]==rune::render::KIND_RECT
+                && i.rect.into_iter().zip(snapped).all(|(a,b)|(a-b).abs()<0.1)
+                && [ink.premul(1.0),ink.premul_srgb(1.0)].into_iter().any(|rgba|
+                       i.fill.into_iter().zip(rgba).all(|(a,b)|(a-b).abs()<0.001))),"{name} has no painted inset rule");
+        }
+    }
+}
