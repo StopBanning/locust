@@ -129,12 +129,16 @@ fn beside_thread(s: &State, beside: &BesideState, owner: Option<&Teammate>, p: &
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BesideFiles {
     anchor: String,
-    visit: SideVisit,
+    visit: Option<SideVisit>,
+    room:Option<RoomFileVisit>,
     mission: Option<String>,
     folder: Option<std::path::PathBuf>,
     profile: Option<std::path::PathBuf>,
     pub(super) running: bool,
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct RoomFileVisit { room:String, post:String, member:String, page_visit:u64 }
+
 impl BesideFiles {
     pub(super) fn drawn(s: &State, beside: &BesideState, mission: Option<&str>) -> Self {
         let meta = match mission {Some(id)=>beside.metas.iter().find(|m|m.mission_id==id),None=>beside.metas.last()};
@@ -143,19 +147,59 @@ impl BesideFiles {
             if m.cloud_computer {here==Some(true)} else {here!=Some(false)}
         }).and_then(|m|m.cwd.as_deref()).map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute());
-        Self { anchor: beside.mission_id.clone(), visit:beside.visit.clone(), mission: meta.map(|m|m.mission_id.clone()), folder,
+        Self { anchor: beside.mission_id.clone(), visit:Some(beside.visit.clone()), room:None, mission: meta.map(|m|m.mission_id.clone()), folder,
             profile:s.data.as_ref().map(|store|store.root().to_owned()), running:beside.running }
     }
-    pub(super) fn key_prefix(&self)->String{format!("beside/{}/{}",self.anchor,self.mission.as_deref().unwrap_or(""))}
+    pub(super) fn drawn_room(s:&State,room:&str,post:&str,member:&str,mission:&str,r:&crate::room_screen::RoomAnswerRecord)->Self {
+        let folder=r.meta.as_ref().filter(|m|m.mission_id==mission).filter(|m|{
+            let here=crate::messages::cloud_files_here(s,&m.mission_id);
+            if m.cloud_computer {here==Some(true)}else{here!=Some(false)}
+        }).and_then(|m|m.cwd.as_deref()).map(std::path::PathBuf::from).filter(|p|p.is_absolute());
+        Self{anchor:mission.to_owned(),visit:None,room:Some(RoomFileVisit{
+            room:room.into(),post:post.into(),member:member.into(),page_visit:s.page_visit,
+        }),mission:Some(mission.into()),folder,profile:s.data.as_ref().map(|store|store.root().to_owned()),running:r.running}
+    }
+    pub(super) fn key_prefix(&self)->String{
+        if let Some(room)=&self.room {format!("room/{}/{}/{}/{}",room.room,room.post,room.member,self.anchor)}
+        else{format!("beside/{}/{}",self.anchor,self.mission.as_deref().unwrap_or(""))}
+    }
+    pub(super) fn metadata<'a>(&self,s:&'a State)->Option<&'a ledger::Metadata>{
+        if self.room.is_some(){return s.rooms.records.get(&self.anchor)?.meta.as_ref();}
+        s.beside.as_ref()?.metas.iter().find(|m|Some(m.mission_id.as_str())==self.mission())
+    }
+    pub(super) fn items<'a>(&self,s:&'a State)->Option<&'a [ledger::Item]>{
+        if self.room.is_some(){return s.rooms.records.get(&self.anchor).map(|r|r.items.as_ref());}
+        s.beside.as_ref().map(|p|p.items.as_slice())
+    }
+
     pub(super) fn folder(&self)->Option<&std::path::Path>{self.folder.as_deref()}
     pub(super) fn mission(&self)->Option<&str>{self.mission.as_deref()}
     pub(super) fn active(&self,s:&State)->bool{
+        if let Some(room)=&self.room {
+            return s.data.as_ref().map(|store|store.root())==self.profile.as_deref()
+                && crate::pages::is(s,crate::pages::Page::Rooms)
+                && s.page_visit==room.page_visit
+                && matches!(&s.rooms.active,crate::room_screen::RoomView::Room(id) if id==&room.room)
+                && s.rooms.rooms.iter().find(|r|r.room_id==room.room)
+                    .and_then(|r|r.posts.iter().find(|p|p.post_id==room.post))
+                    .and_then(|p|p.missions.get(&room.member))==Some(&self.anchor)
+                && s.rooms.records.get(&self.anchor).is_some_and(|record|{
+                    let current=Self::drawn_room(s,&room.room,&room.post,&room.member,&self.anchor,record);
+                    current.folder==self.folder
+                });
+        }
         s.data.as_ref().map(|store|store.root())==self.profile.as_deref()
-            && s.beside.as_ref().is_some_and(|beside|beside.mission_id==self.anchor && beside.visit==self.visit
+            && s.beside.as_ref().is_some_and(|beside|beside.mission_id==self.anchor && Some(&beside.visit)==self.visit.as_ref()
                 && {let current=Self::drawn(s,beside,self.mission.as_deref());current.mission==self.mission&&current.folder==self.folder})
     }
     pub(super) fn open(&self,s:&mut State,target:crate::reply_actions::FileTarget){
-        if self.active(s) { crate::reply_actions::open_file_for_beside(s,target,self.clone()); }
+        if self.active(s) {
+            if self.room.is_some() && self.folder.is_none(){
+                s.rooms.notice=Some("This conversation has no folder.".into());
+                return;
+            }
+            crate::reply_actions::open_file_for_beside(s,target,self.clone());
+        }
     }
     pub(super) fn reveal(&self,s:&mut State,path:&str){
         crate::handed_files::reveal_beside_file(s,self,path);

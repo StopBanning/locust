@@ -490,7 +490,7 @@ pub(super) fn view_beside(s:&State,files:&[HandedFile],refused:&[RefusedFileLine
 /// The reply's own source, not the currently selected teammate's folder.
 fn elsewhere(s:&State,scope:&str,side:Option<&crate::beside::BesideFiles>)->Option<&'static str>{
     let meta=if let Some(side)=side{
-        s.beside.as_ref()?.metas.iter().find(|m|Some(m.mission_id.as_str())==side.mission())?
+        side.metadata(s)?
     }else{
         let pane=s.ledger.as_ref()?;
         let conversation=pane.conversation.conversation_id.as_deref().unwrap_or("preview");
@@ -522,7 +522,7 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
         let label = crate::look::type_::SIDEBAR_MONO_CAPTION;
         let name_style = label.lh(label.size * 1.55);
         let min_name = rune::text::advance("0", name_style) * PATH_MIN_CH;
-        let away=elsewhere(s,scope,side);
+        let away=elsewhere(s,scope,side).or_else(||side.filter(|side|side.folder().is_none()).map(|_|"This conversation has no folder."));
         let drawn_draft=crate::conversation_draft_key(s);
         for (idx, file) in files.iter().enumerate() {
             let display_path = if away.is_none() && protocol_tags::is_whole_path(&file.path) {

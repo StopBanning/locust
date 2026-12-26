@@ -1650,11 +1650,11 @@ impl FilesPress {
     }
 
     fn new_beside(s:&State,turn:&[ledger::Item],scope:&str,side:&super::beside::BesideFiles)->Self {
-        let beside_source=s.beside.as_ref().and_then(|beside|{
+        let beside_source=side.items(s).and_then(|items|{
             let index=scope.rsplit('/').next()?.parse::<usize>().ok()?;
             let start=index.checked_sub(turn.len())?;
             let range=start..=index;
-            let rows=beside.items.get(range.clone())?;
+            let rows=items.get(range.clone())?;
             (rows[..turn.len()]==*turn && matches!(rows.last(),Some(ledger::Item::Trace(_))))
                 .then(||(range,std::sync::Arc::from(rows)))
         });
@@ -1665,7 +1665,7 @@ impl FilesPress {
     fn current(&self, s: &State) -> bool {
         if let Some(side)=&self.file_authority.beside {
             let Some((range,rows))=&self.beside_source else{return false;};
-            return side.active(s) && s.beside.as_ref().is_some_and(|pane|pane.items.get(range.clone())==Some(rows.as_ref()));
+            return side.active(s) && side.items(s).is_some_and(|items|items.get(range.clone())==Some(rows.as_ref()));
         }
         let Some(pane) = s.ledger.as_ref() else { return false };
         let Some((dir, range, rows)) = &self.source else { return false };
@@ -2081,7 +2081,7 @@ fn turn_foot_card_at(turn:&[ledger::Item],p:&Palette,s:&State,scope:&str,mission
                 _ => None,
             };
             list = list.child(shown);
-            if guard.file_authority.show_disk_actions() && let Some(path) = picture_path
+            if guard.file_authority.beside.is_none() && guard.file_authority.show_disk_actions() && let Some(path) = picture_path
                 && let Some(pic) = crate::step_pictures::activity_picture(s, path, p)
             {
                 list = list.child(pic);
