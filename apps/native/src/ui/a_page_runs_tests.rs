@@ -344,6 +344,42 @@ fn comparison_pages_are_clipped_to_their_own_scroll_and_running_turns_wait() {
 }
 
 #[test]
+fn comparison_stage_reuses_capacity_and_refuses_the_next_page() {
+    let (_temp, _store, mut rt) = comparison_pages(false, true, (1350.0, 1250.0));
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    {
+        let mut host = crate::invariants::lock(rt.state.page_cards.host().unwrap());
+        while host.tabs.len() < 32 {
+            host.add(crate::browser::Profile(None)).unwrap();
+        }
+    }
+    rt.update(|s, _| s.compare.snapshots.get_mut("madeup_c_0").unwrap().running = false);
+    settle_comparison(&mut rt);
+    assert_eq!(crate::invariants::lock(rt.state.page_cards.host().unwrap()).tabs.len(), 32);
+    assert_eq!(actual_pages(&rt.state).len(), 2, "the next page cannot open a second host");
+    assert!(texts(&rt).contains("Close a browser tab before opening another."));
+}
+
+#[test]
+fn comparison_page_cannot_use_an_unrecorded_copy_or_outside_path() {
+    let (_temp, _store, mut rt) = comparison_pages(false, false, (1350.0, 1250.0));
+    assert_eq!(actual_pages(&rt.state).len(), 3);
+    let other = PathBuf::from(rt.state.home.folder_path.as_deref().unwrap());
+    std::fs::write(other.join("index.html"), "<h1>Another folder</h1>").unwrap();
+    rt.update(|s, _| {
+        s.compare.snapshots.get_mut("madeup_c_0").unwrap().turn_metas[0].cwd = Some(other.to_string_lossy().into_owned());
+        let outside = "../index.html";
+        let patch = PAGE.replace("index.html", outside);
+        s.compare.snapshots.get_mut("madeup_b_0").unwrap().items = turn(&[(outside, &patch)]);
+    });
+    settle_comparison(&mut rt);
+    let pages = actual_pages(&rt.state);
+    assert_eq!(pages.len(), 1, "the other column's authority cannot be widened");
+    assert_eq!(pages[0].1, b"<h1>Page a</h1>");
+    assert!(texts(&rt).contains("The page's folder could not be checked."));
+}
+
+#[test]
 fn comparison_keep_withdraws_the_losing_page_and_only_uses_the_stamped_project() {
     use locust_core::compare::CompareSlotId;
     let (_temp, store, mut rt) = comparison_pages(false, false, (1350.0, 1250.0));

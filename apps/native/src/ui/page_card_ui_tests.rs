@@ -245,9 +245,10 @@ fn a_page_steps_aside_for_what_opens_over_it() {
     assert!(!given(&rt.state));
     assert_eq!(running(&rt.state).len(), 1, "it went on all the while");
     // The way back down floats over the scroll's end, where no page may cover it.
-    let whole = through(&rt.state);
+    let current = owner(&rt.state).unwrap();
+    let whole = through(&rt.state, &current);
     rt.state.thread_away = true;
-    assert_eq!(through(&rt.state)[3], whole[3] - (24.0 + 8.0 + 30.0 + 4.0));
+    assert_eq!(through(&rt.state, &current)[3], whole[3] - (24.0 + 8.0 + 30.0 + 4.0));
 }
 
 #[test]
