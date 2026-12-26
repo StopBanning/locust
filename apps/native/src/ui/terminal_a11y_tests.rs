@@ -40,7 +40,14 @@ fn assert_rows(rt: &rune::Runtime<State>, expected: &[(&str, usize)]) {
     assert_eq!(rows.len(), expected.len());
     for (row, &(words, pos)) in rows.iter().zip(expected) {
         assert_eq!(row["role"], "list-item");
-        assert_eq!(row["name"], words);
+        if words == "\u{a0}" {
+            // xterm gives an empty row NBSP; Rune's accessibility adapter
+            // strips whitespace-only names (a11y/node.rs:135). The blank
+            // row still occupies its own place in the retained list.
+            assert!(row["name"].is_null());
+        } else {
+            assert_eq!(row["name"], words);
+        }
         assert_eq!(row["position"], pos);
         assert!(row["children"].as_array().is_none_or(|v| v.is_empty()),
             "a whole line is not read again as individual cells: {row}");
