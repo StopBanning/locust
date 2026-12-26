@@ -211,3 +211,49 @@ fn job232_d_first_hour_survives_each_discovery_and_the_same_conversation_reopens
     assert!(drawn(&reopened,"Synthetic prompt") && drawn(&reopened,"Synthetic follow-up") && drawn(&reopened,"Hello world"));
     assert_eq!(reopened.state.ledger.as_ref().unwrap().snapshot.turn_metas[0].mission_id,first);
 }
+
+// A first unanswered discovery with an existing recipient must not be
+// confused with a confirmed absent agent; a later failure keeps the last
+// honest words. Presses from another test never reach a real provider.
+#[test]
+fn job232_d_pending_and_failed_discovery_are_not_confirmed_absence() {
+    let mut s=State::default();
+    crate::home_panel::home_reference_scene(&mut s);
+    s.browser.initialized=true;
+    s.settings_panel.agents=None;
+    s.nothing_installed=false;
+    s.selected_ready=true;
+    let (release, held)=std::sync::mpsc::channel::<()>();
+    s.settings_panel.agents_job.request(held,|held| {
+        held.recv().unwrap();
+        Err("synthetic discovery failure".into())
+    });
+    let mut rt=Box::new(Runtime::new(s,view,(1215.0,1000.0),Env::new(true,1.0)));
+    settle(&mut rt);
+    placeholder(&rt,"Looking for the AI agents on this machine…");
+    assert!(!rt.state.nothing_installed);
+    release.send(()).unwrap();
+    let land=|rt:&mut Runtime<State>| {
+        let deadline=std::time::Instant::now()+Duration::from_secs(30);
+        while rt.state.settings_panel.agents_job.is_pending() {
+            rt.update(|s,_| { crate::agents_section::poll(s); });
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::yield_now();
+        }
+        settle(rt);
+    };
+    land(&mut rt);
+    placeholder(&rt,"Locust could not look for AI agents on this machine…");
+    assert!(rt.state.settings_panel.agents.is_none() && !rt.state.nothing_installed);
+    rt.update(|s,_| s.settings_panel.agents_job.request((),|()|Ok(vec![
+        agent("codex","Codex CLI",Probe::Missing),
+        agent("opencode","OpenCode",Probe::Missing),
+    ])));
+    land(&mut rt);
+    placeholder(&rt,"Install an AI agent to start…");
+    assert!(rt.state.nothing_installed);
+    rt.update(|s,_| s.settings_panel.agents_job.request((),|()|Err("synthetic later failure".into())));
+    land(&mut rt);
+    placeholder(&rt,"Install an AI agent to start…");
+    assert!(rt.state.nothing_installed && rt.state.settings_panel.agents.is_some());
+}
