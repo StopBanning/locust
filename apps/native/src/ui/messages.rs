@@ -397,7 +397,8 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         || s.edit.editing.is_some() || s.own_commands.ask.is_some()
         || s.cloud_computer.switch || pane.snapshot.turn_metas.iter().any(|m|m.cloud_computer)
         || !s.draft.focused || s.draft.preedit.is_some()
-        || s.draft.text.is_empty() || s.draft.text.starts_with(['!','/'])
+        || s.draft.text.trim().is_empty() || s.draft.text.trim_start().starts_with(['!','/'])
+        || s.scene_popup!=ComposerScenePopup::None
         || s.draft.text.contains('@')
         || !pane.snapshot.peer_links.is_empty() || !s.workroom_messages.is_empty()
         || s.looks.values().any(|look|look.pet.is_some())
