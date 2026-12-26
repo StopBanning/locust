@@ -412,58 +412,18 @@ pub const ROOM_TITLE_PX: f32 = 16.0;
 pub const SCOUT_CARD_LIST_LEADING: f32 = 1.5;
 /// Scout card detail.
 pub const SCOUT_CARD_DETAIL_PX: f32 = 12.5;
-/// Scout card error.
-pub const SCOUT_CARD_ERROR_PX: f32 = 12.0;
 /// Scout card kind, text-control in the UI face (shell.css:7089, tokens.css:544).
 pub const SCOUT_CARD_KIND: TextStyle = TextStyle::new(14.0, 600.0).lh(14.0 * LEADING);
-/// Scout card quote.
-pub const SCOUT_CARD_QUOTE_PX: f32 = 12.0;
-/// Scout card reading.
-pub const SCOUT_CARD_READING_PX: f32 = 12.0;
-/// Scout card review.
-pub const SCOUT_CARD_REVIEW_PX: f32 = 12.5;
 /// Scout card byline in the chosen code face (ScoutCards.tsx:117, shell.css:7090 and tokens.css:565).
 pub const SCOUT_CARD_STAMP: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * LEADING).mono();
 /// Scout draft editor.
 pub const SCOUT_DRAFT_EDITOR_PX: f32 = 12.5;
-/// Scout draft text.
-pub const SCOUT_DRAFT_TEXT_PX: f32 = 12.5;
-/// Scout draft title.
-pub const SCOUT_DRAFT_TITLE_PX: f32 = 11.5;
-/// Scout fix files.
-pub const SCOUT_FIX_FILES_PX: f32 = 11.5;
-/// Scout fix title.
-pub const SCOUT_FIX_TITLE_PX: f32 = 12.5;
-/// Scout inbox heading.
-pub const SCOUT_INBOX_HEADING_PX: f32 = 12.0;
-/// Scout invite error.
-pub const SCOUT_INVITE_ERROR_PX: f32 = 12.5;
-/// Scout invite lede.
-pub const SCOUT_INVITE_LEDE_PX: f32 = 13.0;
-/// Scout invite model.
-pub const SCOUT_INVITE_MODEL_PX: f32 = 12.5;
 /// Scout invite name.
 pub const SCOUT_INVITE_NAME_PX: f32 = 14.0;
 /// Scout invite role.
 pub const SCOUT_INVITE_ROLE_PX: f32 = 12.5;
 /// Scout invite route.
 pub const SCOUT_INVITE_ROUTE_PX: f32 = 12.0;
-/// Scout invite title.
-pub const SCOUT_INVITE_TITLE_PX: f32 = 16.0;
-/// Scout model note.
-pub const SCOUT_MODEL_NOTE_PX: f32 = 12.5;
-/// Keep the existing Scout receipt size and default leading (ScoutCards.tsx:190–198).
-pub const SCOUT_MODEL_NOTE: TextStyle = TextStyle::new(SCOUT_MODEL_NOTE_PX, 400.0);
-/// Scout post error.
-pub const SCOUT_POST_ERROR_PX: f32 = 12.0;
-/// Scout post receipt.
-pub const SCOUT_POST_RECEIPT_PX: f32 = 12.0;
-/// Scout post text.
-pub const SCOUT_POST_TEXT_PX: f32 = 12.5;
-/// Scout settings note label.
-pub const SCOUT_SETTINGS_NOTE_LABEL_PX: f32 = 12.0;
-/// Scout watch status.
-pub const SCOUT_WATCH_STATUS_PX: f32 = 12.5;
 /// Settings box heading. See Electron shell.css:25816–25821 (c39072cb9).
 pub const SETTINGS_BOX_HEADING_PX: f32 = 13.0;
 /// Settings note. See Electron shell.css:25824–25831 (c39072cb9).
