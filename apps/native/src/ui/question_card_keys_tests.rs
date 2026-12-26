@@ -261,4 +261,18 @@ fn job232_runtime_question_draws_green_choices_and_real_keycaps(){
     let first=keyed(&rt,"question-q1-option-0");
     assert_eq!(first.fill,l.c("green-tint"));
     assert_eq!(first.border,l.c("green"));
+    // Hover has its own chosen border. It must not mask the resting one:
+    // shell.css:18932–18940 chooses green after hover has gone away too.
+    rt.pointer_move(-20.0,-20.0);
+    for _ in 0..12 { rt.frame(0.05); }
+    let first=keyed(&rt,"question-q1-option-0");
+    assert_eq!(first.border,l.c("green"),"chosen edge when the pointer has gone");
+    let [lx,ly,lw,lh]=first.rect;
+    let (x,y)=(lx.round(),ly.round());
+    let rect=[x,y,(lx+lw).round()-x,(ly+lh).round()-y];
+    let same=|a:[f32;4],b:[f32;4]|a.into_iter().zip(b).all(|(a,b)|(a-b).abs()<0.002);
+    assert!(rt.instances.iter().any(|i| same(i.rect,rect) && (i.params[0]-1.0).abs()<0.01
+        && same(i.fill,l.c("green-tint").premul(1.0)) && same(i.border,l.c("green").premul(1.0))),
+        "the chosen radio paints the one-pixel green resting edge on its own green tinted box");
+
 }
