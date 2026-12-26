@@ -377,7 +377,7 @@ fn live_plan_key(s: &State, live: &locust_core::thread_view::LiveLine) -> String
 }
 
 pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s: &State) -> El {
-    message_column_at(items,name,p,s,None)
+    message_column_at(items,name,p,s,None,None)
 }
 
 /// The mounted main column may skip its build only during a certified
@@ -386,9 +386,18 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
 pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,s:&State,width:f32)->El {
     let build=||message_column(items,name,p,s).max_w(width+48.0);
     let Some(pane)=s.ledger.as_ref() else {return build()};
+    // A known admitted flight has no unsent words and its exact ledger
+    // pane already holds the running turn. A provisional/foreign flight
+    // still cannot authorize reuse.
+    let known_running=pane.snapshot.running && pane.snapshot.live.is_some()
+        && !pane.snapshot.tip.is_empty() && pane.after_tip.is_none()
+        && s.opening_teammate.is_none()
+        && s.flight.as_ref().is_none_or(|flight|flight.teammate_id==pane.header.id
+            && flight.conversation_id==pane.conversation.conversation_id
+            && flight.message.is_none() && flight.after_tip.is_none());
     // Never retain a provisional prompt or borrowed fall-back slice.
     if !std::ptr::eq(items,pane.items.as_slice()) || pane.loading
-        || turn_running(s) || s.flight.is_some() || s.sending.is_pending()
+        || (s.flight.is_some()&&!known_running) || s.sending.is_pending()
         || !s.pending_approvals.is_empty() || s.copy_feedback.is_some()
         || !s.shell_output_copied.is_empty() || s.plan_peek_hover.is_some()
         || s.status_change.is_some() || s.selection_ask.is_some() || s.find_open
@@ -417,6 +426,16 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         (width.to_bits(),p.dark,p.glass,s.layout_compact.get()),
         (&s.settings_panel.settings.reply_size,&s.settings_panel.settings.reply_font,
             &s.settings_panel.settings.code_font)));
+    // Running work never reuses the live tail. Only an already-known
+    // admitted running pane can attempt a complete, settled prefix.
+    // A changed event/clock/poll uses a new version, just as any unknown
+    // handler does; an ordinary certified draft key may keep it.
+    if turn_running(s) {
+        if known_running && !s.stopping.is_pending() && !s.stopping_receipt_pending {
+            return message_column_at(items,name,p,s,None,Some(version)).max_w(width+48.0);
+        }
+        return build();
+    }
     // This classification is about the exact ledger and input generation,
     // not the letters in the box. Avoid parsing every recorded patch and
     // Markdown fence again at each certified key.
@@ -499,10 +518,21 @@ fn static_recorded_tool(item:&ledger::Item,name:&str,status:ledger::Status,summa
             |r|r.kind==locust_core::steps_line::Kind::Shell)
 }
 pub(super) fn message_column_beside(s:&State,beside:&crate::beside::BesideState,owner:Option<&Teammate>,p:&Palette)->El{
-    message_column_at(&beside.items,owner.map_or("Conversation",|mate|mate.name.as_str()),p,s,Some((beside,owner)))
+    message_column_at(&beside.items,owner.map_or("Conversation",|mate|mate.name.as_str()),p,s,Some((beside,owner)),None)
 }
+/// Plain state at a logical turn boundary; never an element or callback.
+#[derive(Clone,Copy)]
+pub(super) struct ColumnBorder {
+    column_opened:bool,
+    time_marker_painted:bool,
+    user_index:usize,
+    memory_next:usize,
+    memory_current:Option<usize>,
+}
+pub(super) type PrefixDraw=(El,ColumnBorder,Option<El>,Option<El>);
+
 fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
-    side:Option<(&crate::beside::BesideState,Option<&Teammate>)>)->El{
+    side:Option<(&crate::beside::BesideState,Option<&Teammate>)>,prefix_version:Option<(u64,u64)>)->El{
     let middle=side.is_none();
     let snapshot=match side{Some((beside,_))=>beside.snapshot.as_ref(),None=>s.ledger.as_ref().map(|pane|&pane.snapshot)};
     let metas=match side{Some((beside,_))=>beside.metas.as_slice(),None=>snapshot.map_or(&[][..],|snap|snap.turn_metas.as_slice())};
@@ -692,15 +722,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     let memory_receipt = |mission| if middle{crate::memory_card::view(s,mission,p)}else{None};
     // The only facts the next range needs from the one before it. A
     // deferred carry-on/Stop receipt is never allowed across the cut.
-    #[derive(Clone,Copy)]
-    struct Border {
-        column_opened:bool,
-        time_marker_painted:bool,
-        user_index:usize,
-        memory_next:usize,
-        memory_current:Option<usize>,
-    }
-    let initial=Border{
+    let initial=ColumnBorder{
         column_opened,time_marker_painted:false,user_index:hidden_turns,
         memory_next:items[..first_item].iter().filter(|item|starts_turn(item)).count(),
         memory_current:None,
@@ -744,8 +766,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         .unwrap_or(0);
     #[cfg(test)]
     let cut=if s.view_memo.column_cold.get(){0}else{cut};
-    let draw_rows=|mut messages:El, indices:&[usize], border:Border,mut stopped_receipt:Option<El>,mut historical_carry:Option<El>| {
-        let Border{mut column_opened,mut time_marker_painted,mut user_index,mut memory_next,mut memory_current}=border;
+    let draw_rows=|mut messages:El, indices:&[usize], border:ColumnBorder, mut stopped_receipt:Option<El>,mut historical_carry:Option<El>| {
+        let ColumnBorder{mut column_opened,mut time_marker_painted,mut user_index,mut memory_next,mut memory_current}=border;
         let mut memory_mission=memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
         for &index in indices {
         let item = &items[index];
@@ -1331,17 +1353,33 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             }
         }
         }
-        (messages,Border{column_opened,time_marker_painted,user_index,memory_next,memory_current},
+        (messages,ColumnBorder{column_opened,time_marker_painted,user_index,memory_next,memory_current},
             stopped_receipt,historical_carry)
     };
     // Append both ranges to the exact same column, with no wrapper or
     // new key. Earlier ordinary rows carry only Border into the tail.
     let (messages,border,stopped,carry)=if cut==0{(messages,initial,None,None)}else{
-        super::thread_view::apart(||draw_rows(messages,&order[..cut],initial,None,None))
+        let draw=|| {
+            #[cfg(test)]
+            s.view_memo.prefix_rows.set(s.view_memo.prefix_rows.get()+cut);
+            super::thread_view::apart(||draw_rows(messages,&order[..cut],initial,None,None))
+        };
+        let held=prefix_version.filter(|_|running
+            && matches!(items.get(last_turn_start),Some(ledger::Item::User(_)))
+            && matches!(items.get(last_turn_start.saturating_sub(1)),Some(ledger::Item::Trace(_)))
+            && full_plan.as_ref().is_none_or(|(at,_)|*at>=last_turn_start));
+        if let Some(version)=held {
+            let version=rune::memo::digest(&("finished-thread-prefix",version,first_item,last_turn_start,cut));
+            if s.view_memo.column_eligible(version,||items[first_item..last_turn_start].iter().all(static_column_item)) {
+                s.view_memo.finished_prefix(version,draw)
+            }else {draw()}
+        } else {draw()}
     };
-    // The predicate rules out either historical deferred element. If
-    // a future branch creates one anyway, preserve its exact old order
-    // rather than panic or discard it.
+    // The split predicate refuses a historical CarryOn/Stopped receipt.
+    // If a future builder nonetheless defers an element, pass it along
+    // rather than panic or drop it; finished_prefix never retains it.
+    #[cfg(test)]
+    if cut>0 {s.view_memo.tail_rows.set(s.view_memo.tail_rows.get()+order.len()-cut);}
     let (mut messages,border,stopped_receipt,historical_carry)=super::thread_view::apart(||draw_rows(messages,&order[cut..],border,stopped,carry));
     let user_index=border.user_index;
     let memory_mission=border.memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
