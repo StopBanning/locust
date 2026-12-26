@@ -2850,9 +2850,8 @@ mod tests {
             "the generated dot has its own nonempty box ahead of the clock");
     }
 
-    #[test]
-    fn live_line_places_the_clock_before_the_plan_step_and_shows_just_after_send() {
-        // Clock before "step N of M" by x-coordinate on screen.
+    #[inline(never)]
+    fn live_clock_plan_window() -> Box<rune::Runtime<(State, Vec<ledger::Item>)>> {
         let items = [ledger::Item::User("run the tests".into())];
         let mut s = composition_state(None, true);
         let events = [
@@ -2861,12 +2860,26 @@ mod tests {
             serde_json::json!({"type": "tool.started", "payload": {"itemId": "t", "toolKind": "command_execution", "name": "shell", "command": "npm test"}}),
         ];
         s.ledger.as_mut().unwrap().snapshot.live = locust_core::thread_view::live_line(&events, true, "2026-09-04T21:47:00.000Z", false);
-        let mut rt = rune::Runtime::new(
+        Box::new(rune::Runtime::new(
             (s, items.to_vec()),
             |(s, items), _| message_column(items, "Codec", &Palette::new(true), s),
             (800.0, 800.0),
             rune::Env::new(true, 1.0),
-        );
+        ))
+    }
+
+    #[inline(never)]
+    fn live_before_ledger_window() -> Box<rune::Runtime<State>> {
+        let mut after_send = State::default();
+        live_after_send_scene(&mut after_send);
+        assert!(live_sweeping(&after_send));
+        Box::new(rune::Runtime::new(after_send, |s, cx| crate::view(s, cx), (1215.0, 800.0), rune::Env::new(true, 1.0)))
+    }
+
+    #[test]
+    fn live_line_places_the_clock_before_the_plan_step_and_shows_just_after_send() {
+        // Clock before "step N of M" by x-coordinate on screen.
+        let mut rt = live_clock_plan_window();
         rt.frame(0.0);
         let els = rt.elements();
         let time = els.iter().find(|e| e.key.as_deref() == Some("live-step-time")).expect("live-step-time");
@@ -2874,10 +2887,8 @@ mod tests {
         assert!(time.rect[0] < peek.rect[0], "clock x={} should precede step x={}", time.rect[0], peek.rect[0]);
 
         // Just after Send (flight active, no ledger pane yet): draws the breathing orb and "Starting…".
-        let mut after_send = State::default();
-        live_after_send_scene(&mut after_send);
-        assert!(live_sweeping(&after_send));
-        let mut rt2 = rune::Runtime::new(after_send, |s, cx| crate::view(s, cx), (1215.0, 800.0), rune::Env::new(true, 1.0));
+        drop(rt);
+        let mut rt2 = live_before_ledger_window();
         rt2.frame(0.0);
         rt2.frame(0.016);
         let els2 = rt2.elements();
