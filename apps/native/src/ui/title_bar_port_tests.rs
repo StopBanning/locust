@@ -533,7 +533,7 @@ fn home_keeps_both_title_tools_when_the_window_still_owns_other_work() {
     rt.pointer_up(x, y);
     settle_title(&mut rt);
     assert_eq!(rt.state.page, pages::Page::Home);
-    assert!(rt.state.ledger.is_some() && rt.state.flight.is_some(), "Home covers and does not finish the in-progress follow-up");
+    assert!(rt.state.ledger.is_none() && rt.state.flight.is_none(), "Home lets go of the conversation, whose turn goes on");
     chrome_161_title_pair_and_badge(&rt);
 }
 

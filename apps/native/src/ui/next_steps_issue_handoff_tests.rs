@@ -122,10 +122,15 @@ fn issue_handoff_only_puts_the_chosen_issue_in_the_same_untouched_draft() {
             std::thread::sleep(Duration::from_millis(5));
         }
         if switched {
-            // Same folder and identical text, a different visible Home route and draft key.
-            // Changing the parked ledger would not change this composer's draft.
+            // Same folder and identical text, a different box: Home's is nobody's, a teammate's is their own.
             let before = target(&rt.state).expect("the visible Home target");
-            rt.update(|s, _| s.selected = (s.selected + 1) % s.teammates.len());
+            rt.update(|s, _| {
+                let words = s.draft.text.clone();
+                s.ledger = None;
+                s.selected = 0;
+                crate::pages::show(s, crate::pages::Page::Conversation);
+                s.draft.replace_text(words);
+            });
             let after = target(&rt.state).expect("the replacement Home target");
             assert_eq!(after.folder, before.folder);
             assert_ne!(after.draft_key, before.draft_key, "the fixture replaced the actual draft");

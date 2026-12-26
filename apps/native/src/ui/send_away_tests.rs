@@ -1583,8 +1583,14 @@ fn job189_detached_start_has_a_real_row_before_the_recent_read() {
     let rows = recent_as_missions(&rt.state);
     assert_eq!(rows.iter().filter(|row| row.title == WORDS).map(|row| row.mission_id.as_str()).collect::<Vec<_>>(), ["first-start"]);
     is_on_screen_after_receipt(&rt, SECOND);
-    let mate = rt.state.flight.as_ref().unwrap().teammate_id.clone();
-    rt.update(|s, _| s.sidebar_face_filter = Some(mate));
+    // Home starts nobody's conversations: make this one a teammate's, as one started on their own page is.
+    rt.update(|s, _| {
+        let mate = s.teammates[0].clone();
+        s.sidebar_face_filter = Some(mate.id.clone());
+        let admitted = s.send_admitted_rows.iter_mut().find(|row| row.conversation == "first-start").unwrap();
+        admitted.flight.teammate_id = mate.id.clone();
+        admitted.flight.header = Some(mate);
+    });
     // Three times on GitHub's Linux the row was in the list and never drawn: a read of the list had failed, and a failed
     // read hid every row (sidebar_unread_list_tests.rs). If it is not drawn again, say what the list held.
     for _ in 0..20 {

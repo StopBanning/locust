@@ -184,8 +184,8 @@ pub(super) fn queue_key_now(s: &State) -> Option<String> {
         .or_else(|| conversation_draft_key(s))
 }
 
-/// Electron App.tsx:7351–7378. Display and enqueue use the same destination, but the
-/// other working run can prevent this conversation from sending another turn.
+/// Electron App.tsx:7355-7395: a message waits behind the live run ON SCREEN and no other. A teammate may have several
+/// conversations going at once, and each takes its own turns.
 fn queue_route(s: &State) -> (Option<String>, Option<String>) {
     let Some(target) = composer_target(s) else { return (None, None); };
     // A starting row is itself the live run on screen (App.tsx:7443 `liveOnScreen`), before it has an id.
@@ -194,11 +194,8 @@ fn queue_route(s: &State) -> (Option<String>, Option<String>) {
     let shown_live = shown.filter(|_| target.ledger.is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == shown)
         || shown.is_some_and(|id| s.seen_live.iter().any(|live| live == id)));
-    let busy = s.flight.as_ref().filter(|f| f.teammate_id == target.teammate.id)
-        .and_then(|f| f.conversation_id.as_deref())
-        .or_else(|| s.seen_live.iter().find(|id| s.mission_owners.get(*id) == Some(&target.teammate.id)).map(String::as_str));
     let shown_is_theirs = shown.is_some() && target.ledger.is_none_or(|p| p.header.id == target.teammate.id);
-    let (key, wait_for) = composer::queue::queue_home(shown_live, busy, shown, shown_is_theirs);
+    let (key, wait_for) = composer::queue::queue_home(shown_live, shown_live, shown, shown_is_theirs);
     (key.map(str::to_owned).or_else(|| queue_key_now(s)), wait_for.map(str::to_owned))
 }
 
@@ -1554,7 +1551,7 @@ mod page_draft_tests {
         s.conversations.get_mut("codec").unwrap().conversation_id = Some("old-conversation".into());
         s.draft.replace_text("A follow-up.");
         pages::show(&mut s, pages::Page::Home);
-        assert_eq!(conversation_draft_key(&s).as_deref(), Some("pending:codec"));
+        assert_eq!(conversation_draft_key(&s).as_deref(), Some("pending:@ledger"));
         assert_eq!(s.draft.text, "");
         s.draft.replace_text("A new message.");
         pages::show(&mut s, pages::Page::Conversation);

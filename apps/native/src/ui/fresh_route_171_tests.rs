@@ -71,16 +71,17 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         }
         if explicit {
             pick_composer_mode(&mut s, "ask".into());
-            pick_composer_model(&mut s, "codec", TurnPick {
+            pick_composer_model(&mut s, LEDGER_TARGET, TurnPick {
                 runtime: Some("codex".into()), model: "gpt-6.1-sol".into(), effort: None, account: None,
             });
         }
         if acp {
             // On this fallback destination the model ID is the configured agent ID.
             // There is no provider default that can identify that agent (runtime/acp.rs:81–88).
-            s.teammates[0].runtime = Some("acp".into());
-            s.teammates[0].model = Some("acp_fixture".into());
-            s.teammates[0].runs_in = "approve-each".into();
+            pick_composer_mode(&mut s, "approve-each".into());
+            pick_composer_model(&mut s, LEDGER_TARGET, TurnPick {
+                runtime: Some("acp".into()), model: "acp_fixture".into(), effort: None, account: None,
+            });
         }
         s.draft.replace_text("Say hello.");
         let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0)));

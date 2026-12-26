@@ -599,7 +599,8 @@ pub fn parse_roster(text: &str) -> Result<Vec<Teammate>, String> {
                 IN_LOCUST.to_string(),
                 None,
             ),
-            None => (None, None, IN_LOCUST.to_string(), None),
+            // No agent chosen yet, as every ready-made teammate starts: its turn names the one it runs on.
+            None => (None, None, String::new(), None),
         };
         out.push(Teammate {
             id: id.into(),

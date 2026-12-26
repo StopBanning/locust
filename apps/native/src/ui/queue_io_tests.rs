@@ -56,6 +56,12 @@ fn busy_elsewhere(s: &mut State) {
     s.seen_live = vec!["run_other".into()];
 }
 
+/// The conversation on screen has a turn running, so what is typed waits for it.
+fn busy_here(s: &mut State) {
+    s.mission_owners.insert("run_one".into(), "tm_wren".into());
+    s.seen_live = vec!["run_one".into()];
+}
+
 fn type_and_queue(rt: &mut Runtime<State>) {
     let (x, y) = rt.find("composer").unwrap();
     rt.pointer_down(x, y);
@@ -84,7 +90,7 @@ fn pairs(rows: &[composer::QueuedRow]) -> Vec<(&str, &str)> {
 fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
     let disk = Disk::new(json!([{"id":"saved","key":"someone_else","text":"Already saved."}]));
     let mut s = disk.state();
-    busy_elsewhere(&mut s);
+    busy_here(&mut s);
     let (release, wait) = mpsc::channel();
     let wait = Mutex::new(wait);
     s.queue_io.read_hook = Some(Arc::new(move |store| {
@@ -100,8 +106,7 @@ fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
     land(&mut rt, &ready);
     land(&mut rt, &ready);
     assert_eq!(pairs(&disk.rows()), [("someone_else", "Already saved."), ("run_one", "New words.")]);
-    assert_eq!(rt.state.queue_rows[1].wait_for.as_deref(), Some("run_other"));
-    assert_eq!(disk.rows()[1].wait_for.as_deref(), Some("run_other"));
+    assert_eq!((&rt.state.queue_rows[1].wait_for, &disk.rows()[1].wait_for), (&None, &None), "it is in the conversation it waits for");
     assert!(rt.state.draft.text.is_empty());
 }
 
@@ -123,7 +128,7 @@ fn pause_write(s: &mut State) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
 fn a_pressed_queue_edit_is_published_only_after_the_saved_write_lands() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
-    busy_elsewhere(&mut s);
+    busy_here(&mut s);
     let (release, writing) = pause_write(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
@@ -209,44 +214,63 @@ fn refusal_of_a_dispatched_fold_puts_back_each_original_saved_row() {
     assert!(rt.state.flight.is_none());
 }
 
-// case: waits in the conversation it was typed in, for the busy run
-// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:135 — separately persist the shown destination and partner run.
+/// Every message `send` is handed, with the conversation it is for.
+fn heard(s: &mut State) -> mpsc::Receiver<(Option<String>, String)> {
+    let (tell, told) = mpsc::channel();
+    s.test_send = Some(Arc::new(move |conversation, words| {
+        let _ = tell.send((conversation, words));
+        Ok(Started { conversation_id: "run_new".into(), mode: "ask".into(), turn: None })
+    }));
+    told
+}
+
+// Electron App.tsx:7355-7362 (0.551): a message waits behind the live run on screen and no other, so several
+// conversations with one teammate go at once. queueHome's own answers, with a run elsewhere, are in queue_tests.rs.
 #[test]
-fn a_message_queued_from_its_own_finished_conversation_waits_for_the_other_run() {
+fn a_finished_conversation_takes_a_message_while_its_teammate_works_in_another() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
     busy_elsewhere(&mut s);
+    let told = heard(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
     type_and_queue(&mut rt);
-    land(&mut rt, &ready);
-    let saved = disk.rows();
-    assert_eq!(saved[0].key, "run_one");
-    assert_eq!(saved[0].wait_for.as_deref(), Some("run_other"));
-    assert!(rt.find("queued").is_some());
-    assert!(rt.state.flight.is_none());
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), (Some("run_one".into()), "New words.".into()));
+    assert!(disk.rows().is_empty() && rt.state.queue_rows.is_empty());
+    assert_eq!(rt.state.flight.as_ref().unwrap().conversation_id.as_deref(), Some("run_one"));
 }
 
-// case: goes to their busy run when the thread on screen is not theirs, or there is none
-// Electron: apps/desktop/src/renderer/src/a-queued-message-stays-in-its-conversation.test.ts:139 — no owned conversation falls back to its busy run.
 #[test]
-fn a_queued_message_without_a_shown_conversation_goes_to_the_teammates_busy_run() {
+fn a_new_conversation_starts_while_its_teammate_works_in_another() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_elsewhere(&mut s);
+    s.conversations.insert("tm_wren".into(), Conversation::default());
+    let told = heard(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    type_and_queue(&mut rt);
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), (None, "New words.".into()));
+    assert!(disk.rows().is_empty());
+}
+
+#[test]
+fn a_message_from_home_starts_a_conversation_of_its_own_whoever_is_working() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
     busy_elsewhere(&mut s);
     crate::pages::show(&mut s, crate::pages::Page::Home);
+    let told = heard(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
     rt.update(|s, tx| {
         s.draft.replace_text("Home words.");
         submit_composer(s, tx, false);
     });
-    land(&mut rt, &ready);
-    let saved = disk.rows();
-    assert_eq!(saved[0].key, "run_other");
-    assert_eq!(saved[0].wait_for, None);
-    assert_eq!(composer::queue::queue_home(None, Some("run_other"), Some("foreign"), false),
-        (Some("run_other"), None));
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), (None, "Home words.".into()));
+    assert!(disk.rows().is_empty());
+    let flight = rt.state.flight.as_ref().unwrap();
+    assert_eq!((flight.teammate_id.as_str(), flight.conversation_id.as_deref()), (LEDGER_TARGET, None), "nobody's, not Wren's");
 }
 
 fn fresh_waiting(s: &mut State) {
@@ -272,7 +296,7 @@ fn blocker_ended(s: &mut State, result: ledger::RunEnd) {
 fn an_automatic_send_waits_for_the_blocking_run_but_dispatches_to_the_original_owner() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
-    busy_elsewhere(&mut s);
+    busy_here(&mut s);
     let dispatch = refuse(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
@@ -286,6 +310,11 @@ fn an_automatic_send_waits_for_the_blocking_run_but_dispatches_to_the_original_o
     rt.key(Key::Enter.into());
     rt.frame(0.016);
     land(&mut rt,&ready);
+    // Words kept by a window that still made them wait for a run elsewhere: they go on waiting for that one.
+    busy_elsewhere(&mut rt.state);
+    rt.state.queue_rows[0].wait_for = Some("run_other".into());
+    rt.state.queue_io.observed = rt.state.queue_rows.clone();
+    composer::write_queue(&disk.1, &rt.state.queue_rows).unwrap();
     rt.update(|s,tx|drain_queue_after_turn(s,tx));
     assert!(!rt.state.queue_io.writing());
     assert_eq!(pairs(&disk.rows()), [("run_one", "Now add tests.")]);
@@ -500,7 +529,7 @@ fn job189_unacknowledged_pending_queue_reopens_held_at_its_origin() {
 fn job189_receipt_rekeys_a_queued_disk_write_that_lands_later() {
     let disk = Disk::new(json!([]));
     let mut s = disk.state();
-    busy_elsewhere(&mut s);
+    busy_here(&mut s);
     let (release, writing) = pause_write(&mut s);
     let (mut rt, ready) = window(s);
     land(&mut rt, &ready);
@@ -545,11 +574,11 @@ fn job222_land(rt:&mut Runtime<State>,ready:&mpsc::Receiver<()>) {
 fn job222_b_two_stale_windows_keep_each_others_new_words() {
     let disk = Disk::new(json!([{"id":"saved","key":"some_else","text":"Already saved."}]));
     let mut first = disk.state();
-    busy_elsewhere(&mut first);
+    busy_here(&mut first);
     let (mut first, ready1) = job222_window(first);
     job222_land(&mut first, &ready1);
     let mut second = disk.state();
-    busy_elsewhere(&mut second);
+    busy_here(&mut second);
     let (mut second, ready2) = job222_window(second);
     job222_land(&mut second, &ready2);
     type_and_queue(&mut first);

@@ -339,7 +339,9 @@ pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
     let found = s.detached_sends.iter().enumerate()
         .find_map(|(at, send)| send.row().filter(|(id, _)| id == row).map(|(_, flight)| (at, flight.teammate_id.clone())));
     let Some((at, teammate)) = found else { return false };
-    let Some(index) = s.teammates.iter().position(|mate| mate.id == teammate) else {
+    // One started on Home is nobody's: it picks nobody.
+    let index = s.teammates.iter().position(|mate| mate.id == teammate).or((teammate == LEDGER_TARGET).then_some(usize::MAX));
+    let Some(index) = index else {
         s.status = "That teammate is no longer in the team.".into();
         s.status_tone = StatusTone::Muted;
         return true;
