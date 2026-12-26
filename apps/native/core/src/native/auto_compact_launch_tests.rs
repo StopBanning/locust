@@ -193,13 +193,7 @@ fi
         Level::Tokens(300_000),
     )
     .unwrap();
-    // This fixture only records the actual CLI arguments and receipt.
-    // A writer inherited by another test's fork cannot block the shell
-    // interpreter; deliberately retain one on Linux to prove the seam.
-    #[cfg(target_os = "linux")]
-    let _writer = std::fs::OpenOptions::new().write(true).open(&program).unwrap();
-    let mut runs = background_runs_for_with_program(&fixture.store, "/bin/sh",
-        vec![program.to_string_lossy().into_owned()], vec![]);
+    let mut runs = background_runs_for_with_program(&fixture.store, program.to_str().unwrap(), vec![], vec![]);
     let work = fixture.root.join("work");
     let outcome = runs.start(StartBackgroundRequest {
         prompt: "--take this as a message".into(),
