@@ -598,3 +598,211 @@ fn job237_fold_copy_link_type_permission_and_end_update_the_next_drawn_column(){
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("The made-up turn ended."))));
     assert!(!rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains("echo fixture"))));
 }
+
+#[inline(never)]
+fn running_work(cold:bool,turns:usize)->Box<State>{
+    let mut s=state(turns,cold,"command",true);
+    let pane=s.ledger.as_mut().unwrap();
+    // Each earlier answer has a completed command, counted recorded
+    // edit and ordinary code/table; the newest one is still speaking.
+    let mut work=Vec::new();
+    let total=pane.items.len();
+    for (at,item) in std::mem::take(&mut pane.items).into_iter().enumerate(){
+        if let ledger::Item::Assistant{item_id,mut text,..}=item{
+            let latest=at+2==total;
+            let path=format!("made-up/{item_id}.rs");
+            work.push(ledger::Item::Tool{name:"file_change".into(),status:ledger::Status::Done,
+                summary:path.clone(),detail:Box::new(ledger::ToolDetail{
+                    id:format!("edit-{item_id}"),finished:true,patch:Some(locust_core::activity_entries::Patch{
+                        text:format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1,2 @@\n old\n+new\n"),
+                        added:1,removed:0,truncated:false}),..Default::default()})});
+            text.push_str("\n\n```rust\nfn made_up() -> usize { 42 }\n```\n\n| Case | Result |\n| --- | --- |\n| Edit | Kept |");
+            if latest{text.push_str("\n\nLast answer is arriving.");}
+            work.push(ledger::Item::Assistant{item_id,text,r#final:!latest});
+        }else if !(at+1==total&&matches!(item,ledger::Item::Trace(_))){
+            work.push(item);
+        }
+    }
+    pane.items=work;pane.snapshot.items=pane.items.clone();pane.snapshot.running=true;
+    let at="2026-12-01T12:00:00Z";
+    let events=[serde_json::json!({"type":"run.started","occurredAt":at,"payload":{}}),
+        serde_json::json!({"type":"tool.started","occurredAt":at,"payload":{
+            "itemId":"named-live-call","toolKind":"commandExecution","name":"shell","command":"made-up running command"}})];
+    pane.snapshot.live=locust_core::thread_view::live_line_in(&events,true,at,false,None,false);
+    let tip=pane.snapshot.tip.clone();
+    let header=pane.header.clone();
+    let conversation=pane.conversation.conversation_id.clone().unwrap();
+    s.scene_live_now_ms=Some(chrono::DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis()+3_000);
+    s.conversations.get_mut(&header.id).unwrap().conversation_id=Some(conversation.clone());
+    s.flight=Some(Flight{teammate_id:header.id.clone(),conversation_id:Some(conversation.clone()),
+        header:Some(header),after_tip:None,message:None});
+    s.own_turn=Some(OwnTurn{conversation,tip:Some(tip),before:None});
+    let history=conversation_history_key(&s);s.earlier_turn_budgets.insert(history,1000);
+    s
+}
+
+#[inline(never)]
+fn running_work_frames(cold:bool)->(Vec<Scene>,usize,usize,usize){
+    let mut rt=mount(running_work(cold,10));
+    let items=rt.state.ledger.as_ref().unwrap().items.len();
+    let last=item_key(&rt.state,items-1);
+    assert!(rt.find("thread-live-line").is_some());
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("live-step-orb")),"real running orb");
+    assert!(rt.state.view_memo.live_register().0);
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some(&last)),"actual live reply is mounted");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Question 0.")),"the earlier work is mounted too");
+    let mut seen=Vec::new();
+    for n in 0..20{
+        if n==6 {
+            // A live receipt, not a draft edit. Keep the newest reply
+            // and clock outside the retained earlier children.
+            rt.update(|s,_|{
+                let pane=s.ledger.as_mut().unwrap();
+                if let Some(ledger::Item::Assistant{text,..})=pane.items.last_mut(){text.push_str(" New live words.");}
+                pane.snapshot.items=pane.items.clone();
+                s.scene_live_now_ms=Some(s.scene_live_now_ms.unwrap()+1_000);
+            });
+        }
+        key(&mut rt,if n<10{rune::Key::Text("x".into())}else{rune::Key::Backspace});
+        assert!(rt.state.view_memo.live_register().0);
+        if n>=6{
+            assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("New live words."))));
+            assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("live-step-time")&&e.text.as_deref()==Some("4s")));
+        }
+        seen.push(scene(&rt));
+    }
+    assert_eq!(rt.state.draft.text,"seed");
+    let (hits,prefix,tail)=(rt.state.view_memo.prefix_hits.get(),rt.state.view_memo.prefix_rows.get(),rt.state.view_memo.tail_rows.get());
+    // The terminal receipt immediately removes the live register and
+    // draws the last completed turn's own foot.
+    let last_trace=rt.state.ledger.as_ref().unwrap().items.len();
+    rt.update(|s,_|{
+        let pane=s.ledger.as_mut().unwrap();
+        if let Some(ledger::Item::Assistant{r#final,..})=pane.items.last_mut(){*r#final=true;}
+        pane.items.push(ledger::Item::Trace(locust_core::activity_trace::Trace::default()));
+        pane.snapshot.items=pane.items.clone();pane.snapshot.running=false;pane.snapshot.live=None;
+        s.flight=None;s.own_turn=None;
+    });
+    rt.frame(TICK);
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some("thread-live-line")));
+    assert!(!rt.state.view_memo.live_register().0);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|k.ends_with(&format!("/foot/{last_trace}/turn-foot")))),
+        "the just-ended edited turn wears its own real foot");
+    seen.push(scene(&rt));
+    (seen,hits,prefix,tail)
+}
+
+#[test]
+fn job239_a_running_reply_retains_only_earlier_rows_and_keeps_the_identical_scene(){
+    let (cold,cold_hits,cold_prefix,cold_tail)=running_work_frames(true);
+    assert_eq!((cold_hits,cold_prefix,cold_tail),(0,0,0),"the independent ordinary traversal");
+    let (kept,hits,prefix,tail)=running_work_frames(false);
+    assert!(cold==kept,"every mounted element, paint instance and register is identical");
+    assert!(prefix>0&&tail>0,"both real traversal ranges ran");
+    assert!(hits>0,"earlier work was actually reused during ordinary typing");
+}
+
+#[test]
+fn job239_a_live_prefix_never_keeps_an_earlier_record_after_it_changes(){
+    let mut rt=mount(running_work(false,3));
+    for _ in 0..8{key(&mut rt,rune::Key::Text("x".into()));}
+    assert!(rt.state.view_memo.prefix_hits.get()>0);
+    let old=rt.state.view_memo.prefix_rows.get();
+    rt.update_if(|s,_|{
+        let pane=s.ledger.as_mut().unwrap();
+        if let ledger::Item::User(words)=&mut pane.items[0]{*words="Changed older question.".into();}
+        // A handler that declines is not a proof its write was harmless.
+        false
+    });
+    key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.state.view_memo.prefix_rows.get()>old,"unknown/non-text handler rebuilds earlier work");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Changed older question.")));
+    assert!(rt.state.view_memo.live_register().0);
+}
+
+#[test]
+fn job239_queue_and_stop_stay_live_after_the_earlier_rows_were_reused(){
+    // The process-wide engine fixture must never leak into the test suite.
+    const CHILD:&str="LOCUST_JOB239_PREFIX_QUEUE_STOP_CHILD";
+    if std::env::var_os(CHILD).is_none(){
+        let name=concat!(module_path!(),"::job239_queue_and_stop_stay_live_after_the_earlier_rows_were_reused");
+        let output=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",name.split_once("::").unwrap().1,"--nocapture"])
+            .env(CHILD,"1").output().unwrap();
+        assert!(output.status.success()&&String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::{Arc,Mutex,mpsc};
+    struct Fake {
+        id:String,
+        calls:Mutex<Vec<String>>,
+        release:Mutex<mpsc::Receiver<()>>,
+    }
+    impl locust_core::engine_api::EngineApi for Fake{
+        fn presentation_snapshot(&self)->Option<Arc<locust_core::engine_api::PresentationReads>>{
+            Some(locust_core::engine_api::PresentationReads::from_local(self))
+        }
+        fn send(&self,_:native::Send,_:native::Origin)->Result<engine::Started,String>{panic!("a queue press must never launch")}
+        fn stop(&self,id:&str)->Result<String,String>{
+            self.calls.lock().unwrap().push(id.into());
+            self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).map_err(|_|"fixture Stop not released".to_owned())?;
+            Ok("Stopped".into())
+        }
+        fn owns(&self,id:&str)->bool{id==self.id}
+        fn running(&self)->Vec<String>{vec![self.id.clone()]}
+        fn waiting(&self)->Vec<approval::Request>{Vec::new()}
+        fn decide(&self,_:&str,_:approval::Decision,_:Option<String>)->Result<(),String>{unreachable!()}
+        fn answer(&self,_:&str,_:Vec<(String,Vec<String>)>)->Result<(),String>{unreachable!()}
+        fn save_rule_and_decide(&self,_:&approval::Request,_:locust_core::approval_rules::RuleEffect)->Result<(),String>{unreachable!()}
+        fn carry(&self,_:&str,_:&str,_:Option<&str>)->Result<(String,Option<String>,String),String>{unreachable!()}
+        fn shut_down(&self){}
+        fn wait_for_shutdown(&self){}
+        fn room_notices(&self)->Vec<locust_core::room_tasks::RoomNotice>{Vec::new()}
+    }
+    let (_temp,root)=crate::messages::a_page_runs_tests::temp("running-prefix-queue");
+    let mut s=running_work(false,3);
+    let mission=s.ledger.as_ref().unwrap().snapshot.tip.clone();
+    let (release,wait)=mpsc::channel();
+    let fake=Arc::new(Fake{id:mission.clone(),calls:Mutex::new(Vec::new()),release:Mutex::new(wait)});
+    locust_core::engine_api::install(fake.clone()).unwrap();
+    s.demo=false;s.engine=Some(Kind::Native);
+    s.browser.initialized=true;
+    s.data=Some(store::Store::new(root.join("native"),root.join("electron")).unwrap());
+    crate::read_engine_presentation(&mut s);
+    let (wake,ready)=mpsc::channel();
+    s.queue_io.set_waker(Arc::new(move||{let _=wake.send(());}));
+    crate::composer_wiring::begin_queue_for_test(&mut s);
+    let mut rt=mount(s);
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while rt.state.queue_io.blocked(){
+        rt.update_if(crate::composer_wiring::poll_queue_io);rt.frame(TICK);
+        if !rt.state.queue_io.blocked(){break;}
+        assert!(std::time::Instant::now()<until,"the initial queue read");
+        let _=ready.recv_timeout(Duration::from_millis(50));
+    }
+    for _ in 0..6{key(&mut rt,rune::Key::Text("x".into()));}
+    assert!(rt.state.view_memo.prefix_hits.get()>0);
+    let words=rt.state.draft.text.clone();
+    key(&mut rt,rune::Key::Enter);
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while rt.state.queue_rows.is_empty() {
+        rt.update_if(crate::composer_wiring::poll_queue_io);rt.frame(TICK);
+        if !rt.state.queue_rows.is_empty(){break;}
+        assert!(std::time::Instant::now()<until,"the actual Queue press was not saved");
+        let _=ready.recv_timeout(Duration::from_millis(50));
+    }
+    assert_eq!(rt.state.queue_rows[0].text,words);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some(&words)),"the saved message is drawn on its queued bubble");
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("send")&&e.label.as_deref()==Some("Stop the running reply")));
+    press(&mut rt,"send");
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some("live-step-label")&&e.text.as_deref()==Some("Stopping…")));
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while fake.calls.lock().unwrap().is_empty(){
+        assert!(std::time::Instant::now()<until,"the actual Stop press reached its worker");
+        std::thread::yield_now();
+    }
+    assert_eq!(*fake.calls.lock().unwrap(),vec![mission]);
+    release.send(()).unwrap();
+}
