@@ -386,7 +386,8 @@ fn only_the_part_under_the_pointer_lights_up() {
             .map(|i| i.fill).collect::<Vec<_>>()
     };
     for dark in [true, false] {
-        let s = window(Some(CA), "", &["notes.md"]).state;
+        let mut s = window(Some(CA), "", &["notes.md"]).state;
+        s.appearance = Some(dark);
         let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0));
         for _ in 0..3 { rt.frame(0.2); }
         let bright = crate::look::tokens(dark).color("text-primary");
@@ -402,6 +403,19 @@ fn only_the_part_under_the_pointer_lights_up() {
             assert!(!lit(&seen[1].2), "{quiet} stays quiet beside it, dark={dark}: {seen:?}");
         }
     }
+}
+
+// shell.css:13789-13821: the tagged row has no margin and the files' row has space-2 under it, before the box.
+#[test]
+fn files_and_tags_sit_as_close_to_the_box_as_electrons() {
+    let mut rt = window(Some(CA), "", &["notes.md"]);
+    rt.update(|s, _| { s.tagged = vec![B.into()]; });
+    for _ in 0..4 { rt.frame(0.2); }
+    let (tag, files, tile, shell) = (node(&rt, &format!("untag-{B}")).rect, node(&rt, "composer-attachments").rect,
+        node(&rt, "attachment-tile-notes.md").rect, node(&rt, "composer-box").rect);
+    assert!((shell[1] - files[1] - files[3] - 4.0).abs() < 0.6, "files {files:?}, box {shell:?}");
+    assert!((shell[1] - tile[1] - tile[3] - 4.0).abs() < 0.6, "tile {tile:?}, box {shell:?}");
+    assert!(files[1] >= tag[1] + tag[3] - 0.6 && files[1] - tag[1] - tag[3] < 4.0, "tag {tag:?}, files {files:?}");
 }
 
 // Taking a file off with the keyboard leaves it on the next file, on the one before when it was the last in the row,

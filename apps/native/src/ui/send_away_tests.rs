@@ -568,15 +568,20 @@ fn two_new_conversations_starting() -> TwoStarts {
     TwoStarts { rt, first, second, landed, fresh }
 }
 
-fn host_answers(host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
-    // A Stop wakes the window through the same channel; its wake is not this answer's.
+fn host_answers(rt: &Runtime<State>, host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
+    let out = || usize::from(rt.state.sending.is_pending())
+        + rt.state.detached_sends.iter().filter(|send| send.request.is_pending()).count();
+    let before = out();
+    // A Stop and the side conversations' readers wake the window through the same channel; theirs is not this answer's.
     while landed.try_recv().is_ok() {}
     host.send(with).unwrap();
-    landed.recv_timeout(ARRIVES).expect("the host's answer wakes the window");
+    while out() == before {
+        landed.recv_timeout(ARRIVES).expect("the host's answer wakes the window");
+    }
 }
 
 fn answer(rt: &mut Runtime<State>, host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
-    host_answers(host, landed, with);
+    host_answers(rt, host, landed, with);
     rt.update_if(|s, tx| poll(s, 0.0, tx));
     rt.frame(0.05);
 }
@@ -1125,7 +1130,7 @@ fn stop_on_a_start_left_behind_leaves_the_conversation_on_screen_running() {
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
     assert!(turns.stops().is_empty(), "the press was not made on this one");
 
-    host_answers(&second, &landed, started("second-start"));
+    host_answers(&rt, &second, &landed, started("second-start"));
     rt.update_if(|s, tx| poll(s, 0.0, tx));
     assert!(!rt.state.stopping.is_pending(), "the conversation on screen is not the one stopping");
     settle_stops(&mut rt);
