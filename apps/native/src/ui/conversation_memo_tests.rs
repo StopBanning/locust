@@ -209,6 +209,40 @@ fn job237_a_declined_unknown_key_before_ordinary_typing_rebuilds_actual_words(){
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("Change 9"))));
 }
 
+/// A real element handler outside the keyboard road can write state too.
+/// It may be a live-only callback and have no separate frame commit.
+#[test]
+fn job237_an_unknown_hover_handler_before_typing_invalidates_a_retained_view(){
+    #[derive(Default)]
+    struct HoverFixture {draft:rune::TextEdit,words:bool}
+    let view=|s:&HoverFixture,_:&mut rune::Cx<HoverFixture>|rune::col()
+        .child(rune::text_input(&s.draft,rune::TextStyle::new(14.0,400.0)).key("own")
+            .on_edit_field(|s:&mut HoverFixture|&mut s.draft)
+            .on_input_key(|_:&mut HoverFixture,_,tx|{tx.allow_ordinary_text_edit();false}))
+        .child(rune::el().key("hover-target").w(100.0).h(40.0)
+            .on_hover_change(|s:&mut HoverFixture,inside,tx|{
+                if inside{s.words=true;}
+                tx.live_only();
+            }))
+        .child(rune::memo::cached(rune::memo::digest(&rune::non_text_edit_generation()),
+            ||rune::text(if s.words{"New words"}else{"Old words"})));
+    let mut rt=rune::Runtime::new(HoverFixture::default(),view,(700.0,400.0),rune::Env::new(true,1.0));
+    rt.frame(TICK);
+    let (x,y)=rt.find("own").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(TICK);
+    for _ in 0..60{rt.frame(TICK);}
+    rt.key(rune::Key::Text("x".into()).into());rt.frame(TICK);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Old words")));
+    let before=rune::non_text_edit_generation();
+    let (x,y)=rt.find("hover-target").unwrap();rt.pointer_move(x,y);
+    for _ in 0..60{rt.frame(TICK);if rt.state.words{break;}}
+    assert!(rt.state.words,"real hover handler ran");
+    assert_ne!(rune::non_text_edit_generation(),before,"non-key callback is itself an invalidation");
+    rt.key(rune::Key::Text("x".into()).into());rt.frame(TICK);
+    assert_eq!(rt.state.draft.text,"xx");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("New words")));
+}
+
+
 #[inline(never)]
 fn named_window(make:fn(&mut State),cold:bool)->Box<rune::Runtime<State>>{
     let mut s=Box::new(State::default());
@@ -280,6 +314,12 @@ fn job237_empty_command_and_mention_boundaries_do_not_reuse_the_column(){
     assert!(rt.state.draft.text.is_empty());
     assert_eq!(rt.state.view_memo.column_hits.get(),hits,"empty changes the composer controls; no hit");
     for ch in ["/","a","b"]{key(&mut rt,rune::Key::Text(ch.into()));}
+    // The popup itself may cause an unrelated invalidation. Continue a
+    // genuinely unmatched command after its menu has left, to exercise
+    // the draft guard rather than an unrelated layout notification.
+    for _ in 0..12{key(&mut rt,rune::Key::Text("z".into()));}
+    assert!(crate::composer_wiring::slash_choices_now(&rt.state).is_empty());
+    assert!(rt.state.draft.text.starts_with("/abzz"));
     assert_eq!(rt.state.view_memo.column_hits.get(),hits,"slash draft remains cold");
     rt.update(|s,_|s.draft.replace_text("seed"));
     rt.frame(TICK);
