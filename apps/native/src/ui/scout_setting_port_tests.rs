@@ -270,6 +270,9 @@ fn job233_scout_settings_controls_use_compact_control_seats() {
         assert!((e.target[3]-expected).abs()<0.6,"{:?}",e.target);
         assert_eq!(e.fill,l.c("bg-control"));
         assert_eq!(e.border,l.c("border-control"));
+        let words=rt.elements().into_iter().find(|words|words.path.starts_with(&format!("{}/",e.path)) && words.text.as_deref()==e.label.as_deref()).unwrap();
+        assert!((e.target[2]-words.target[2]-14.0).abs()<0.6,"{:?} around {:?}",e.target,words.target);
+        assert_eq!(words.text_style,Some(l.ty.control));
     }
     assert!((change.target[0]-look.target[0]-look.target[2]-6.0).abs()<0.6);
     click_key(&mut rt,"scout-saw-open");
