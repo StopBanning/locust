@@ -894,7 +894,17 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
         let pending_after = rt.live_pending();
         if still && pending_after { out.still_pending_after += 1; }
         let current_rects = presentation(rt);
-        for (path,property,file,line,count) in rt.take_live_publication_audit() {
+        let publications = rt.take_live_publication_audit();
+        // Keep the per-frame receipt, not only the totals, when the diagnostic
+        // is explicitly requested. A shared source may be bound to two keys.
+        if still && std::env::var_os("JOB238_B_FRAME_TRACE").is_some() {
+            eprintln!("JOB238_STILL_FRAME {} time={:.9} had_pending={live} pending_after={pending_after} publications={:?}",
+                out.frames, rt.clock-start, publications.iter().map(|(path, property, file, line, count)| {
+                    let file=file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(*file,|(_,p)|p),|(_,p)|p);
+                    (path,property,file,line,count)
+                }).collect::<Vec<_>>());
+        }
+        for (path,property,file,line,count) in publications {
             let suffix = file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(file,|(_,p)|p),|(_,p)|p);
             if let Some((previous, current)) = previous_rects.get(&path).zip(current_rects.get(&path)) {
                 let changed = match property.as_str() {

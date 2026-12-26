@@ -445,7 +445,7 @@ fn job238_equal_pixels_publish_nothing_and_a_repaint_is_not_a_resize() {
     use crate::Pixels;
     let px = Pixels::new();
     px.set(2,1,vec![255;8]);
-    let mut rt = Runtime::new(px.clone(), |p,_| el().key("actual-pixels").size(16.0,8.0).pixels(p),
+    let mut rt = Runtime::new(px.clone(), |p,_| col().items_start().child(el().key("actual-pixels").size(16.0,8.0).pixels(p)),
         (32.0,32.0), Env::new(true,1.0));
     let wakes = counting_waker(&mut rt);
     rt.frame(0.0);
