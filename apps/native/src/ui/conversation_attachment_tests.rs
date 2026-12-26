@@ -304,6 +304,7 @@ fn job233_attachment_opens_checked_file_then_only_remove_discards_it() {
     let (x,y)=rt.find("open-attachment-picked.txt").expect("actual Open tile");
     rt.pointer_down(x,y);
     rt.pointer_up(x,y);
+    rt.frame(0.1);
     crate::reply_actions::wait_for_file_open_test(&mut rt.state);
     rt.frame(0.1);
     assert_eq!(rt.state.file_view.as_ref().map(|(f,read)| (f.path.as_str(),read.as_ref().map(String::as_str))),Some(("picked.txt",Ok("made up draft file contents"))));
@@ -332,6 +333,7 @@ fn job233_attachment_open_refuses_a_file_outside_the_checked_project() {
     let (x,y)=rt.find(&format!("open-attachment-{name}")).expect("actual Open tile");
     rt.pointer_down(x,y);
     rt.pointer_up(x,y);
+    rt.frame(0.1);
     crate::reply_actions::wait_for_file_open_test(&mut rt.state);
     rt.frame(0.1);
     assert!(rt.state.file_view.as_ref().is_some_and(|(_,read)|read.is_err()));

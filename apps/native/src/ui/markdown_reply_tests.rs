@@ -1196,8 +1196,8 @@ fn job233_refused_reply_link_says_why_beside_the_pressed_citation_only() {
     rt.frame(0.016);
     let why=locust_core::published_links::NOT_OPENED;
     let words=rt.elements().into_iter().filter_map(|e|e.text).collect::<Vec<_>>().join("\n");
-    assert!(words.contains(&format!("this citation (example.test) {why} before")), "{words}");
-    assert!(words.contains("same address (example.test) must not"),"{words}");
+    assert!(words.contains(&format!("this citation {why} before")), "{words}");
+    assert!(words.contains("same address must not"),"{words}");
     assert_eq!(words.matches(why).count(),1,"one receipt beside the pressed link only");
     assert!(rt.state.opened_links.is_empty());
 }

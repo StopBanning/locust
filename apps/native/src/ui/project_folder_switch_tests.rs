@@ -308,6 +308,7 @@ fn job233_real_picker_failure_keeps_workspace_and_its_contextual_retry() {
     assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("The folder could not be chosen. The workspace is unchanged.")));
     assert_eq!(rt.state.home.folder_path,None);
     assert_eq!(rt.state.draft.text,original);
+    for _ in 0..30 {rt.frame(0.016);}
     press(&mut rt,"workspace-picker-retry");
     assert_eq!(rt.file_dialog().unwrap().0,rune::FileDialogKind::Folder);
     rt.resolve_file_dialog(Some(profile.after())).unwrap();
