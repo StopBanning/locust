@@ -1724,3 +1724,7 @@ mod own_command_port_tests;
 #[cfg(test)]
 #[path = "terminal_a11y_tests.rs"]
 mod terminal_a11y_tests;
+
+#[cfg(test)]
+#[path = "job241_c3.rs"]
+mod job241_c3;
