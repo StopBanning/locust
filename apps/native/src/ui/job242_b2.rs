@@ -249,7 +249,7 @@ fn job242_b2_task13_find_and_answer_the_other_conversations_waiting_approval(){
     assert_eq!(rt.state.ledger.as_ref().unwrap().snapshot.tip,here);
     assert!(rt.find(&format!("approval-{}",card.approval_id)).is_none(),"not drawn in the wrong thread");
     click(&mut rt,"titlebar-needs-you");
-    let row=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="menuitem"&&e.label.as_deref().is_some_and(|w|w.starts_with("Codec wants"))).expect("title bar lists the waiting conversation").key.unwrap();
+    let row=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="menuitem"&&e.label.as_deref().is_some_and(|w|w.starts_with("Codec needs your approval:") || w.starts_with("Codec wants to run:"))).expect("title bar lists the waiting conversation").key.unwrap();
     click(&mut rt,&row);
     pump(&mut rt,"the waiting conversation's exact card",|s|s.ledger.as_ref().is_some_and(|p|p.snapshot.tip==there)&&s.pending_approvals.iter().any(|p|p.approval_id==card.approval_id));
     settle(&mut rt);

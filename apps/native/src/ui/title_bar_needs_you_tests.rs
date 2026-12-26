@@ -116,3 +116,38 @@ fn says_nothing_when_nothing_waits_or_when_there_is_no_list_to_open() {
     assert!(!text_no_list.contains("need"), "{text_no_list}");
     assert!(rt_no_list.find("titlebar-needs-you").is_none());
 }
+
+// App.tsx:8536–8543: all approvals are in the global menu. An unanswered
+// presentation generation keeps the last menu, but a locally answered card
+// cannot reappear while the old engine receipt is still being shown.
+#[inline(never)]
+fn job242_held_attention_state() -> State {
+    let mut s=state_with_two_waiting();
+    let mut answer=locust_core::engine_api::PresentationReads::default();
+    answer.waiting=std::mem::take(&mut s.pending_approvals);
+    s.people_panel.memories=json!({"memories":[]});
+    s.engine=Some(Kind::Native);
+    s.engine_presentation=Some(std::sync::Arc::new(answer));
+    s.engine_presentation_known=false;
+    s
+}
+
+#[test]
+fn job242_b2_task13_unknown_presentation_keeps_the_global_approval_until_answered(){
+    let mut rt=Box::new(Runtime::new(job242_held_attention_state(),|s,_|col().w_full().child(title_bar(s,&Palette::new(true),0)),(900.,200.),Env::new(true,1.)));
+    rt.frame(0.0);
+    let chip=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("titlebar-needs-you")).expect("unknown does not erase the held approval");
+    assert_eq!(chip.label.as_deref(),Some("1 needs you"));
+    let (x,y)=rt.find("titlebar-needs-you").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    assert_eq!(rt.state.row_menu.as_ref().unwrap().items[0].label,"Wren wants to run: npm test");
+    // The ordinary approval receipt calls dismiss. Model the still-held
+    // engineering answer arriving later than the successful local answer.
+    rt.update(|s,_|{
+        crate::approval_card::dismiss(s,"a1");
+        s.row_menu=None;
+    });
+    rt.frame(0.3);
+    assert!(rt.find("titlebar-needs-you").is_none(),"its accepted answer retires the stale global menu entry");
+    assert_eq!(rt.state.engine_presentation.as_ref().unwrap().waiting.len(),1,"the stale presentation genuinely stayed held");
+}
