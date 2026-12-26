@@ -265,6 +265,8 @@ mod prompt_rail;
 mod jump_to_bottom;
 #[path = "ui/time_marker.rs"]
 mod time_marker;
+#[path = "ui/auto_names.rs"]
+mod auto_names;
 #[path = "ui/conversation_list.rs"]
 mod conversation_list;
 #[path = "ui/view_memo.rs"]
@@ -1385,6 +1387,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
+    s.auto_names.set_waker(waker.clone());
     s.opening.set_waker(waker.clone());
     s.model_job.set_waker(waker.clone());
     s.picker_usage_job.set_waker(waker.clone());
@@ -4072,7 +4075,11 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         changed = true;
     }
 
-    changed |= land_recent(s, tx, now);
+    if land_recent(s, tx, now) {
+        changed = true;
+        auto_names::look(s);
+    }
+    changed |= auto_names::poll(s);
     home_panel::history_landed(s);
     changed |= send_away::reconcile_unconfirmed_stops(s);
 
