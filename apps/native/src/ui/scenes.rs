@@ -2647,6 +2647,39 @@ pub(super) fn thread_attachment_scene(s: &mut State) {
 }
 
 #[cfg(any(test, feature = "tooling"))]
+/// Three files waiting above the message box, beside electron-refs.mjs's `attached-files`: words, a picture, and one
+/// brought in from outside the folder.
+pub(super) fn attached_files_scene(s: &mut State) {
+    attached_files_scene_in(s, false);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn attached_files_light_scene(s: &mut State) {
+    attached_files_scene_in(s, true);
+}
+
+#[cfg(any(test, feature = "tooling"))]
+fn attached_files_scene_in(s: &mut State, light: bool) {
+    thread_attachment_scene(s);
+    s.appearance = Some(!light);
+    let folder = std::env::temp_dir().join(format!("locust-scene-attached-{}", std::process::id()));
+    let copy = ".locust/attachments/report.txt";
+    let _ = std::fs::create_dir_all(folder.join(".locust/attachments"));
+    let _ = std::fs::write(folder.join("notes.md"), "notes\n");
+    let _ = std::fs::write(folder.join(copy), "report\n");
+    let _ = std::fs::write(folder.join("cover.png"), include_bytes!("../../assets/bots/pill-eyes-pearl.png"));
+    s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+    if let Some(pane) = s.ledger.as_mut() {
+        pane.header.folder = s.home.folder_path.clone();
+    }
+    sync_draft_key(s);
+    s.attached = vec!["notes.md".into(), "cover.png".into(), copy.into()];
+    if let Some(key) = conversation_draft_key(s) {
+        s.drafts.mark_copy(&key, folder, copy.into());
+    }
+}
+
+#[cfg(any(test, feature = "tooling"))]
 /// Row 12 (`thread-folder`): a finished turn that ran in another folder (`Codex`) than the window's open folder
 /// (`locust`), so both the window title bar and the composer's folder chip read `Codex` (native::run_folder_choice).
 pub(super) fn thread_folder_scene(s: &mut State) {

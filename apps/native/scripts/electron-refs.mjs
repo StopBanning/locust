@@ -136,6 +136,8 @@ if (geminiReply && (!option('--out') || (!args.includes('--no-sheets') && !optio
 const REFEREE = '3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f'
 /** The looks Colin or Big Brother decided to differ, over the referee's own styles (parity/decided.css). */
 const DECIDED = await readFile(DECIDED_PATH, 'utf8')
+// The picture in the attached-files scenes: the file scenes.rs draws from.
+const ATTACHED_PICTURE = 'data:image/png;base64,' + (await readFile(join(NATIVE, 'assets', 'bots', 'pill-eyes-pearl.png'))).toString('base64')
 async function loadReferee(REFEREE, referee) {
   if (referee && execFileSync('git', ['rev-parse', 'HEAD'], { cwd: referee, encoding: 'utf8' }).trim() !== REFEREE) {
     throw new Error('--referee must be a checkout at ' + REFEREE.slice(0, 9))
@@ -494,6 +496,10 @@ const SCENES = {
   'thread-decision-light': { theme: 'light', turn: 'decision', go: ['open-decision'] },
   // A finished turn sent with a .txt attachment (scenes.rs thread_attachment_scene).
   'thread-attachment': { theme: 'dark', turn: 'attachment', go: ['open-attachment'] },
+  // Three files waiting above the message box: words, a picture and one brought in from outside (scenes.rs
+  // attached_files_scene). A press on a tile is a decided difference; how it looks is not.
+  'attached-files': { theme: 'dark', turn: 'attachment', attach: true, go: ['open-attachment', 'attach-files'] },
+  'attached-files-light': { theme: 'light', turn: 'attachment', attach: true, go: ['open-attachment', 'attach-files'] },
   // A finished turn that changed files and remembered a thing (scenes.rs thread_end_scene).
   'thread-end': { theme: 'dark', turn: 'end', go: ['open-end'] },
   // A finished turn's files card in the order made, Open/Copy/Show on each counted file (scenes.rs thread_files_scene).
@@ -716,6 +722,10 @@ Object.assign(window.__refAnswers, {
     workspaceMade: false
   }),
   'teammates:list': ok({ teammates, missionOwners: owners, missionTitles: titles, missionPins: [] }),
+  ...(scene.attach ? {
+    'workspace:attach': { ok: true, paths: ['notes.md', 'cover.png', '.locust/attachments/report.txt'], copied: ['.locust/attachments/report.txt'] },
+    'workspace:image': { ok: true, dataUrl: ${JSON.stringify(ATTACHED_PICTURE)}, path: '/tmp/locust-scene-attached/cover.png' }
+  } : {}),
   'mission-history:list': () => ok({ missions, liveMissionIds: live, currentWorkspaceId: activeFolder?.id ?? WS, issueCount: 0, unreadableCount: 0, limitedRuntimes: {}, usageWindows: {} }),
   'mission-history:read': (id) => { const m = missions.find((one) => one.missionId === id); return m ? ok({ mission: m }) : { ok: false, error: { code: 'MISSION_UNAVAILABLE', message: 'made-up' } } },
   // The three teammates' agents are installed and ready, as Rust draws them (idle, working, "Message Codec…"); with
@@ -938,6 +948,7 @@ const STEPS = {
   'open-stopped': ['Check the project and run its tests.'],
   'open-decision': ['Clean up the duplicate notes files.\\nneeds you'],
   'open-attachment': ['Summarize it.'],
+  'attach-files': ['Attach files or choose a folder', 'Attach files'],
   'open-end': ['Update the receipt fixtures and summarize what changed.'],
   'open-folder': ['Check the build in Codex.'],
   'open-files': ['Tidy the receipt module and write down the plan.'],
