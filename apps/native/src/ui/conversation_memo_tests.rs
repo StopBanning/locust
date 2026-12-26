@@ -476,18 +476,21 @@ fn job238_the_first_and_last_letter_rebuild_send_but_keep_the_static_transcript(
             .find(|e|e.key.as_deref()==Some("send")&&!e.exiting).expect("actual Send");
         assert!(send(&rt).focusable,"the one letter enables the actual Send");
         let mut scenes=Vec::new();
+        let mut empty_hits=0;
         for n in 0..20 {
             let empty=n%2==0;
+            let before=rt.state.view_memo.column_hits.get();
             key(&mut rt,if empty{rune::Key::Backspace}else{rune::Key::Text("x".into())});
             assert_eq!(rt.state.draft.text.is_empty(),empty);
             assert_eq!(send(&rt).focusable,!empty,"real Send follows the first/last letter");
+            if empty{empty_hits+=rt.state.view_memo.column_hits.get()-before;}
             scenes.push(scene(&rt));
         }
-        (scenes,rt.state.view_memo.column_hits.get())
+        (scenes,empty_hits)
     }
     let (cold,_)=run(true);let (kept,hits)=run(false);
     assert!(kept==cold,"the same whole tree, paint, pages and live registers");
-    assert!(hits>0,"the column can actually be reused across the empty boundary");
+    assert!(hits>0,"the column actually reuses on a real deletion to empty");
 }
 
 #[test]
