@@ -153,3 +153,20 @@ fn the_models_list_starts_with_a_teammates_own_agent_only_when_it_has_one() {
     assert_eq!(models_start_with(&s, LEDGER_TARGET), None);
     assert_eq!(models_start_with(&s, CARRY_TARGET), None);
 }
+
+// App.tsx:4916, RoutePicker.tsx: a chat not started yet may start on any agent; a started one goes on with its own.
+#[test]
+fn the_models_list_on_home_has_every_agents_models() {
+    let mut s = home(true);
+    let agent = |runtime: &str, id: &str, name: &str| engine::Models {
+        teammate: None, runtime: runtime.into(), model: None, effort: None,
+        models: vec![engine::Model { id: id.into(), name: name.into(), efforts: vec![] }],
+    };
+    s.models.insert(LEDGER_TARGET.into(), vec![agent("codex", "gpt-6.1-sol", "GPT-6.1 Sol"), agent("claude", "sonnet", "Sonnet")]);
+    s.model_menu = Some(LEDGER_TARGET.into());
+    let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0)));
+    for t in [0.0, 0.16, 0.35] { rt.frame(t); }
+    for key in ["model-codex-gpt-6.1-sol", "model-claude-sonnet"] {
+        assert!(rt.find(key).is_some(), "{key} is not on Home's list");
+    }
+}

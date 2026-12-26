@@ -211,6 +211,8 @@ fn a_warning_is_its_sentence_in_amber_with_no_warning_label() {
 
 #[test]
 fn a_failed_turn_ends_on_the_durable_receipt() {
+    // The app's own faces: without them both faces are the same stand-in, and as wide.
+    crate::look::configure_fonts(&Default::default(), false);
     let d = drawn(failed_items(), |_| {});
     let tag = find(&d, "receipt-tag");
     assert_eq!(tag.text.as_deref(), Some("Failed"), "shell.css:26156–26180: not capitals");
