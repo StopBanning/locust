@@ -48,6 +48,8 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     s.approval_forms.entry(id).or_default().answers.chosen.insert(question, label);
     // ApprovalCard.tsx:86–91: the next unanswered option, otherwise Send.
     tx.focus_key_within(scope, next);
+    // No CSS transition for the chosen background or edge (18936–18940).
+    tx.instant();
     true
 }
 
@@ -200,10 +202,12 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
                     .focusable(!busy)
                     .disabled(busy)
                     .label(option.label.clone())
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         if pick.current(s).is_some() && !pick.busy(s) {
                             let inputs = pick.inputs_mut(s);
                             inputs.chosen.insert(qid.clone(), label.clone());
+                            // shell.css:18918–18940 has no transition for these choices.
+                            tx.instant();
                         }
                     });
                 // ApprovalCard.tsx:61–68: only the first visible question form takes

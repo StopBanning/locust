@@ -2385,14 +2385,14 @@ mod tests {
                 added:1,removed:1,truncated:false
             });
         }
-        let view=move |s:&State,_:&mut rune::Cx<State>|{
+        let view=|(s,item,path):&(State,ledger::Item,String),_:&mut rune::Cx<(State,ledger::Item,String)>|{
             let p=Palette::new(true);
-            let guard=FilesPress::new(s,std::slice::from_ref(&item),"fixture",None,None);
-            let files=locust_core::activity_entries::files(&item);
+            let guard=FilesPress::new(s,std::slice::from_ref(item),"fixture",None,None);
+            let files=locust_core::activity_entries::files(item);
             col().w_full().gap(8.).child(finished_file_row(&files[0],None,true,&guard,&p,s,"counted"))
-                .child(finished_seen_row(&item,&path,true,&guard,&p,s,"seen"))
+                .child(finished_seen_row(item,path,true,&guard,&p,s,"seen"))
         };
-        let mut rt=Box::new(rune::Runtime::new(State::default(),view,(640.,500.),rune::Env::new(true,1.)));
+        let mut rt=Box::new(rune::Runtime::new((State::default(),item,path),view,(640.,500.),rune::Env::new(true,1.)));
         rt.frame(0.);
         let all=rt.elements();
         let dirs:Vec<_>=all.iter().filter(|e|e.text.as_deref()==Some(dir.as_str())).collect();

@@ -1718,10 +1718,13 @@ mod tests {
         let get=|rt:&rune::Runtime<State>,key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).unwrap();
         for (field,handle,initial) in [("scout-goal-input","scout-goal-resize",64.0),
             ("scout-notes-input","scout-notes-resize",102.0)] {
-            rt.update(|_,tx|tx.scroll_key_to(handle,0.0));rt.frame(0.0);
+            rt.update(|_,tx|tx.scroll_key_to(field,0.0));rt.frame(0.0);
             let original=get(&rt,field);
             assert!((original.rect[3]-initial).abs()<=1.0,"initial textarea height: {:?}",original.rect);
-            let (x,y)=rt.find(field).unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.0);
+            let [x,y,w,h]=get(&rt,field).visible;
+            assert!(w>0. && h>0.,"the field really is visible");
+            rt.pointer_down(x+w/2.,y+h/2.);rt.pointer_up(x+w/2.,y+h/2.);rt.frame(0.0);
+            assert!(get(&rt,field).focused,"the field owns the caret before dragging its grip");
             let (x,y)=rt.find(handle).unwrap();
             rt.pointer_down(x,y);rt.pointer_move(x,y+40.);rt.pointer_up(x,y+40.);rt.frame(0.0);
             let grown=get(&rt,field);

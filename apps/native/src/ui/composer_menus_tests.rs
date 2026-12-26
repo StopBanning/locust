@@ -464,18 +464,20 @@ fn job232_completions_use_the_shared_bounded_baseline_menu(){
     near(name.text_style.unwrap().size,14.,"name size");
     near(detail.text_style.unwrap().size,13.,"detail size");
     near(name.rect[0]-item.rect[0],12.,"row left inset");
-    assert!(detail.rect[0] >= name.rect[0]+74.+8.-0.5,"name has the minimum and gap");
+    let name_group=&all[name.parent.unwrap()];
+    assert!(name_group.rect[2]>=73.5,"name has the minimum: {:?}",name_group.rect);
+    near(detail.rect[0]-name_group.rect[0]-name_group.rect[2],8.,"name and detail gap");
     assert!((name.rect[1]-detail.rect[1]).abs()<3.0,"one baseline, not stacked text");
     assert_eq!(item.fill,l.c("hover-surface-strong"));
     let second=find(&all,&crate::composer_wiring::slash_row_key(1)).rect;
     rt.pointer_move(second[0]+second[2]/2.,second[1]+second[3]/2.);
-    rt.frame(0.05);
+    for _ in 0..12 {rt.frame(0.05);}
     assert_eq!(rt.state.slash_at,1,"pointer chooses the same highlight as the keys");
     let all=rt.elements();
     assert_eq!(find(&all,&crate::composer_wiring::slash_row_key(1)).fill,l.c("hover-surface-strong"));
     // The actual mention road has the same layout and truncation.
     rt.update(|s,_| {s.scene_popup=ComposerScenePopup::None;s.draft.replace_text("@README");});
-    rt.frame(0.05);
+    for _ in 0..12 {rt.frame(0.05);}
     let all=rt.elements();
     assert_eq!(find(&all,"at-menu").fill,l.c("bg-raised-2"));
     let item=find(&all,"file-completion-0");

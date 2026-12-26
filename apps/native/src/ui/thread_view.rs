@@ -2445,7 +2445,7 @@ fn completion_group(p: &Palette, group: impl Into<String>) -> El {
 }
 fn completion_row(p: &Palette, name: String, hint: Option<&str>, detail: String, active: bool, weighted: bool) -> El {
     let l = crate::look::controls::Look::of(p);
-    let mut words = row().items_baseline().gap(5.0).min_w(74.0).max_w_frac(0.55).shrink();
+    let mut words = row().items_baseline().gap(5.0).shrink().min_w(74.0).max_w_frac(0.55);
     if weighted {
         words = words.child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 11.0, Some(p.text)));
     }
