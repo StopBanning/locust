@@ -269,3 +269,18 @@ fn job238_an_identical_body_picture_does_not_wake_but_a_new_picture_does() {
     assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert!(!rt.live_pending());
 }
+
+#[test]
+fn job238_hidden_window_keeps_a_later_paint_for_show() {
+    let mut rt = Runtime::new(job238_draw_state(), job238_draw_view, (100.0,100.0), Env::new(true,1.0));
+    rt.frame(0.0);
+    rt.set_live_visible(false);
+    rt.state.opacity.snap(0.5);
+    rt.frame(0.05); // hidden poll is not a paint sample
+    assert!(!rt.live_pending(), "a hidden window does not request a display frame");
+    rt.set_live_visible(true);
+    assert!(rt.live_pending(), "the retained source has not been spent in a hidden poll");
+    rt.frame(0.05);
+    assert_eq!(rt.presented("paint-238").unwrap().1, 0.5);
+    assert!(!rt.live_pending());
+}

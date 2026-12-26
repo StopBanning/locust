@@ -794,6 +794,10 @@ struct Job236Rates {
     still_publishers: BTreeMap<(String, String, &'static str, u32), usize>,
     still_pending_publishers: BTreeMap<(String, String, &'static str, u32), usize>,
     still_pending_after: usize,
+    // A Rect/Offset notification may be a different raw float yet the
+    // retained rectangle may round to the same drawing grid. Count both.
+    presented_changes: BTreeMap<(String, String, &'static str, u32, bool), usize>,
+    still_presented_changes: BTreeMap<(String, String, &'static str, u32, bool), usize>,
 }
 #[inline(never)]
 fn job236_thread_window(thinking: bool) -> Box<Runtime<State>> {
@@ -831,6 +835,9 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
     let initially = rt.stats.commits;
     let mut out = Job236Rates::default();
     rt.audit_live_publications(true);
+    let presentation = |rt: &Runtime<State>| rt.elements().into_iter()
+        .map(|e|(e.path, (e.rect, e.opacity))).collect::<BTreeMap<_,_>>();
+    let mut previous_rects = presentation(rt);
     let mut previous = paint_signature(rt);
     let mut next_arrival = start + 0.10;
     let live_clock = rt.state.scene_live_now_ms;
@@ -886,8 +893,21 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
         }
         let pending_after = rt.live_pending();
         if still && pending_after { out.still_pending_after += 1; }
+        let current_rects = presentation(rt);
         for (path,property,file,line,count) in rt.take_live_publication_audit() {
             let suffix = file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(file,|(_,p)|p),|(_,p)|p);
+            if let Some((previous, current)) = previous_rects.get(&path).zip(current_rects.get(&path)) {
+                let changed = match property.as_str() {
+                    "Rect" | "Offset" => Some(previous.0 != current.0),
+                    "Opacity" => Some(previous.1 != current.1),
+                    _ => None,
+                };
+                if let Some(changed) = changed {
+                    let at = (path.clone(),property.clone(),suffix,line,changed);
+                    *out.presented_changes.entry(at.clone()).or_default() += count;
+                    if still { *out.still_presented_changes.entry(at).or_default() += count; }
+                }
+            }
             let key = (path,property,suffix,line);
             *out.publishers.entry(key.clone()).or_default() += count;
             if still {
@@ -895,6 +915,7 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
                 if pending_after { *out.still_pending_publishers.entry(key).or_default() += count; }
             }
         }
+        previous_rects = current_rects;
         for lane in rt.wake_audit_animations() {
             *out.animation_lanes.entry(lane).or_default() += 1;
             if still { *out.still_animation_lanes.entry(lane).or_default() += 1; }
