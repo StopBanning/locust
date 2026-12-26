@@ -1966,13 +1966,16 @@ fn job229_stop_before_followup_receipt(away:bool,legacy:bool,ended:bool){
         }));
         s.draft.replace_text("Follow up");
     });
+    // A conversation just opened keeps Send grey until the history says whose it is; a person presses once it is live.
+    job229_until(&mut rt,"Send live again",|s|can_send(s)||can_queue(s));
     press(&mut rt,"send");
     // The window may still count the ended turn as running at the press: the words then wait in the queue, and its next
     // looks send them. So it goes on looking here, as a window does.
     let (began,mut sent)=(std::time::Instant::now(),None);
     while sent.is_none() {
-        assert!(began.elapsed()<Duration::from_secs(30),"never sent: box {:?}, queue {:?}, note {:?}, held {:?}",
-            rt.state.draft.text,rt.state.queue_rows,rt.state.composer_note,rt.state.queue_error);
+        assert!(began.elapsed()<Duration::from_secs(30),"never sent: box {:?}, queue {:?}, note {:?}, held {:?}, blocked {:?}, can send {}, owner awaited {}, flight {}",
+            rt.state.draft.text,rt.state.queue_rows,rt.state.composer_note,rt.state.queue_error,
+            send_blocked_now(&rt.state),can_send(&rt.state),recent_owner_waiting(&rt.state),rt.state.flight.is_some());
         let now=began.elapsed().as_secs_f64();
         rt.update(|s,tx|{poll(s,now,tx);});
         rt.frame(0.05);
