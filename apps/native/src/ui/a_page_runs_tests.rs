@@ -216,7 +216,11 @@ fn comparison_pages(two_turns: bool, live_last: bool, viewport: (f32, f32)) -> (
     let store = CompareStore::from_store(&data).unwrap();
     let compare = store.create(CreateCompareInput {
         teammate_id: None, prompt: "Build a page".into(),
-        routes: vec![CompareRoute::new("codex", "model-one"), CompareRoute::new("codex", "model-two"), CompareRoute::new("codex", "model-three")],
+        routes: ["One", "Two", "Three"].into_iter().map(|name| {
+            let mut route = CompareRoute::new("codex", format!("model-{name}"));
+            route.label = Some(format!("Column {name}"));
+            route
+        }).collect(),
         changes: true, changes_in: Some(ChangesIn::Copy), blind: false, base: None, rerun_of: None,
     }).unwrap();
     let mut s = Box::new(state(&project));
@@ -234,7 +238,10 @@ fn comparison_pages(two_turns: bool, live_last: bool, viewport: (f32, f32)) -> (
             let mission = format!("madeup_{letter}_{at}");
             store.add_turn(&compare.compare_id, slot, &mission).unwrap();
             let mut writes = vec![("index.html", PAGE), ("later.html", other.as_str())];
-            if slot == CompareSlotId::B { writes.insert(0, ("old.htm", changed.as_str())); }
+            if slot == CompareSlotId::B {
+                writes.insert(0, ("build.ts", SCRIPT));
+                writes.insert(0, ("old.htm", changed.as_str()));
+            }
             let items = turn(&writes);
             s.compare.snapshots.insert(mission.clone(), ledger::Snapshot {
                 tip: mission.clone(), items,
@@ -298,6 +305,7 @@ fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
     }
     let said = texts(&rt);
     assert_eq!(said.matches("The page ").count(), 3, "{said}");
+    for name in ["One", "Two", "Three"] { assert!(said.contains(&format!("The page Column {name} made, running")), "{said}"); }
     assert!(!keys(&rt).iter().any(|key| key.starts_with("compare-preview-")));
     assert!(crate::invariants::lock(&rt.state.browser.host).tabs.is_empty());
     // Open the actual activity disclosure in column A. Its pinned page
@@ -340,7 +348,8 @@ fn comparison_pages_are_clipped_to_their_own_scroll_and_running_turns_wait() {
             assert!(cut[0] >= viewport[0] && cut[1] >= viewport[1]);
         }
     }
-    assert!(!texts(&rt).contains("The page model-three made, running"));
+    assert!(!texts(&rt).contains("The page Column Three made, running"));
+    assert!(!texts(&rt).contains("The page's folder could not be checked."), "a running cell has no page or refusal yet");
 }
 
 #[test]
@@ -380,6 +389,21 @@ fn comparison_page_cannot_use_an_unrecorded_copy_or_outside_path() {
 }
 
 #[test]
+fn comparison_stage_checks_the_durable_slot_after_the_draw() {
+    use locust_core::compare::CompareSlotId;
+    let (_temp, store, mut rt) = comparison_pages(false, true, (1350.0, 1250.0));
+    let id = rt.state.compare.active_id.clone().unwrap();
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    // The stage is still drawn from the previous read; another owner
+    // replaced that slot on disk before it could open the page.
+    store.retry(&id, CompareSlotId::C, "madeup_replacement").unwrap();
+    rt.update(|s, _| s.compare.snapshots.get_mut("madeup_c_0").unwrap().running = false);
+    settle_comparison(&mut rt);
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    assert!(texts(&rt).contains("The page's folder could not be checked."));
+}
+
+#[test]
 fn comparison_keep_withdraws_the_losing_page_and_only_uses_the_stamped_project() {
     use locust_core::compare::CompareSlotId;
     let (_temp, store, mut rt) = comparison_pages(false, false, (1350.0, 1250.0));
@@ -401,7 +425,7 @@ fn comparison_keep_withdraws_the_losing_page_and_only_uses_the_stamped_project()
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].1, b"<h1>Kept Page A</h1>");
     let words = texts(&rt);
-    assert_eq!(words.matches("so the page it made is no longer on this computer. What it said about it is below.").count(), 2, "{words}");
+    assert_eq!(words.matches("Its copy was removed when you kept Column One, so the page it made is no longer on this computer. What it said about it is below.").count(), 2, "{words}");
     let other = project.join("different");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("index.html"), "<h1>Another project</h1>").unwrap();
