@@ -1301,15 +1301,15 @@ pub(super) fn carry_on_light_scene(s: &mut State) {
 }
 
 #[cfg(any(test, feature = "tooling"))]
-/// The newest turn hit its limit and nobody can carry it on: Claude Code is the only agent on the computer.
+/// The newest turn hit its limit and nobody can carry it on: Codex is the only agent on the computer.
 pub(super) fn limit_alone_scene(s: &mut State) {
     use locust_core::agents::{Auth, Found, Probe};
     reply_code_scene(s);
     if let Some(pane) = &mut s.ledger {
         pane.items.truncate(2);
         pane.items.push(ledger::Item::Limit { kind: "quota-exhausted".into(), text: "5-hour window 100% used \u{b7} resets 2026-12-01T03:30:00.000Z".into() });
-        pane.items.push(ledger::Item::CarryOn { conversation_id: "mission_scene".into(), from: "claude".into(), why: "plan".into() });
-        for meta in &mut pane.snapshot.turn_metas { meta.runtime = "claude".into(); }
+        pane.items.push(ledger::Item::CarryOn { conversation_id: "mission_scene".into(), from: "codex".into(), why: "plan".into() });
+        pane.snapshot.turn_metas = vec![ledger::Metadata { mission_id: "mission_scene".into(), runtime: "codex".into(), ..Default::default() }];
         pane.snapshot.running = false;
         pane.after_tip = None;
     }
@@ -1317,7 +1317,7 @@ pub(super) fn limit_alone_scene(s: &mut State) {
     s.carry_offer = None;
     s.scene_live_now_ms = Some(1_796_083_200_000);
     s.settings_panel.agents = Some(vec![Found {
-        id: "claude".into(), display_name: "Claude Code".into(), installed: true, version: None, auth: Auth::Authenticated, ready: true,
+        id: "codex".into(), display_name: "Codex CLI".into(), installed: true, version: None, auth: Auth::Authenticated, ready: true,
         status: Probe::Ready, unsupported_note: None, through_cli: true, checking: false,
     }]);
 }
