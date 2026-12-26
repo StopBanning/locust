@@ -307,3 +307,14 @@ fn the_mounted_check_fix_gap_follows_the_preceding_painted_child() {
         assert!((observed - gap).abs() < 0.5, "{preceding} gives {observed} not {gap}");
     }
 }
+
+/// The restored conversation's marker lives inside the thread's normal 24-point
+/// column inset, not against the title strip. Thread.tsx:1700–1702 and shell.css:721–735.
+#[test]
+fn job232_started_marker_keeps_the_threads_top_inset() {
+    let rt = fix_turn_gap_window("marker");
+    let all = rt.elements();
+    let rect = |key: &str| all.iter().find(|e| e.key.as_deref()==Some(key)).expect(key).rect;
+    let top = rect("mission-started")[1] - rect("messages")[1];
+    assert!(top >= 23.5, "marker has {top} points above it");
+}

@@ -204,7 +204,7 @@ fn job232_rerun_with_edits_note_stays_inside_reply_width() {
     let edge = |r: [f32; 4]| r[0] + r[2];
     assert!(edge(note.rect) <= 800.0 + 0.5, "note passes frame: {:?}", note.rect);
     assert!(edge(button.rect) <= edge(note.rect) + 0.5, "button passes note: {:?}", button.rect);
-    let reply = all.iter().find(|e| e.text.as_deref() == Some("Here it is:")).unwrap();
-    assert!(edge(note.rect) <= edge(reply.rect) + 0.5 || edge(note.rect) <= 800.0 - 24.0 + 0.5,
-        "note passes the reply column: {:?}, {:?}", note.rect, reply.rect);
+    let messages = all.iter().find(|e| e.key.as_deref() == Some("messages")).unwrap();
+    assert!(edge(note.rect) <= edge(messages.rect) - 24.0 + 0.5,
+        "note passes the reply column: {:?}, {:?}", note.rect, messages.rect);
 }
