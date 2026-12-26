@@ -891,13 +891,25 @@ fn placeholder_of(rt: &Runtime<State>) -> Option<String> {
         .and_then(|(_, n)| n.placeholder().map(str::to_owned))
 }
 
+/// The real adapter writes its resumed thread id to the terminal event.
+fn recorded_compare_session(store:&Store,mission:&str)->String {
+    let ledger=locust_core::ledger::read_ledger(&store.write_path(mission).unwrap()).unwrap();
+    assert!(!ledger.unreadable);
+    ledger.records.iter().rev().find_map(|r|{
+        let ev=&r["event"];
+        (ev["type"].as_str()==Some("run.completed")).then(||ev["payload"]["runtimeThreadId"].as_str()).flatten()
+    }).expect("the completed runtime event names its session").to_owned()
+}
+
 #[test]
 fn the_message_box_under_a_comparison_asks_every_column_of_it() {
-    let (_dirs, store, mut rt) = window();
+    let (_dirs, store, mut rt) = boxed_window();
     let hooks = stand_in(&store);
     compare_on(&mut rt);
     let first = sent(&mut rt, &store, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
+    let sessions:Vec<String>=first.slots.iter().map(|col|recorded_compare_session(&store,&col.mission_ids[0])).collect();
+    assert_ne!(sessions[0],sessions[1],"the fake runtime must give each initial column its own real session");
     assert!(shown(&rt, "compare-scroll") && shown(&rt, "composer-box"), "the comparison, and the box under it");
     let (page, bx) = (one(&rt, "compare-scroll").rect, one(&rt, "composer-box").rect);
     assert!(page[1] + page[3] <= bx[1], "one over the other: {page:?} {bx:?}");
@@ -923,6 +935,13 @@ fn the_message_box_under_a_comparison_asks_every_column_of_it() {
     assert_eq!(rt.state.draft.text, "");
     assert_eq!(rt.state.composer_note, None);
     pump(&mut rt, "both columns to answer again", all_slots_answered);
+    for (col,session) in again.slots.iter().zip(&sessions){
+        let ledger=locust_core::ledger::read_ledger(&store.write_path(&col.mission_ids[1]).unwrap()).unwrap();
+        assert_eq!(ledger.records[0]["metadata"]["continuesFrom"]["missionId"], col.mission_ids[0]);
+        assert_eq!(ledger.records[0]["metadata"]["continuesFrom"]["runtimeThreadId"],session.as_str());
+        assert_eq!(recorded_compare_session(&store,&col.mission_ids[1]),*session,
+            "the follow-up resumed its own previous runtime session, not the other column's");
+    }
 }
 
 #[test]
