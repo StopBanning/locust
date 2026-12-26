@@ -380,8 +380,7 @@ pub(crate) fn dialog_frame(
             .scroll(rune::ScrollSpec { stick_bottom: false }).child(body))
         .children(foot.map(|foot| col().w_full().pl(20.0).pr(16.0).py(12.0).key("dialog-foot")
             .fill(l.c("bg-raised"))
-            // Cut to the inside of the frame's edge, as `overflow: hidden` does, so the edge stays whole at its corners.
-            .corners([0.0, 0.0, crate::look::shape::CONTROLS_DIALOG_SURFACE - 1.0, crate::look::shape::CONTROLS_DIALOG_SURFACE - 1.0])
+            // The frame's rounded layout-border clip owns the inner corner.
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout().child(foot)))
         .role("dialog")
 }

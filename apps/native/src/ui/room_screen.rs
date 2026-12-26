@@ -1293,8 +1293,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .gap(6.0)
         .center_y()
         .fill(l.c("bg-raised-2"))
-        // `overflow: hidden` cuts to the inside of the card's edge (shell.css:4154-4156): the band keeps off its corners.
-        .corners([0.0, 0.0, l.t.px("radius-card") - 1.0, l.t.px("radius-card") - 1.0])
+        // The card's rounded layout-border clip keeps this band off its edge (shell.css:4154–4156).
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout()
         .child(
             text(format!("{picked} of {total} teammate{plural} · each answers on its own model"))
