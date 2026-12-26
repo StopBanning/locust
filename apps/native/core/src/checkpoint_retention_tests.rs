@@ -571,3 +571,18 @@ fn a_first_copy_still_being_taken_keeps_its_hold_until_it_is_an_hour_old() {
     f.collect().unwrap();
     assert!(!path.exists(), "over an hour old: whoever was copying is gone");
 }
+
+/// A copy that died under a turn's own name keeps that turn, though its row does not say which copy is its.
+#[test]
+fn an_interrupted_copy_keeps_the_turn_it_names(){
+    let f=Fixture::new();
+    let (before,_,_)=f.seed();
+    let token="interrupted_copy";
+    let held=Held{version:HOLD_VERSION,workspace:f.work.clone(),token:token.into(),mission:Some("old_before".into()),
+        phase:Phase::InterruptedAfter,before:[before].into(),after:BTreeSet::new()};
+    durable_save(&f.store,&f.dir.join("holds"),&format!("{token}.json"),&serde_json::to_vec(&held).unwrap()).unwrap();
+    f.age(&f.dir.join("holds").join(format!("{token}.json")),f.old(0));
+    f.collect().unwrap();
+    assert!(f.row_path("old_before").exists(),"the copy names it");
+    assert!(!f.row_path("old_after").exists(),"its neighbour, as old, goes");
+}
