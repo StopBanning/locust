@@ -155,15 +155,19 @@ fn job236_diagram_code_tab_has_its_own_scroll_cap_and_full_language_reserve() {
 }
 
 #[inline(never)]
-fn job236_long_diagram_window()->(Box<rune::Runtime<(State,String)>>,String) {
+fn job236_long_diagram_window()->(Box<rune::Runtime<State>>,String) {
     // Valid flowchart with a long comment and enough comment lines to exceed
     // the code viewport vertically. No provider and no hidden webview.
     let mut source=String::from("graph LR\n  A --> B\n");
     source.push_str(&format!("%% {}\n","long comment ".repeat(24).trim_end()));
     for _ in 0..40 {source.push_str("%% Source line\n");}
     let body=format!("Here is a diagram:\n\n```mermaid\n{source}```\n");
+    thread_local! {
+        static LONG_REPLY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    LONG_REPLY.with(|held|*held.borrow_mut()=body);
     let s=State::default();
-    let mut rt=Box::new(rune::Runtime::with_text((s,body),|(s,body),_|crate::reply_actions::reply_markdown_for_tests(s,body,&Palette::new(false)),
+    let mut rt=Box::new(rune::Runtime::with_text(s,|s,_|LONG_REPLY.with(|body|crate::reply_actions::reply_markdown_for_tests(s,&body.borrow(),&Palette::new(false))),
         (800.0,1800.0),rune::Env::new(false,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
     rt.frame(0.0);
     (rt,source.trim_end().to_owned())
