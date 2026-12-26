@@ -50,6 +50,8 @@ pub(crate) struct ViewMemo {
     #[cfg(test)]
     pub(super) prefix_hits: Cell<usize>,
     #[cfg(test)]
+    pub(super) prefix_attempts: Cell<usize>,
+    #[cfg(test)]
     pub(super) prefix_rows: Cell<usize>,
     #[cfg(test)]
     pub(super) tail_rows: Cell<usize>,
@@ -109,6 +111,8 @@ impl ViewMemo {
     pub(super) fn finished_prefix(&self,version:(u64,u64),build:impl FnOnce()->crate::messages::PrefixDraw)
         -> crate::messages::PrefixDraw
     {
+        #[cfg(test)]
+        self.prefix_attempts.set(self.prefix_attempts.get()+1);
         if !self.open.get() || self.prefix_unreusable.get()==Some(version) {
             return build();
         }

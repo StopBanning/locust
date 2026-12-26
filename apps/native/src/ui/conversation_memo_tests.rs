@@ -806,3 +806,121 @@ fn job239_queue_and_stop_stay_live_after_the_earlier_rows_were_reused(){
     assert_eq!(*fake.calls.lock().unwrap(),vec![mission]);
     release.send(()).unwrap();
 }
+
+// Mount the real column against the same admitted running ledger as 239,
+// without its surrounding input resetting the very gate under examination.
+// The real memo is opened for the view and the real rows must appear.
+// Counting actual finished_prefix entry (not an inferred flag) establishes
+// that each guard denies even the *attempt* to retain earlier children.
+#[inline(never)]
+fn job240_prefix_probe(s:Box<State>)->Box<rune::Runtime<State>>{
+    let mut rt=Box::new(rune::Runtime::with_text(*s,|s,_|{
+        let _opened=s.view_memo.open();
+        let pane=s.ledger.as_ref().unwrap();
+        crate::messages::message_column_mounted(&pane.items,&pane.header.name,&Palette::new(true),s,720.0)
+    },(800.0,860.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(TICK);rt.frame(TICK);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Question 0.")),
+        "the actual earlier question was mounted");
+    rt
+}
+#[inline(never)]
+fn job240_prefix_guard_case(label:&str,alter:fn(&mut State)){
+    let mut s=running_work(false,3);
+    s.draft.focused=true;
+    alter(&mut s);
+    let rt=job240_prefix_probe(s);
+    assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"{label}: the real column must not enter the retained-prefix memo");
+}
+#[test]
+fn job240_running_prefix_requires_every_admission_receipt_part(){
+    let mut ready=running_work(false,3);ready.draft.focused=true;
+    let rt=job240_prefix_probe(ready);
+    assert!(rt.state.view_memo.prefix_attempts.get()>0,"control: eligible real prefix enters the memo");
+    drop(rt);
+    let cases:[(&str,fn(&mut State));9]=[
+        ("running",|s|s.ledger.as_mut().unwrap().snapshot.running=false),
+        ("live",|s|s.ledger.as_mut().unwrap().snapshot.live=None),
+        ("tip",|s|s.ledger.as_mut().unwrap().snapshot.tip.clear()),
+        ("pane after-tip",|s|s.ledger.as_mut().unwrap().after_tip=Some("old-tip".into())),
+        ("opening",|s|s.opening_teammate=Some("other-teammate".into())),
+        ("flight owner",|s|s.flight.as_mut().unwrap().teammate_id="other-teammate".into()),
+        ("flight conversation",|s|s.flight.as_mut().unwrap().conversation_id=Some("other-conversation".into())),
+        ("flight unsent words",|s|s.flight.as_mut().unwrap().message=Some("Not admitted yet".into())),
+        ("flight after-tip",|s|s.flight.as_mut().unwrap().after_tip=Some("old-tip".into())),
+    ];
+    for (label,alter) in cases{job240_prefix_guard_case(label,alter);}
+}
+#[test]
+fn job240_running_prefix_does_not_hold_a_stop_or_send_in_flight(){
+    job240_prefix_guard_case("stop receipt",|s|s.stopping_receipt_pending=true);
+    for stopping in [true,false] {
+        let mut s=running_work(false,3);s.draft.focused=true;
+        let (release,wait)=std::sync::mpsc::channel::<()>();
+        if stopping {
+            s.stopping.request((),move |_|{
+                let _=wait.recv_timeout(Duration::from_secs(30));
+                ("synthetic-mission".into(),Ok("Stopped".into()))
+            });
+            assert!(s.stopping.is_pending());
+        }else{
+            s.sending.request((),move |_|{
+                let _=wait.recv_timeout(Duration::from_secs(30));
+                Err("synthetic refusal".into())
+            });
+            assert!(s.sending.is_pending());
+        }
+        let rt=job240_prefix_probe(s);
+        let count=rt.state.view_memo.prefix_attempts.get();
+        release.send(()).unwrap();
+        assert_eq!(count,0,"held worker stopping={stopping}");
+    }
+}
+#[test]
+fn job240_prefix_boundary_needs_a_real_user_and_previous_foot(){
+    job240_prefix_guard_case("missing previous Trace",|s|{
+        let pane=s.ledger.as_mut().unwrap();
+        let start=pane.items.iter().rposition(|i|matches!(i,ledger::Item::User(_))).unwrap();
+        assert!(matches!(pane.items[start-1],ledger::Item::Trace(_)));
+        pane.items.remove(start-1);
+        pane.snapshot.items=pane.items.clone();
+    });
+    job240_prefix_guard_case("check-fix is not a user's turn",|s|{
+        let pane=s.ledger.as_mut().unwrap();
+        let item=pane.items.iter_mut().rev().find(|i|matches!(i,ledger::Item::User(_))).unwrap();
+        *item=ledger::Item::CheckFix{command:"synthetic check".into(),fix:1,of:2,prompt:"Fix it.".into()};
+        pane.snapshot.items=pane.items.clone();
+    });
+    job240_prefix_guard_case("previous plan belongs to live presentation",|s|{
+        let pane=s.ledger.as_mut().unwrap();
+        let at=pane.items.iter().rposition(|i|matches!(i,ledger::Item::Plan{..})).unwrap();
+        // Without a plan in the current turn, the live presentation
+        // attaches to the last older full plan.
+        pane.items.remove(at);
+        pane.snapshot.items=pane.items.clone();
+        pane.snapshot.live.as_mut().unwrap().plan=Some(vec![locust_core::thread_view::PlanStepView{
+            text:"Synthetic live step".into(),state:"running"}]);
+    });
+    job240_prefix_guard_case("dynamic earlier item",|s|{
+        let pane=s.ledger.as_mut().unwrap();
+        pane.items.insert(1,ledger::Item::Note{level:"info".into(),text:"Synthetic later receipt.".into()});
+        pane.snapshot.items=pane.items.clone();
+    });
+}
+#[test]
+fn job240_prefix_eligibility_is_not_inherited_after_the_version_changes(){
+    let mut s=running_work(false,3);s.draft.focused=true;
+    let mut rt=job240_prefix_probe(s);
+    let before=rt.state.view_memo.prefix_attempts.get();
+    assert!(before>0);
+    rt.update(|s,_|{
+        let pane=s.ledger.as_mut().unwrap();
+        // In-place row substitution: pointer/length can remain the same.
+        pane.items[1]=ledger::Item::Note{level:"info".into(),text:"A later visible receipt.".into()};
+        pane.snapshot.items=pane.items.clone();
+    });
+    rt.frame(TICK);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("A later visible receipt.")));
+    assert_eq!(rt.state.view_memo.prefix_attempts.get(),before,"old eligible version must not authorize a changed prefix");
+}
