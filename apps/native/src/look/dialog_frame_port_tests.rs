@@ -149,6 +149,13 @@ fn job236_rounded_layout_border_clips_only_descendants_at_each_device_scale() {
                     && i.params[0]>0.0 && i.border==[1.0,0.0,0.0,1.0]).expect("outer border paints");
                 assert_eq!(parent.radii,outer_r,"the owner's border has not shrunk");
                 assert_eq!(parent.rect,[outer[0],outer[1],80.0*scale,48.0*scale]);
+                assert!(parent.clip[0]<=outer[0] && parent.clip[1]<=outer[1]
+                    && parent.clip[2]>=outer[2] && parent.clip[3]>=outer[3],
+                    "the owner's own border is not cut by its descendant clip: {:?}",parent.clip);
+                assert!((parent.clip==outer && rune::render::unpack_clip_radii(parent.fade[3])==outer_r)
+                    || rt.instances.iter().any(|i|i.params[1]==rune::render::KIND_LAYER
+                        && i.clip==outer && rune::render::unpack_clip_radii(i.fade[3])==outer_r),
+                    "the owner's outer rounded mask must still be used");
             }
         }
     }
