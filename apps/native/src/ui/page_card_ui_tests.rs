@@ -201,7 +201,7 @@ fn a_page_that_cannot_run_says_why_in_its_place() {
     // A page outside the conversation's folder never starts: core's own words for it.
     let mut s = State::default();
     let (_t, work) = temp("outside");
-    let owner = Owner { conversation: "c".into(), folder: Some(work) };
+    let owner = Owner { conversation: "c".into(), folder: Some(work), comparison: None };
     assert!(start(&mut s, &Drawn { path: "../elsewhere.html".into(), owner: owner.clone(), html: None }).is_err());
     assert!(host(&s).tabs.is_empty());
     let nowhere = Drawn { path: "index.html".into(), owner: Owner { folder: None, ..owner }, html: None };

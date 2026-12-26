@@ -33,6 +33,7 @@ pub(super) const FRAME_H: f32 = 360.0;
 pub(crate) struct Owner {
     conversation: String,
     folder: Option<PathBuf>,
+    comparison: Option<crate::compare_view::PageOwner>,
 }
 
 /// A page's card, as a build drew it.
@@ -127,8 +128,8 @@ struct Take {
 
 impl Card {
     /// Whether the last build drew this card, for the conversation and folder it was started in.
-    fn stands(&self, key: &str, drawn: &BTreeMap<String, Drawn>, owner: Option<&Owner>) -> bool {
-        drawn.get(key) == Some(&self.drawn) && owner == Some(&self.drawn.owner)
+    fn stands(&self, key: &str, drawn: &BTreeMap<String, Drawn>, s: &State) -> bool {
+        drawn.get(key) == Some(&self.drawn) && current(s, &self.drawn.owner)
     }
 }
 
@@ -204,7 +205,35 @@ fn owner(s: &State) -> Option<Owner> {
     Some(Owner {
         conversation: crate::composer_wiring::conversation_draft_key(s)?,
         folder: crate::activity_drawers::foot_workspace(s).map(PathBuf::from),
+        comparison: None,
     })
+}
+
+fn current(s: &State, drawn: &Owner) -> bool {
+    match &drawn.comparison {
+        Some(comparison) => comparison.current(s),
+        None => owner(s).as_ref() == Some(drawn),
+    }
+}
+
+pub(super) fn comparison_here(s: &State) -> bool {
+    here(s) && crate::pages::is(s, crate::pages::Page::Compare)
+}
+
+/// CompareView.tsx:431–434; shell.css:15040–15049. Same isolated host and
+/// still-picture lifecycle as the thread, but its own exact recorded owner.
+pub(super) fn comparison_page(s: &State, l: &Look, key: &str, name: &str, path: &str, comparison: crate::compare_view::PageOwner) -> Option<El> {
+    if !comparison_here(s) || !comparison.current(s) { return None; }
+    let owner = Owner { conversation: comparison.mission().to_owned(), folder: None, comparison: Some(comparison) };
+    let wait = |words: &str| text(words.to_owned()).key(format!("{key}/framewait")).font(l.ty.body).color(l.c("text-muted"))
+        .w_full().padding(l.t.px("space-5")).wrap_anywhere();
+    let mut card = col().key(format!("{key}/page")).role("region").label(format!("The page {name} made, running"))
+        .w_full().min_w(0.0).border(1.0, l.c("border-card")).border_layout().radius(l.t.px("radius-card")).clip_rounded(l.t.px("radius-card"));
+    match stage_owned(s, key, Drawn { path: path.to_owned(), owner, html: None }, &wait)? {
+        Stage::Refused(why) => card = card.child(wait(&why)),
+        Stage::Frame { frame, .. } => card = card.child(col().w_full().h(420.0).child(frame)),
+    }
+    Some(card)
 }
 
 /// The card's page: the frame it runs in, or the line that stands there instead. None where no page can run in its card:
@@ -231,10 +260,13 @@ pub(super) fn runs_in_replies(s: &State) -> bool {
 /// in it until the page has its address. None as for [`page`].
 pub(super) fn stage(s: &State, key: &str, path: &str, html: Option<Arc<str>>, wait: impl Fn(&str) -> El) -> Option<Stage> {
     if !here(s) { return None; }
-    let drawn = Drawn { path: path.to_owned(), owner: owner(s)?, html };
+    stage_owned(s, key, Drawn { path: path.to_owned(), owner: owner(s)?, html }, wait)
+}
+
+fn stage_owned(s: &State, key: &str, drawn: Drawn, wait: impl Fn(&str) -> El) -> Option<Stage> {
     if !s.view_memo.drew_page(key, || Some(drawn.clone())) { return None; }
     let held = s.page_cards.held(key, &drawn);
-    let running = match s.page_cards.cards.get(key).map(|card| &card.shown) {
+    let running = match s.page_cards.cards.get(key).filter(|card| card.drawn == drawn).map(|card| &card.shown) {
         Some(Shown::Refused(why)) => return Some(Stage::Refused(why.clone())),
         shown => shown.is_some(),
     };
@@ -248,7 +280,8 @@ pub(super) fn stage(s: &State, key: &str, path: &str, html: Option<Arc<str>>, wa
     // Under the web view for as long as there is one, so that it only ever has to go, or come back.
     let frame = frame.child(el().key(format!("{key}/still")).absolute(0.0, 0.0).w_full().h_full().pixels(&held.pixels).a11y_hidden());
     let at = key.to_owned();
-    let frame = frame.on_layout_tx(move |s: &mut State, rect, tx| {
+    let compare = drawn.owner.comparison.is_some();
+    let layout = move |s: &mut State, rect, tx: &mut Tx| {
         let moved = s.page_cards.rects.insert(at.clone(), rect) != Some(rect);
         let settled = s.page_cards.cards.get(&at).is_some_and(|card| match card.shown {
             Shown::Running(tab) => s.page_cards.runs(tab),
@@ -260,7 +293,8 @@ pub(super) fn stage(s: &State, key: &str, path: &str, html: Option<Arc<str>>, wa
             tx.wake_after(Duration::ZERO);
         }
         tx.live_only();
-    });
+    };
+    let frame = if compare { frame.on_drawn_layout_tx(layout) } else { frame.on_layout_tx(layout) };
     Some(Stage::Frame { frame, running })
 }
 
@@ -277,7 +311,16 @@ pub(super) fn again(s: &mut State, key: &str) {
 
 /// The part of the window a page may be seen through: the conversation's scroll, less the strip at its end where the way
 /// back down or "Ask about this" stands, which a web view would cover.
-fn through(s: &State) -> [f32; 4] {
+fn viewport(s: &State, owner: &Owner) -> [f32; 4] {
+    if !current(s, owner) { return [0.0; 4]; }
+    match &owner.comparison {
+        Some(_) => crate::compare_view::page_viewport(s),
+        None => s.prompt_rail.viewport_rect,
+    }
+}
+
+fn through(s: &State, owner: &Owner) -> [f32; 4] {
+    if owner.comparison.is_some() { return viewport(s, owner); }
     let [x, y, w, h] = s.prompt_rail.viewport_rect;
     let strip = if s.thread_away || s.selection_ask.is_some() {
         let l = Look::new(s.appearance.unwrap_or(true));
@@ -290,8 +333,8 @@ fn through(s: &State) -> [f32; 4] {
 }
 
 /// The part of the window where the page in this card, or its picture, shows.
-fn seen(s: &State, key: &str) -> Option<[f32; 4]> {
-    let place = Place { rect: *s.page_cards.rects.get(key)?, through: s.prompt_rail.viewport_rect };
+fn seen(s: &State, key: &str, owner: &Owner) -> Option<[f32; 4]> {
+    let place = Place { rect: *s.page_cards.rects.get(key)?, through: viewport(s, owner) };
     place.cut().map(|(seen, _)| seen)
 }
 
@@ -352,11 +395,11 @@ fn wanted(s: &State, key: &str, card: &Card, now: f64) -> Gives {
         return Gives::All;
     }
     // Out of sight it is pictured as it was left, then hidden.
-    let Some(seen) = seen(s, key) else { return Gives::All };
+    let Some(seen) = seen(s, key, &card.drawn.owner) else { return Gives::All };
     let over = s.page_cards.over.borrow();
     if over.whole || over.parts.iter().any(|part| meets(*part, seen)) {
         Gives::All
-    } else if meets(seen, through(s)) && seen[1] + seen[3] <= through(s)[1] + through(s)[3] {
+    } else if meets(seen, through(s, &card.drawn.owner)) && seen[1] + seen[3] <= through(s, &card.drawn.owner)[1] + through(s, &card.drawn.owner)[3] {
         Gives::Nothing
     } else {
         Gives::Strip
@@ -373,6 +416,7 @@ fn start(s: &mut State, drawn: &Drawn) -> Result<u64, String> {
     // A reply's page is in a folder of its own, outside every project (reply_page.rs): it needs none from the conversation.
     let (absolute, folder) = match &drawn.html {
         Some(html) => crate::reply_page_ui::written(s, html).ok_or(crate::reply_page_ui::NOT_OPENED)?,
+        None if drawn.owner.comparison.is_some() => drawn.owner.comparison.as_ref().unwrap().open_target(s, &drawn.path)?,
         None => {
             let folder = drawn.owner.folder.clone().ok_or(NO_FOLDER)?;
             (PathBuf::from(crate::file_menu::rooted_path(&drawn.path, folder.to_str())), folder)
@@ -437,17 +481,19 @@ fn rests(s: &State, key: &str, card: &Card, now: f64) -> bool {
 }
 
 /// Puts each running page where its card is now, less what it gives up.
-fn place(s: &State) {
+pub(super) fn place(s: &State) {
     let Some(host) = s.page_cards.host.clone() else { return };
-    let (whole, now) = (s.prompt_rail.viewport_rect, clock());
+    let now = clock();
     let places = s.page_cards.cards.iter().filter_map(|(key, card)| {
         let Shown::Running(tab) = card.shown else { return None };
+        if !current(s, &card.drawn.owner) { return None; }
+        let whole = viewport(s, &card.drawn.owner);
         let wanted = wanted(s, key, card, now);
         // With no place of its own, a page is hidden (browser_mac.rs `sync_in`).
         if (wanted == Gives::All || card.away.is_some()) && rests(s, key, card, now) { return None; }
         let through = match card.still.now(wanted, s.page_cards.pictured(tab)) {
             Gives::Nothing => whole,
-            Gives::Strip => through(s),
+            Gives::Strip => through(s, &card.drawn.owner),
             Gives::All => [whole[0], whole[1], 0.0, 0.0],
         };
         Some((tab, Place { rect: *s.page_cards.rects.get(key)?, through }))
@@ -476,12 +522,12 @@ fn on_its_way(host: &Host) -> bool {
 pub(super) fn built(s: &State, rect_of: impl Fn(&str) -> Option<[f32; 4]>) {
     if s.page_cards.cards.is_empty() && s.page_cards.kept.borrow().is_empty() { return; }
     *s.page_cards.over.borrow_mut() = over(s, rect_of);
-    let (drawn, owner) = (s.view_memo.drawn_pages(), owner(s));
+    let drawn = s.view_memo.drawn_pages();
     let mut wake = None;
     if let Some(host) = &s.page_cards.host {
         let mut host = crate::invariants::lock(host);
         for (key, card) in &s.page_cards.cards {
-            if let Shown::Running(tab) = card.shown && !card.stands(key, &drawn, owner.as_ref()) { host.close(tab); }
+            if let Shown::Running(tab) = card.shown && !card.stands(key, &drawn, s) { host.close(tab); }
         }
         wake = host.wake_first_tab.clone();
     }
@@ -553,7 +599,7 @@ fn look(s: &mut State, now: f64) -> (Vec<Take>, Option<f64>) {
 /// one that comes back to files that have changed, or to a refusal, so that it is started, or not, as a new one is; and
 /// the one unused the longest once there are too many.
 fn away(s: &mut State, now: f64) -> Vec<String> {
-    let sight: Vec<(String, bool)> = s.page_cards.cards.keys().map(|key| (key.clone(), seen(s, key).is_some())).collect();
+    let sight: Vec<(String, bool)> = s.page_cards.cards.iter().map(|(key, card)| (key.clone(), seen(s, key, &card.drawn.owner).is_some())).collect();
     let PageCards { host: Some(host), cards, .. } = &mut s.page_cards else { return Vec::new() };
     let host = crate::invariants::lock(host);
     let (mut close, mut out) = (Vec::new(), Vec::new());
@@ -578,16 +624,15 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if drawn.is_empty() && s.page_cards.cards.is_empty() && s.page_cards.kept.get_mut().is_empty() {
         return false;
     }
-    let owner = owner(s);
     s.page_cards.rects.retain(|key, _| drawn.contains_key(key));
     s.page_cards.kept.get_mut().retain(|one| drawn.get(&one.key) == Some(&one.drawn));
     let (mut changed, now) = (false, clock());
     let leaving = away(s, now);
     let gone: Vec<String> = s.page_cards.cards.iter().filter(|(key, card)| {
         // A refusal stays while its card does: it is shorter than the frame, and taking it away would move the scroll.
-        !card.stands(key, &drawn, owner.as_ref()) || match card.shown {
+        !card.stands(key, &drawn, s) || match card.shown {
             // Closed by `built` while its card was away; or out of sight before it had loaded, with nothing to come back to.
-            Shown::Running(tab) => !s.page_cards.runs(tab) || leaving.contains(key) || (card.first.is_none() && seen(s, key).is_none()),
+            Shown::Running(tab) => !s.page_cards.runs(tab) || leaving.contains(key) || (card.first.is_none() && seen(s, key, &card.drawn.owner).is_none()),
             Shown::Refused(_) => false,
         }
     }).map(|(key, _)| key.clone()).collect();
@@ -596,7 +641,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
     }
     for (key, page) in &drawn {
-        if owner.as_ref() != Some(&page.owner) || s.page_cards.cards.contains_key(key) || seen(s, key).is_none() { continue; }
+        if !current(s, &page.owner) || s.page_cards.cards.contains_key(key) || seen(s, key, &page.owner).is_none() { continue; }
         let shown = start(s, page).map_or_else(Shown::Refused, Shown::Running);
         let behind = s.page_cards.held(key, page).holds().then(|| now + page_still::START_PATIENCE);
         let still = if behind.is_some() { Still::behind() } else { Still::default() };
