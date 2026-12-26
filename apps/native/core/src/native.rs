@@ -3148,6 +3148,13 @@ pub(crate) fn reset_relay_state() {
 /// App.tsx's notice for a run whose teammate messages could not be read, word for word.
 pub(crate) const WORKROOM_UNREADABLE: &str = "Messages from teammates could not be read for this mission. Whatever was waiting is still waiting.";
 
+fn keep_started_owner(store: &Store, mission: &str, who: &str, was_rostered: bool, epoch: Option<u64>, route: Option<&Value>) {
+    let id = mission.to_owned();
+    crate::people::record_started_owner(store, mission, who, was_rostered, epoch, route, move || {
+        push_relay_notice(&id, "The conversation's teammate could not be recorded. Choose a teammate for this conversation to keep it with them.", "warning");
+    });
+}
+
 fn push_relay_notice(mission_id: &str, message: &str, level: &str) {
     let mut notices = crate::invariants::lock(&RELAY_NOTICES);
     notices.push(RelayNotice {
@@ -3400,7 +3407,10 @@ impl crate::relay::RelayHost for NativeRelayHost {
 
     fn assign_owner(&self, teammate_id: &str, mission_id: &str) {
         if let Some(store) = store() {
-            let _ = crate::people::record_owner(&store, mission_id, teammate_id);
+            // Reuse the epoch written at admission, never a newer snapshot
+            // after someone has changed the owner.
+            let epoch = turn_header(mission_id).and_then(|h| h["ownerRepairEpoch"].as_u64());
+            keep_started_owner(&store, mission_id, teammate_id, true, epoch, None);
         }
     }
 
@@ -4664,6 +4674,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         "peerDeliveryFailed": workroom_unreadable,
         "receivedPeerCount": delivered.len(),
     });
+    let owner_epoch = crate::people::owner_removal_epoch(&saved);
+    if !is_nobody(&job.teammate) {
+        extra["ownerRepairEpoch"] = json!(owner_epoch);
+    }
     if !sealed && !is_side && !is_slot {
         extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
     }
@@ -4786,17 +4800,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // A turn for nobody stays nobody's: no owner, and no teammate a card's allow rule could be saved for.
     if !is_nobody(&job.teammate) {
         channel.register_teammate(&id, &job.teammate.id);
-        if let Err(error) = crate::people::record_owner(&store, &id, &job.teammate.id) {
-            eprintln!("The conversation's teammate was not recorded: {error}");
-        }
-        // A start remembers the route it used, for a teammate that has none yet (index.ts startMission): a relay's
-        // hop, a comparison's column and a side question are not starts of the teammate's own.
+        // A start remembers its own route, not a relay hop, comparison or side question.
+        // Both receipts use the same gate; a busy teammate file must not delay the turn's launch.
         let own_start = origin.relay.is_none() && origin.slot.is_none() && !is_side;
-        if own_start
-            && let Err(error) = crate::people::remember_route_of_start(&store, &job.teammate.id, &asked_route)
-        {
-            eprintln!("The route this turn started on was not remembered: {error}");
-        }
+        keep_started_owner(&store, &id, &job.teammate.id, in_roster.is_some(), owner_epoch, own_start.then_some(&asked_route));
     }
     #[cfg(any(test,feature="test-hooks"))]
     {

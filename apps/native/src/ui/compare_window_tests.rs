@@ -2157,3 +2157,6 @@ fn job232_empty_finished_judge_has_its_quiet_sentence_not_before(){
     rt.update(|s,_|{s.compare.snapshots.insert("fixture-empty-judge".into(),ledger::Snapshot::default());});rt.frame(0.05);
     assert!(quiet(&rt));
 }
+
+#[path="job241_c2_compare.rs"]
+mod job241_c2_compare;

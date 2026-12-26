@@ -34,17 +34,17 @@ rewinding = scenario == 'rewind'
 cold = scenario == 'cold'
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
-no_model = scenario == 'no-model'
+no_model = scenario in ('no-model', 'cards-carry-default')
 first_hour = scenario in ('first-hour', 'resume-first-hour')
 if approving or scenario == 'resume-undone' or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
     base = 'success'
-SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached')) else 'read-only'
+SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached', 'cards-carry-default')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
 if scenario == 'auto':
     SANDBOX = 'danger-full-access'
 thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
-APPROVE_DECISION = 'accept' if scenario == 'approve-allow' else ('reject' if scenario == 'approve-deny' else 'decline')
+APPROVE_DECISION = 'accept' if scenario in ('approve-allow', 'approve-edit-allow') else ('reject' if scenario == 'approve-deny' else 'decline')
 PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Synthetic prompt'
 # Electron main/index.ts:8128–8135 retries the failed column's own last ask.
 # This scenario deliberately differs from the comparison's opening prompt.
@@ -272,6 +272,13 @@ for line in sys.stdin:
                     with open('answer.txt', 'w') as f:
                         f.write('42\n')
                     reply = 'Fixed answer.txt to 42.'
+            elif scenario == 'cards-carry-default':
+                # A carried quota failure's offered other agent may use its own
+                # account default. Assert the real reason and no explicit model
+                # (no_model above); keep the original fixture guards untouched.
+                assert not is_resumed_turn, 'the new agent needs a new session'
+                assert "Claude Code ran out of its plan's usage before it finished." in words, words
+                reply = 'Hello world'
             elif scenario == 'cards-review-notes':
                 if is_resumed_turn:
                     assert 'Notes on your changes (1):' in words, words
@@ -377,7 +384,17 @@ for line in sys.stdin:
             time.sleep(0.3)  # Allow the CLI to record run.started and receive SIGINT.
             while True:  # Never read stdin again, including interrupt/approval replies.
                 notify('item/agentMessage/delta', itemId='answer', delta='x' * 4096)
-        if base == 'interrupt':
+        if base in ('interrupt', 'queue-hold'):
+            continue
+        if scenario in ('approve-edit-allow', 'approve-edit-deny'):
+            # The real file-change approval arrives before any write. This
+            # fake edits only a made-up file in its own fixture cwd, after
+            # the app-server protocol explicitly permits it.
+            changes = [{'path':'walk-edit.txt','kind':{'type':'update'},'diff':'@@ -1 +1 @@\n-before\n+after\n'}]
+            item(False, id='walk-edit', type='fileChange', changes=changes)
+            send(dict(id='approval', method='item/fileChange/requestApproval',
+                      params={'threadId':thread_id,'turnId':'turn_fake','itemId':'walk-edit',
+                              'cwd':os.getcwd(),'changes':changes,'summary':'walk-edit.txt'}))
             continue
         notify('item/agentMessage/delta', itemId='answer', delta='Hello ')
         time.sleep(0.4)  # CLI test must observe this delta before the turn can end.
@@ -398,6 +415,17 @@ for line in sys.stdin:
         notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
     elif msg.get('id') == 'approval':
         assert msg['result']['decision'] == APPROVE_DECISION, msg
+        if scenario in ('approve-edit-allow', 'approve-edit-deny'):
+            if scenario == 'approve-edit-allow':
+                with open('walk-edit.txt', 'w') as f:
+                    f.write('after\n')
+                reply = 'Edited the fixture.'
+                item(True, id='walk-edit', type='fileChange', status='completed')
+            else:
+                reply = 'Left the fixture unchanged.'
+            item(True, id='answer', type='agentMessage', text=reply)
+            notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
+            continue
         notify('warning', message='Synthetic warning')
         notify('thread/tokenUsage/updated', tokenUsage={'total':{'inputTokens':12,'outputTokens':4},'last':{'inputTokens':12,'outputTokens':4}})
         notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
@@ -421,6 +449,14 @@ for line in sys.stdin:
         # A reopened thread asks after its standing goal; this one holds none.
         assert p == {'threadId':thread_id}, p
         send(dict(id=msg['id'], result={'goal': None}))
+    elif method == 'turn/steer' and scenario == 'queue-hold':
+        # Definitive response, not an ambiguous timeout or a second turn.
+        assert p['threadId'] == thread_id and p['expectedTurnId'] == 'turn_fake'
+        text = p['input'][0]['text']
+        assert text in ('First queued words.', 'Second queued words.'), p
+        with open('queue-steers.txt', 'a') as f:
+            f.write(text + '\n')
+        send(dict(id=msg['id'], error={'code':-32603, 'message':'This fixture cannot take another message while it works.'}))
     elif method == 'turn/interrupt':
         assert p == {'threadId':thread_id,'turnId':'turn_fake'}
         send(dict(id=msg['id'],result={}))

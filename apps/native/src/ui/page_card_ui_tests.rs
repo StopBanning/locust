@@ -201,7 +201,7 @@ fn a_page_that_cannot_run_says_why_in_its_place() {
     // A page outside the conversation's folder never starts: core's own words for it.
     let mut s = State::default();
     let (_t, work) = temp("outside");
-    let owner = Owner { conversation: "c".into(), folder: Some(work) };
+    let owner = Owner { conversation: "c".into(), folder: Some(work), comparison: None };
     assert!(start(&mut s, &Drawn { path: "../elsewhere.html".into(), owner: owner.clone(), html: None }).is_err());
     assert!(host(&s).tabs.is_empty());
     let nowhere = Drawn { path: "index.html".into(), owner: Owner { folder: None, ..owner }, html: None };
@@ -245,9 +245,10 @@ fn a_page_steps_aside_for_what_opens_over_it() {
     assert!(!given(&rt.state));
     assert_eq!(running(&rt.state).len(), 1, "it went on all the while");
     // The way back down floats over the scroll's end, where no page may cover it.
-    let whole = through(&rt.state);
+    let current = owner(&rt.state).unwrap();
+    let whole = through(&rt.state, &current);
     rt.state.thread_away = true;
-    assert_eq!(through(&rt.state)[3], whole[3] - (24.0 + 8.0 + 30.0 + 4.0));
+    assert_eq!(through(&rt.state, &current)[3], whole[3] - (24.0 + 8.0 + 30.0 + 4.0));
 }
 
 #[test]

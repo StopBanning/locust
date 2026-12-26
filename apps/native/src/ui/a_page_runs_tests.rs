@@ -139,9 +139,10 @@ fn opens_the_page_even_when_another_file_came_first_and_only_the_page() {
     assert!(!said.contains("export const x") && !a_diff_is_open(&said), "{said}");
 }
 
-// case: stays folded in a comparison's cell, whose page runs above it
+// CompareView.tsx:431–448 and pinnedPages.ts:6–11 now mount the actual page.
+// Keep the old Preview witness for the platform without the inline stage.
 #[test]
-fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
+fn comparison_without_inline_stage_keeps_preview() {
     use locust_core::compare::ChangesIn;
     let (_t, root) = temp("cmp-cell");
     let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
@@ -172,7 +173,7 @@ fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
         ledger::Snapshot { tip: "m_b".into(), items: vec![ledger::Item::Assistant { item_id: "mb".into(), text: "Done.".into(), r#final: true }], ..Default::default() },
     );
 
-    s.page_cards.here = true;
+    s.page_cards.here = false;
     let mut rt = rune::Runtime::new(
         s,
         |s, _| {
@@ -201,6 +202,291 @@ fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
     let res = browser_read(&rt.state.browser.host, &urls[0]);
     assert_eq!(res.status, 200);
     assert_eq!(res.body, b"<!doctype html>\n<h1>Cozy Corner Coffee</h1>");
+}
+
+/// A local comparison's actual durable record, one admitted folder per
+/// column and turn. The page host is real; no WebView or external service.
+#[inline(never)]
+fn comparison_pages(two_turns: bool, live_last: bool, viewport: (f32, f32)) -> (Temp, locust_core::compare::CompareStore, Box<rune::Runtime<State>>) {
+    use locust_core::compare::{ChangesIn, CompareRoute, CompareSlotId, CompareStore, CreateCompareInput};
+    let (temp, root) = temp("pinned-comparison");
+    let data = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let store = CompareStore::from_store(&data).unwrap();
+    let compare = store.create(CreateCompareInput {
+        teammate_id: None, prompt: "Build a page".into(),
+        routes: ["One", "Two", "Three"].into_iter().map(|name| {
+            let mut route = CompareRoute::new("codex", format!("model-{name}"));
+            route.label = Some(format!("Column {name}"));
+            route
+        }).collect(),
+        changes: true, changes_in: Some(ChangesIn::Copy), blind: false, base: None, rerun_of: None,
+    }).unwrap();
+    let mut s = Box::new(state(&project));
+    s.home.folder_path = Some(project.to_string_lossy().into_owned());
+    s.data = Some(data.clone());
+    for slot in [CompareSlotId::A, CompareSlotId::B, CompareSlotId::C] {
+        let letter = slot.as_str();
+        let copy = locust_core::compare_copies::compare_root(&data).join(format!("{}-{letter}", compare.compare_id));
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(copy.join("index.html"), format!("<h1>Page {letter}</h1>")).unwrap();
+        std::fs::write(copy.join("later.html"), "<h1>Not the first new page</h1>").unwrap();
+        let other = PAGE.replace("index.html", "later.html");
+        let changed = CHANGED_PAGE.replace("index.html", "old.htm");
+        for at in 0..if two_turns { 2 } else { 1 } {
+            let mission = format!("madeup_{letter}_{at}");
+            store.add_turn(&compare.compare_id, slot, &mission).unwrap();
+            let mut writes = vec![("index.html", PAGE), ("later.html", other.as_str())];
+            if slot == CompareSlotId::B {
+                writes.insert(0, ("build.ts", SCRIPT));
+                writes.insert(0, ("old.htm", changed.as_str()));
+            }
+            let mut items = turn(&writes);
+            // Older non-stage Preview would also see tool arguments; the
+            // pinned stage still must use the recorded ADDED patch.
+            for item in &mut items {
+                if let ledger::Item::Tool { detail, .. } = item { detail.arguments = json!({"file_path": "index.html"}).to_string(); }
+            }
+            s.compare.snapshots.insert(mission.clone(), ledger::Snapshot {
+                tip: mission.clone(), items,
+                running: live_last && slot == CompareSlotId::C,
+                turn_metas: vec![ledger::Metadata { mission_id: mission, prompt: "Build another page".into(),
+                    cwd: Some(copy.to_string_lossy().into_owned()), workspace_id: Some(locust_core::people::workspace_id(&project)), ..Default::default() }],
+                ..Default::default()
+            });
+        }
+    }
+    s.compare.compares = vec![store.get(&compare.compare_id).unwrap().unwrap()];
+    crate::pages::show(&mut s, crate::pages::Page::Compare);
+    s.compare.active_id = Some(compare.compare_id);
+    s.compare.loaded = true;
+    s.page_cards.here = true;
+    let mut rt = Box::new(rune::Runtime::with_text(*s, |s, cx| {
+        let _memo = s.view_memo.open();
+        let body = crate::compare_view::view(s, &Palette::new(true));
+        crate::page_card_ui::built(s, |key| cx.layout(key));
+        body
+    }, viewport, rune::Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES)));
+    rt.poll = Some(|s, _, tx| crate::page_card_ui::poll(s, tx));
+    settle_comparison(&mut rt);
+    (temp, store, rt)
+}
+
+fn settle_comparison(rt: &mut rune::Runtime<State>) {
+    for _ in 0..12 { rt.frame(0.05); }
+}
+
+fn actual_pages(s: &State) -> Vec<(u64, Vec<u8>, Option<crate::browser::Place>)> {
+    let Some(host) = s.page_cards.host() else { return Vec::new() };
+    let host = crate::invariants::lock(host);
+    host.tabs.iter().filter_map(|tab| {
+        let address = tab.commands.iter().find_map(|cmd| match cmd { crate::browser::Command::Load(url) => Some(url), _ => None })?;
+        let body = host.read_preview(tab.id, address, address);
+        assert_eq!(body.status, 200, "{address}");
+        Some((tab.id, body.body, host.places.as_ref().and_then(|places| places.get(&tab.id).copied())))
+    }).collect()
+}
+
+fn pinned_rects(rt: &rune::Runtime<State>) -> Vec<(String, [f32; 4])> {
+    rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| {
+        let key = e.key?;
+        (key.starts_with("compare/page/") && key.ends_with("/page")).then_some((key, e.rect))
+    }).collect()
+}
+
+// case: stays folded in a comparison's cell, whose page runs above it
+// CompareView.tsx:431–448, pinnedPages.ts:6–11, ActivityCard.tsx:424–444.
+#[test]
+fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
+    let (_temp, _store, mut rt) = comparison_pages(false, false, (1350.0, 1250.0));
+    let rects = pinned_rects(&rt);
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    assert!(rects.windows(2).all(|r| (r[0].1[1] - r[1].1[1]).abs() < 1.0), "pages line up: {rects:?}");
+    for (_, rect) in rects { assert_eq!(rect[3], 422.0); }
+    assert_eq!(actual_pages(&rt.state).len(), 3);
+    for letter in ["a", "b", "c"] {
+        assert!(actual_pages(&rt.state).iter().any(|(_, body, _)| body == format!("<h1>Page {letter}</h1>").as_bytes()));
+    }
+    let said = texts(&rt);
+    assert_eq!(said.matches("The page ").count(), 3, "{said}");
+    for name in ["One", "Two", "Three"] { assert!(said.contains(&format!("The page Column {name} made, running")), "{said}"); }
+    assert!(!keys(&rt).iter().any(|key| key.starts_with("compare-preview-")));
+    assert!(crate::invariants::lock(&rt.state.browser.host).tabs.is_empty());
+    // Open the actual activity disclosure in column A. Its pinned page
+    // stays folded, but the file row can still explicitly show its change.
+    let group = keys(&rt).into_iter().find(|key| key.starts_with("fold/compare/") && key.contains("compare-said-a/") && key.contains("/group/"))
+        .expect("the column A's steps");
+    press(&mut rt, &group);
+    settle_comparison(&mut rt);
+    assert!(texts(&rt).contains("index.html"));
+    let file = rt.elements().into_iter().find(|e| !e.exiting && e.label.as_deref().is_some_and(|label| label.starts_with("index.html ADDED"))
+        && e.key.as_deref().is_some_and(|key| key.contains("compare-said-a/"))).expect("its file row");
+    assert_eq!(file.expanded, Some(false), "the pinned page itself stays folded below (other files may open normally)");
+    let key = file.key.unwrap();
+    press(&mut rt, &key);
+    settle_comparison(&mut rt);
+    assert_eq!(rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str())).unwrap().expanded, Some(true));
+    assert!(a_diff_is_open(&texts(&rt)), "the person may expressly open its change");
+    assert_eq!(actual_pages(&rt.state).len(), 3, "opening the source does not run a second page");
+}
+
+#[test]
+fn comparison_pages_are_clipped_to_their_own_scroll_and_running_turns_wait() {
+    let (_temp, _store, mut rt) = comparison_pages(true, true, (725.0, 750.0));
+    assert_eq!(rt.state.view_memo.drawn_pages().len(), 4, "one for each completed cell, none for running C");
+    let viewport = crate::compare_view::page_viewport(&rt.state);
+    assert!(viewport[2] > 0.0 && viewport[3] > 0.0);
+    let scroll = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-scroll")).unwrap().rect;
+    assert!((viewport[1] - scroll[1] - 47.0).abs() < 1.0, "the pinned headers occupy the first 47pt of the actual scroller");
+    for (_, _, place) in actual_pages(&rt.state) {
+        if let Some(cut) = place.and_then(|place| place.cut().map(|(cut, _)| cut)) {
+            assert!(cut[0] >= viewport[0] && cut[0] + cut[2] <= viewport[0] + viewport[2] + 0.01);
+            assert!(cut[1] >= viewport[1], "never cover sticky heads");
+        }
+    }
+    let first = actual_pages(&rt.state);
+    assert!(!first.is_empty());
+    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 900.0, 550.0));
+    settle_comparison(&mut rt);
+    let now = actual_pages(&rt.state);
+    assert!(first.iter().any(|(id, _, _)| now.iter().find(|(after, _, _)| after == id).is_none_or(|(_, _, place)| place.is_none_or(|p| p.cut().is_none()))),
+        "a page scrolled away must not cover the window");
+    for (_, _, place) in now {
+        if let Some((cut, _)) = place.and_then(|p| p.cut()) {
+            assert!(cut[0] >= viewport[0] && cut[1] >= viewport[1]);
+        }
+    }
+    assert!(!texts(&rt).contains("The page Column Three made, running"));
+    assert!(!texts(&rt).contains("The page's folder could not be checked."), "a running cell has no page or refusal yet");
+}
+
+#[test]
+fn comparison_page_follows_the_short_sticky_body_beside_a_long_reply() {
+    let (_temp, _store, mut rt) = comparison_pages(false, false, (1350.0, 900.0));
+    rt.update(|s, _| {
+        let words = (0..45).map(|i| format!("Paragraph {i}: the long answer remains below this page.")).collect::<Vec<_>>().join("\n\n");
+        s.compare.snapshots.get_mut("madeup_b_0").unwrap().items.push(ledger::Item::Assistant {
+            item_id: "long-answer".into(), text: words.into(), r#final: true,
+        });
+    });
+    settle_comparison(&mut rt);
+    let frame = |rt: &rune::Runtime<State>, letter: &str| {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|key| {
+            key.starts_with("compare/page/") && key.contains(&format!("/{letter}/")) && key.ends_with("/frame")
+        })).expect("the mounted page frame").rect
+    };
+    let before_b = frame(&rt, "b");
+    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, 320.0));
+    settle_comparison(&mut rt);
+    let a = frame(&rt, "a");
+    let b = frame(&rt, "b");
+    assert!(before_b[1] - b[1] > 150.0, "the actual long column scrolled: {before_b:?} -> {b:?}");
+    assert!(a[1] > b[1] + 80.0, "the shorter real body slid to stay below its sticky head: {a:?}, {b:?}");
+    let pages = actual_pages(&rt.state);
+    let (_, _, place) = pages.iter().find(|(_, body, _)| body == b"<h1>Page a</h1>").expect("the short column remains mounted");
+    let place = place.expect("the short column's existing host place");
+    assert!(place.cut().is_some(), "the frame is still visible");
+    assert!(place.rect.iter().zip(a).all(|(actual, drawn)| (*actual - drawn).abs() < 1.0),
+        "the stage follows the actual frame, including its sticky offset: {:?} vs {a:?}", place.rect);
+}
+
+#[test]
+fn comparison_stage_reuses_capacity_and_refuses_the_next_page() {
+    let (_temp, _store, mut rt) = comparison_pages(false, true, (1350.0, 1250.0));
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    {
+        let mut host = crate::invariants::lock(rt.state.page_cards.host().unwrap());
+        while host.tabs.len() < 32 {
+            host.add(crate::browser::Profile(None)).unwrap();
+        }
+    }
+    rt.update(|s, _| s.compare.snapshots.get_mut("madeup_c_0").unwrap().running = false);
+    settle_comparison(&mut rt);
+    assert_eq!(crate::invariants::lock(rt.state.page_cards.host().unwrap()).tabs.len(), 32);
+    assert_eq!(actual_pages(&rt.state).len(), 2, "the next page cannot open a second host");
+    assert!(texts(&rt).contains("Close a browser tab before opening another."), "{}", texts(&rt));
+}
+
+#[test]
+fn comparison_page_cannot_use_an_unrecorded_copy_or_outside_path() {
+    let (_temp, _store, mut rt) = comparison_pages(false, false, (1350.0, 1250.0));
+    assert_eq!(actual_pages(&rt.state).len(), 3);
+    let other = PathBuf::from(rt.state.home.folder_path.as_deref().unwrap());
+    std::fs::write(other.join("index.html"), "<h1>Another folder</h1>").unwrap();
+    rt.update(|s, _| {
+        s.compare.snapshots.get_mut("madeup_c_0").unwrap().turn_metas[0].cwd = Some(other.to_string_lossy().into_owned());
+        let outside = "../index.html";
+        let patch = PAGE.replace("index.html", outside);
+        s.compare.snapshots.get_mut("madeup_b_0").unwrap().items = turn(&[(outside, &patch)]);
+    });
+    settle_comparison(&mut rt);
+    let pages = actual_pages(&rt.state);
+    assert_eq!(pages.len(), 1, "the other column's authority cannot be widened");
+    assert_eq!(rt.state.view_memo.drawn_pages().len(), 2, "a different admitted cwd cannot register a page at all");
+    assert_eq!(pages[0].1, b"<h1>Page a</h1>");
+    assert!(texts(&rt).contains("The page's folder could not be checked."), "{}", texts(&rt));
+}
+
+#[test]
+fn comparison_stage_checks_the_durable_slot_after_the_draw() {
+    use locust_core::compare::CompareSlotId;
+    let (_temp, store, mut rt) = comparison_pages(false, true, (1350.0, 1250.0));
+    let id = rt.state.compare.active_id.clone().unwrap();
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    // The stage is still drawn from the previous read; another owner
+    // replaced that slot on disk before it could open the page.
+    store.retry(&id, CompareSlotId::C, "madeup_replacement").unwrap();
+    rt.update(|s, _| s.compare.snapshots.get_mut("madeup_c_0").unwrap().running = false);
+    settle_comparison(&mut rt);
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    assert!(texts(&rt).contains("The page's folder could not be checked."), "{}", texts(&rt));
+}
+
+#[test]
+fn comparison_stage_does_not_treat_an_unreadable_record_as_its_old_view() {
+    let (_temp, _store, mut rt) = comparison_pages(false, true, (1350.0, 1250.0));
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    std::fs::write(rt.state.data.as_ref().unwrap().root().join("compares.json"), "{unreadable").unwrap();
+    rt.update(|s, _| s.compare.snapshots.get_mut("madeup_c_0").unwrap().running = false);
+    settle_comparison(&mut rt);
+    assert_eq!(actual_pages(&rt.state).len(), 2);
+    assert!(texts(&rt).contains(locust_core::compare::UNREADABLE), "{}", texts(&rt));
+}
+
+#[test]
+fn comparison_keep_withdraws_the_losing_page_and_only_uses_the_stamped_project() {
+    use locust_core::compare::CompareSlotId;
+    let (_temp, store, mut rt) = comparison_pages(false, false, (1350.0, 1250.0));
+    let id = rt.state.compare.active_id.clone().unwrap();
+    let project = PathBuf::from(rt.state.home.folder_path.as_deref().unwrap());
+    let old = actual_pages(&rt.state);
+    assert_eq!(old.len(), 3);
+    std::fs::write(project.join("index.html"), "<h1>Kept Page A</h1>").unwrap();
+    let kept = store.keep(&id, CompareSlotId::A, Some(vec!["index.html".into()])).unwrap();
+    let copy_root = locust_core::compare_copies::compare_root(rt.state.data.as_ref().unwrap());
+    for letter in ["a", "b", "c"] { std::fs::remove_dir_all(copy_root.join(format!("{id}-{letter}"))).unwrap(); }
+    rt.poll = None;
+    rt.update(|s, _| s.compare.compares = vec![kept]);
+    rt.frame(0.05);
+    assert!(actual_pages(&rt.state).is_empty(), "the build closes retired copy owners before another poll");
+    rt.poll = Some(|s, _, tx| crate::page_card_ui::poll(s, tx));
+    settle_comparison(&mut rt);
+    let pages = actual_pages(&rt.state);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].1, b"<h1>Kept Page A</h1>");
+    let words = texts(&rt);
+    assert_eq!(words.matches("Its copy was removed when you kept Column One, so the page it made is no longer on this computer. What it said about it is below.").count(), 2, "{words}");
+    let other = project.join("different");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("index.html"), "<h1>Another project</h1>").unwrap();
+    rt.update(|s, _| {
+        s.teammates[0].folder = Some(other.to_string_lossy().into_owned());
+        s.home.folder_path = Some(other.to_string_lossy().into_owned());
+    });
+    settle_comparison(&mut rt);
+    assert!(actual_pages(&rt.state).is_empty(), "a new active project is not page authority");
+    assert!(rt.state.view_memo.drawn_pages().is_empty(), "a different project cannot even register the kept stage");
 }
 
 // case: leaves a changed page and any other new file folded, as before

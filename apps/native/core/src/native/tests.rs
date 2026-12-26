@@ -5153,3 +5153,6 @@ fn job223_the_large_panel_prompt_is_recorded_whole_but_not_by_the_ordinary_write
     assert_eq!(kept[0]["metadata"]["prompt"],prompt);
     assert_eq!(kept[0]["metadata"]["sandbox"],"read-only");
 }
+
+#[path = "owner_repair_241_tests.rs"]
+mod owner_repair_241_tests;
