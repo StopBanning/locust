@@ -2090,12 +2090,8 @@ pub(super) mod tests {
     #[test]
     fn job235_home_scout_byline_is_drawn_once_at_its_unwrapped_advance() {
         let name="A longer name for the watcher";
-        let mut s=board_test_state(vec![make_card("stamp",ScoutUrgency::Now,"A waiting check")],false);
-        s.teammates.iter_mut().find(|m|m.id=="tm_scout").unwrap().name=name.into();
-        s.scout.now_ms=Some(chrono::DateTime::parse_from_rfc3339("2026-04-12T10:06:00Z").unwrap().timestamp_millis());
         let fonts=||rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
-        let mut rt=Box::new(Runtime::with_text(s,home_sec_el_in_theme,(500.0,900.0),Env::new(true,1.0),fonts()));
-        rt.frame(0.0);
+        let rt=job235_scout_byline_window(name);
         let all=rt.elements();
         let stamp=all.iter().find(|e|e.text.as_deref().is_some_and(|t|t.starts_with(&format!("{name} · ")))).unwrap();
         let kind=all.iter().find(|e|e.text.as_deref()==Some("Needs you")).unwrap();
@@ -2108,6 +2104,17 @@ pub(super) mod tests {
         assert!((kind.rect[1]+kind.rect[3]/2.0-stamp.rect[1]-stamp.rect[3]/2.0).abs()<0.75);
         assert!(stamp.visible.iter().zip(stamp.rect).all(|(a,b)|(a-b).abs()<0.75),"stamp is clipped");
         eprintln!("scout byline {:?}, unwrapped font advance {w}x{h}",stamp.rect);
+    }
+
+    #[inline(never)]
+    fn job235_scout_byline_window(name:&str)->Box<Runtime<State>> {
+        let mut s=board_test_state(vec![make_card("stamp",ScoutUrgency::Now,"A waiting check")],false);
+        s.teammates.iter_mut().find(|m|m.id=="tm_scout").unwrap().name=name.into();
+        s.scout.now_ms=Some(chrono::DateTime::parse_from_rfc3339("2026-04-12T10:06:00Z").unwrap().timestamp_millis());
+        let mut rt=Box::new(Runtime::with_text(s,home_sec_el_in_theme,(500.0,900.0),Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+        rt.frame(0.0);
+        rt
     }
 
     // case: ScoutCards.tsx:188–192 — a named region headed by the counted notices and a decorative eye.

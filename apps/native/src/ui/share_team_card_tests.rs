@@ -515,7 +515,17 @@ fn shared_paragraph_last_ink(rt: &rune::Runtime<State>, rect: [f32; 4]) -> f32 {
 
 #[inline(never)]
 fn share_pretty_window() -> Box<rune::Runtime<State>> {
-    Box::new(window())
+    let mut s=State::default();
+    s.people_panel.team=json!({"teammates":[
+        {"teammateId":"tm_share_fixture_a","name":"Wren","role":"Custom","roleTitle":"Shows receipts","hue":"lime"},
+        {"teammateId":"tm_share_fixture_b","name":"Newt","role":"Docs & QA","hue":"blue"}
+    ]});
+    open_share_card(&mut s);
+    let fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(rune::Runtime::with_text(s,|s,_|share_card_dialog(s,&Palette::new(true)),
+        (1000.0,800.0),rune::Env::new(true,1.0),fonts));
+    frame(&mut rt);
+    rt
 }
 
 #[inline(never)]
@@ -540,7 +550,7 @@ fn job235_share_claim_uses_pretty_breaks_at_a_constrained_dialog_width() {
     let mut reference=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
     // The dialog itself has max640; the same mounted frame can be narrower
     // in a constrained test viewport. The words and art are the real dialog.
-    for width in (420..=720).step_by(4) {
+    for width in (420..=720).step_by(4).rev() {
         rt.set_viewport((width as f32,1000.0),1.0);
         for _ in 0..4 {rt.frame(0.05);}
         if let Some((greedy,pretty,rect))=share_pretty_reference(&rt,"team-card-claim",&mut reference) {
