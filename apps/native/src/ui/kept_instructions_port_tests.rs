@@ -1170,3 +1170,44 @@ fn job217_late_held_kept_sources_cannot_bring_back_a_removed_lesson() {
     assert!(keyed_opt(&rt,"tune-saved-lesson").is_none(),"the pre-removal source receipt did not bring the lesson back");
     assert!(keyed(&rt,"tune-note-lesson").focusable);
 }
+
+#[test]
+fn job233_an_unkept_column_opens_its_own_comparison_from_the_real_banner() {
+    let mut cmp=tune("claude","sonnet",edit("Check your work."),edit("Name assumptions."),CompareSlotId::B);
+    cmp.kept=None;
+    let mut s=State::default();
+    crate::scenes::ledger_scene(&mut s,false,false);
+    crate::pages::show(&mut s,crate::pages::Page::Conversation);
+    s.ledger.as_mut().unwrap().snapshot.turn_metas.push(ledger::Metadata{mission_id:"m_1".into(),..Default::default()});
+    s.compare.compares=vec![cmp];
+    s.compare.active_id=Some("other-comparison".into());
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1219.0,800.0),Env::new(true,1.0),fonts(rune::FontSmoothing::default())));
+    settle(&mut rt);
+    assert_eq!(keyed(&rt,"thread-kept-tune-said").text.as_deref(),Some("This answer is one column of a comparison you have not kept an answer from yet."));
+    assert!(rt.find("thread-kept-instructions").is_none());
+    click(&mut rt,"open-thread-comparison");
+    assert_eq!(crate::page_shown(&rt.state),crate::pages::Page::Compare);
+    assert_eq!(rt.state.compare.active_id.as_deref(),Some("cmp_tune"));
+}
+
+#[test]
+fn job233_ordinary_kept_comparison_shows_other_models_and_exact_brought_fact() {
+    let mut cmp=tune("claude","sonnet",edit("Check your work."),edit("Name assumptions."),CompareSlotId::B);
+    for (i,slot) in cmp.slots.iter_mut().enumerate() {
+        slot.route=locust_core::compare::CompareRoute::new("claude",match i {0=>"Alpha",1=>"Beta",_=>"Gamma"});
+        slot.route.label=Some(match i {0=>"Alpha",1=>"Beta",_=>"Gamma"}.into());
+    }
+    cmp.kept.as_mut().unwrap().brought=Some(vec!["a.txt".into(),"b.txt".into()]);
+    let mut s=State::default();
+    crate::scenes::ledger_scene(&mut s,false,false);
+    crate::pages::show(&mut s,crate::pages::Page::Conversation);
+    s.ledger.as_mut().unwrap().snapshot.turn_metas.push(ledger::Metadata{mission_id:"m_1".into(),..Default::default()});
+    s.compare.compares=vec![cmp];
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1219.0,800.0),Env::new(true,1.0),fonts(rune::FontSmoothing::default())));
+    settle(&mut rt);
+    assert_eq!(keyed(&rt,"thread-kept-tune-said").text.as_deref(),Some("Compared with Alpha and Gamma. Its changes came into your folder: 2 files."));
+    assert!(rt.find("thread-kept-instructions").is_none());
+    rt.update(|s,_|s.compare.compares[0].kept.as_mut().unwrap().brought=Some(Vec::new()));
+    settle(&mut rt);
+    assert_eq!(keyed(&rt,"thread-kept-tune-said").text.as_deref(),Some("Compared with Alpha and Gamma. It changed nothing, so nothing came into your folder."));
+}
