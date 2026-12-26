@@ -361,13 +361,23 @@ fn job242_b1_model_effort_keyboard() { if !in_child("job242_b1_model_effort_keyb
 // fully named teammate, so this is an edit rather than a creation.
 fn change_look(keyboard: bool) {
     let (_dirs, store, _hook, mut rt) = fixture("ask", "success");
-    rt.update(|s,_| s.reduced_motion.set(true));
-    activate(&mut rt,"rail-place-teammates-memory",keyboard);
+    // The earlier fixture used a compact rail key in a wide Sidebar window.
+    // Both are real places: keep the pointer witness wide and the keyboard
+    // witness compact (where Home is a tab stop).
+    rt.update(|s,_| {
+        s.reduced_motion.set(true);
+        if keyboard { s.layout_pref = "compact".into(); }
+    });
+    settle(&mut rt);
+    let team_entry = if keyboard { "rail-place-teammates-memory" } else { "sidebar-faces-team" };
+    let face_slot = if keyboard { "rail-tm_codec" } else { "roster-tm_codec" };
+    let home_entry = if keyboard { "rail-home-button" } else { "sidebar-home-button" };
+    activate(&mut rt,team_entry,keyboard);
     pump(&mut rt,"team page loaded",|s|s.people_panel.team["teammates"].as_array().is_some_and(|v|v.len()==1));
     settle(&mut rt);
     let drawn = |key:&str| format!("{:?}",crate::look::faces::drawn_shape(key).unwrap());
     let old_team = drawn("team-face-tm_codec");
-    let old_roster = drawn("roster-tm_codec");
+    let old_roster = drawn(face_slot);
     activate(&mut rt,"team-edit-tm_codec",keyboard);
     settle(&mut rt);
     assert!(rt.find("team-form").is_some());
@@ -385,9 +395,9 @@ fn change_look(keyboard: bool) {
     assert_eq!(saved["hue"],json!("rose"));
     assert_eq!(saved["avatar"]["bot"],json!({"shape":"ghost","face":"mouth","screen":false}));
     assert_ne!(drawn("team-face-tm_codec"),old_team);
-    assert_ne!(drawn("roster-tm_codec"),old_roster);
-    assert!(rt.find("bot-team-face-tm_codec").is_some() && rt.find("bot-roster-tm_codec").is_some());
-    activate(&mut rt,"rail-home-button",keyboard);
+    assert_ne!(drawn(face_slot),old_roster);
+    assert!(rt.find("bot-team-face-tm_codec").is_some() && rt.find(&format!("bot-{face_slot}")).is_some());
+    activate(&mut rt,home_entry,keyboard);
     settle(&mut rt);
     assert!(rt.find("home-card-tm_codec").is_some());
     assert!(crate::look::faces::drawn_still_body("tm_codec").is_some() || crate::look::faces::drawn_shape("home-card-face-tm_codec").is_some());
