@@ -9,7 +9,7 @@ if os.environ.get("M1_PID_FILE"):
 scenario = sys.argv[1] if len(sys.argv) > 1 else 'success'
 # Compare has genuinely distinct ordinary models; the rest of the fake's callers still require its single original ID.
 compare_sessions = sys.argv[2:] == ['--compare-models']
-synthetic_models = ('synthetic-model', 'synthetic-model-beta') if compare_sessions else ('synthetic-model',)
+synthetic_models = ('synthetic-model', 'synthetic-model-beta') if compare_sessions or scenario == 'resume-model-effort' else ('synthetic-model',)
 # A new compare column owns its own Codex thread. The original fixed
 # id remains for all ordinary fixtures. A process's new thread is distinct
 # from the other compare children; a resume must read back that earlier id.
@@ -36,7 +36,7 @@ sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
 no_model = scenario in ('no-model', 'cards-carry-default')
 first_hour = scenario in ('first-hour', 'resume-first-hour')
-if approving or scenario == 'resume-undone' or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
+if approving or scenario in ('resume-undone', 'resume-model-effort') or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
     base = 'success'
 SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached', 'cards-carry-default')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
@@ -167,6 +167,8 @@ for line in sys.stdin:
         if cold:
             assert 'Asked: "Synthetic prompt"' in text and 'Hello world' in text and 'went back to an earlier point' not in text, text
         assert ('model' not in p) if no_model else p['model'] in synthetic_models, p
+        if scenario == 'resume-model-effort':
+            assert p['model'] == 'synthetic-model-beta' and p['effort'] == 'high', p
         send(dict(id=msg['id'], result={'turn':{'id':'turn_fake'}}))
         notify('turn/started', turn={'id':'turn_fake'})
         send(dict(method='turn/completed', params={'threadId':'other_thread'}))

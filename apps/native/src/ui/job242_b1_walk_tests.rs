@@ -282,3 +282,57 @@ fn job242_b1_picture_paste_drop_and_refusal() {
     assert_eq!(std::fs::read(&picture).unwrap(), bytes);
     assert!(!store.ledger_dir().unwrap().exists() || first_records(&store).is_empty());
 }
+
+// RoutePicker and Composer: the current turn's model/effort, not the
+// teammate's saved defaults, changes. A resumed protocol turn confirms both.
+fn model_effort(keyboard: bool) {
+    let (_dirs, store, hook, mut rt) = fixture("ask", "success");
+    enter_message(&mut rt, "Synthetic prompt", keyboard);
+    pump(&mut rt, "first answer", |s| idle(s, 1));
+    let first = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+    activate(&mut rt, "model-chip", keyboard);
+    // Substitute only the model discovery answer; the real picker owns the
+    // actual route and effort state from the controls (same as existing drive).
+    rt.update(|s, _| {
+        s.models.insert("tm_codec".into(), vec![engine::Models {
+            runtime:"codex".into(), teammate:None, model:Some("synthetic-model".into()), effort:None,
+            models: vec![
+                engine::Model { id:"synthetic-model".into(), name:"Synthetic".into(), efforts:vec!["low".into(),"medium".into(),"high".into()] },
+                engine::Model { id:"synthetic-model-beta".into(), name:"Synthetic Beta".into(), efforts:vec!["low".into(),"medium".into(),"high".into()] },
+            ]
+        }]);
+    });
+    settle(&mut rt);
+    activate(&mut rt, "model-codex-synthetic-model-beta", keyboard);
+    settle(&mut rt);
+    if rt.find("effort-scale").is_none() { activate(&mut rt, "model-chip", keyboard); }
+    assert!(rt.find("effort-scale").is_some());
+    if keyboard {
+        tab_to(&mut rt,"effort-scale");
+        key(&mut rt, Key::End);
+    } else {
+        activate(&mut rt,"effort-notch-2",false);
+    }
+    settle(&mut rt);
+    seen(&rt, "High");
+    assert_eq!(rt.state.picks["tm_codec"].model, "synthetic-model-beta");
+    assert_eq!(rt.state.picks["tm_codec"].effort.as_deref(), Some("high"));
+    assert_eq!(rt.state.teammates[0].model.as_deref(),Some("synthetic-model"));
+    key(&mut rt, Key::Escape);
+    let _hook = scenario(&store, hook, "resume-model-effort");
+    enter_message(&mut rt, "Synthetic follow-up", keyboard);
+    pump(&mut rt, "second answer", |s| idle(s, 2));
+    let id = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+    let record = first_records(&store).into_iter().find(|v| v["metadata"]["missionId"]==json!(id)).unwrap();
+    assert_eq!(record["metadata"]["continuesFrom"]["missionId"],json!(first));
+    assert_eq!(record["metadata"]["model"],json!("synthetic-model-beta"));
+    assert_eq!(record["metadata"]["effort"],json!("high"));
+    settle(&mut rt);
+    seen(&rt,"Synthetic follow-up");
+    seen(&rt,"Hello world");
+    assert_eq!(first_records(&store).len(),2);
+}
+#[test]
+fn job242_b1_model_effort_pointer() { if !in_child("job242_b1_model_effort_pointer") { model_effort(false); } }
+#[test]
+fn job242_b1_model_effort_keyboard() { if !in_child("job242_b1_model_effort_keyboard") { model_effort(true); } }
