@@ -2764,3 +2764,7 @@ mod thread_busy_164_shell_tests;
 #[cfg(test)]
 #[path = "thread_busy_164_rail_tests.rs"]
 mod thread_busy_164_rail_tests;
+
+#[cfg(any(test, feature = "tooling"))]
+#[path = "job232_scenes.rs"]
+pub(super) mod job232_scenes;
