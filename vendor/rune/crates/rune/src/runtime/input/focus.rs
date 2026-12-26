@@ -772,13 +772,17 @@ mod tests {
         use crate::{TextEdit, TextStyle, text_input};
         struct Form { edit: TextEdit, modal_edit: TextEdit, modal: bool }
         fn view(s: &Form, _: &mut Cx<Form>) -> El {
+            let turns = (0..400).map(|i| {
+                col().key(format!("turn-{i}")).w_full()
+                    .child(row().w_full().child(el().size(20., 6.)))
+            });
+            let history = col().key("history").size(500., 500.).scroll(crate::ScrollSpec { stick_bottom: false })
+                .child(col().w_full().children(turns));
             col().size(600., 650.)
                 .child(text_input(&s.edit, TextStyle::new(14., 400.)).key("compose").size(200., 30.)
                     .on_edit(|s: &mut Form| &mut s.edit))
                 .child(button("open").on_press(|s: &mut Form| { s.modal = true; s.modal_edit.focused = true; }))
-                .child(col().key("history").size(500., 500.).scroll(crate::ScrollSpec { stick_bottom: false })
-                    .child(col().w_full().children((0..400).map(|i| col().key(format!("turn-{i}")).w_full()
-                        .child(row().w_full().child(el().size(20., 6.))))))
+                .child(history)
                 .child(button("tail"))
                 .children(s.modal.then(|| col().key("dialog").absolute(220., 0.).size(180., 100.)
                     .focus_return("compose").modal(true, |s: &mut Form| { s.modal = false; s.modal_edit.focused = false; })
