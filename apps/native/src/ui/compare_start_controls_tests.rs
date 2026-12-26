@@ -993,3 +993,39 @@ fn words_typed_under_a_comparison_wait_there_and_not_at_home() {
     settle(&mut rt);
     assert_eq!(rt.state.draft.text, "Half a thought");
 }
+
+// Job235 D rank49: Composer.tsx:2848–2864; shell.css:13389–13400,
+// 18270–18276,18299–18307. This later rule removes the generic menu's
+// max-height and overflow clip. The actual track paint must not be masked
+// by the panel, not just a state bit saying it is open.
+#[test]
+fn job235_d_compared_effort_menu_keeps_244_point_card_and_visible_overflow() {
+    let (_dirs,store,mut rt)=window();
+    let _hooks=native::hooks::install(store,None);
+    compare_on(&mut rt);with_levels(&mut rt);
+    click(&mut rt,"compare-effort-0");
+    let l=crate::look::controls::Look::new(true);
+    let menu=one(&rt,"compare-effort-menu");let head=one(&rt,"effort-head");
+    let ends=one(&rt,"effort-ends");let track=one(&rt,"effort-track");
+    let near=|a:f32,b:f32|(a-b).abs()<0.2;
+    assert!(near(menu.rect[2],244.0));
+    assert_eq!((menu.border_width,menu.radius),(1.0,11.0));
+    assert_eq!(menu.border,l.c("border-strong"));assert_eq!(menu.fill,l.c("bg-raised-2"));
+    assert!(near(head.target[0]-menu.target[0],13.0));
+    assert!(near(head.target[1]-menu.target[1],13.0));
+    assert!(near(ends.target[1]-head.target[1]-head.target[3],8.0));
+    assert!(near(track.target[1]-ends.target[1]-ends.target[3],4.0));
+    assert_eq!(&track.target[2..],&[216.0,20.0],"the inline EffortSlider sets its own 216-point track");
+    let [x,y,w,h]=menu.rect;
+    let actual=rt.instances.iter().find(|i|i.params[1]==rune::render::KIND_RECT
+        && i.rect.iter().zip(track.rect).all(|(a,b)|near(*a,b))
+        && i.fill.iter().zip(l.c("effort-track").premul(1.0)).all(|(a,b)|(*a-b).abs()<0.004)).expect("painted track");
+    assert!(actual.clip[0]<x-0.5&&actual.clip[1]<y-0.5&&actual.clip[2]>x+w+0.5&&actual.clip[3]>y+h+0.5,
+        "the generic menu mask must not truncate the actual effort track paint: panel {:?}, clip {:?}",menu.rect,actual.clip);
+    // A model with a footer and Fast control still mounts its whole own panel.
+    click(&mut rt,"compare-effort-1");
+    let menu=one(&rt,"compare-effort-menu");let fast=one(&rt,"effort-fast");
+    assert!(fast.visible[3]>=fast.rect[3]-0.1);
+    assert!(near(menu.target[1]+menu.target[3]-fast.target[1]-fast.target[3],13.0));
+    assert!(rt.state.compare.active_id.is_none(),"a menu read starts nothing");
+}

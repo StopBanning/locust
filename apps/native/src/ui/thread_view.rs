@@ -2296,11 +2296,16 @@ pub(crate) fn own_group_name(runtime: &str, name: &str) -> String {
 
 /// One `.lc-menu`, `width` wide, open over the chip keyed `chip`.
 pub(crate) fn menu_card(l: &crate::look::controls::Look, key: &str, width: f32, chip: &str) -> El {
+    menu_card_overflow_visible(l, key, width, chip).clip_rounded(MENU_RADIUS)
+}
+
+/// The same shell, without an overflow mask where a later Electron rule
+/// explicitly sets `overflow: visible` (the standalone effort menu, 18302).
+pub(crate) fn menu_card_overflow_visible(l: &crate::look::controls::Look, key: &str, width: f32, chip: &str) -> El {
     let mut card = col()
         .key(key.to_owned())
         .w(width)
         .radius(MENU_RADIUS)
-        .clip_rounded(MENU_RADIUS)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
         // CSS's border box: the edge takes its pixel, and the items start inside it.
