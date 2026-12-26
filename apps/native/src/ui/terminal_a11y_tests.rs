@@ -139,11 +139,7 @@ fn terminal_announces_actual_output_politely_and_clears_on_focus_leaving() {
         assert!(std::time::Instant::now() < deadline, "the actual key delivered the stand-in answer");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let outside = rt.elements().iter().find(|e| e.key.as_deref() == Some("outside-terminal")).unwrap().rect;
-    rt.pointer_down(outside[0]+5., outside[1]+5.);
-    rt.pointer_up(outside[0]+5., outside[1]+5.);
-    rt.frame(0.016);
-    assert!(find(&rt.accessibility_json(), "terminal-announcement").unwrap()["children"][0]["name"].is_null());
+    leave_screen(&mut rt);
 }
 
 #[cfg(unix)]
@@ -189,14 +185,30 @@ fn click(rt: &mut rune::Runtime<State>, key: &str) {
     rt.frame(0.016);
 }
 
+#[cfg(unix)]
+fn leave_screen(rt: &mut rune::Runtime<State>) {
+    click(rt, "outside-terminal");
+    // Rune queues FocusChange after processing the pointer event; the
+    // callback's state change is drawn in its own next look. Wait for both
+    // actual focus and the resulting cleared accessibility region (not a
+    // frame count tied to the callback's scheduling).
+    for _ in 0..8 {
+        let tree = rt.accessibility_json();
+        let focused = find(&tree, "outside-terminal").and_then(|n| n["states"].as_array())
+            .is_some_and(|states| states.iter().any(|s| s == "focused"));
+        if focused && live_words(rt).is_none() { return; }
+        rt.frame(0.016);
+    }
+    panic!("pressing the outside control must move focus and clear the spoken words: {:?}", rt.accessibility_json());
+}
+
 #[test]
 #[cfg(unix)]
 fn switching_tabs_clears_the_old_announcement_but_preserves_the_other_tabs_output() {
     let mut rt = two_tab_mounted();
     rt.frame(0.);
     assert_eq!(live_words(&rt).as_deref(), Some("live prompt "));
-    click(&mut rt, "outside-terminal");
-    assert_eq!(live_words(&rt), None);
+    leave_screen(&mut rt);
     // Output received by a terminal that has already lost element focus.
     // Switching by tab press must clear this region independently of blur.
     rt.update(|s, _| {
@@ -220,7 +232,7 @@ fn switching_tabs_clears_the_old_announcement_but_preserves_the_other_tabs_outpu
 fn hiding_the_terminal_clears_announced_words_before_the_next_poll() {
     let mut rt = live_mounted();
     rt.frame(0.);
-    click(&mut rt, "outside-terminal");
+    leave_screen(&mut rt);
     rt.update(|s, _| {
         crate::invariants::lock(&s.terminal.tabs[0].screen).process(b"late words before hide");
         super::poll(s);
