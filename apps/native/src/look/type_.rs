@@ -460,8 +460,6 @@ pub const SCOUT_POST_ERROR_PX: f32 = 12.0;
 pub const SCOUT_POST_RECEIPT_PX: f32 = 12.0;
 /// Scout post text.
 pub const SCOUT_POST_TEXT_PX: f32 = 12.5;
-/// Scout settings note label.
-pub const SCOUT_SETTINGS_NOTE_LABEL_PX: f32 = 12.0;
 /// Scout watch status.
 pub const SCOUT_WATCH_STATUS_PX: f32 = 12.5;
 /// Settings box heading. See Electron shell.css:25816–25821 (c39072cb9).

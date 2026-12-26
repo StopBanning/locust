@@ -548,7 +548,7 @@ impl TranscriptNormalizer {
 
 fn gap_regex() -> &'static regex::Regex {
     static GAP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    GAP.get_or_init(|| crate::invariants::regex(r"\n?<truncated \d+ bytes>\n?"))
+    GAP.get_or_init(|| crate::invariants::regex(r"\n?<truncated \d+ bytes>\n?").clone())
 }
 
 /// Restores a transcript message containing `<truncated N bytes>` from one of the language server's whole

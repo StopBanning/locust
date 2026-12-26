@@ -104,7 +104,7 @@ impl RuleVerdict {
     }
 }
 
-fn compound() -> regex::Regex {
+fn compound() -> &'static regex::Regex {
     invariants::regex(r";|&&|\|\||\||&|\$\(|`|>|<|\r|\n")
 }
 

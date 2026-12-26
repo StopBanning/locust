@@ -1698,7 +1698,7 @@ fn cover_beam(m: locust_core::home_cover::CoverBox, k: f32, active: bool) -> El 
             rune::canvas(beam_light(side))
                 .size(side, side)
                 .absolute((w - side) / 2.0, (h - side) / 2.0)
-                .looping(rune::LoopSpec::rotation(crate::look::motion::HOME_COVER_SPINNER_TURN_SECONDS))
+                .looping(rune::LoopSpec::rotation(crate::look::motion::HOME_COVER_SPINNER_TURN_SECONDS).max_fps(crate::look::motion::SLOW_LOOP_FPS))
                 .key("home-cover-beam-light"),
         );
     }
