@@ -97,3 +97,45 @@ fn job230_large_new_grammar_blocks_keep_the_existing_plain_limit() {
     assert!(code.encode_utf16().count() > 60_000);
     assert!(highlight_reply_code(false, Some("cpp"), &code).is_empty());
 }
+
+// Pinned Shiki codeColors.ts:25–57,134–143; shell.css:1549–1561.
+// These scopes were observed in the original 31-language corpus, not
+// inferred from a compiler's notion of keyword. Use the real reply entry.
+fn measured_scope(language:&str,source:&str,word:&str,expected:Option<rune_kit::syntax::Syntax>) {
+    use rune_kit::syntax::Paint;
+    let at=source.find(word).expect("the authored word");
+    let tokens=highlight_reply_code(false,Some(language),source);
+    assert!(tokens.windows(2).all(|w|w[0].0.end<=w[1].0.start));
+    assert!(tokens.iter().all(|(range,_)|source.get(range.clone()).is_some()));
+    for byte in at..at+word.len() {
+        assert_eq!(tokens.iter().find(|(r,_)|r.contains(&byte)).map(|(_,p)|*p),
+            expected.map(Paint::Kind),"{language}: {word:?}, byte {byte}");
+    }
+}
+#[test]
+fn job239_markup_tags_and_attributes_use_source_scopes() {
+    use rune_kit::syntax::Syntax::*;
+    for language in ["html","htm","xml","svg"] {
+        let example=r#"<task name="paper">ok</task>"#;
+        measured_scope(language,example,"task",Some(String));
+        measured_scope(language,example,"name",Some(Function));
+        measured_scope(language,example,"<",None);
+        measured_scope(language,example,">",None);
+        measured_scope(language,example,"=",if matches!(language,"xml"|"svg"){None}else{Some(Keyword)});
+        measured_scope(language,example,"\"paper\"",Some(String));
+    }
+}
+#[test]
+fn job239_diff_header_paths_have_the_change_inks_and_other_metadata_is_plain() {
+    use rune_kit::syntax::Syntax::*;
+    let source="diff --git a/report b/report\n@@ -1 +1 @@\n--- a/old\n+++ b/new\n-old\n+new";
+    for language in ["diff","patch"] {
+        measured_scope(language,source,"diff --git a/report b/report",None);
+        measured_scope(language,source,"@@ -1 +1 @@",None);
+        measured_scope(language,source,"--- a/old",Some(Deleted));
+        measured_scope(language,source,"+++ b/new",Some(Inserted));
+        measured_scope(language,source,"\n",None);
+        measured_scope(language,"-old","-old",Some(Deleted));
+        measured_scope(language,"+new","+new",Some(Inserted));
+    }
+}

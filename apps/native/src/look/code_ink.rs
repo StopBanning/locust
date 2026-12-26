@@ -41,6 +41,41 @@ pub(crate) fn code_theme(dark: bool, plain: Color) -> SyntaxTheme {
     .fold(SyntaxTheme::neutral(dark), |theme, kind| theme.with(kind, code_ink(dark, kind).unwrap_or(plain)))
 }
 
+/// Reply source scopes from pinned Shiki (codeColors.ts:25–57,134–143;
+/// shell.css:1549–1561). Use the existing markup scanner's source mode,
+/// which distinguishes tag names and attributes without a second scan.
+pub(crate) fn reply_scopes(language: Option<&str>, code: &str) -> Vec<rune_kit::syntax::Highlight> {
+    use rune_kit::syntax::{Paint, Syntax};
+    let is = |names: &[&str]| language.is_some_and(|lang| names.iter().any(|name| lang.eq_ignore_ascii_case(name)));
+    if is(&["html", "htm", "xml", "svg"]) {
+        let mut spans = rune_kit::syntax::html_source(code);
+        if is(&["xml", "svg"]) {
+            // Attribute assignment is plain in XML, unlike HTML.
+            spans.retain(|(r, p)| *p != Paint::Kind(Syntax::Keyword) || &code[r.clone()] != "=");
+        }
+        return spans;
+    }
+    // An ordinary cached scanner still supplies the scopes. For diff, edit
+    // the output copy in-place: no second allocation or text scan.
+    let mut spans = rune_kit::syntax::highlight(language, code).to_vec();
+    if is(&["diff", "patch"]) {
+        spans.retain_mut(|(range, paint)| {
+            if *paint != Paint::Kind(Syntax::Comment) { return true; }
+            let words = &code.as_bytes()[range.clone()];
+            if words.starts_with(b"+++ ") {
+                *paint = Paint::Kind(Syntax::Inserted);
+            } else if words.starts_with(b"--- ") {
+                *paint = Paint::Kind(Syntax::Deleted);
+            } else {
+                // Other diff metadata uses ordinary foreground.
+                return false;
+            }
+            true
+        });
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

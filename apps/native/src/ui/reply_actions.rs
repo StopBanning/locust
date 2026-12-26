@@ -55,8 +55,8 @@ pub(crate) fn highlight_reply_code(
         if is(&["bash", "sh", "shell", "zsh", "console", "shellscript"]) {
             return rune_kit::syntax::shell_with_arguments(code);
         }
-        let highlighted = rune_kit::syntax::highlight(language, code);
         if is(&["json", "jsonc"]) {
+            let highlighted = rune_kit::syntax::highlight(language, code);
             // The Shiki JSON grammars make keys keywords, colon/comma punctuation, and
             // leave the enclosing braces/brackets in the code block's foreground.
             let mut tokens = Vec::with_capacity(highlighted.len());
@@ -76,7 +76,7 @@ pub(crate) fn highlight_reply_code(
             }
             return tokens;
         }
-        highlighted.to_vec()
+        crate::look::code_ink::reply_scopes(language, code)
     }
 }
 

@@ -177,3 +177,20 @@ fn job239_stream_one_code_fence(lang:&str,source:&str) {
     assert_eq!(bare.iter().map(|g|g.0).collect::<Vec<_>>(),colored.iter().map(|g|g.0).collect::<Vec<_>>(),"{lang}: no glyph moves on colouring");
     assert_ne!(bare.iter().map(|g|g.1).collect::<Vec<_>>(),colored.iter().map(|g|g.1).collect::<Vec<_>>(),"{lang}: colours arrive on completion");
 }
+
+#[test]
+fn job239_xml_tag_attributes_and_diff_headers_paint_the_actual_fences() {
+    for dark in [true,false] {
+        let xml = r#"<task name="paper">"#;
+        let actual = reply_code_glyphs(xml,dark,false,"xml",FontSmoothing::default());
+        expect(&actual[..1],css_ink("foreground",dark),"XML tag opening");
+        expect(&actual[1..5],css_ink("token-string",dark),"XML tag name");
+        expect(&actual[5..9],css_ink("token-function",dark),"XML attribute");
+        expect(&actual[9..10],css_ink("foreground",dark),"XML assignment");
+        expect(&actual[10..17],css_ink("token-string",dark),"XML attribute value");
+        expect(&actual[17..],css_ink("foreground",dark),"XML tag closing");
+        for (line,role) in [("--- a/old","token-deleted"),("+++ b/new","token-inserted"),("@@ -1 +1 @@","foreground")] {
+            expect(&reply_code_glyphs(line,dark,false,"diff",FontSmoothing::default()),css_ink(role,dark),line);
+        }
+    }
+}
