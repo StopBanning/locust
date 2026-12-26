@@ -686,9 +686,15 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
 /// ended turns' open decisions, urgent Scout cards, waiting routines, and proposed memory suggestions.
 pub(super) fn needs_you_items(s: &State) -> Vec<locust_core::needs_you::NeedsYouItem> {
     use locust_core::needs_you::{ApprovalInput, ConversationInput, RoutineInput, ScoutCardInput, needs_you};
-    let approvals: Vec<ApprovalInput<'_>> = s
-        .pending_approvals
+    // App.tsx:8536–8543 feeds the title bar every approval, not only
+    // the card in the selected thread. Use the held presentation answer
+    // from the data pass (including during an unknown generation); never
+    // read the engine again merely to draw or open this menu.
+    let waiting = s.engine_presentation.as_ref().map(|held| held.waiting.as_slice())
+        .unwrap_or(&s.pending_approvals);
+    let approvals: Vec<ApprovalInput<'_>> = waiting
         .iter()
+        .filter(|req| !s.approval_delivered.contains(&req.approval_id))
         .map(|req| ApprovalInput {
             approval_id: &req.approval_id,
             run_id: &req.mission_id,
