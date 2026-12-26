@@ -110,7 +110,6 @@ impl Pixels {
             let mut frame = self.frame.lock().unwrap();
             let (width,height) = (mips.mips[0].width, mips.mips[0].height);
             let resized = (frame.width, frame.height) != (width, height);
-            if !resized && frame.mips.as_ref().is_some_and(|old| Arc::ptr_eq(old, &mips)) { return; }
             frame.width = width;
             frame.height = height;
             frame.rgba.clear();

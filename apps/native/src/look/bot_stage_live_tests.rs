@@ -202,21 +202,24 @@ fn measure_a_focused_window_with_one_moving_face() {
 // second display frame. A subsequent publication still wakes the window.
 struct Job238Draw {
     opacity: rune::Live<f32>,
+    text: rune::LiveText,
     pixels: rune::Pixels,
     armed: bool,
 }
 fn job238_draw_state() -> Job238Draw {
     let pixels = rune::Pixels::new();
     pixels.set(2,1,vec![255;8]);
-    Job238Draw { opacity: rune::Live::new(1.0), pixels, armed: false }
+    Job238Draw { opacity: rune::Live::new(1.0), text: rune::LiveText::new("Before"), pixels, armed: false }
 }
 fn job238_draw_view(s: &Job238Draw, _: &mut rune::Cx<Job238Draw>) -> rune::El {
     rune::col().child(rune::el().key("paint-238").size(20.0,20.0).fill(rune::Color::WHITE).live_opacity(&s.opacity))
         .child(rune::el().key("pixels-238").size(20.0,10.0).pixels(&s.pixels))
+        .child(rune::text("Before").key("text-238").w(80.0).live_text(&s.text))
 }
 fn job238_draw_poll(s: &mut Job238Draw, _: f64, _: &mut rune::Tx) -> bool {
     if std::mem::take(&mut s.armed) {
         s.opacity.snap(0.5);
+        s.text.set("After");
         s.pixels.set(2,1,vec![128;8]);
     }
     false
@@ -231,11 +234,14 @@ fn job238_drawn_face_property_and_body_picture_in_the_same_frame_need_no_followu
     external.frame(0.0);
     poll.state.armed = true;
     external.state.opacity.snap(0.5);
+    external.state.text.set("After");
     external.state.pixels.set(2,1,vec![128;8]);
     poll.frame(0.05);
     external.frame(0.05);
     assert_eq!(poll.presented("paint-238"), external.presented("paint-238"));
     assert_eq!(poll.presented("paint-238").unwrap().1, 0.5);
+    let words = poll.elements().into_iter().find(|e| e.key.as_deref() == Some("text-238")).unwrap();
+    assert_eq!(words.text.as_deref(), Some("After"));
     assert_eq!(poll.instances.iter().map(|i|(i.rect,i.fill,i.params)).collect::<Vec<_>>(),
         external.instances.iter().map(|i|(i.rect,i.fill,i.params)).collect::<Vec<_>>());
     assert!(!poll.live_pending(), "fixed-box values and same-size picture already drawn");
