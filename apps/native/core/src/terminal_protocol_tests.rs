@@ -265,3 +265,14 @@ fn screen_reader_publishes_each_new_chunk_once_even_if_words_repeat() {
     p.clear_announcement();
     assert!(p.pending_announcement().1.is_empty());
 }
+
+#[test]
+fn refused_terminal_input_never_suppresses_later_output() {
+    let (mut p, rx, pipe) = test_protocol(TerminalColors::default());
+    for _ in 0..MAX_PENDING_INPUT { pipe.input(b"fill").unwrap(); }
+    assert!(p.input_with_echo(&pipe, b"not admitted", "not admitted").is_err());
+    assert_eq!(p.expected_echo_size(), (0, 0));
+    let _ = rx.try_recv().unwrap();
+    p.process(b"not admitted");
+    assert_eq!(p.announcement(), "not admitted");
+}

@@ -108,6 +108,22 @@ fn terminal_announces_actual_output_politely_and_clears_on_focus_leaving() {
     assert_eq!(region["role"], "status");
     assert_eq!(region["name"], "live prompt ");
     assert!(region["states"].as_array().unwrap().iter().any(|s| s == "live-polite"));
+    rt.key(KeyEvent { key: Key::Text("typed-only".into()), mods: Default::default() });
+    rt.frame(0.016);
+    rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+    rt.frame(0.016);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        rt.update(|s, _| { super::poll(s); });
+        rt.frame(0.016);
+        let tree = rt.accessibility_json();
+        let region = &find(&tree, "terminal-announcement").unwrap()["children"][0];
+        let words = region["name"].as_str().unwrap_or_default();
+        assert!(!words.contains("typed-only"), "actual input is not read twice: {words}");
+        if words.contains("received") { break; }
+        assert!(std::time::Instant::now() < deadline, "the actual key delivered the stand-in answer");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let outside = rt.elements().iter().find(|e| e.key.as_deref() == Some("outside-terminal")).unwrap().rect;
     rt.pointer_down(outside[0]+5., outside[1]+5.);
     rt.pointer_up(outside[0]+5., outside[1]+5.);
