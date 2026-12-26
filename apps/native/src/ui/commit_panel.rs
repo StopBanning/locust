@@ -105,19 +105,25 @@ pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     let folder = root(s);
     let running = turn_running(s);
-    let stale = s.commit.changes.as_ref().map(|(f, _)| Some(f.clone())) != Some(folder.clone());
-    if let Some(folder) = folder.clone()
-        && should_reread(stale, s.commit_read_job.is_pending(), s.commit.was_running, running)
-    {
-        read(s, folder);
-    }
-    s.commit.was_running = running;
+    // CommitChanges.tsx:59–78 consumes the folder answer before another
+    // read. Latest becomes not-pending as the answer lands; asking again
+    // before taking it discards that answer, so a cold folder never draws.
+    // Sample pending first: a result landing between take and the pending
+    // sample would otherwise be discarded by the next request.
+    let pending = s.commit_read_job.is_pending();
     if let Some((read_from, changes)) = s.commit_read_job.take()
         && folder.as_ref() == Some(&read_from)
     {
         s.commit.changes = Some((read_from, changes));
         changed = true;
     }
+    let stale = s.commit.changes.as_ref().map(|(f, _)| Some(f.clone())) != Some(folder.clone());
+    if let Some(folder) = folder.clone()
+        && should_reread(stale, pending, s.commit.was_running, running)
+    {
+        read(s, folder);
+    }
+    s.commit.was_running = running;
     if let Some((drafted_in, answer)) = s.commit_draft_job.take() {
         s.commit.drafting = false;
         if drafted_in == s.commit.folder {
