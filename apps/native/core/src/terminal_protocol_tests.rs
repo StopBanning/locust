@@ -202,14 +202,17 @@ fn screen_reader_consumes_echo_but_never_reads_input_by_itself() {
     p.input_with_echo(&pipe, b"abc", "abc").unwrap();
     assert_eq!(rx.try_recv().unwrap(), b"abc");
     assert_eq!(p.announcement(), "");
-    p.process(b"a"); p.process(b"bc\r\nreceived");
+    p.process(b"a");
+    p.clear_announcement(); // a delayed echo survives blur
+    p.process(b"bc\r\nreceived");
     assert_eq!(p.announcement(), "\nreceived");
     p.input_with_echo(&pipe, b"unspoken-made-up", "unspoken-made-up").unwrap();
     assert_eq!(p.announcement(), "");
     p.process(b"\r\naccepted");
     assert_eq!(p.announcement(), "\naccepted");
-    p.clear_announcement();
+    let (mut p, _rx, pipe) = test_protocol(TerminalColors::default());
     p.input_with_echo(&pipe, &vec![b'x'; 8192], &"x".repeat(8192)).unwrap();
+    assert_eq!(p.expected_echo_size(), (4096, 4096));
     p.process(&vec![b'x'; 8192]);
     assert!(p.announcement().is_empty());
     p.clear_announcement();
@@ -245,4 +248,20 @@ fn real_fast_pty_printer_is_bounded_before_any_window_look() {
     ]).unwrap();
     crate::load_waits::wait_for("fast printer end", || crate::invariants::lock(&t.screen).screen().contents().contains("end-marker"));
     assert_eq!(crate::invariants::lock(&t.screen).announcement(), format!("{}{A11Y_TOO_MUCH}", "line\n".repeat(21)));
+}
+
+#[test]
+fn screen_reader_publishes_each_new_chunk_once_even_if_words_repeat() {
+    let (mut p, _rx, _pipe) = test_protocol(TerminalColors::default());
+    p.process(b"again"); p.publish_announcement();
+    let (first, words) = p.pending_announcement();
+    assert_eq!(words, "again");
+    p.publish_announcement();
+    assert_eq!(p.pending_announcement(), (first, "again".to_owned()));
+    p.process(b"again"); p.publish_announcement();
+    let (second, words) = p.pending_announcement();
+    assert_ne!(first, second);
+    assert_eq!(words, "again", "only the new characters are published, never the cumulative text");
+    p.clear_announcement();
+    assert!(p.pending_announcement().1.is_empty());
 }

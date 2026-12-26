@@ -88,8 +88,11 @@ const A11Y_MAX_LINES: usize = 20;
 const A11Y_MAX_BYTES: usize = 16 * 1024;
 const A11Y_MAX_ECHO: usize = 4096;
 #[derive(Default)]
-struct Spoken {
+pub(super) struct Spoken {
     text: String,
+    published: String,
+    published_to: usize,
+    revision: u64,
     lines: usize,
     full: bool,
     echo: std::collections::VecDeque<char>,
@@ -102,18 +105,40 @@ struct Spoken {
 impl Spoken {
     fn clear(&mut self) {
         self.text.clear();
+        self.published.clear();
+        self.published_to = 0;
+        self.revision = self.revision.wrapping_add(1);
         self.lines = 0;
         self.full = false;
     }
-    fn key(&mut self, echo: &str) {
+    fn key(&mut self, echo: impl Iterator<Item=char>, excess: usize) {
         self.clear();
-        for c in echo.chars().filter(|c| !c.is_control()) {
+        for c in echo {
             if self.echo.len() >= A11Y_MAX_ECHO || self.echo_excess != 0 {
                 self.echo_excess = self.echo_excess.saturating_add(1);
             } else {
                 self.echo.push_back(c);
             }
         }
+        self.echo_excess = self.echo_excess.saturating_add(excess);
+    }
+    fn publish(&mut self) {
+        if self.published_to == self.text.len() { return; }
+        self.published = self.text[self.published_to..].to_owned();
+        self.published_to = self.text.len();
+        self.revision = self.revision.wrapping_add(1);
+    }
+    fn snapshot(&self) -> (u64, String) { (self.revision, self.published.clone()) }
+    pub(super) fn send_key(&mut self, pipe: &InputPipe, bytes: &[u8], echo: Vec<char>, excess: usize) -> Result<(), String> {
+        let old_len = self.echo.len();
+        let old_excess = self.echo_excess;
+        self.key(echo.into_iter(), excess);
+        let result = pipe.input(bytes);
+        if result.is_err() {
+            self.echo.truncate(old_len);
+            self.echo_excess = old_excess;
+        }
+        result
     }
     fn overflow(&mut self) {
         if !self.full {
@@ -155,37 +180,45 @@ impl vte::Perform for Spoken {
         }
     }
 }
+pub(super) fn send_key(spoken: &Mutex<Spoken>, pipe: &InputPipe, bytes: &[u8], echo: &str) -> Result<(), String> {
+    if bytes.len() > MAX_USER_INPUT { return pipe.input(bytes); }
+    let mut chars = echo.chars().filter(|c| !c.is_control());
+    let first: Vec<_> = chars.by_ref().take(A11Y_MAX_ECHO).collect();
+    let excess = chars.count();
+    // This separate short lock does not wait for the screen parser, which
+    // can hold its own lock while applying a 256KiB frame. Register expected
+    // echo before the pipe sees the key; the observer cannot consume it first.
+    crate::invariants::lock(spoken).send_key(pipe, bytes, first, excess)
+}
 pub struct LiveParser {
     inner:vt100::Parser<Responses>, scan:ModeScan,
-    observer: vte::Parser, spoken: Spoken,
+    observer: vte::Parser, spoken: Arc<Mutex<Spoken>>,
 }
 impl LiveParser {
     pub(super) fn new(responses:Responses)->Self{
-        Self{inner:vt100::Parser::new_with_callbacks(super::nz(24),super::nz(80),10_000,responses),scan:ModeScan::default(),observer:vte::Parser::new(),spoken:Spoken::default()}
+        Self{inner:vt100::Parser::new_with_callbacks(super::nz(24),super::nz(80),10_000,responses),scan:ModeScan::default(),observer:vte::Parser::new(),spoken:Arc::new(Mutex::new(Spoken::default()))}
     }
     pub fn screen(&self)->&vt100::Screen{self.inner.screen()}
     pub fn screen_mut(&mut self)->&mut vt100::Screen{self.inner.screen_mut()}
     pub fn set_size(&mut self,rows:std::num::NonZeroU16,cols:std::num::NonZeroU16){self.inner.set_size(rows,cols);}
     pub fn mouse_mode(&self)->MouseMode{self.inner.callbacks().mouse}
-    pub fn announcement(&self) -> &str { &self.spoken.text }
-    pub fn clear_announcement(&mut self) {
-        self.spoken.clear();
-        self.spoken.echo.clear();
-        self.spoken.echo_excess = 0;
+    pub fn announcement(&self) -> String { crate::invariants::lock(&self.spoken).text.clone() }
+    pub fn clear_announcement(&self) {
+        // AccessibilityManager.ts:160–163 clears text/count, not expected
+        // echo. A delayed echo still belongs to the input before blur.
+        crate::invariants::lock(&self.spoken).clear();
     }
-    pub(super) fn input_with_echo(&mut self, pipe: &InputPipe, bytes: &[u8], echo: &str) -> Result<(), String> {
-        // This parser lock spans input admission and registering expected echo,
-        // so even an immediate child reply cannot be interpreted first.
-        if bytes.len() > MAX_USER_INPUT { return pipe.input(bytes); }
-        let old_len = self.spoken.echo.len();
-        let old_excess = self.spoken.echo_excess;
-        self.spoken.key(echo);
-        let result = pipe.input(bytes);
-        if result.is_err() {
-            self.spoken.echo.truncate(old_len);
-            self.spoken.echo_excess = old_excess;
-        }
-        result
+    pub fn publish_announcement(&self) { crate::invariants::lock(&self.spoken).publish(); }
+    pub fn pending_announcement(&self) -> (u64, String) { crate::invariants::lock(&self.spoken).snapshot() }
+    pub(super) fn spoken(&self) -> Arc<Mutex<Spoken>> { self.spoken.clone() }
+    #[cfg(test)]
+    pub(super) fn input_with_echo(&self, pipe: &InputPipe, bytes: &[u8], echo: &str) -> Result<(), String> {
+        send_key(&self.spoken, pipe, bytes, echo)
+    }
+    #[cfg(test)]
+    pub(super) fn expected_echo_size(&self) -> (usize, usize) {
+        let speech = crate::invariants::lock(&self.spoken);
+        (speech.echo.len(), speech.echo_excess)
     }
     pub fn process(&mut self,bytes:&[u8]){
         // Tab events need the actual cursor delta. Split only at TAB bytes;
@@ -195,13 +228,16 @@ impl LiveParser {
                 chunk.split_at(chunk.len()-1)
             } else { (chunk, &[][..]) };
             self.process_screen(prefix);
-            self.observer.advance(&mut self.spoken, prefix);
+            for bytes in prefix.chunks(256) {
+                self.observer.advance(&mut *crate::invariants::lock(&self.spoken), bytes);
+            }
             if !tab.is_empty() {
                 let before = self.inner.screen().cursor_position().1;
                 self.process_screen(tab);
                 let after = self.inner.screen().cursor_position().1;
-                self.spoken.tab_spaces = usize::from(after.saturating_sub(before));
-                self.observer.advance(&mut self.spoken, tab);
+                let mut spoken = crate::invariants::lock(&self.spoken);
+                spoken.tab_spaces = usize::from(after.saturating_sub(before));
+                self.observer.advance(&mut *spoken, tab);
             }
         }
     }

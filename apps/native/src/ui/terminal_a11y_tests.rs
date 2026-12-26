@@ -79,6 +79,8 @@ fn live_state() -> State {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     s.terminal.tabs.push(term.into());
+    // The same existing terminal poll that publishes the worker's receipt.
+    super::poll(&mut s);
     s
 }
 
@@ -101,7 +103,8 @@ fn terminal_announces_actual_output_politely_and_clears_on_focus_leaving() {
     let mut rt = live_mounted();
     rt.frame(0.);
     let tree = rt.accessibility_json();
-    let region = find(&tree, "terminal-announcement").expect("the actual live region");
+    let wrapper = find(&tree, "terminal-announcement").expect("the actual live region");
+    let region = &wrapper["children"][0];
     assert_eq!(region["role"], "status");
     assert_eq!(region["name"], "live prompt ");
     assert!(region["states"].as_array().unwrap().iter().any(|s| s == "live-polite"));
@@ -109,5 +112,5 @@ fn terminal_announces_actual_output_politely_and_clears_on_focus_leaving() {
     rt.pointer_down(outside[0]+5., outside[1]+5.);
     rt.pointer_up(outside[0]+5., outside[1]+5.);
     rt.frame(0.016);
-    assert!(find(&rt.accessibility_json(), "terminal-announcement").unwrap()["name"].is_null());
+    assert!(find(&rt.accessibility_json(), "terminal-announcement").unwrap()["children"][0]["name"].is_null());
 }

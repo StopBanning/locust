@@ -20,6 +20,7 @@ pub(super) struct Panel {
     /// TerminalPanel.tsx:55–71 creates once at mount; hiding the panel keeps that mount and any pending shell.
     mounted: bool,
     open_job: Option<Latest<(OpenTerminal, OpenPermit)>>,
+    speech_was_open: bool,
     opening: OpenHost,
     #[cfg(test)]
     test_open: Option<std::sync::Arc<TestOpen>>,
@@ -332,6 +333,7 @@ fn poll_open(s: &mut State) -> bool {
         Ok((term, shell)) => {
             term.set_colors(s.terminal.colors.get());
             s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
+            clear_active_announcement(s);
             s.terminal.tabs.push(term.into());
             s.terminal.meta.push(TabMeta { shell, exit_written: false });
             s.terminal.active = s.terminal.tabs.len() - 1;
@@ -632,8 +634,19 @@ fn ask_terminal_back(s: &mut State, can_ask: bool) {
 pub(super) fn poll_workers(s: &mut State) -> bool {
     poll_open(s) | poll_close_tabs(s) | poll_command_jobs(s)
 }
+/// Losing the active screen clears only its live region; expected typed
+/// echo is independent of focus, and other tabs keep their own output.
+pub(super) fn clear_active_announcement(s: &State) {
+    if let Some(t) = s.terminal.tabs.get(s.terminal.active) {
+        crate::invariants::lock(&t.screen).clear_announcement();
+    }
+}
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_workers(s) | s.terminal.open;
+    if !s.terminal.open && s.terminal.speech_was_open {
+        clear_active_announcement(s);
+    }
+    s.terminal.speech_was_open = s.terminal.open;
     // Take a landed answer before sending another request. Latest would otherwise drop it.
     let can_ask = !s.terminal.catchup.is_pending();
     if can_ask && let Some(result) = s.terminal.catchup.take() {
@@ -662,6 +675,9 @@ pub(super) fn poll(s: &mut State) -> bool {
             meta.exit_written = true;
             changed = true;
         }
+    }
+    if s.terminal.open && let Some(t) = s.terminal.tabs.get(s.terminal.active) {
+        crate::invariants::lock(&t.screen).publish_announcement();
     }
     for e in &mut s.terminal.commands {
         if let Some(r) = &mut e.running {
@@ -1197,7 +1213,7 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
     }
     head = head.child(
         head_action(&l, &crate::look::icons::CLOSE, "terminal-hide", "Hide terminal", "Hide terminal (shells keep running)", false)
-            .on_press(|s: &mut State| s.terminal.open = false),
+            .on_press(|s: &mut State| { clear_active_announcement(s); s.terminal.open = false; }),
     );
     // `.lc-terminal__tabs`: a strip that scrolls sideways, a hairline under it; each tab and its close at 8 of padding.
     let mut tabs = row().key("terminal-tabs").w_full().scroll_x().border_sides([0., 0., 1., 0.], l.c("border-hairline"))
@@ -1329,11 +1345,13 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
             if !within { crate::invariants::lock(&screen).clear_announcement(); }
         });
         let parser = crate::invariants::lock(&t.screen);
+        let (revision, announcement) = parser.pending_announcement();
         body = body.child(grid(parser.screen(), &l, s.terminal.selection, reporting))
             // A semantic-only, zero-paint region: actual terminal cells stay
             // untouched. User requests polite rather than xterm's assertive.
-            .child(el().absolute(0., 0.).w(1.).h(1.).key("terminal-announcement")
-                .role("status").live_region(rune::LiveRegion::Polite).label(parser.announcement()));
+            .child(el().absolute(0., 0.).w(1.).h(1.).key("terminal-announcement").role("group")
+                .child(el().w(1.).h(1.).key(format!("terminal-speech-{revision}"))
+                    .role("status").live_region(rune::LiveRegion::Polite).label(announcement)));
         panel = panel.child(body);
     } else if let Some(parser) = &s.terminal.preview {
         panel = panel.child(body.child(grid(parser.screen(), &l, None,false)));
