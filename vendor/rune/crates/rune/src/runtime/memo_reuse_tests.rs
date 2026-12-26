@@ -956,7 +956,7 @@ fn job240_retained_prefix_moves_existing_nodes_without_changing_the_live_suffix(
     same(&fast,&cold,"duplicate suffix");
     step_both(&mut fast,&mut cold,dt,"theme",|rt|rt.set_system_dark(false));
     same(&fast,&cold,"theme");
-    step_both(&mut fast,&mut cold,dt,"retire prefix",|rt|rt.update(|s,_|s.show=false));
+    step_both(&mut fast,&mut cold,dt,"retire prefix",|rt|rt.update(|s,_|{s.show=false;s.duplicate=false;}));
     for _ in 0..12{fast.frame(dt);cold.frame(dt);}
     assert!(!fast.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some("earlier")));
     same(&fast,&cold,"removed");
