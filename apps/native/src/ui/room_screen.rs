@@ -1269,6 +1269,8 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .gap(6.0)
         .center_y()
         .fill(l.c("bg-raised-2"))
+        // `overflow: hidden` cuts to the inside of the card's edge (shell.css:4154-4156): the band keeps off its corners.
+        .corners([0.0, 0.0, l.t.px("radius-card") - 1.0, l.t.px("radius-card") - 1.0])
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout()
         .child(
             text(format!("{picked} of {total} teammate{plural} · each answers on its own model"))
@@ -1945,7 +1947,7 @@ fn view_post(
             col().key(format!("room-post-you-{}",post.post_id)).max_w_frac(0.70).min_w(0.0).shrink()
                 .gap(l.t.px("space-1")).py(l.t.px("space-3")).px(l.t.px("space-4"))
                 .radius(l.t.px("radius-card")).fill(p.your_bubble)
-                .child(text(post.text.clone()).key(format!("room-post-words-{}",post.post_id)).font(type_::BODY.prose()).color(p.text).wrap().min_w(0.0))
+                .child(text(post.text.clone()).key(format!("room-post-words-{}",post.post_id)).font(type_::BODY.prose()).color(p.text).wrap().wrap_anywhere().min_w(0.0))
                 .child(text(caption).key(format!("room-post-caption-{}",post.post_id)).font(type_::SIDEBAR_MONO_CAPTION)
                     .color(l.c("text-muted")).align(rune::Align::End).w_full().wrap().min_w(0.0).spans(caption_spans))
         ))

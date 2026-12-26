@@ -664,6 +664,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 if !finished {
                     continue;
                 }
+                super::thread_view::apart(|| {
                 let mission=metas.get(user_index.saturating_sub(1)).map(|m|m.mission_id.as_str());
                 let foot_scope=format!("{conversation}/foot/{index}");
                 let foot=if let Some(authority)=file_scope(mission){crate::activity_drawers::turn_foot_card_beside(&items[start..index],p,s,&foot_scope,&authority)}
@@ -701,6 +702,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 // Thread.tsx:692–705: notices follow files, trace and Undo; informational regardless of level.
                 body = body.children(finished_runtime_notices(&trace.notices, &format!("{conversation}/notice/{index}"), p));
                 body
+                })
             }
             ledger::Item::CarryOn { conversation_id, from, why } => {
                 if !middle{continue;}
@@ -811,7 +813,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                         tx.live_only();
                     }
                 };
-                let bubble_row = if own_words.trim().is_empty() && (!sent_notes.is_empty() || !sent_files.is_empty()) {
+                let bubble_row = super::thread_view::apart(|| if own_words.trim().is_empty() && (!sent_notes.is_empty() || !sent_files.is_empty()) {
                     None
                 } else {
                     // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size, on the body's leading.
@@ -852,10 +854,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                             .on_layout_tx(layout_track)
                             .child(row().w_frac(BUBBLE_MAX).justify_end().child(row().shrink().children(edge).child(bubble))),
                     )
-                };
+                });
                 let bubble_row = if sent_notes.is_empty() {
                     bubble_row
-                } else {
+                } else { super::thread_view::apart(|| {
                     let folder=if middle{selected_conversation(s).and_then(|(t,_)|t.folder.clone())}else{file_scope(this_meta.map(|m|m.mission_id.as_str())).and_then(|side|side.folder().map(|p|p.to_string_lossy().into_owned()))};
                     let notes_row = if !middle{col()}else{row().w_full().justify_end().child(
                         row()
@@ -872,7 +874,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                         Some(b) => col().w_full().gap(6.0).child(b).child(notes_row),
                         None => col().w_full().on_layout_tx(layout_track).child(notes_row),
                     })
-                };
+                })};
                 let bubble_row = if sent_files.is_empty() {
                     bubble_row.expect("empty notes and attachments always have a bubble")
                 } else {
@@ -931,7 +933,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     after.iter().take_while(|item| !ends_turn(item))
                         .position(|item| matches!(item, ledger::Item::Trace(_))).map(|at| index + 1 + at)
                 };
-                if !shown.is_empty() {
+                if !shown.is_empty() { msg = super::thread_view::apart(|| {
                     // Thread.tsx:327–343: the trace owns Copy for the turn, with no second one under its reply.
                     let foot_takes_copy = foot_index.is_some();
                     let newest = last_speech == Some(index);
@@ -992,8 +994,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     } else {
                         reply_box
                     };
-                    msg = msg.child(reply_box);
-                }
+                    msg.child(reply_box)
+                }); }
                 // Thread.tsx:436–467: the files it handed over and the tasks it suggests are each a row of their own under
                 // the reply, at its indent, the column's gap apart; a reply's own row is as tall as its face at least.
                 let mut rows = Vec::new();
@@ -2224,7 +2226,7 @@ mod tests {
         );
         rt.frame(0.0);
         let elements = rt.elements();
-        let notes = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("runtime-gap-"))).count();
+        let notes = elements.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("runtime-gap-") && !k.starts_with("runtime-gap-rule-"))).count();
         (elements.into_iter().filter_map(|e| e.text).collect::<Vec<_>>().join("\n"), notes)
     }
 

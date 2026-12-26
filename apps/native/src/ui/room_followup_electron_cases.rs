@@ -259,9 +259,11 @@ fn each_rendered_answer_gets_its_own_reply_and_open_controls() {
 #[test]
 fn only_a_targeted_post_names_its_target_at_the_time() {
     let rt = targeted();
-    let targeted = job107_item(&rt, "room-post-time-wren").text.unwrap();
-    assert!(targeted.starts_with("To Wren · "), "the recipient starts the post time line");
-    assert!(!job107_item(&rt, "room-post-time-all").text.unwrap().contains("To Wren"));
+    // Beside the time, in the post's own bubble (RoomScreen.tsx:1006-1013); the counts line under it never says it.
+    let targeted = job107_item(&rt, "room-post-caption-wren").text.unwrap();
+    assert!(targeted.starts_with("To Wren · "), "the recipient starts the post time line: {targeted}");
+    let said = rt.elements().iter().filter(|e| e.text.as_deref().is_some_and(|t| t.contains("To Wren"))).count();
+    assert_eq!(said, 1, "on that post, once");
 }
 
 // case: does not report the others as not asked on the post put to Wren -- but still does on a post to everyone

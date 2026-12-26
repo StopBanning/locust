@@ -1705,7 +1705,7 @@ pub(super) fn invite_team_tile(s: &State, l: &Look) -> El {
 
 /// Modal dialog opened from Home's `Meet Scout` tile.
 pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
-    let l = Look::of(p);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     let mut body = col()
         .w_full()
         .gap(l.t.px("space-3"))
@@ -1754,12 +1754,12 @@ pub(super) fn invite_dialog(s: &State, p: &Palette) -> El {
     // ScoutCards.tsx:270–286, shell.css:7105–7109: the ordinary dialog
     // frame with Scout’s 520px measure, head Close and right-aligned foot.
     let foot = row().w_full().gap(10.0).center_y().justify_end().child(not_now_btn).child(turn_on_btn);
-    controls::dialog(&l, SCOUT_INVITE_TITLE, None, body, foot, |close| close
+    crate::window_glass::frosted_surface(s, p.dark, controls::dialog(&l, SCOUT_INVITE_TITLE, None, body, foot, |close| close
         .key("scout-invite-close")
         .on_press(|s: &mut State| {
             s.scout.invite_open = false;
             s.scout.invite_message = None;
-        }))
+        })))
         .max_w(520.0)
         .key("scout-invite-dialog").label(SCOUT_INVITE_NAME)
 }
@@ -2051,6 +2051,7 @@ pub(super) mod tests {
         let close=scout_element(&rt,"scout-invite-close");
         let head=scout_element(&rt,"dialog-head");
         let foot=scout_element(&rt,"dialog-foot");
+        assert_eq!(foot.radius,crate::look::shape::CONTROLS_DIALOG_SURFACE-1.0,"the foot stays inside the frame's rounded edge");
         let later=scout_element(&rt,"scout-invite-not-now");
         let on=scout_element(&rt,"scout-invite-turn-on");
         assert!((frame.target[2]-520.0).abs()<0.6);
