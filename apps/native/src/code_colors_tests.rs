@@ -188,7 +188,9 @@ fn job239_diff_source_keeps_both_existing_scanner_bounds() {
 #[test]
 fn job239_all_original_grammars_keep_the_measured_strict_ink_agreement() {
     use crate::look::{code_ink::code_theme,parse_color,tokens};
-    let oracle:serde_json::Value=serde_json::from_str(include_str!("look/code_ink_fixtures/oracle.json")).unwrap();
+    let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/look/code_ink_fixtures/oracle.json");
+    let fixture=std::fs::read_to_string(path).expect("missing original grammar fixture");
+    let oracle:serde_json::Value=serde_json::from_str(&fixture).expect("unreadable original grammar fixture");
     assert_eq!(oracle["commit"],"3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f");
     assert_eq!(oracle["shiki"],"4.4.3");
     let rows=oracle["languages"].as_array().unwrap();
@@ -271,7 +273,9 @@ fn job239_every_original_stream_prefix_is_plain_while_live() {
     // ColouredCode.tsx:12–30 keeps the entire arriving block plain. The
     // actual completed-prefix ink comparison is a separate oracle table;
     // do not pretend a live prefix has the settled scope.
-    let fixture:serde_json::Value=serde_json::from_str(include_str!("look/code_ink_fixtures/streaming.json")).unwrap();
+    let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/look/code_ink_fixtures/streaming.json");
+    let words=std::fs::read_to_string(path).expect("missing original streaming fixture");
+    let fixture:serde_json::Value=serde_json::from_str(&words).expect("unreadable original streaming fixture");
     assert_eq!(fixture["commit"],"3f8b2e0b2f3c9a0a2500d15667b7afe7d0c53d9f");
     assert_eq!(fixture["shiki"],"4.4.3");
     let rows=fixture["streaming"].as_array().unwrap();
