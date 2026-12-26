@@ -333,12 +333,11 @@ fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p
                 // UI caption face. A missing record is explicitly muted italic.
                 let font=type_::prose(&s.settings_panel.settings.reply_size);
                 let missing=msg.text.is_none();
-                let mut bubble=col().key(format!("peer-bubble-{}",msg.message_id)).w_full()
+                let mut bubble=text(body).key(format!("peer-bubble-{}",msg.message_id)).w_full()
                     .px(l.t.px("space-6")).py(l.t.px("space-5"))
                     .radius(l.t.px("radius-card")).fill(l.c("bg-bubble-peer"))
-                    .child(text(body).key(format!("peer-bubble-words-{}",msg.message_id))
-                        .font(if missing{font.italic()}else{font})
-                        .color(l.c(if missing{"text-muted"}else{"text-primary"})).w_full().wrap_anywhere().pretty_lines().selectable(true));
+                    .font(if missing{font.italic()}else{font})
+                    .color(l.c(if missing{"text-muted"}else{"text-primary"})).wrap_anywhere().pretty_lines();
                 if let Some(target_mission)=received_in.get(&msg.message_id).cloned(){
                     bubble=bubble.role("button").focusable(true)
                         .help("Open the conversation this message reached")
@@ -346,7 +345,7 @@ fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p
                         .on_press_tx(move |s:&mut State,tx:&mut Tx|{
                             if navigate{open_mission_by_id(s,target_mission.clone(),tx);}
                         });
-                }
+                }else{bubble=bubble.selectable(true);}
                 msg_col=msg_col.child(bubble);
                 card = card.child(row().key(format!("peer-message-{}", msg.message_id)).items_start().gap(10.0)
                     .child(peer_face(s, &msg.from_id, &msg.from_name, 26.0, &l).key("peer-message-face")) // botSizes.ts:37

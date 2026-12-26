@@ -206,10 +206,9 @@ fn job233_peer_exchange_draws_the_recorded_prose_and_the_missing_words_different
     let look=crate::look::controls::Look::of(&Palette::new(true));
     assert_eq!(bubble.fill,look.c("bg-bubble-peer"));
     assert_eq!(bubble.radius,look.t.px("radius-card"));
-    let words=elements.iter().find(|e|e.key.as_deref()==Some("peer-bubble-words-w1")).unwrap();
-    let missing=elements.iter().find(|e|e.key.as_deref()==Some("peer-bubble-words-w2")).unwrap();
-    assert_eq!(words.text_style.unwrap().family,type_::prose(&rt.state.settings_panel.settings.reply_size).family);
+    let missing=elements.iter().find(|e|e.key.as_deref()==Some("peer-bubble-w2")).unwrap();
+    assert_eq!(bubble.text_style.unwrap().family,type_::prose(&rt.state.settings_panel.settings.reply_size).family);
     assert_eq!(missing.text_color,Some(look.c("text-muted")));
     assert!(missing.text_style.unwrap().italic);
-    assert!(words.rect[0]>=bubble.rect[0]+look.t.px("space-6")-0.5);
+    assert!(bubble.rect[3]>=bubble.text_style.unwrap().line_px()+look.t.px("space-5")*2.0-0.5);
 }
