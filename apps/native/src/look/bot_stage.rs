@@ -1723,3 +1723,36 @@ mod a_live_face_keeps_its_eyes_alive_while_awake_tests;
 #[cfg(test)]
 #[path = "a_resting_face_draws_nothing_between_its_moments_tests.rs"]
 mod a_resting_face_draws_nothing_between_its_moments_tests;
+
+#[cfg(test)]
+mod job236_shared_paint_tests {
+    use super::*;
+
+    #[test]
+    fn job236_stage_shares_band_slots_without_changing_a_sampled_pose() {
+        let separate = BotStage::default();
+        let shared = BotStage::default();
+        let mut alone_asks = 0;
+        let mut shared_asks = 0;
+        for n in 0..180 {
+            let now = f64::from(n) / 60.0;
+            for (stage, band, count) in [(&separate, false, &mut alone_asks), (&shared, true, &mut shared_asks)] {
+                stage.begin_frame();
+                stage.snapshot_bot("job236-face", "job236-face", FaceActivity::Working, None,
+                    BotMotionLevel::Full, false, false, false);
+                let (_, asks) = Tx::audit_wakes(|| stage.poll_with_band(now, false, true, band, &mut Tx::default()));
+                *count += asks.iter().filter(|(_,_,paint,_)| *paint).count();
+            }
+            // All authored state, including the eyes, flash, pose, lag and life
+            // clock remains identical when presented at the same timestamp.
+            assert_eq!(
+                format!("{:?}", separate.inner.borrow().bots["job236-face"].cached),
+                format!("{:?}", shared.inner.borrow().bots["job236-face"].cached),
+                "presentation at {now}"
+            );
+        }
+        assert!(alone_asks > 60 && alone_asks < 110, "one request per actual 30Hz slot: {alone_asks}");
+        assert!(shared_asks > 40 && shared_asks < alone_asks,
+            "shared deadlines are not requested again: {shared_asks}/{alone_asks}");
+    }
+}
