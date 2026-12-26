@@ -8268,3 +8268,6 @@ mod job241_c2_tasks;
 
 #[path = "job242_b1_walk_tests.rs"]
 mod job242_b1_walk_tests;
+
+#[path = "job242_b3.rs"]
+mod job242_b3;
