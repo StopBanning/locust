@@ -280,9 +280,22 @@ fn accepting_the_first_send_does_not_revive_a_saved_starting_draft() {
     assert_eq!(rt.state.drafts.get(CA), Some("typed while it started"), "newer words belong to the accepted conversation");
 }
 
+struct AttachmentTestRoot(std::path::PathBuf);
+impl AttachmentTestRoot {
+    fn new() -> Self {
+        let path=std::env::temp_dir().join(format!("locust-attachment-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &std::path::Path { &self.0 }
+}
+impl Drop for AttachmentTestRoot {
+    fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); }
+}
+
 #[test]
 fn job233_attachment_opens_checked_file_then_only_remove_discards_it() {
-    let temp=tempfile::tempdir().unwrap();
+    let temp=AttachmentTestRoot::new();
     let project=std::fs::canonicalize(temp.path()).unwrap();
     std::fs::write(project.join("picked.txt"), "made up draft file contents").unwrap();
     let mut rt=Box::new(window(Some(CA),"keep what I typed",&["picked.txt","other.txt"]));
@@ -306,7 +319,7 @@ fn job233_attachment_opens_checked_file_then_only_remove_discards_it() {
 
 #[test]
 fn job233_attachment_open_refuses_a_file_outside_the_checked_project() {
-    let temp=tempfile::tempdir().unwrap();
+    let temp=AttachmentTestRoot::new();
     let path=temp.path().join("project");
     std::fs::create_dir_all(&path).unwrap();
     let project=std::fs::canonicalize(path).unwrap();
