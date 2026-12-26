@@ -857,6 +857,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let row_key = compare.map_or_else(|| format!("recent-{id}"), |compare| format!("sidebar-compare-{}", compare.compare_id));
     let open_from_key = enter_on_conversation_button(open.clone());
     let actions_from_key = show_actions.clone();
+    let shortcut_menu_id = id.clone();
     // M1: the row takes the press, so its wash goes on the title, over the row's own hover (look::press).
     // The title button takes pointer hover. The enclosing group also sees focus,
     // which reveals Actions and hides the age without painting a row wash.
@@ -875,6 +876,8 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
                 || (key.key == rune::Key::Function(10) && key.mods == rune::Mods { shift: true, ..Default::default() });
             if actions_key {
                 if !tx.key_repeat() { actions_from_key(s, tx); }
+                true
+            } else if org_menu_key(s, &shortcut_menu_id, key, tx) {
                 true
             } else {
                 open_from_key(s, key, tx)
@@ -1135,6 +1138,35 @@ pub(super) fn source_menu_layer(s: &State, p: &Palette) -> Vec<El> {
         }
     }
     layer.into_iter().map(|e| e.on_key(source_key)).collect()
+}
+
+/// App.tsx:1209–1223, ContextMenu.tsx:308: the Actions menu's Rename,
+/// Pin, Settle and Bring back have letter shortcuts. The keyboard-opener
+/// keeps the focus on the conversation row, so give its inline menu the
+/// same direct choices as the pointer context menu. When closed (or the
+/// focus is in another row) the shortcut must not reach the conversation.
+fn org_menu_key(s: &mut State, mission_id: &str, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.org_menu_id.as_deref() != Some(mission_id)
+        || event.mods.ctrl || event.mods.alt || event.mods.cmd || event.mods.logo
+    {
+        return false;
+    }
+    let rune::Key::Text(typed) = &event.key else { return false };
+    let action = match typed.to_ascii_lowercase().as_str() {
+        "r" => "rename",
+        "p" => "pin",
+        "t" | "k" => {
+            let brought_back = recent_missions(s).iter().find(|m| m.mission_id == mission_id)
+                .is_some_and(|m| held_for(m, &s.org.settled).is_some());
+            if brought_back != typed.eq_ignore_ascii_case("k") { return false; }
+            "settle"
+        }
+        _ => return false,
+    };
+    if !tx.key_repeat() {
+        apply_org_action(s, mission_id, action);
+    }
+    true
 }
 
 fn org_menu(s: &State, p: &Palette, mission_id: &str) -> El {
