@@ -362,6 +362,36 @@ fn comparison_pages_are_clipped_to_their_own_scroll_and_running_turns_wait() {
 }
 
 #[test]
+fn comparison_page_follows_the_short_sticky_body_beside_a_long_reply() {
+    let (_temp, _store, mut rt) = comparison_pages(false, false, (1350.0, 900.0));
+    rt.update(|s, _| {
+        let words = (0..45).map(|i| format!("Paragraph {i}: the long answer remains below this page.")).collect::<Vec<_>>().join("\n\n");
+        s.compare.snapshots.get_mut("madeup_b_0").unwrap().items.push(ledger::Item::Assistant {
+            item_id: "long-answer".into(), text: words.into(), r#final: true,
+        });
+    });
+    settle_comparison(&mut rt);
+    let frame = |rt: &rune::Runtime<State>, letter: &str| {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref().is_some_and(|key| {
+            key.starts_with("compare/page/") && key.contains(&format!("/{letter}/")) && key.ends_with("/frame")
+        })).expect("the mounted page frame").rect
+    };
+    let before_b = frame(&rt, "b");
+    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, 320.0));
+    settle_comparison(&mut rt);
+    let a = frame(&rt, "a");
+    let b = frame(&rt, "b");
+    assert!(before_b[1] - b[1] > 150.0, "the actual long column scrolled: {before_b:?} -> {b:?}");
+    assert!(a[1] > b[1] + 80.0, "the shorter real body slid to stay below its sticky head: {a:?}, {b:?}");
+    let pages = actual_pages(&rt.state);
+    let (_, _, place) = pages.iter().find(|(_, body, _)| body == b"<h1>Page a</h1>").expect("the short column remains mounted");
+    let place = place.expect("the short column's existing host place");
+    assert!(place.cut().is_some(), "the frame is still visible");
+    assert!(place.rect.iter().zip(a).all(|(actual, drawn)| (*actual - drawn).abs() < 1.0),
+        "the stage follows the actual frame, including its sticky offset: {:?} vs {a:?}", place.rect);
+}
+
+#[test]
 fn comparison_stage_reuses_capacity_and_refuses_the_next_page() {
     let (_temp, _store, mut rt) = comparison_pages(false, true, (1350.0, 1250.0));
     assert_eq!(actual_pages(&rt.state).len(), 2);
