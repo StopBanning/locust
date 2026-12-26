@@ -24,7 +24,9 @@ fn job240_kanban_real_section_levels_and_card_names(){
 #[test]
 fn job240_kanban_scene_exact_section_width_pitch_card_gap_and_palette_in_both_themes(){
     for dark in [true,false]{
-        let p=DiagramStyle{max_width:1000.0,..DiagramStyle::neutral(dark)};
+        // The cards are the reader's theme's, so each theme here has its own.
+        let (ground,border,words)=if dark{("#191c1d","#454b4c","#f2efe9")}else{("#ffffff","#d8d6d0","#1c1b19")};
+        let p=DiagramStyle{max_width:1000.0,surface:color(ground),node_border:color(border),text:color(words),..DiagramStyle::neutral(dark)};
         let scene=crate::scene(SOURCE,&p,None).unwrap();
         assert_eq!(scene.scale,1.0);
         let label=|name:&str|scene.labels.iter().find(|l|l.text==name).expect("real labels");
@@ -38,7 +40,7 @@ fn job240_kanban_scene_exact_section_width_pitch_card_gap_and_palette_in_both_th
         let two=section(color("#dd3f31"));
         assert_eq!(one[..3],[0.0,0.0,200.0]);
         assert_eq!(two[..3],[205.0,0.0,405.0]);
-        let cards=fills.iter().filter(|(_,c)|*c==color("#191c1d")).map(|(b,_)|*b).collect::<Vec<_>>();
+        let cards=fills.iter().filter(|(_,c)|*c==color(ground)).map(|(b,_)|*b).collect::<Vec<_>>();
         assert_eq!(cards.len(),3);
         assert!((cards[0][0]-7.5).abs()<0.01 && (cards[0][2]-cards[0][0]-185.0).abs()<0.01);
         assert_eq!(cards[0][1],25.0);
@@ -46,9 +48,9 @@ fn job240_kanban_scene_exact_section_width_pitch_card_gap_and_palette_in_both_th
         assert!((cards[2][0]-cards[0][0]-205.0).abs()<0.01);
         assert_eq!(cards[2][1],cards[0][1]);
         assert!((one[3]-cards[1][3]-10.0).abs()<0.01,"section bottom follows the pinned height equation");
-        assert!(scene.ops.iter().filter(|op|matches!(op,Op::Stroke{width,color:c,..} if *width==1.0&&*c==color("#454b4c"))).count()==3);
+        assert!(scene.ops.iter().filter(|op|matches!(op,Op::Stroke{width,color:c,..} if *width==1.0&&*c==color(border))).count()==3);
         assert_eq!(label("Todo").color,color("#0b0d0e"));
-        assert_eq!(label("Read changes").color,color("#c7c3bc"));
+        assert_eq!(label("Read changes").color,color(words));
         assert_eq!(label("Read changes").font.size,14.0);
         assert!((label("Run tests").at[1]-label("Read changes").at[1]-label("Read changes").size[1]-25.0).abs()<0.01);
         let picture=crate::picture(SOURCE,&p).unwrap();

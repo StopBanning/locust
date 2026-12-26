@@ -102,9 +102,9 @@ pub(crate) fn draw(board:&Board,paint:&DiagramStyle)->Option<Scene>{
     let sections=board.sections.iter().map(|s|measure_wrap(&s.label,font,WIDTH)).collect::<Vec<_>>();
     let heading=sections.iter().map(|m|m.size[1]).fold(25.0f32,f32::max);
     let mut c=Canvas::default();
-    let fill=color("#191c1d");
-    let border=color("#454b4c");
-    let words=color("#c7c3bc");
+    // A card is the diagram's own ground with a node's border and words, in the reader's theme: Electron's fixed dark
+    // ones are the same in dark and black slabs on a light card.
+    let (fill,border,words)=(paint.surface,paint.node_border,paint.text);
 
     // kanbanRenderer.ts:44–70. Centers are WIDTH*n + ((n-1)*padding)/2;
     // normalize the common initial x=WIDTH to the first box's left edge.
@@ -123,7 +123,7 @@ pub(crate) fn draw(board:&Board,paint:&DiagramStyle)->Option<Scene>{
         }).collect::<Vec<_>>();
         let height=(y-heading+3.0*PAD).max(50.0)+(heading-25.0);
         let section_color=SECTION_FILLS.get(i).map(|s|color(s)).unwrap_or(Color::BLACK);
-        let caption=if i<6{color("#0b0d0e")}else if i<10{color("#f2efe9")}else{words};
+        let caption=if i<6{color("#0b0d0e")}else if i<10{color("#f2efe9")}else{color("#c7c3bc")};
         c.part(Some(Part::Index(Kind::Frame,i)));
         let shape=rounded_rect(x,0.0,x+WIDTH,height,5.0);
         // The section selector sets fill and stroke to the same color.

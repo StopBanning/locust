@@ -73,7 +73,7 @@ fn live_state(two_tabs: bool) -> State {
     let mut s = State::default();
     s.terminal.open = true;
     s.browser.initialized = true;
-    s.page = crate::pages::Page::Home;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
     s.layout_pref = "wide".into();
     // No discovery or network is needed for this mounted Home window.
     s.demo = true;
