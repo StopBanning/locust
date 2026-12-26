@@ -235,4 +235,27 @@ fn job235_changes_icon_only_header_even_in_a_wide_workroom() {
     assert_eq!(commit.label.as_deref(),Some("Commit"));
     assert!(commit.help.is_some()&&commit.focusable);
     assert!(!all.iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Commit")&&e.path.starts_with(&commit.path)));
+    let panel=all.iter().find(|e|!e.exiting&&e.key.as_deref()==Some("changes-panel")).unwrap();
+    assert!((panel.rect[2]-756.0).abs()<1.0);
+    assert!(!rt.layout_audit().iter().find(|p|p.path==panel.path).unwrap().absolute);
+}
+
+
+#[test]
+fn job235_browser_waits_for_the_workroom_without_closing_its_tabs(){
+    let mut rt=compact_panel_window(CompactPanel::Browser,1120.0);
+    let tab=crate::invariants::lock(&rt.state.browser.host).add(crate::browser::Profile(None)).unwrap();
+    assert!(rt.find("browser-panel").is_some());
+    rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Settings));
+    for _ in 0..8 {rt.frame(0.05);}
+    rt.settle_all();rt.frame(0.0);
+    assert!(rt.find("browser-panel").is_none());
+    {
+        let host=crate::invariants::lock(&rt.state.browser.host);
+        assert!(host.open&&host.tabs.iter().any(|t|t.id==tab));
+    }
+    rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Conversation));
+    for _ in 0..8 {rt.frame(0.05);}
+    rt.settle_all();rt.frame(0.0);
+    assert!(rt.find("browser-panel").is_some());
 }

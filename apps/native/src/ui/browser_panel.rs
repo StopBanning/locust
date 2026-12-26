@@ -404,8 +404,8 @@ pub(super) fn viewer_action_active(l: &crate::look::controls::Look, icon: &'stat
 }
 
 /// `.lc-viewer` (shell.css:20883-20903 at 3f8b2e0b2): `--lc-viewer-width`, clamp(420px, 44vw, 520px) (tokens.css:655),
-/// held, a column on the chrome ground with a hairline on its left. The window does not float the panel in its compact
-/// layout as Electron's does (shell.css:9835-9842), so there it gives way before the conversation loses its message box.
+/// held, a column on the chrome ground with a hairline on its left. This also serves the beside-conversation frame;
+/// the main window places the Browser itself at the viewport's .has-changes width and floats it in compact.
 pub(super) fn viewer_pane(l: &crate::look::controls::Look, compact: bool) -> El {
     let pane = col().w_frac(0.44).max_w(520.);
     let pane = if compact { pane.min_w(240.).shrink() } else { pane.min_w(420.) };

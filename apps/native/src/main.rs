@@ -4651,7 +4651,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
         let height = cx.layout_with("app-window", |r| r[3]);
         if let Some(viewer) = reply_actions::viewer_in_window(s, &p, window, height) {
-            right = right.child(viewer);
+            // With an explicit compact choice, its first build may not
+            // have the window rect yet. The file viewer pins itself once
+            // that rect exists; the initial inset must also be out of flow.
+            right=right.child(if compact && window.is_none() {compact_side_drawer(viewer,true,&p)}else{viewer});
         }
     }
     if !file_viewer_shown && let Some(bg) = background_runs::view(s, &p) {
