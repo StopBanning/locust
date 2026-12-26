@@ -320,3 +320,36 @@ fn minimum_width_general_contains_account_phone_and_scout_receipts() {
         }
     }
 }
+
+// Screens.tsx:3663–3677 and shell.css:3788–3817,18802–18843.
+// Real Beta builds control in General, not a standalone approximation.
+#[test]
+fn job237_beta_builds_switch_has_electrons_on_and_off_track_and_knob() {
+    use locust_core::updates::AppUpdatePhase;
+    let _fonts=rune::text::with_families("Figtree","Geist Mono");
+    for on in [false,true] {
+        let mut s=general();
+        s.settings_panel.update.phase=AppUpdatePhase::Ready;
+        s.settings_panel.update.available_version=Some("1.2.3".into());
+        s.settings_panel.update.every_build=on;
+        let mut rt=Box::new(drawn(s));
+        rt.settle_all();rt.frame(0.016);
+        let all=rt.elements();
+        let track=all.iter().find(|e|!e.exiting&&e.key.as_deref()==Some("settings-update-beta-builds")).expect("actual Beta builds switch");
+        let path=format!("{}/",track.path);
+        let child=|key:&str|all.iter().find(|e|!e.exiting&&e.path.starts_with(&path)&&e.key.as_deref()==Some(key)).expect(key);
+        let knob=child("switch-knob");let ink=child("switch-knob-on-ink");
+        assert_eq!(track.role,"switch");assert_eq!(track.label.as_deref(),Some("Beta builds"));
+        assert!(track.visible[2]>0.0&&track.visible[3]>0.0&&knob.visible[2]>0.0&&knob.visible[3]>0.0);
+        assert_eq!([track.rect[2],track.rect[3]],[32.0,18.0]);
+        assert_eq!([knob.rect[2],knob.rect[3]],[14.0,14.0]);
+        assert_eq!(knob.radius,7.0);
+        assert!((knob.rect[0]-track.rect[0]-if on {16.0}else{2.0}).abs()<0.1);
+        assert!((knob.rect[1]-track.rect[1]-2.0).abs()<0.1);
+        let l=crate::look::controls::Look::new(true);
+        assert_eq!(crate::look::controls::switch_track_is_on(&all,track,&l),on);
+        assert_eq!(knob.fill,l.c("switch-knob"));
+        assert_eq!(ink.fill,l.c("switch-knob-on"));
+        assert!((ink.opacity-if on {1.0}else{0.0}).abs()<0.001);
+    }
+}
