@@ -242,6 +242,15 @@ for line in sys.stdin:
                 with open('sent.txt', 'w') as f:
                     f.write(words)
                 reply = 'Read them.'
+            elif scenario == 'cards-reference-walk':
+                folder = os.path.realpath(os.path.join(os.path.dirname(os.getcwd()), 'reference-notes'))
+                if words.endswith('Read the second folder.'):
+                    assert json.dumps(folder) in text, text
+                    with open(os.path.join(folder, 'notes.txt'), encoding='utf-8') as attached:
+                        reply = attached.read().strip()
+                else:
+                    assert words.endswith('Check the detached reference.') and json.dumps(folder) not in text, text
+                    reply = 'The second folder was not sent.'
             elif scenario == 'cards-text-attachment':
                 # Resolve the reference exactly where this app-server ran. Do not
                 # accept an absolute path or open the original picked file.

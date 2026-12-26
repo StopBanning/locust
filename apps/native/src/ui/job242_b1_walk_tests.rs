@@ -185,3 +185,100 @@ fn export_and_read(keyboard: bool) {
 fn job242_b1_export_pointer() { if !in_child("job242_b1_export_pointer") { export_and_read(false); } }
 #[test]
 fn job242_b1_export_keyboard() { if !in_child("job242_b1_export_keyboard") { export_and_read(true); } }
+
+// Composer.tsx's Add a reference and ReferenceChips.tsx: the conversation's
+// own persisted list is what a following real turn is offered. Removing the
+// reference never deletes the person's second folder.
+fn reference_folder(keyboard: bool) {
+    let (dirs, store, hook, mut rt) = fixture("ask", "success");
+    enter_message(&mut rt, "Synthetic prompt", keyboard);
+    pump(&mut rt, "starting answer", |s| idle(s, 1));
+    let root = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+    let other = dirs.0.join("reference-notes");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("notes.txt"), "The lock is blue.\n").unwrap();
+    pump(&mut rt, "references for this thread", |s| !s.reference_work.busy && !s.references_key.is_empty());
+    activate(&mut rt, "folder-chip", keyboard);
+    activate(&mut rt, "folder-menu-reference", keyboard);
+    settle(&mut rt);
+    seen(&rt, "Folder on this computer");
+    activate(&mut rt, "reference-add-folder", keyboard);
+    assert_eq!(rt.file_dialog().unwrap().0, rune::FileDialogKind::Folder);
+    rt.resolve_file_dialog(Some(other.clone())).unwrap();
+    pump(&mut rt, "reference added", |s| !s.reference_work.busy && s.reference_items.len()==1);
+    settle(&mut rt);
+    seen(&rt, "reference-notes");
+    seen(&rt, "For reading, not changing.");
+    let id = rt.state.reference_items[0].id.clone();
+    let index = || -> Value { serde_json::from_slice(&std::fs::read(dirs.0.join("native").join(locust_core::references::FILE)).unwrap()).unwrap() };
+    assert_eq!(index()["conversations"][&root], json!([id]));
+    assert_eq!(index()["items"][&id]["path"], json!(other.canonicalize().unwrap().to_string_lossy()));
+    let hook = scenario(&store, hook, "cards-reference-walk");
+    enter_message(&mut rt, "Read the second folder.", keyboard);
+    pump(&mut rt, "read second folder", |s| idle(s, 2));
+    assert!(has_answer(&rt.state, "The lock is blue."));
+    settle(&mut rt);
+    seen(&rt, "The lock is blue.");
+    assert_eq!(index()["conversations"][&root], json!([id]));
+    activate(&mut rt, &format!("reference-remove-{id}"), keyboard);
+    pump(&mut rt, "reference removed", |s| !s.reference_work.busy && s.reference_items.is_empty());
+    assert_eq!(index()["conversations"][&root], json!([]));
+    assert_eq!(std::fs::read_to_string(other.join("notes.txt")).unwrap(), "The lock is blue.\n");
+    let _hook = scenario(&store, hook, "cards-reference-walk");
+    enter_message(&mut rt, "Check the detached reference.", keyboard);
+    pump(&mut rt, "reference no longer sent", |s| idle(s, 3));
+    settle(&mut rt);
+    seen(&rt, "The second folder was not sent.");
+    assert_eq!(index()["conversations"][&root], json!([]));
+    assert_eq!(first_records(&store).len(), 3);
+}
+#[test]
+fn job242_b1_reference_pointer() { if !in_child("job242_b1_reference_pointer") { reference_folder(false); } }
+#[test]
+fn job242_b1_reference_keyboard() { if !in_child("job242_b1_reference_keyboard") { reference_folder(true); } }
+
+/// Actual clipboard and drop entry points. A large transfer is refused at
+/// the app's byte limit even though Rune's own clipboard trusts this header.
+#[test]
+fn job242_b1_picture_paste_drop_and_refusal() {
+    if in_child("job242_b1_picture_paste_drop_and_refusal") { return; }
+    let (dirs, store, _hook, mut rt) = fixture("ask", "success");
+    let picture = dirs.0.join("red.png");
+    ::image::RgbaImage::from_pixel(4, 3, ::image::Rgba([210, 20, 60, 255])).save(&picture).unwrap();
+    let bytes = std::fs::read(&picture).unwrap();
+    click(&mut rt, "composer");
+    key(&mut rt, Key::Text("Keep my picture note.".into()));
+    assert!(focused(&rt, "composer"));
+    let image = rune::clipboard::ClipboardImage::from_png(bytes.clone()).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    rt.frame(0.0);
+    pump(&mut rt, "pasted picture attached", |s| !s.attaching && s.attached.len()==1);
+    settle(&mut rt);
+    let pasted = rt.state.attached[0].clone();
+    assert!(rt.find(&format!("attachment-tile-{pasted}")).is_some());
+    let work = dirs.0.join("work");
+    assert_eq!(std::fs::read(work.join(&pasted)).unwrap(), bytes);
+    assert_eq!(rt.state.draft.text, "Keep my picture note.");
+    assert!(focused(&rt, "composer"));
+    rt.drop_files(vec![picture.clone()], rt.find("composer"));
+    rt.frame(0.0);
+    pump(&mut rt, "dropped picture attached", |s| !s.attaching && s.attached.len()==2);
+    settle(&mut rt);
+    let dropped = rt.state.attached[1].clone();
+    assert!(rt.find(&format!("attachment-tile-{dropped}")).is_some());
+    assert_ne!(pasted, dropped);
+    assert_eq!(std::fs::read(work.join(&dropped)).unwrap(), bytes);
+    let mut large = bytes.clone();
+    large.resize(crate::composer::MAX_PASTED_BYTES+1, 0);
+    let too_large = rune::clipboard::ClipboardImage::from_png(large).expect("Rune's larger limit admits this app-level refusal");
+    click(&mut rt, "composer");
+    rt.paste_content(rune::ClipboardContent::new("").with_image(too_large));
+    rt.frame(0.0);
+    settle(&mut rt);
+    seen(&rt, "That image is too large to attach.");
+    assert_eq!(rt.state.attached, [pasted, dropped]);
+    assert_eq!(rt.state.draft.text, "Keep my picture note.");
+    assert!(focused(&rt, "composer"));
+    assert_eq!(std::fs::read(&picture).unwrap(), bytes);
+    assert!(!store.ledger_dir().unwrap().exists() || first_records(&store).is_empty());
+}
