@@ -504,6 +504,12 @@ fn a_suggestion_for_about_you_waits_with_the_memories() {
     assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Wren · "))), "who and when");
     assert!(same(info(&rt, "memory-suggestion-add-ays_1").fill, l.c("lime-tint")));
     assert!(same(info(&rt, "memory-suggestion-dismiss-ays_1").border, l.c("border-strong")));
+    let add=info(&rt,"memory-suggestion-add-ays_1").rect;
+    let dismiss=info(&rt,"memory-suggestion-dismiss-ays_1").rect;
+    let lead=words(&rt,"Suggested for About you: ").rect;
+    assert!((add[3]-32.0).abs()<0.5 && (dismiss[3]-32.0).abs()<0.5);
+    assert!((dismiss[0]-add[0]-add[2]-l.t.px("space-2")).abs()<0.5);
+    assert!((lead[1]+lead[3]/2.0-add[1]-add[3]/2.0).abs()<0.6);
     assert_eq!(info(&rt, "memory-meta").text.as_deref(), Some("nothing remembered yet · 1 waiting for you"));
 }
 

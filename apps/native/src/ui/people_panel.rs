@@ -3573,13 +3573,14 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
                 .shrink()
                 .min_w(0.0)
                 .gap(l.t.px("space-1"))
+                .mt((32.0 - memory_text(l).line_px())/2.0)
                 .child(memory_words(l, format!("memory-suggestion-text-{key}"), Some((format!("memory-suggestion-lead-{key}"), "Suggested for About you: ")), suggestion["text"].as_str().unwrap_or(""), l.c("text-primary"), false))
                 .child(text(format!("{by} · {when}")).font(MEMORY_META).color(l.c("text-muted")).w_full().wrap()),
         )
         .child(
             row()
-                .gap(l.t.px("space-1"))
-                .child(crate::look::controls::button(l, "Add to About you", crate::look::controls::Tone::Active, false).key(format!("memory-suggestion-add-{key}")).on_press(answer(true)))
+                .gap(l.t.px("space-2")).center_y()
+                .child(crate::look::controls::button(l, "Add to About you", crate::look::controls::Tone::Active, false).h(32.0).key(format!("memory-suggestion-add-{key}")).on_press(answer(true)))
                 .child(crate::look::controls::ghost_button(l, "Dismiss").key(format!("memory-suggestion-dismiss-{key}")).on_press(answer(false))),
         )
 }
@@ -3692,7 +3693,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
     body = body.child(memory_meta(s, memory, &id, l));
     // `.lc-memory__actions` (shell.css:3770-3774): at the row's right, space-1 apart; the yes is `lc-button is-active`,
     // the rest `lc-ghostbutton` (MemoryScreen.tsx:295-325).
-    let mut actions = row().key(format!("memory-actions-{id}")).gap(l.t.px("space-1"));
+    let mut actions = row().key(format!("memory-actions-{id}")).gap(l.t.px("space-2")).center_y();
     if is_proposed {
         let (keep_label, drop_label) = if memory.get("merges").is_some_and(|v| !v.is_null()) {
             ("Merge them", "Keep them apart")
@@ -3705,13 +3706,13 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
         };
         let (id_keep, id_drop) = (id.clone(), id.clone());
         actions = actions
-            .child(crate::look::controls::button(l, keep_label, crate::look::controls::Tone::Active, false).key(format!("memory-keep-{id}")).on_press(move |s: &mut State| action(s, &id_keep, "keep")))
+            .child(crate::look::controls::button(l, keep_label, crate::look::controls::Tone::Active, false).h(32.0).key(format!("memory-keep-{id}")).on_press(move |s: &mut State| action(s, &id_keep, "keep")))
             .child(crate::look::controls::ghost_button(l, drop_label).key(format!("memory-drop-{id}")).on_press(move |s: &mut State| action(s, &id_drop, "remove")));
     } else if editing {
         let empty = panel.memory_edit.text.trim().is_empty();
         let (id_save, id_cancel) = (id.clone(), id.clone());
         actions = actions
-            .child(crate::look::controls::button(l, "Save", crate::look::controls::Tone::Active, empty).key(format!("memory-save-{id}")).on_press(move |s: &mut State| save_memory_edit(s, &id_save)))
+            .child(crate::look::controls::button(l, "Save", crate::look::controls::Tone::Active, empty).h(32.0).key(format!("memory-save-{id}")).on_press(move |s: &mut State| save_memory_edit(s, &id_save)))
             .child(crate::look::controls::ghost_button(l, "Cancel").key(format!("memory-cancel-{id}")).on_press(move |s: &mut State| cancel_memory_edit(s, &id_cancel)));
     } else {
         let (id_edit, id_remove, words_now) = (id.clone(), id.clone(), body_text.clone());
@@ -3723,6 +3724,10 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
             }))
             .child(crate::look::controls::ghost_button(l, "Remove").key(format!("memory-remove-{id}")).on_press(move |s: &mut State| action(s, &id_remove, "remove")));
     }
+    // Electron aligns the row at the top (shell.css:3694–3698) and
+    // gives actions 2px apart (:3770–3774). Job232 corrects its optical
+    // mismatch: the first written line aligns to the 32px action seat.
+    let body=if editing {body} else {body.mt((32.0-memory_text(l).line_px())/2.0)};
     memory_card(l, memory_edge_dashed(memory)).key(format!("memory-{id}")).child(lead).child(body).child(actions)
 }
 
