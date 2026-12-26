@@ -44,7 +44,7 @@ fn state(turns: &[(&str, &str, Option<&str>, Option<&str>)]) -> (Dir, State) {
         });
     }
     s.ledger_summaries = summaries.into();
-    s.auto_names.model = Some(|asked| Some(if asked.contains("receipt") { "receipt tax rounding" } else { "untitled" }.into()));
+    s.auto_names.model = Some(|_, asked| Some(if asked.contains("receipt") { "receipt tax rounding" } else { "untitled" }.into()));
     (dir, s)
 }
 
@@ -75,7 +75,7 @@ fn every_listed_conversation_with_a_long_first_message_is_given_a_short_name() {
     let store = s.data.clone().unwrap();
     let (_other, mut again) = state(&[("m_1", RECEIPT, None, None)]);
     again.data = Some(store);
-    again.auto_names.model = Some(|_| panic!("asked again"));
+    again.auto_names.model = Some(|_, _| panic!("asked again"));
     settle(&mut again);
     assert_eq!(title(&again, "m_1"), "Receipt tax rounding");
 }
@@ -95,7 +95,7 @@ fn a_name_the_person_gave_wins_and_clearing_it_brings_the_short_one_back() {
     // And one they have named is not asked about.
     let (_dir, mut s) = state(&[("m_1", RECEIPT, None, None)]);
     s.org.titles.insert("m_1".into(), "Mine".into());
-    s.auto_names.model = Some(|_| panic!("asked about a conversation the person named"));
+    s.auto_names.model = Some(|_, _| panic!("asked about a conversation the person named"));
     settle(&mut s);
     assert_eq!(title(&s, "m_1"), "Mine");
 }
@@ -103,7 +103,7 @@ fn a_name_the_person_gave_wins_and_clearing_it_brings_the_short_one_back() {
 #[test]
 fn what_locust_started_itself_keeps_its_own_words_and_a_bad_answer_changes_nothing() {
     let (_dir, mut s) = state(&[("m_1", RECEIPT, Some("routine"), None), ("m_2", RECEIPT, Some("side"), None), ("m_3", RECEIPT, Some("relay"), None)]);
-    s.auto_names.model = Some(|_| panic!("asked about a run the person did not start"));
+    s.auto_names.model = Some(|_, _| panic!("asked about a run the person did not start"));
     settle(&mut s);
     assert_eq!(title(&s, "m_1"), RECEIPT);
 
@@ -114,7 +114,7 @@ fn what_locust_started_itself_keeps_its_own_words_and_a_bad_answer_changes_nothi
     // No model on this computer: nothing is kept, and it is not asked for again and again.
     static ASKED: AtomicUsize = AtomicUsize::new(0);
     let (_dir, mut s) = state(&[("m_1", RECEIPT, None, None)]);
-    s.auto_names.model = Some(|_| { ASKED.fetch_add(1, Ordering::Relaxed); None });
+    s.auto_names.model = Some(|_, _| { ASKED.fetch_add(1, Ordering::Relaxed); None });
     settle(&mut s);
     settle(&mut s);
     assert_eq!((title(&s, "m_1").as_str(), ASKED.load(Ordering::Relaxed)), (RECEIPT, 1));
@@ -126,7 +126,7 @@ fn what_locust_started_itself_keeps_its_own_words_and_a_bad_answer_changes_nothi
 fn an_answer_not_yet_taken_is_not_asked_for_again() {
     static ASKED: AtomicUsize = AtomicUsize::new(0);
     let (_dir, mut s) = state(&[("m_1", RECEIPT, None, None)]);
-    s.auto_names.model = Some(|_| { ASKED.fetch_add(1, Ordering::Relaxed); Some("receipt tax rounding".into()) });
+    s.auto_names.model = Some(|_, _| { ASKED.fetch_add(1, Ordering::Relaxed); Some("receipt tax rounding".into()) });
     let landed = |s: &State| {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while s.auto_names.job.is_pending() {
