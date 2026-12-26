@@ -772,7 +772,7 @@ pub(super) fn attach_paths_at(s: &mut State, paths: &[std::path::PathBuf], paste
     if !cloud_copy && !paths.iter().any(|path| text_file(path)) {
         // Leave the existing PDF, photo and other attachment intake alone.
         let placed = paths.iter().map(|path| display_path(path)).collect::<Vec<_>>();
-        land_attachment(s, &origin, &placed, None);
+        land_attachment(s, &origin, &placed, &[], None);
         return;
     }
     let workspace = origin.workspace.clone();
@@ -783,23 +783,24 @@ pub(super) fn attach_paths_at(s: &mut State, paths: &[std::path::PathBuf], paste
     job.request((paths.to_vec(), workspace, pasted), move |(paths, workspace, pasted)| {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut placed = Vec::new();
+            let mut copied = Vec::new();
             let mut note = None;
             for source in paths.iter().take(locust_core::attachments::MAX_ATTACHMENTS) {
                 if cloud_copy || text_file(source) {
                     let result = workspace.as_ref().ok_or("Choose the folder your teammates work in first.").and_then(|folder| {
                         #[cfg(test)]
-                        if let Some(attach) = stand_in.as_ref() { return attach(folder, source, pasted); }
-                        locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
+                        if let Some(attach) = stand_in.as_ref() { return attach(folder, source, pasted).map(|path|(path,false)); }
+                        locust_core::attachments_for_run::take_text_attachment_receipt(folder, source, pasted)
                     });
                     match result {
-                        Ok(path) => placed.push(path),
+                        Ok((path,was_copied)) => { if was_copied {copied.push(path.clone());} placed.push(path); },
                         Err(why) => note = Some(why.to_owned()),
                     }
                 } else { placed.push(display_path(source)); }
             }
-            (placed, note)
+            (placed, copied, note)
         }));
-        result.unwrap_or_else(|_| (Vec::new(), Some("Those files could not be attached. Your message is untouched.".into())))
+        result.unwrap_or_else(|_| (Vec::new(), Vec::new(), Some("Those files could not be attached. Your message is untouched.".into())))
     });
     s.text_attachment_jobs.push(TextAttachmentJob { origin, pasted, job });
 }
@@ -807,24 +808,24 @@ pub(super) fn attach_paths_at(s: &mut State, paths: &[std::path::PathBuf], paste
 pub(super) struct TextAttachmentJob {
     origin: AttachmentOrigin,
     pasted: bool,
-    job: rune::Latest<(Vec<String>, Option<String>)>,
+    job: rune::Latest<(Vec<String>, Vec<String>, Option<String>)>,
 }
 
 pub(super) fn poll_text_attachments(s: &mut State) -> bool {
     let mut changed = false;
     let mut at = 0;
     while at < s.text_attachment_jobs.len() {
-        let Some((placed, mut note)) = s.text_attachment_jobs[at].job.take() else { at += 1; continue };
+        let Some((placed, copied, mut note)) = s.text_attachment_jobs[at].job.take() else { at += 1; continue };
         let job = s.text_attachment_jobs.remove(at);
         if !placed.is_empty() && !job.pasted { note = None; }
-        land_attachment(s, &job.origin, &placed, note);
+        land_attachment(s, &job.origin, &placed, &copied, note);
         changed = true;
     }
     if changed && s.text_attachment_jobs.is_empty() { s.attaching = false; }
     changed
 }
 
-fn land_attachment(s: &mut State, origin: &AttachmentOrigin, placed: &[String], mut note: Option<String>) {
+fn land_attachment(s: &mut State, origin: &AttachmentOrigin, placed: &[String], copied: &[String], mut note: Option<String>) {
     let key = resolve_draft_key(s, &origin.target);
     let here = fill_destination(s) == key;
     // A relative path must never name a file in a replacement project, so it is left out, and said. Another
@@ -837,6 +838,11 @@ fn land_attachment(s: &mut State, origin: &AttachmentOrigin, placed: &[String], 
         if let Some(note) = note { s.composer_note = Some(note); }
     } else if !kept.is_empty() || note.is_some() {
         s.drafts.return_to(&key, "", &kept, note.as_deref());
+    }
+    if let Some(folder)=&origin.workspace {
+        for path in copied.iter().filter(|path|kept.contains(path)&&(!here||s.attached.contains(path))) {
+            s.drafts.mark_copy(&key,folder.clone(),path.clone());
+        }
     }
 }
 

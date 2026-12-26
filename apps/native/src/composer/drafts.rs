@@ -15,6 +15,7 @@ struct Saved {
     words: String,
     files: Vec<String>,
     returned_files: Vec<String>,
+    copied: Vec<(std::path::PathBuf,String)>,
     why: Option<String>,
 }
 
@@ -87,7 +88,12 @@ impl Drafts {
         }
         // The current box already has its words/files. Remove any stale saved copy
         // so coming back to Home can't revive the just-promoted draft.
-        self.map.remove(from);
+        if let Some(old)=self.map.remove(from) {
+            let saved=self.map.entry(to.to_owned()).or_default();
+            for receipt in old.copied {
+                if !saved.copied.contains(&receipt) { saved.copied.push(receipt); }
+            }
+        }
         self.current = Some(to.to_owned());
     }
 
@@ -104,6 +110,7 @@ impl Drafts {
             let saved = self.map.entry(key.clone()).or_default();
             saved.words = if words.trim().is_empty() { String::new() } else { words.to_owned() };
             saved.files = files.to_vec();
+            saved.copied.retain(|(_,path)|files.contains(path)||saved.returned_files.contains(path));
             if saved.words.is_empty() && saved.files.is_empty() && saved.returned_files.is_empty() && saved.why.is_none() {
                 self.map.remove(&key);
             }
@@ -123,6 +130,22 @@ impl Drafts {
         saved.words = if words.trim().is_empty() { String::new() } else { words };
         saved.files = files;
         saved.returned_files.clear();
+        saved.copied.retain(|(_,path)|saved.files.contains(path));
+    }
+
+    /// A copy fact is scoped to the same draft and project as the pick.
+    pub(crate) fn copied_in(&self,key:&str,folder:&std::path::Path,path:&str)->bool {
+        self.map.get(key).is_some_and(|saved|saved.copied.iter().any(|(root,file)|root==folder&&file==path))
+    }
+
+    pub(crate) fn mark_copy(&mut self,key:&str,folder:std::path::PathBuf,path:String) {
+        let saved=self.map.entry(key.to_owned()).or_default();
+        let fact=(folder,path);
+        if !saved.copied.contains(&fact) { saved.copied.push(fact); }
+    }
+
+    pub(crate) fn forget_copy(&mut self,key:&str,path:&str) {
+        if let Some(saved)=self.map.get_mut(key) { saved.copied.retain(|(_,file)|file!=path); }
     }
 
     /// Refused sends preserve newer unsent files and words. A reason and the

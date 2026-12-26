@@ -34,6 +34,12 @@ use crate::pdf::{ReadablePdf, is_pdf_path, readable_pdf_note};
 /// project file by relative path and copies an outside pick into its own directory (main/index.ts:
 /// 7238–7277). The clipboard uses its byte limit and is copied even when the original is inside.
 pub fn take_text_attachment(workspace: &Path, source: &Path, pasted: bool) -> Result<String, &'static str> {
+    take_text_attachment_receipt(workspace,source,pasted).map(|(path,_)|path)
+}
+
+/// This receipt says whether this very pick made a copy, rather than
+/// inferring it from the .locust/attachments path that a person can also pick.
+pub fn take_text_attachment_receipt(workspace: &Path, source: &Path, pasted: bool) -> Result<(String,bool), &'static str> {
     const COPY_REFUSED: &str = "Those files could not be copied into the folder your teammates work in.";
     const EMPTY_PASTE: &str = "There was nothing on the clipboard to attach.";
     const LARGE_PASTE: &str = "That is too large to paste. Attach it with the + button instead.";
@@ -60,7 +66,7 @@ pub fn take_text_attachment(workspace: &Path, source: &Path, pasted: bool) -> Re
         return Err(LARGE_PASTE);
     }
     if !pasted && let Ok(relative) = source_real.strip_prefix(&workspace) {
-        return relative.to_str().map(|path| path.replace(std::path::MAIN_SEPARATOR, "/")).ok_or(COPY_REFUSED);
+        return relative.to_str().map(|path| (path.replace(std::path::MAIN_SEPARATOR, "/"),false)).ok_or(COPY_REFUSED);
     }
     // Do not follow a symlink for either directory: a selected outside file
     // authorizes one copy into the workspace, not writes elsewhere.
@@ -109,7 +115,7 @@ pub fn take_text_attachment(workspace: &Path, source: &Path, pasted: bool) -> Re
         let result = match copied {
             Ok(n) if pasted && n == 0 => Err(EMPTY_PASTE),
             Ok(n) if pasted && n > MAX_PASTED_BYTES as u64 => Err(LARGE_PASTE),
-            Ok(_) => Ok(relative),
+            Ok(_) => Ok((relative,true)),
             Err(_) => Err(COPY_REFUSED),
         };
         if result.is_ok() {
