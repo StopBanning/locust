@@ -961,4 +961,6 @@ fn job182_a28_effort_not_privacy_owns_the_conditional_gap() {
     let panel = fold_element(&rt, "effort-panel").target;
     let note = a28_rect(&rt, |e| e.text.as_deref() == Some("Privacy and permissions live in Settings."));
     a28_near(note[1] - panel[1] - panel[3], l.t.px("space-4"), "effort panel's bottom margin");
+    a28_near(panel[2], PICKER_W - 2.0 - 2.0 * l.t.px("space-5"), "effort uses the whole picker slot");
+    a28_near(fold_element(&rt, "effort-scale").target[2], panel[2], "track uses the whole slot");
 }

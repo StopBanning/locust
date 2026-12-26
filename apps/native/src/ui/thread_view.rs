@@ -1997,7 +1997,10 @@ pub(super) fn model_picker_for(
         });
         let shown_runtime = picked.and_then(|p| p.runtime.as_deref()).or(teammate.runtime.as_deref()).unwrap_or(active_runtime);
         let shown_effort = locust_core::run_effort::run_effort(shown_runtime, model, &levels, None, effort);
-        foot = foot.child(crate::effort_slider::effort_panel(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick));
+        // The fixed standalone slider leaves nearly half the 420-point picker unused.
+        // The footer has one point of card border and its own horizontal padding on each side.
+        let effort_width = PICKER_W - 2.0 - 2.0 * l.t.px("space-5");
+        foot = foot.child(crate::effort_slider::effort_panel_wide(s, l, &levels, shown_effort.as_deref(), shown_runtime, pick, effort_width));
     }
     let foot = comparing.and_then(|place| crate::compare_view::picker_foot(s, l, place)).unwrap_or_else(||
         foot.child(text("Privacy and permissions live in Settings.").font(type_::BODY).color(l.c("text-muted"))));
