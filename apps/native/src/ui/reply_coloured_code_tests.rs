@@ -119,3 +119,60 @@ fn markdown_outside_the_thread_colours_code_as_a_reply_does() {
         }
     }
 }
+
+// ColouredCode.tsx:12–30: while arriving, the original text is plain;
+// after the fence settles, the same glyphs get their colours. Exercise
+// every tenth authored character in three real reply fences, not a
+// saved token count. Each test window holds one actual runtime.
+#[test]
+fn job239_three_streamed_code_fences_keep_the_words_and_positions_when_colour_arrives() {
+    for (lang,source) in [
+        ("typescript","const total = sum(items.map(item => item.price));"),
+        ("python","def total(items): return sum(item.price for item in items)"),
+        ("rust","fn total(input: Vec<u32>) -> u32 { input.iter().sum() }"),
+    ] {job239_stream_one_code_fence(lang,source);}
+}
+#[inline(never)]
+fn job239_stream_one_code_fence(lang:&str,source:&str) {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut s=State::default();
+    s.draft.replace_text(format!("```{lang}\n"));
+    // The held fixture's input is the reply body, not a real composer;
+    // actual reply_in_thread is the same renderer as a live ledger row.
+    s.demo=true;
+    let mut rt=Box::new(Runtime::with_text(s,|s,_|reply_in_thread(s,&s.draft.text,s.demo,false,&Palette::new(true)),
+        (800.0,400.0),Env::new(true,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    let foreground=css_ink("foreground",true);
+    let drawn=|rt:&Runtime<State>,words:&str|{
+        let e=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.trim_end()==words.trim_end()))
+            .unwrap_or_else(||panic!("{lang}: missing streamed {words:?}"));
+        let [x,y,w,h]=e.rect;
+        let mut glyphs:Vec<_>=rt.instances.iter().filter(|i|i.params[1]==rune::render::KIND_GLYPH
+            &&i.rect[0]+i.rect[2]*0.5>=x&&i.rect[0]+i.rect[2]*0.5<x+w
+            &&i.rect[1]+i.rect[3]*0.5>=y&&i.rect[1]+i.rect[3]*0.5<y+h)
+            .map(|i|(i.rect,i.fill)).collect();
+        glyphs.sort_by(|a,b|a.0[0].total_cmp(&b.0[0]));
+        assert_eq!(glyphs.len(),words.chars().filter(|c|!c.is_whitespace()).count(),"actual glyph count {lang}: {words}");
+        (e.rect,glyphs)
+    };
+    let mut boundaries:Vec<_>=source.char_indices().enumerate().filter_map(|(n,(at,_))|(n>0&&n%10==0).then_some(at)).collect();
+    boundaries.push(source.len());
+    let mut last=None;
+    for end in boundaries {
+        let prefix=&source[..end];
+        rt.update(|s,_|s.draft.replace_text(format!("```{lang}\n{prefix}")));
+        rt.settle_all();rt.frame(0.016);
+        let (rect,glyphs)=drawn(&rt,prefix);
+        expect(&glyphs.iter().map(|g|g.1).collect::<Vec<_>>(),foreground,"live streamed code");
+        assert!(highlight_reply_code(true,Some(lang),prefix).is_empty());
+        last=Some((rect,glyphs));
+    }
+    let (before,bare)=last.unwrap();
+    rt.update(|s,_|{s.demo=false;s.draft.replace_text(format!("```{lang}\n{source}\n```"));});
+    rt.settle_all();rt.frame(0.016);
+    let (after,colored)=drawn(&rt,source);
+    assert_eq!(before,after,"{lang} source glyph box stays put");
+    assert_eq!(bare.iter().map(|g|g.0).collect::<Vec<_>>(),colored.iter().map(|g|g.0).collect::<Vec<_>>(),"{lang}: no glyph moves on colouring");
+    assert_ne!(bare.iter().map(|g|g.1).collect::<Vec<_>>(),colored.iter().map(|g|g.1).collect::<Vec<_>>(),"{lang}: colours arrive on completion");
+}
