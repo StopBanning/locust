@@ -972,3 +972,24 @@ fn job236_count_every_working_window_owner_at_real_deadlines() {
         assert!(out.span > 1.0 && out.paints > 10 && out.commits > 10);
     }
 }
+
+#[test]
+fn job238_same_time_home_drawn_shapes_and_paint_signatures() {
+    // A comparison, not a locked picture: run the exact same mounted
+    // timestamps on the prior and new wake policy. The real app fixture,
+    // not a fabricated rig, supplies the moving face and the cover.
+    let _clock = CoverClock::new();
+    let mut rt = job235_home_work_window();
+    let mut signatures = Vec::new();
+    for n in 1..=120 {
+        frame(&mut rt, FRAME);
+        if n % 12 != 0 { continue; }
+        let pose = rt.state.bot_stage.drawn_pose("home-card-face-argon").expect("actual mounted face");
+        let mut shape = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}", crate::look::faces::drawn_shape("home-card-face-argon").unwrap()).hash(&mut shape);
+        signatures.push((n, paint_signature(&rt), shape.finish(), format!("{pose:?}")));
+    }
+    assert!(signatures.windows(2).any(|w| w[0].1 != w[1].1 && w[0].2 != w[1].2),
+        "this is moving actual Home paint and its rig, not a static control");
+    for (n,paint,shape,pose) in signatures { eprintln!("JOB238_HOME_SAME_TIME {n} {paint} {shape} {pose}"); }
+}
