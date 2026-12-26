@@ -300,17 +300,30 @@ fn job235_room_steps_and_file_press_use_only_the_answer_owner() {
     let (_temp,store,id,post,roster,snapshot,first)=room_work_fixture();
     let mut rt=room_work_window(&store,&id,&roster,&snapshot,true,(1440.0,900.0),false);
     let scope=format!("room/{id}/{post}/tm_0/m_room_0");
-    let group=format!("fold/{scope}/group/read");
+    let group_prefix=format!("fold/{scope}/group/");
     let (sent,received)=std::sync::mpsc::channel();
     let _standin=crate::handed_files::test_file_action(None,std::sync::Arc::new(move |path| {
         sent.send(path.to_owned()).unwrap();
         Err("made up reveal refusal".into())
     }));
-    let (x,y)=rt.find(&group).expect("the real shared fold");
-    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
-    assert!(rt.state.activity_open.get(&format!("{scope}/group/read")).copied().unwrap_or(false));
+    let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
+    // The fold's real key contains its normalized activity identity, not the
+    // raw writer's fixture spelling; press its mounted drawn seat.
+    let group=rt.elements().into_iter().find(|e|e.role=="button"&&e.key.as_deref().is_some_and(|k|k.starts_with(&group_prefix))
+        && e.path.starts_with(&format!("{}/",own.path))).expect("the actual shared fold in the first answer");
+    let group_key=group.key.as_deref().unwrap().strip_prefix("fold/").unwrap().to_owned();
+    let pane=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("room-thread-scroll")).unwrap();
+    if group.visible[3]+1.0<group.rect[3] || group.rect[1]<pane.rect[1]+38.0 {
+        let y=(group.rect[1]-pane.rect[1]-60.0).max(0.0);
+        rt.update(|_,tx|tx.scroll_to_instant("room-thread-scroll",0.0,y));rt.frame(0.016);
+    }
+    let group=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("fold/{group_key}").as_str())).unwrap();
+    let [x,y,w,h]=group.rect;
+    rt.pointer_down(x+w/2.0,y+h/2.0);rt.pointer_up(x+w/2.0,y+h/2.0);rt.frame(0.016);
+    assert!(rt.state.activity_open.get(&group_key).copied().unwrap_or(false));
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|w|w.contains("printf fixture"))),"the actual opened tool appears");
     assert!(!rt.state.activity_open.keys().any(|key|key.contains("/tm_1/")),"the other answer's own disclosure stays closed");
+    rt.update(|_,tx|tx.scroll_to_instant("room-thread-scroll",0.0,0.0));rt.frame(0.016);
     let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
     let show=rt.elements().into_iter().find(|e|e.role=="button"&&e.label.as_deref()==Some("Show shared.txt in the file manager")&&e.path.starts_with(&format!("{}/",own.path))).expect("actual checked Show, no viewer");
     let [x,y,w,h]=show.rect;
