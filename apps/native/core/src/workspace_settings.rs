@@ -789,22 +789,33 @@ mod tests {
     /// Review 13 Dec: a settings write read teammates.json, changed its settings and wrote the whole file back with
     /// no lock, while a turn's end recorded its owner in the same file under people.rs's lock. The later write won
     /// and the other change was gone (a conversation that lost its teammate). Both now hold the one lock.
+    /// Two loops that save without a pause can keep each other out for longer than a save waits (a slow Mac, 26 Dec).
+    /// Such a save says no and changes nothing, so it is asked again; one that said yes must still be there at the end.
     #[test]
     fn a_settings_write_never_drops_an_owner_recorded_at_the_same_time() {
+        fn until_let_in(mut save: impl FnMut() -> Result<(), String>) {
+            for _ in 0..20 {
+                match save() {
+                    Ok(()) => return,
+                    Err(said) => assert!(said.starts_with("Another Locust is saving this data."), "{said}"),
+                }
+            }
+            panic!("a save was never let in");
+        }
         let (_dir, store) = temp_store();
         crate::people::team(&store).unwrap();
         let owners = {
             let store = store.clone();
             std::thread::spawn(move || {
                 for i in 0..120 {
-                    crate::people::record_owner(&store, &format!("mission_{i}"), "tm_codec").unwrap();
+                    until_let_in(|| crate::people::record_owner(&store, &format!("mission_{i}"), "tm_codec"));
                 }
             })
         };
         for i in 0..120 {
             let mode = if i % 2 == 0 { "ask" } else { "auto" };
-            write_settings(&store, &json!({ "memoryMode": mode })).unwrap();
-            save(&store, &load(&store).unwrap()).unwrap();
+            until_let_in(|| write_settings(&store, &json!({ "memoryMode": mode })).map(|_| ()));
+            until_let_in(|| save(&store, &load(&store).unwrap()));
         }
         owners.join().unwrap();
         let file = crate::people::team(&store).unwrap();
