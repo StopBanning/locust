@@ -16,6 +16,7 @@ const EXAMPLES:&[(&str,&str)]=&[
     ("xychart","xychart-beta\n x-axis [A, B]\n bar [1, 2]"),
     ("sankey","sankey-beta\n Alpha,Beta,5"),
     ("block","block-beta\n columns 2\n Alpha Beta"),
+    ("packet","packet-beta\n0-7: \"Header\"\n+24: \"Data\""),
     ("requirement","requirementDiagram\n requirement test {\n id: 1\n text: Hello\n risk: low\n verifymethod: test\n }"),
     ("c4","C4Context\n Person(user, \"User\")\n System(app, \"App\")\n Rel(user, app, \"Uses\")"),
 ];

@@ -1,7 +1,7 @@
 //! Mermaid diagrams in replies — port of `shared/diagram.ts` and the ReplyDiagram chrome words.
 //!
 //! Drawing uses Rune's `rune-mermaid` via `rune-kit`'s `mermaid` feature (no WebView, no network).
-//! Types `rune-mermaid` does not know (kanban, packet, architecture, radar, treemap, …), empty
+//! Types `rune-mermaid` does not know (kanban, architecture, radar, treemap, …), empty
 //! sources, or sources past its size bounds fall back to the source fence; this module adds
 //! the failure caption when that happens, with Rune's own reason for known diagrams.
 
@@ -57,7 +57,7 @@ pub fn diagram_kind_words(kind: Option<&str>) -> &'static str {
         Some("sankey" | "sankey-beta") => "Sankey diagram",
         Some("block" | "block-beta") => "Block diagram",
         Some("architecture") => "Architecture",
-        Some("packet") => "Packet diagram",
+        Some("packet" | "packet-beta") => "Packet diagram",
         Some("kanban") => "Kanban board",
         Some("radar") => "Radar chart",
         Some("treemap") => "Treemap",

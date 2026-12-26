@@ -12,15 +12,16 @@ fn drawn(body: &str) -> Vec<(Option<String>, &'static str, String, String)> {
     drawn_in_theme(body, false)
 }
 
+#[inline(never)]
 fn drawn_in_theme(body: &str, dark: bool) -> Vec<(Option<String>, &'static str, String, String)> {
     let mut s = crate::State::default();
     s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
-    let mut rt = rune::Runtime::new(
+    let mut rt = Box::new(rune::Runtime::new(
         (s, body.to_owned(), dark),
         |(s, body, dark), _| crate::reply_actions::reply_markdown_for_tests(s, body, &crate::Palette::new(*dark)),
         (800.0, 3000.0),
         rune::Env::new(dark, 1.0),
-    );
+    ));
     rt.frame(0.0);
     rt.elements().into_iter().map(|e| (e.key, e.role, e.text.unwrap_or_default(), e.label.unwrap_or_default())).collect()
 }
@@ -167,5 +168,25 @@ fn class_v2_and_header_line_sequences_draw_with_their_kind() {
         let d = drawn(&fence("mermaid", src));
         assert!(has_diagram(&d), "{d:?}");
         assert!(texts(&d).iter().any(|t| t == kind), "{d:?}");
+    }
+}
+
+
+// shared/diagram.ts: KINDS.packet and ReplyDiagram's refusal caption.
+// Packet-beta is the source spelling; the renderer reports packet.
+#[test]
+fn job239_packet_reply_draws_the_named_kind_and_preserves_bad_source_with_its_reason() {
+    for dark in [false,true] {
+        let good=drawn_in_theme(&fence("mermaid","packet-beta\n0-3: \"Version\"\n+4: \"Data\""),dark);
+        assert!(has_diagram(&good),"{good:?}");
+        let good=texts(&good);
+        for word in ["Packet diagram","Version","Data","0","3","4","7"] {
+            assert!(good.iter().any(|t|t==word),"missing {word}: {good:?}");
+        }
+        let bad=drawn_in_theme(&fence("mermaid","packet-beta\n1: \"Gap\""),dark);
+        assert!(!has_diagram(&bad));
+        let bad=texts(&bad);
+        assert!(bad.iter().any(|t|t.contains("1: \"Gap\"")),"{bad:?}");
+        assert!(bad.iter().any(|t|t=="Not drawn as a diagram (Line 2: could not read ‘1: \"Gap\"’). Its text is above, as written."),"{bad:?}");
     }
 }
