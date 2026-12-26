@@ -226,7 +226,7 @@ fn job232_d_pending_and_failed_discovery_are_not_confirmed_absence() {
     let (release, held)=std::sync::mpsc::channel::<()>();
     s.settings_panel.agents_job.request(held,|held| {
         held.recv().unwrap();
-        Err("synthetic discovery failure".into())
+        Err(locust_core::discovery_service::DISCOVERY_FAILED)
     });
     let mut rt=Box::new(Runtime::new(s,view,(1215.0,1000.0),Env::new(true,1.0)));
     settle(&mut rt);
@@ -252,7 +252,7 @@ fn job232_d_pending_and_failed_discovery_are_not_confirmed_absence() {
     land(&mut rt);
     placeholder(&rt,"Install an AI agent to start…");
     assert!(rt.state.nothing_installed);
-    rt.update(|s,_| s.settings_panel.agents_job.request((),|()|Err("synthetic later failure".into())));
+    rt.update(|s,_| s.settings_panel.agents_job.request((),|()|Err(locust_core::discovery_service::DISCOVERY_FAILED)));
     land(&mut rt);
     placeholder(&rt,"Install an AI agent to start…");
     assert!(rt.state.nothing_installed && rt.state.settings_panel.agents.is_some());
