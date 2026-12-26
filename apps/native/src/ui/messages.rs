@@ -528,7 +528,6 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     };
     // Whether anything is in the column above the first bubble, which then opens its turn the turn gap down.
     let mut column_opened = false;
-    let mut time_marker_painted = false;
     let refused_note = refused_by_mode(items, s).map(|(at, _)| at);
     // Thread.tsx:296, 584-589 `lastBusy`: only the newest busy note carries the press.
     let busy_note = s.ledger.as_ref().and_then(|pane| pane.snapshot.busy_note.as_deref())
@@ -602,7 +601,6 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 }
             })));
     }
-    let mut user_index = hidden_turns;
     let cloud_places = if middle{cloud_places(s)}else{CloudPlaces::default()};
     let cloud_readout = |ui: usize| {
         if !middle{return None;}
@@ -691,12 +689,22 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     // next bubble or the conversation's foot. A fix sent by Locust has its
     // own turn even though it does not increment the person's bubble index.
     let starts_turn = |item: &ledger::Item| matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. });
-    let mut memory_turns = metas.iter()
-        .skip(items[..first_item].iter().filter(|item| starts_turn(item)).count());
-    let mut memory_mission = None;
     let memory_receipt = |mission| if middle{crate::memory_card::view(s,mission,p)}else{None};
-    let mut stopped_receipt = None;
-    let mut historical_carry = None;
+    // The only facts the next range needs from the one before it. A
+    // deferred carry-on/Stop receipt is never allowed across the cut.
+    #[derive(Clone,Copy)]
+    struct Border {
+        column_opened:bool,
+        time_marker_painted:bool,
+        user_index:usize,
+        memory_next:usize,
+        memory_current:Option<usize>,
+    }
+    let initial=Border{
+        column_opened,time_marker_painted:false,user_index:hidden_turns,
+        memory_next:items[..first_item].iter().filter(|item|starts_turn(item)).count(),
+        memory_current:None,
+    };
     // A turn's limit card is drawn above the turn's work (missionView.ts :3803-3836 pushes it before the steps lines at
     // :4071; `steps_fold::thread_pieces` puts it there): at the place of the piece that now follows it, not its own.
     let anchor = |piece: &locust_core::steps_fold::Piece| match piece {
@@ -722,10 +730,29 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     let order: Vec<usize> = (first_item..items.len()).filter(|i| !moved.contains(i))
         .flat_map(|i| limits_before.get(&i).into_iter().flatten().copied().chain(std::iter::once(i)))
         .collect();
-    for index in order {
+    // A User/CheckFix is a real ledger turn boundary. Keep the old
+    // unsplit traversal when reordered quota items cross that boundary
+    // or a pending visual receipt could travel across it.
+    let cut=order.iter().position(|&index|index>=last_turn_start)
+        .filter(|&cut|middle && cut>0 && order[..cut].iter().all(|&i|i<last_turn_start)
+            && order[cut..].iter().all(|&i|i>=last_turn_start)
+            && !items[first_item..last_turn_start].iter().any(|item|match item {
+                ledger::Item::CarryOn{..}=>true,
+                ledger::Item::Note{level,text}=>level.is_empty() && text=="Stopped",
+                _=>false,
+            }))
+        .unwrap_or(0);
+    #[cfg(test)]
+    let cut=if s.view_memo.column_cold.get(){0}else{cut};
+    let draw_rows=|mut messages:El, indices:&[usize], border:Border,mut stopped_receipt:Option<El>,mut historical_carry:Option<El>| {
+        let Border{mut column_opened,mut time_marker_painted,mut user_index,mut memory_next,mut memory_current}=border;
+        let mut memory_mission=memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
+        for &index in indices {
         let item = &items[index];
         if starts_turn(item) {
-            let next = memory_turns.next().map(|meta| meta.mission_id.as_str());
+            memory_current=(memory_next<metas.len()).then_some(memory_next);
+            let next = memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
+            memory_next=memory_next.saturating_add(1);
             messages = messages.children(memory_receipt(std::mem::replace(&mut memory_mission, next)));
         }
         for marker in markers.iter().filter(|m| m.before_item == index) {
@@ -747,7 +774,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         if matches!(item,ledger::Item::Plan {steps,..} if steps.is_empty()) {
             continue;
         }
-        if let Some(lines) = steps_after_quota.remove(&index) {
+        if let Some(&lines) = steps_after_quota.get(&index) {
             messages = messages.child(crate::failed_turn_cards::limit(s, items, index, &key, p).key(key));
             for line in lines {
                 let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
@@ -1303,7 +1330,21 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 messages = messages.children(historical_carry.take());
             }
         }
-    }
+        }
+        (messages,Border{column_opened,time_marker_painted,user_index,memory_next,memory_current},
+            stopped_receipt,historical_carry)
+    };
+    // Append both ranges to the exact same column, with no wrapper or
+    // new key. Earlier ordinary rows carry only Border into the tail.
+    let (messages,border,stopped,carry)=if cut==0{(messages,initial,None,None)}else{
+        super::thread_view::apart(||draw_rows(messages,&order[..cut],initial,None,None))
+    };
+    // The predicate rules out either historical deferred element. If
+    // a future branch creates one anyway, preserve its exact old order
+    // rather than panic or discard it.
+    let (mut messages,border,stopped_receipt,historical_carry)=super::thread_view::apart(||draw_rows(messages,&order[cut..],border,stopped,carry));
+    let user_index=border.user_index;
+    let memory_mission=border.memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
     messages = messages.children(historical_carry);
     if user_index > hidden_turns && !running {
         messages = messages.children(cloud_readout(user_index - 1));
