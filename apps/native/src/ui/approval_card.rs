@@ -647,10 +647,11 @@ fn close_denial(s: &mut State, id: &str) {
     }
 }
 
-/// shell.css:15317–15323: the text-description face and 0 12px 12px insets under the actions.
+/// ApprovalCard.tsx:559–580; shell.css:15317–15323: text-description, 0 12px 12px insets
+/// and pretty line breaking for both the scope sentence and the status receipt.
 fn approval_note(words: String, key: &'static str, ink: rune::Color, l: &crate::look::controls::Look) -> El {
     col().w_full().px(l.t.px("space-5")).pb(l.t.px("space-5"))
-        .child(text(words).key(key).font(type_::BODY).color(ink).w_full().wrap())
+        .child(text(words).key(key).font(type_::BODY).color(ink).w_full().pretty_lines())
 
 }
 

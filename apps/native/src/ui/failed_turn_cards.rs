@@ -376,12 +376,14 @@ pub(super) fn could_not_continue(why: &str, press: Option<El>, p: &Palette) -> E
 
 /// `.lc-card.is-terminal.is-red` with its head and body (shell.css:1890-1957).
 fn red_card(key: &str, title: &str, body: El, l: &crate::look::controls::Look) -> El {
-    let (gap, small) = (l.t.px("space-5"), l.t.px("space-3"));
+    let gap = l.t.px("space-5");
     let card = col().key(key.to_owned()).w_full()
         .fill(l.c("red-tint")).border(1.0, l.c("red-border")).border_layout().radius(l.t.px("radius-card"))
-        .child(row().w_full().gap(small).center_y().px(gap).py(l.t.px("space-4"))
-            .child(crate::look::controls::glyph(l, &crate::look::icons::SHIELD, 13.0, Some(l.c("text-primary"))))
-            .child(text(title.to_owned()).font(l.ty.control).color(l.c("text-primary")).shrink().wrap()))
+        // Thread.tsx:1984–1991,2051–2054: one inline SVG and a literal
+        // space in the span. The SVG's bottom is on the span's baseline.
+        .child(row().w_full().gap(rune::text::advance(" ",l.ty.control)).items_baseline().px(gap).py(l.t.px("space-4"))
+            .child(crate::look::controls::glyph(l, &crate::look::icons::SHIELD, 13.0, Some(l.c("text-primary"))).key(format!("{key}-shield")))
+            .child(text(title.to_owned()).font(l.ty.control).color(l.c("text-primary")).shrink().wrap().key(format!("{key}-title"))))
         .child(col().w_full().px(gap).pb(gap).child(body));
     l.t.shadows("shadow-terminal").into_iter().fold(card, El::box_shadow)
 }
