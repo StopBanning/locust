@@ -87,6 +87,7 @@ impl Pixels {
     /// and one upload of the latest image; a hidden or covered window catches up when it shows
     /// again. This is the streaming path: no decoding or mip generation, and a same-size
     /// frame reuses its atlas slot.
+    #[track_caller]
     pub fn set(&self, width: u32, height: u32, rgba: Vec<u8>) {
         assert_eq!(Some(rgba.len()), (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)), "rgba must hold width * height pixels");
         {
@@ -100,6 +101,7 @@ impl Pixels {
         self.source.notify();
     }
 
+    #[track_caller]
     pub(crate) fn set_mips(&self, mips: Arc<crate::image::Decoded>) {
         {
             let mut frame = self.frame.lock().unwrap();

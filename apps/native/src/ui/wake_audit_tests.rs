@@ -790,6 +790,10 @@ struct Job236Rates {
     still_loop_owners: BTreeMap<(String, &'static str), usize>,
     track_owners: BTreeMap<(String, u16), usize>,
     still_track_owners: BTreeMap<(String, u16), usize>,
+    publishers: BTreeMap<(String, String, &'static str, u32), usize>,
+    still_publishers: BTreeMap<(String, String, &'static str, u32), usize>,
+    still_pending_publishers: BTreeMap<(String, String, &'static str, u32), usize>,
+    still_pending_after: usize,
 }
 #[inline(never)]
 fn job236_thread_window(thinking: bool) -> Box<Runtime<State>> {
@@ -826,6 +830,7 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
     let end = start + 3.5;
     let initially = rt.stats.commits;
     let mut out = Job236Rates::default();
+    rt.audit_live_publications(true);
     let mut previous = paint_signature(rt);
     let mut next_arrival = start + 0.10;
     let live_clock = rt.state.scene_live_now_ms;
@@ -879,6 +884,17 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
             out.still_live_due += usize::from(live);
             out.still_animating += usize::from(moving);
         }
+        let pending_after = rt.live_pending();
+        if still && pending_after { out.still_pending_after += 1; }
+        for (path,property,file,line,count) in rt.take_live_publication_audit() {
+            let suffix = file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(file,|(_,p)|p),|(_,p)|p);
+            let key = (path,property,suffix,line);
+            *out.publishers.entry(key.clone()).or_default() += count;
+            if still {
+                *out.still_publishers.entry(key.clone()).or_default() += count;
+                if pending_after { *out.still_pending_publishers.entry(key).or_default() += count; }
+            }
+        }
         for lane in rt.wake_audit_animations() {
             *out.animation_lanes.entry(lane).or_default() += 1;
             if still { *out.still_animation_lanes.entry(lane).or_default() += 1; }
@@ -920,6 +936,7 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
     }
     out.span = rt.clock - start;
     out.commits = rt.stats.commits - initially;
+    rt.audit_live_publications(false);
     out
 }
 

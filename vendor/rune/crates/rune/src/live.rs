@@ -72,6 +72,7 @@ impl LiveText {
         Self { text: Arc::new(Mutex::new(text.into())), source: Source::new(0) }
     }
     pub fn get(&self) -> Arc<str> { self.text.lock().unwrap().clone() }
+    #[track_caller]
     pub fn set(&self, text: impl Into<Arc<str>>) -> bool {
         let text = text.into();
         {
@@ -149,6 +150,7 @@ impl<T: LiveValue> Live<T> {
     }
     /// Returns whether the published bit pattern changed. No allocation, including first use
     /// on a producer thread. Concurrent producers publish whole values, never torn lanes.
+    #[track_caller]
     pub fn set(&self, value: T) -> bool {
         let Some(bits) = value.encode() else { return false };
         let s = self.source.seq.load(Ordering::Acquire);
@@ -167,6 +169,7 @@ impl<T: LiveValue> Live<T> {
     }
     /// Publishes `value` to land immediately on bound elements without running a
     /// [`Self::smooth`] spring, cancelling any running or delayed motion on that property.
+    #[track_caller]
     pub fn snap(&self, value: T) -> bool {
         let Some(bits) = value.encode() else { return false };
         let s = self.source.seq.load(Ordering::Acquire);
@@ -178,6 +181,7 @@ impl<T: LiveValue> Live<T> {
     }
     /// Moves smoothed bindings to `active`, holds for `hold` while the window sleeps, then moves
     /// to `rest`. [`Self::get`] and unsmoothed bindings read `rest`.
+    #[track_caller]
     pub fn pulse(&self, active: T, rest: T, hold: std::time::Duration) -> bool {
         let (Some(active_bits), Some(rest_bits)) = (active.encode(), rest.encode()) else { return false };
         self.source.value.store(rest_bits, Ordering::Release);
@@ -223,7 +227,7 @@ pub(crate) enum LatchOp {
     Pulse { active: u128, rest: u128, hold: f64 },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Property { Opacity, Offset, Scale, Fill, Rect, Blur, Trim, BandPeak, TextColor, Border, Shadow, GradientTop, GradientBottom }
 impl Property {
     /// A colour: it moves paint only, never geometry.
@@ -284,19 +288,46 @@ pub(crate) struct Wake {
     pub pending: AtomicBool,
     visible: AtomicBool,
     callback: Waker,
+    #[cfg(debug_assertions)]
+    audit_enabled: AtomicBool,
+    #[cfg(debug_assertions)]
+    audit_publications: Mutex<std::collections::BTreeMap<(u64, &'static str, u32), usize>>,
 }
 impl Wake {
     pub fn new(callback: Waker) -> Arc<Self> {
-        Arc::new(Self { pending: AtomicBool::new(false), visible: AtomicBool::new(true), callback })
+        Arc::new(Self { pending: AtomicBool::new(false), visible: AtomicBool::new(true), callback,
+            #[cfg(debug_assertions)] audit_enabled: AtomicBool::new(false),
+            #[cfg(debug_assertions)] audit_publications: Mutex::new(std::collections::BTreeMap::new()),
+        })
     }
     pub fn visible(&self, visible: bool) {
         let was_visible = self.visible.swap(visible, Ordering::AcqRel);
         if visible && !was_visible && self.pending.load(Ordering::Acquire) { (self.callback)(); }
     }
+    #[track_caller]
     pub(crate) fn notify(&self) {
+        self.notify_source(0);
+    }
+    #[track_caller]
+    fn notify_source(&self, source: u64) {
+        #[cfg(debug_assertions)]
+        if self.audit_enabled.load(Ordering::Relaxed) {
+            let at = std::panic::Location::caller();
+            *self.audit_publications.lock().unwrap().entry((source, at.file(), at.line())).or_default() += 1;
+        }
+        let _ = source;
         if !self.pending.swap(true, Ordering::AcqRel) && self.visible.load(Ordering::Acquire) {
             (self.callback)();
         }
+    }
+    #[cfg(debug_assertions)]
+    pub(crate) fn audit_publications(&self, on: bool) {
+        self.audit_enabled.store(on, Ordering::Relaxed);
+        self.audit_publications.lock().unwrap().clear();
+    }
+    #[cfg(debug_assertions)]
+    pub(crate) fn take_publications(&self) -> std::collections::BTreeMap<(u64, &'static str, u32), usize> {
+        std::mem::take(&mut *self.audit_publications.lock().unwrap())
     }
 }
 
@@ -366,13 +397,14 @@ impl Source {
             }
         }
     }
+    #[track_caller]
     pub(crate) fn notify(&self) {
         let mut p = self.listeners.load(Ordering::Acquire);
         while !p.is_null() {
             // SAFETY: this source is alive through the caller's Arc; list is immutable.
             let node = unsafe { &*p };
             if node.subscription.active.load(Ordering::Acquire)
-                && let Some(wake) = node.subscription.wake.upgrade() { wake.notify(); }
+                && let Some(wake) = node.subscription.wake.upgrade() { wake.notify_source(self.id); }
             p = node.next;
         }
     }
