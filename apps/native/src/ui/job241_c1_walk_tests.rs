@@ -106,7 +106,9 @@ fn attachment(keyboard: bool) {
     assert_eq!(kind, rune::FileDialogKind::Open);
     assert_eq!(options.directory.unwrap().canonicalize().unwrap(), dirs.0.join("work").canonicalize().unwrap());
     rt.resolve_file_dialog(Some(picked.clone())).unwrap();
-    pump(&mut rt, "the copied attachment", |s| !s.attaching && s.attached == [PATH]);
+    rt.frame(0.0);
+    pump(&mut rt, "the copied attachment", |s| !s.attaching);
+    assert_eq!(rt.state.attached, [PATH]);
     settle(&mut rt);
     seen(&rt, "notes.txt");
     // The system picker answer attaches paths but, unlike external attachIn,
@@ -293,8 +295,9 @@ fn queue_edit_discard(keyboard: bool) {
     assert_eq!(first_records(&store).len(), 1, "queued is not admitted");
     let old_id = one[0].id.clone();
     activate(&mut rt, "queued-edit", keyboard);
-    pump(&mut rt, "Edit returns the original queue", |s| s.queue_rows.is_empty() && !s.queue_io.blocked() && s.draft.text == "First queued words.");
+    pump(&mut rt, "Edit returns the original queue", |s| s.queue_rows.is_empty() && !s.queue_io.blocked());
     settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "First queued words.");
     // Edit's promise only restores the draft; it removes the pressed Edit
     // button and doesn't call focus (Composer.tsx:1964–1969).
     assert!(!focused(&rt, "queued-edit"), "a removed action cannot hold focus");
@@ -322,6 +325,7 @@ fn queue_edit_discard(keyboard: bool) {
     settle(&mut rt);
     assert!(rt.find("queued-edit").is_none());
     assert!(composer::read_queue(&store).unwrap().is_empty());
+    assert!(rt.state.draft.text.is_empty() && rt.state.attached.is_empty(), "Discard never returns the discarded words or file");
     assert_eq!(first_records(&store).len(), 1);
     assert!(can_stop(&rt.state), "none of the queue operations stopped the running turn");
     activate(&mut rt, "send", keyboard);
