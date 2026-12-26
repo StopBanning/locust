@@ -660,12 +660,17 @@ fn agent_setting_receipt(l: &crate::look::controls::Look, key: &str, content: El
 }
 
 /// Below the rows: the switch with its sentence, or -- in a copy that is not the installed Locust -- why there is none.
-fn keep_current(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+fn keep_current(s: &State, l: &crate::look::controls::Look, for_home: bool) -> Option<El> {
     let k = &s.agent_updates;
     if !k.decided {
         return None;
     }
     if k.held_here {
+        // The Native-only Home extension remains as drawn; the referee's
+        // first-section Settings box rule does not apply there.
+        if for_home {
+            return Some(text(updates::HELD_HERE_NOTE.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap().key("agents-held-here"));
+        }
         return Some(agent_setting_receipt(l, "agents-held-row", row().gap(16.0).center_y()
             .child(text(updates::HELD_HERE_NOTE.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap().grow(1.0).shrink().key("agents-held-here"))));
     }
@@ -673,6 +678,11 @@ fn keep_current(s: &State, l: &crate::look::controls::Look) -> Option<El> {
         return None;
     }
     let on = k.state.automatic;
+    if for_home {
+        return Some(row().w_full().gap(12.0).center_y()
+            .child(text(updates::keep_current_note(on).to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap().grow(1.0).shrink().key("agents-keep-current-note"))
+            .child(crate::look::controls::switch(l, on, "Update Codex CLI and Copilot CLI on their own", s.agent_updates_job.is_pending()).key("agents-keep-current").on_press(turn_automatic)));
+    }
     Some(
         agent_setting_receipt(l, "agents-keep-current-row", row().gap(16.0).center_y()
             .child(text(updates::keep_current_note(on).to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.42)).color(l.c("text-primary")).wrap().grow(1.0).shrink().key("agents-keep-current-note"))
@@ -1620,7 +1630,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     if npm_missing() {
         body = body.child(nodejs_missing_note(&l));
     }
-    if let Some(keep) = keep_current(s, &l) {
+    if let Some(keep) = keep_current(s, &l, for_home) {
         body = body.child(keep);
     }
     body.child(
