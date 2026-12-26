@@ -51,11 +51,8 @@ fn state(turns: &[(&str, &str, Option<&str>, Option<&str>)]) -> (Dir, State) {
 fn settle(s: &mut State) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     look(s);
-    // An answer that has landed is no longer pending, and is not taken until a poll: done is a poll that asks nothing more.
-    loop {
-        let waiting = s.auto_names.job.is_pending();
+    while s.auto_names.asking {
         poll(s);
-        if !waiting && !s.auto_names.job.is_pending() { break; }
         assert!(std::time::Instant::now() < until, "a name never landed");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
@@ -122,6 +119,28 @@ fn what_locust_started_itself_keeps_its_own_words_and_a_bad_answer_changes_nothi
     settle(&mut s);
     assert_eq!((title(&s, "m_1").as_str(), ASKED.load(Ordering::Relaxed)), (RECEIPT, 1));
     assert!(names::load(s.data.as_ref().unwrap()).is_empty());
+}
+
+/// The list is read again while an answer waits to be taken: that answer is kept, and nothing is asked twice.
+#[test]
+fn an_answer_not_yet_taken_is_not_asked_for_again() {
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let (_dir, mut s) = state(&[("m_1", RECEIPT, None, None)]);
+    s.auto_names.model = Some(|_| { ASKED.fetch_add(1, Ordering::Relaxed); Some("receipt tax rounding".into()) });
+    let landed = |s: &State| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while s.auto_names.job.is_pending() {
+            assert!(std::time::Instant::now() < until, "nothing landed");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    look(&mut s);
+    landed(&s);
+    poll(&mut s);
+    landed(&s);
+    look(&mut s);
+    settle(&mut s);
+    assert_eq!((title(&s, "m_1").as_str(), ASKED.load(Ordering::Relaxed)), ("Receipt tax rounding", 1));
 }
 
 #[test]
