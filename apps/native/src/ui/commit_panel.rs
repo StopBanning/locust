@@ -111,7 +111,11 @@ pub(super) fn poll(s: &mut State) -> bool {
     // Sample pending first: a result landing between take and the pending
     // sample would otherwise be discarded by the next request.
     let pending = s.commit_read_job.is_pending();
-    if let Some((read_from, changes)) = s.commit_read_job.take()
+    let landed = s.commit_read_job.take();
+    // A completed read for an old folder also frees this lane: if it
+    // arrived during this pass, immediately ask for the new folder.
+    let pending = pending && landed.is_none();
+    if let Some((read_from, changes)) = landed
         && folder.as_ref() == Some(&read_from)
     {
         s.commit.changes = Some((read_from, changes));
