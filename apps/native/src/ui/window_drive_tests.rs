@@ -8210,3 +8210,6 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     crate::join_engine_with(true,false,||panic!("never choose a second owner behind the definite fallback")).unwrap();
     assert!(dirs.0.is_dir());
 }
+
+#[path = "window_drive_first_hour_232_tests.rs"]
+mod window_drive_first_hour_232_tests;
