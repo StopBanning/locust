@@ -513,7 +513,9 @@ fn two_new_conversations_starting() -> TwoStarts {
     crate::scenes::team_scene(&mut s);
     seed_picture_agents(&mut s);
     s.demo = false;
-    s.ledger_available = false;
+    // As in the app: without a record to open, an accepted start asks a host that isn't there for its reply, and that
+    // refusal ends the turn whenever it lands.
+    s.ledger_available = true;
     s.selected_ready = true;
     s.route_can_run = true;
     s.nothing_installed = false;
@@ -713,9 +715,6 @@ fn a_starting_row_counts_as_the_new_conversation_however_often_it_is_opened_agai
 #[test]
 fn a_starting_row_opened_again_takes_its_answer_as_the_conversation_on_screen() {
     let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
-    // As in the app, where a started conversation opens from its record. Without one the window asks for its reply, and
-    // no engine to ask ends the turn as soon as that comes back.
-    rt.update(|s, _| s.ledger_available = true);
     press(&mut rt, &format!("conversation-open-{fresh}:1"));
     answer(&mut rt, &first, &landed, started("first-start"));
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
@@ -1967,13 +1966,16 @@ fn job229_stop_before_followup_receipt(away:bool,legacy:bool,ended:bool){
         }));
         s.draft.replace_text("Follow up");
     });
+    // A conversation just opened keeps Send grey until the history says whose it is; a person presses once it is live.
+    job229_until(&mut rt,"Send live again",|s|can_send(s)||can_queue(s));
     press(&mut rt,"send");
     // The window may still count the ended turn as running at the press: the words then wait in the queue, and its next
     // looks send them. So it goes on looking here, as a window does.
     let (began,mut sent)=(std::time::Instant::now(),None);
     while sent.is_none() {
-        assert!(began.elapsed()<Duration::from_secs(30),"never sent: box {:?}, queue {:?}, note {:?}, held {:?}",
-            rt.state.draft.text,rt.state.queue_rows,rt.state.composer_note,rt.state.queue_error);
+        assert!(began.elapsed()<Duration::from_secs(30),"never sent: box {:?}, queue {:?}, note {:?}, held {:?}, blocked {:?}, can send {}, owner awaited {}, flight {}",
+            rt.state.draft.text,rt.state.queue_rows,rt.state.composer_note,rt.state.queue_error,
+            send_blocked_now(&rt.state),can_send(&rt.state),recent_owner_waiting(&rt.state),rt.state.flight.is_some());
         let now=began.elapsed().as_secs_f64();
         rt.update(|s,tx|{poll(s,now,tx);});
         rt.frame(0.05);
