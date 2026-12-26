@@ -2378,6 +2378,7 @@ dependencies = [
  "ureq",
  "url",
  "vt100",
+ "vte",
  "x25519-dalek",
  "zip 2.6.1",
 ]

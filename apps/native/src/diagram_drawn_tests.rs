@@ -208,3 +208,18 @@ fn job239_tree_view_reply_draws_the_actual_names_and_keeps_invalid_source() {
         assert!(bad.iter().any(|t|t=="Not drawn as a diagram (Line 3: could not read ‘├──’). Its text is above, as written."),"{bad:?}");
     }
 }
+
+#[test]
+fn job240_kanban_reply_draws_columns_cards_and_keeps_a_bad_source_with_reason(){
+    for dark in [false,true]{
+        let good=drawn_in_theme(&fence("mermaid","kanban\n  todo[Todo]\n    Read files\n  done[Done]"),dark);
+        assert!(has_diagram(&good));
+        let good=texts(&good);
+        for name in ["Kanban board","Todo","Read files","Done"]{assert!(good.iter().any(|t|t==name),"{good:?}");}
+        let bad=drawn_in_theme(&fence("mermaid","kanban\n  Todo\n  unfinished[open"),dark);
+        assert!(!has_diagram(&bad));
+        let bad=texts(&bad);
+        assert!(bad.iter().any(|t|t.contains("unfinished[open")),"{bad:?}");
+        assert!(bad.iter().any(|t|t=="Not drawn as a diagram (Line 3: could not read ‘unfinished[open’). Its text is above, as written."),"{bad:?}");
+    }
+}

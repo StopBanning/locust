@@ -55,7 +55,6 @@ pub const HOME_COVER_BEAT_WAKE_PAD_SECONDS: f64 = 0.03;
 pub const HOME_COVER_BOT_FLOAT_SECONDS: f64 = 3.8;
 pub const HOME_COVER_DOZE_WAKE_PAD_MS: u64 = 20;
 pub const HOME_COVER_LIGHTING_FRAME_FPS: f64 = 30.0;
-pub const HOME_COVER_SLEEP_FRAME_FPS: f64 = 30.0;
 /// shell.css:5084.
 pub const HOME_COVER_SPINNER_TURN_SECONDS: f64 = 4.0;
 /// How often a slow glow or breath is drawn: it takes seconds to change, so a fast screen's full rate shows nothing more.

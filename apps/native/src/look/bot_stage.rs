@@ -1325,6 +1325,11 @@ impl BotStage {
             return false;
         }
 
+        // Bot.tsx:2012–2029: a face beside a name is drawn on half the
+        // full drawing beat even when a full face in the same window is
+        // stepping every beat. Keep its simulation on that existing beat;
+        // hold the presented snapshot (including across unrelated builds).
+        let draw_subtle = !any_full || inner.beat_subtle.due(now_ms);
         // A face the view handed over is drawn here, into the drawing the window shows; any other needs the view.
         let mut redrawn = false;
         for (key, slot) in inner.bots.iter_mut() {
@@ -1341,9 +1346,16 @@ impl BotStage {
             let dt = (now_s - slot.last_step_s).clamp(0.0, 0.1);
             slot.last_step_s = now_s;
             let was_bouncing = slot.bounces;
-            slot.cached = build_bot_snapshot(slot, now_s, dt, false, hover_notice);
+            let sample = build_bot_snapshot(slot, now_s, dt, false, hover_notice);
             redrawn |= was_bouncing != slot.bounces;
-            redrawn |= !slot.drawn.publish_bot(key, &slot.cached);
+            if slot.desired.motion == BotMotionLevel::Full || draw_subtle {
+                slot.cached = sample;
+                redrawn |= !slot.drawn.publish_bot(key, &slot.cached);
+            } else {
+                // A transition may have finished on an undrawn step. Keep
+                // its final frame owed until it is actually presented.
+                slot.settled = false;
+            }
         }
         for (key, slot) in inner.buddies.iter_mut() {
             if !slot.visible { continue; }
@@ -1357,8 +1369,13 @@ impl BotStage {
                 continue;
             }
             slot.last_step_s = now_s;
-            slot.cached = build_buddy_snapshot(slot, now_s, false, hover_notice);
-            redrawn |= !slot.drawn.publish_buddy(key, &slot.cached);
+            let sample = build_buddy_snapshot(slot, now_s, false, hover_notice);
+            if slot.desired.motion == BotMotionLevel::Full || draw_subtle {
+                slot.cached = sample;
+                redrawn |= !slot.drawn.publish_buddy(key, &slot.cached);
+            } else {
+                slot.settled = false;
+            }
         }
         redrawn
     }
@@ -1755,5 +1772,70 @@ mod job236_shared_paint_tests {
         assert!(alone_asks > 60 && alone_asks < 110, "one request per actual 30Hz slot: {alone_asks}");
         assert!(shared_asks > 40 && shared_asks < alone_asks,
             "shared deadlines are not requested again: {shared_asks}/{alone_asks}");
+    }
+}
+
+#[cfg(test)]
+mod job240_mixed_drawing_beat_tests {
+    use super::*;
+
+    fn frame(stage: &BotStage, time: f64) {
+        stage.begin_frame();
+        stage.snapshot_bot("full", "atlas", FaceActivity::Working, None, BotMotionLevel::Full, true, false, false);
+        stage.snapshot_bot("side", "wren", FaceActivity::Working, None, BotMotionLevel::Subtle, true, false, false);
+        stage.snapshot_buddy("buddy", "pip", FaceActivity::Working, None, BotMotionLevel::Subtle, true, false, false);
+        stage.poll(time, false, true, &mut Tx::default());
+    }
+
+    #[test]
+    fn job240_mixed_stage_keeps_both_side_snapshots_on_half_beat() {
+        // The same simulation step still occurs on the intermediate frame.
+        // Keep the last presented sample, so an unrelated view build cannot
+        // redraw a side face from an off-beat sample.
+        let stage = BotStage::default();
+        frame(&stage, 0.0);
+        frame(&stage, 1.0 / 30.0);
+        let separate = |key: &str| stage.inner.borrow().bots[key].cached.s_seconds;
+        assert_eq!(separate("full"), 1.0 / 30.0);
+        assert_eq!(separate("side"), 0.0);
+        assert_eq!(stage.inner.borrow().buddies["buddy"].cached.s_seconds, 0.0);
+        assert_eq!(stage.inner.borrow().bots["side"].last_step_s, 1.0 / 30.0);
+        assert_eq!(stage.inner.borrow().buddies["buddy"].last_step_s, 1.0 / 30.0);
+        frame(&stage, 2.0 / 30.0);
+        assert_eq!(separate("side"), 2.0 / 30.0);
+        assert_eq!(stage.inner.borrow().buddies["buddy"].cached.s_seconds, 2.0 / 30.0);
+    }
+
+    #[test]
+    fn job240_side_final_settled_sample_still_owes_one_draw() {
+        let stage = BotStage::default();
+        let draw = |time| {
+            stage.begin_frame();
+            stage.snapshot_bot("full", "atlas", FaceActivity::Working, None, BotMotionLevel::Full, true, false, false);
+            stage.snapshot_bot("side", "wren", FaceActivity::Idle, None, BotMotionLevel::Subtle, false, false, false);
+            stage.snapshot_buddy("buddy", "pip", FaceActivity::Idle, None, BotMotionLevel::Subtle, false, false, false);
+            stage.poll(time, false, true, &mut Tx::default());
+        };
+        // Let both idle rigs actually settle first. The full rig keeps the
+        // full clock turning. Establish an owed last sample deterministically
+        // on its offbeat rather than race a finite transition.
+        for n in 0..=300 { draw(f64::from(n) / 30.0); }
+        {
+            let mut inner = stage.inner.borrow_mut();
+            assert!(inner.bots["side"].settled && inner.buddies["buddy"].settled);
+            inner.bots.get_mut("side").unwrap().settled = false;
+            inner.buddies.get_mut("buddy").unwrap().settled = false;
+        }
+        draw(301.0 / 30.0);
+        {
+            let inner = stage.inner.borrow();
+            assert!(!inner.bots["side"].settled, "the bot still owes the undrawn final sample");
+            assert!(!inner.buddies["buddy"].settled, "Buddy still owes the undrawn final sample");
+        }
+        draw(302.0 / 30.0);
+        let inner = stage.inner.borrow();
+        assert!(inner.bots["side"].settled && inner.buddies["buddy"].settled);
+        assert_eq!(inner.bots["side"].cached.s_seconds, 302.0 / 30.0);
+        assert_eq!(inner.buddies["buddy"].cached.s_seconds, 302.0 / 30.0);
     }
 }
