@@ -869,9 +869,9 @@ fn reply_with_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool,
                 .child(el().key(format!("runtime-gap-rule-{offset}"))
                     .pin(Some(0.0), Some(0.0), None, Some(0.0))
                     .w(2.0).fill(l.c("border-control")).a11y_hidden())
-                .pl(10.0).pr(8.0).py(6.0)
-                .child(text(format!("{bytes} bytes the runtime did not keep"))
-                    .role("note").font(font).color(l.c("text-muted")).w_full().wrap()));
+                .child(col().w_full().pl(10.0).pr(8.0).py(6.0)
+                    .child(text(format!("{bytes} bytes the runtime did not keep"))
+                        .role("note").font(font).color(l.c("text-muted")).w_full().wrap())));
             start = offset + line.len();
         }
         offset += line.len();
