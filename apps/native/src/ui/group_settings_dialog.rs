@@ -5,7 +5,7 @@
 //! joins the project).
 
 use crate::look::controls::{Look, Tone, button, dialog, primary_button};
-use crate::{composer_mode_for, composer_pick_for, composer_target, page_shown, org, pick_composer_mode, pick_composer_model, Palette, State, TurnPick, LEDGER_TARGET, type_};
+use crate::{composer_target, org, pick_composer_mode, pick_composer_model, Palette, State, TurnPick, LEDGER_TARGET, type_};
 use locust_core::groups::{is_valid_route, utf16_prefix, GroupRoute, MAX_GROUP_INSTRUCTIONS_LENGTH};
 use rune::{El, Shadow, TextEdit, TextStyle, col, el, row, text, text_input};
 
@@ -61,26 +61,9 @@ pub(super) fn close(s: &mut State) {
 
 /// The composer's current route (runtime, model, mode, account, effort) for `Use current`.
 pub(super) fn current_composer_route(s: &State) -> Option<GroupRoute> {
-    let target = composer_target(s);
-    let teammate = target.as_ref().map(|target| target.teammate).or_else(|| s.teammates.get(s.selected))?;
-    let pick = composer_pick_for(s, &teammate.id);
-    let runtime = pick
-        .and_then(|p| p.runtime.clone())
-        .or_else(|| teammate.runtime.clone())
-        .unwrap_or_else(|| crate::default_composer_runtime(s).to_owned());
-    let fresh = target.as_ref().filter(|target| target.fresh_home());
-    let model = pick
-        .map(|p| p.model.clone())
-        .filter(|m| !m.trim().is_empty())
-        .or_else(|| fresh.and_then(|target| target.fresh_account_default(&runtime)).map(str::to_owned))
-        .or_else(|| teammate.model.clone().filter(|m| !m.trim().is_empty()))
-        .unwrap_or_else(|| "account-default".into());
-    let mode = fresh.map(|target| target.mode(s, &runtime))
-        .unwrap_or_else(|| composer_mode_for(s, page_shown(s)).unwrap_or(&teammate.runs_in).to_owned());
-    let account = pick
-        .and_then(|p| p.account.clone())
-        .unwrap_or_else(|| teammate.account.clone());
-    let effort = pick.and_then(|p| p.effort.clone());
+    let target = composer_target(s)?;
+    let (runtime, model, account, effort) = crate::thread_view::route_on_the_chip(s, &target);
+    let mode = target.mode(s, &runtime);
     let route = GroupRoute {
         runtime,
         model,
@@ -400,6 +383,10 @@ mod tests {
             account: None,
             busy: false,
         });
+        // In a new conversation with Codec, not on Home, whose box is nobody's.
+        s.selected = 0;
+        s.conversations.insert("tm_codec".into(), Default::default());
+        s.page = crate::pages::Page::Conversation;
         (dir, s)
     }
 

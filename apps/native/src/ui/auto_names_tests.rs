@@ -51,11 +51,14 @@ fn state(turns: &[(&str, &str, Option<&str>, Option<&str>)]) -> (Dir, State) {
 fn settle(s: &mut State) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     look(s);
-    while s.auto_names.job.is_pending() && std::time::Instant::now() < until {
+    // An answer that has landed is no longer pending, and is not taken until a poll: done is a poll that asks nothing more.
+    loop {
+        let waiting = s.auto_names.job.is_pending();
         poll(s);
+        if !waiting && !s.auto_names.job.is_pending() { break; }
+        assert!(std::time::Instant::now() < until, "a name never landed");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert!(!s.auto_names.job.is_pending());
     s.view_memo = Default::default();
 }
 

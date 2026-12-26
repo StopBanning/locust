@@ -1855,6 +1855,11 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         // saved route, which is not the unaddressed route shown by Home.
         model: model.to_owned(), effort: None, runtime: None, account: None,
     }));
+    if from_page && teammate_id == LEDGER_TARGET && let Some(pick) = &pick {
+        // Nobody has no saved route to read while it starts: the chip goes on naming the model this went to.
+        if pick.model != locust_core::models::ACCOUNT_DEFAULT { header.model = Some(pick.model.clone()); }
+        if let Some(account) = &pick.account { header.account = account.clone(); }
+    }
     if from_page {
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
@@ -2835,11 +2840,12 @@ fn fresh_conversation(s: &mut State) {
         s.status = "Ready".into();
         s.status_tone = StatusTone::Muted;
     }
-    if s.teammates.get(s.selected).is_none() && pages::is(s, pages::Page::Conversation) {
-        // With nobody picked and nothing on screen, the workroom is Home (App.tsx:10018-10078).
-        home_panel::show_home(s);
-    }
+    // With nobody picked and nothing on screen, the workroom is Home (App.tsx:10018-10078).
+    let goes_home = s.teammates.get(s.selected).is_none() && pages::is(s, pages::Page::Conversation);
+    if goes_home { pages::show_without_draft(s, pages::Page::Home); }
+    // Once, from the conversation left to the box now on screen: again, and Home's own words go under that conversation.
     switch_recent_draft(s, previous);
+    if goes_home { home_panel::show_home(s); }
     s.tagged.clear();
     s.handed_file_refusal = None;
 }
@@ -4041,11 +4047,12 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         send_away::named_project_refused(s, origin, &error);
                         send_away::cloud_refused_on_screen(s, origin, &error);
                     }
-                    s.flight = None;
                     if id == LEDGER_TARGET && s.ledger.is_none() && pages::is(s, pages::Page::Conversation) {
-                        // It never became a conversation, so there is none to stand in: back where it was typed.
+                        // It never became a conversation, so there is none to stand in: back where it was typed. While
+                        // its flight still says whose box is on screen: without it the words just put back are lost.
                         pages::show(s, pages::Page::Home);
                     }
+                    s.flight = None;
                     if let Some(pane) = s.ledger.as_mut() {
                         if pane.worker.is_none()
                             && let Some(id) = &pane.conversation.conversation_id

@@ -136,5 +136,39 @@ fn discovery_cannot_say_and_the_window_keeps_its_answer() {
     assert_eq!(discovered_ready(&s), None, "an account route is the account's to answer");
 }
 
+/// Codec's saved agent is Codex; the conversation on screen last ran on Claude Code.
+fn a_conversation_last_on_claude(codex: Is, claude: Is) -> State {
+    let mut s = found(vec![agent("codex", "Codex CLI", codex), agent("claude", "Claude Code", claude)]);
+    let header = s.teammates.iter().find(|t| t.id == "codec").unwrap().clone();
+    assert_eq!(header.runtime.as_deref(), Some("codex"));
+    s.ledger = Some(LedgerPane {
+        cold_tip: None, header, items: vec![], dir: Default::default(), worker: None,
+        conversation: Conversation { conversation_id: Some("mission_route".into()), turns: vec![] },
+        snapshot: ledger::Snapshot {
+            tip: "mission_route".into(),
+            turn_metas: vec![ledger::Metadata { mission_id: "mission_route".into(), runtime: "claude".into(), model: "claude-opus-5-5".into(), ..Default::default() }],
+            ..Default::default()
+        },
+        due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    });
+    s.draft.replace_text("And the footer.");
+    s
+}
+
+// The chip under the box names the conversation's own agent, so that is the one a follow-up asks about.
+#[test]
+fn a_follow_up_asks_the_agent_its_conversation_runs_on() {
+    let s = a_conversation_last_on_claude(Is::Hung, Is::Ready);
+    assert!(selected_ready_now(&s), "the saved agent is not the one this goes to");
+    let route = crate::group_settings_dialog::current_composer_route(&s).expect("a route to use");
+    assert_eq!((route.runtime.as_str(), route.model.as_str()), ("claude", "claude-opus-5-5"));
+    let s = a_conversation_last_on_claude(Is::Ready, Is::Hung);
+    assert!(!selected_ready_now(&s) && send_blocked_now(&s).is_some(), "the one it goes to cannot take it");
+    // A pick for the next message is where that message goes.
+    let mut s = a_conversation_last_on_claude(Is::Hung, Is::Ready);
+    s.picks.insert("codec".into(), TurnPick { model: "account-default".into(), effort: None, runtime: Some("codex".into()), account: None });
+    assert!(!selected_ready_now(&s));
+}
+
 #[path = "qa_0365_tests.rs"]
 mod qa_0365_tests;

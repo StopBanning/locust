@@ -117,6 +117,13 @@ fn composer_route<'a>(s: &'a State, target: &ComposerTarget<'a>) -> ComposerRout
     ComposerRoute { runtime, model, picked, fresh_model, account: active_account, effort, shown_effort, family, reading }
 }
 
+/// The agent, model, account and effort the chip under the box names for its next message. Everything that asks what
+/// the box would run on asks this, so the chip, Send and "Use current" never name different agents.
+pub(super) fn route_on_the_chip(s: &State, target: &ComposerTarget<'_>) -> (String, String, Option<String>, Option<String>) {
+    let route = composer_route(s, target);
+    (route.runtime.to_owned(), route.model.to_owned(), route.account.map(str::to_owned), route.effort.map(str::to_owned))
+}
+
 pub(super) fn resume_route(s: &State, mission: String) -> Option<native::ResumeRequest> {
     let target = composer_target(s)?;
     let route = composer_route(s, &target);

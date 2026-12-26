@@ -108,7 +108,7 @@ fn fresh_home_shows_and_sends_edit_and_account_default_without_erasing_an_explic
         let (sent, origin) = receiver.recv_timeout(Duration::from_secs(3)).expect("the real Send reached the engine boundary");
         assert!(sent.conversation.is_none());
         assert_eq!(sent.prompt, "Say hello.");
-        assert_eq!(sent.model.as_deref(), (!acp).then_some(expected_model));
+        assert_eq!(sent.model.as_deref(), Some(expected_model), "an added agent is picked for the turn like any other");
         if saved && !explicit {
             assert_eq!(sent.effort.as_deref(), Some("high"));
             assert_eq!(origin.account, Some(None), "an unaddressed saved route reads its own account");

@@ -80,8 +80,10 @@ fn pump(s: &mut State, what: &str, mut done: impl FnMut(&State) -> bool) {
     while !done(s) {
         assert!(
             std::time::Instant::now() < deadline,
-            "timed out waiting for {what}: status {:?}",
-            s.status
+            "timed out waiting for {what}: status {:?}, note {:?}, flight {:?}, conversation {:?}, waiting for a folder {}, running {:?}",
+            s.status, s.composer_note, s.flight.as_ref().map(|f| (&f.teammate_id, &f.conversation_id)),
+            s.ledger.as_ref().map(|pane| (&pane.conversation.conversation_id, pane.snapshot.running, pane.loading, pane.snapshot.items.len())),
+            s.folder_question.is_some(), s.seen_live
         );
         poll(s, now, &mut tx);
         now += 0.3;
@@ -813,9 +815,11 @@ fn a_teammate_with_no_agent_chosen_takes_its_first_message_on_the_one_that_is_re
     let team = native::roster_in(&store).unwrap();
     assert_eq!((team.len(), team[0].runtime.as_deref()), (1, None));
     apply_team(&mut s, team);
-    let _g = native::hooks::install(store.clone(), fake("success"));
+    let _g = native::hooks::install(store.clone(), fake("no-model")); // no model chosen either: the account's own
     codex_ready(&mut s, &dirs, &store);
-    pages::show(&mut s, pages::Page::Conversation);
+    select_teammate(&mut s, "tm_iris", &mut Tx::default());
+    assert_eq!(composer_target(&s).unwrap().teammate.id, "tm_iris");
+    pick_composer_mode(&mut s, "ask".into()); // the only mode the stand-in takes
     s.draft.replace_text("Synthetic prompt");
     assert!(can_send(&s));
     send(&mut s, &mut Tx::default());

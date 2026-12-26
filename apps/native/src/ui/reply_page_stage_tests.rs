@@ -99,7 +99,7 @@ fn a_page_is_never_more_than_seventy_hundredths_of_the_window_high() {
     assert!(page[2] * 10.0 / 16.0 > LOW * 0.7 + 1.0, "this window says nothing about the limit: {page:?}");
     assert!((page[3] - LOW * 0.7).abs() < 1.0, "{page:?}");
     // The view itself fills it, and is not made narrower by being held short.
-    let view = one(&rt, "/page/frame").rect;
+    let view = one(&rt, "/frame").rect;
     assert!(view.iter().zip(page).all(|(a, b)| (a - b).abs() < 1.0), "{view:?} in {page:?}");
 }
 
