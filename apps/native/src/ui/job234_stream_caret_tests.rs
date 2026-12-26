@@ -4,9 +4,10 @@ fn reply_window(body: &str, live: bool, width:f32) -> Box<rune::Runtime<State>> 
     let mut s=State::default();
     s.draft.text=body.into();
     s.draft.focused=live;
-    let mut rt=Box::new(rune::Runtime::new(s, |s,_| {
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(rune::Runtime::with_text(s, |s,_| {
         super::reply_in_thread(s,&s.draft.text,s.draft.focused,false,&Palette::new(true))
-    },(width,600.0),rune::Env::new(true,1.0)));
+    },(width,600.0),rune::Env::new(true,1.0),fonts));
     rt.frame(0.0);
     rt
 }
@@ -34,6 +35,8 @@ fn job234_stream_caret_is_the_actual_last_line_endpoint_not_a_timer() {
     assert!(a[1]>=last.rect[1] && a[1]+a[3]<=last.rect[1]+last.rect[3]+1.0);
     assert!(a[1]>prev.rect[1]+prev.rect[3],"last line only");
     for _ in 0..4 { rt.frame(1.0); assert_eq!(rules(&rt),first,"no blink"); }
+    rt.update(|s,_|s.reduced_motion.set(true));rt.frame(0.0);
+    assert_eq!(rules(&rt),first,"reduced motion keeps the still marker");
     rt.update(|s,_|s.draft.text.push_str(" arriving now"));rt.frame(0.0);
     let b=rules(&rt);
     assert_eq!(b.len(),1);
