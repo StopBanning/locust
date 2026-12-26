@@ -1128,7 +1128,9 @@ pub(super) fn source_menu_layer(s: &State, p: &Palette) -> Vec<El> {
         // The list itself, the last laid (rune-kit select.rs `build`), and not the clear press target under it: Select.tsx
         // draws it as `.lc-menu`.
         if let Some(list) = layer.pop() {
-            layer.push(crate::window_glass::frosted_surface(s, p.dark, list));
+            // Select's kit surface has a shadow but no edge. Like Electron's
+            // .lc-menu, give it a visible one without moving its contents.
+            layer.push(crate::window_glass::frosted_surface(s, p.dark, list.border(1.0, l.c("border-strong"))));
         }
     }
     layer.into_iter().map(|e| e.on_key(source_key)).collect()
