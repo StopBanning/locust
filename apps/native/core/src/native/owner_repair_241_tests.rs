@@ -22,6 +22,17 @@ impl Paused {
         }, move || { let _ = done_tx.send(()); });
         Self { resume: Some(resume), ready, done }
     }
+    fn on_busy(budget: Duration) -> Self {
+        let (ready_tx, ready) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        crate::people::on_owner_repair_for_test(|| {}, move || { let _ = done_tx.send(()); });
+        crate::people::on_owner_repair_busy_for_test(move || {
+            ready_tx.send(()).unwrap();
+            let _ = resume_rx.recv();
+        }, budget);
+        Self { resume: Some(resume), ready, done }
+    }
     fn waiting(&self) {
         self.ready.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the held ownership receipt reached its worker");
     }
@@ -47,10 +58,13 @@ fn seed(t: &Temp) {
 }
 
 fn held_start(t: &Temp) -> (String, crate::shared_write::Locked, Paused) {
+    held_start_with(t, Paused::next())
+}
+
+fn held_start_with(t: &Temp, paused: Paused) -> (String, crate::shared_write::Locked, Paused) {
     let slot = Arc::new(Mutex::new(None));
     let held = slot.clone();
     let store = t.store();
-    let paused = Paused::next();
     *crate::invariants::lock(&hooks::BEFORE_PEER_LINKS) = Some(Box::new(move |_| {
         *held.lock().unwrap() = Some(crate::people::hold_writes_for(&store).unwrap());
         // If admission takes the blocking road at all, this actual process
@@ -179,4 +193,22 @@ fn job241_a_removed_ledger_is_not_reowned() {
     assert_eq!(crate::trash::empty_trash(&t.store()).unwrap(),1);
     paused.land();
     assert_eq!(crate::people::owner_of(&t.store(),&id),None);
+}
+
+// The previous witnesses pause before the worker enters the file gate.
+// This one reaches a real WouldBlock inside the worker itself.
+#[test]
+fn job241_the_repair_worker_waits_out_actual_contention_but_has_a_deadline() {
+    for (budget, expected) in [(crate::load_waits::UNDER_LOAD, Some("tm_codec")), (Duration::ZERO, None)] {
+        let t=Temp::new();
+        seed(&t);
+        let _installed=hooks::install(t.store(),fake("success"));
+        let paused=Paused::on_busy(budget);
+        let (id,gate,paused)=held_start_with(&t,paused);
+        drop(gate);
+        paused.land();
+        assert_eq!(crate::people::owner_of(&t.store(),&id).as_deref(),expected);
+        assert_eq!(relay_live_state(&[id.clone()]).notices.iter().any(|n|n.message.contains("teammate could not be recorded")),expected.is_none());
+        finished(&id);
+    }
 }

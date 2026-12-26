@@ -1083,10 +1083,16 @@ type OwnerRepairHook = Box<dyn FnOnce() + std::marker::Send>;
 thread_local! {
     static OWNER_REPAIR_HOOKS: std::cell::RefCell<Option<(OwnerRepairHook, OwnerRepairHook)>> =
         const { std::cell::RefCell::new(None) };
+    static OWNER_REPAIR_BUSY_HOOK: std::cell::RefCell<Option<(OwnerRepairHook, std::time::Duration)>> =
+        const { std::cell::RefCell::new(None) };
 }
 #[cfg(test)]
 pub(crate) fn on_owner_repair_for_test(before: impl FnOnce() + std::marker::Send + 'static, after: impl FnOnce() + std::marker::Send + 'static) {
     OWNER_REPAIR_HOOKS.with(|h| *h.borrow_mut() = Some((Box::new(before), Box::new(after))));
+}
+#[cfg(test)]
+pub(crate) fn on_owner_repair_busy_for_test(busy: impl FnOnce() + std::marker::Send + 'static, budget: std::time::Duration) {
+    OWNER_REPAIR_BUSY_HOOK.with(|h| *h.borrow_mut() = Some((Box::new(busy), budget)));
 }
 
 /// Save at once when the gate is free. When a different process is writing, hand
@@ -1113,18 +1119,28 @@ pub(crate) fn record_started_owner(
             let worker_failed = failed.clone();
             #[cfg(test)]
             let hooks = OWNER_REPAIR_HOOKS.with(|h| h.borrow_mut().take());
+            #[cfg(test)]
+            let busy = OWNER_REPAIR_BUSY_HOOK.with(|h| h.borrow_mut().take());
             let worker = std::thread::Builder::new().name("native-owner-repair".into()).spawn(move || {
                 let _repair = repair;
                 #[cfg(test)]
                 let after = hooks.map(|(before, after)| { before(); after });
-                let deadline = std::time::Instant::now() + OWNER_REPAIR_BUDGET;
+                let budget = OWNER_REPAIR_BUDGET;
+                #[cfg(test)]
+                let (mut busy, budget) = busy.map_or((None,budget), |(hook,budget)|(Some(hook),budget));
+                let deadline = std::time::Instant::now() + budget;
                 let result = loop {
                     match file.try_lock() {
                         Ok(()) => {
                             let _gate = crate::shared_write::Locked::new(file);
                             break started_owner_locked(&store, &mission, &who, was_rostered, epoch, route.as_ref());
                         }
-                        Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                        Err(TryLockError::WouldBlock) => {
+                            #[cfg(test)]
+                            if let Some(hook) = busy.take() { hook(); }
+                            if std::time::Instant::now() >= deadline {
+                                break Err("The conversation's teammate could not be recorded.".into());
+                            }
                             std::thread::sleep(std::time::Duration::from_millis(10));
                         }
                         Err(_) => break Err("The conversation's teammate could not be recorded.".into()),
@@ -3353,6 +3369,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(marker).unwrap(), "untouched fixture");
     }
 
+    #[test]
+    fn job241_owner_repair_reservations_are_bounded_and_returned() {
+        // The real admission reservations use the same atomic counter. The
+        // native fixture lock excludes other fake turns while this owns it.
+        let _fixture = crate::invariants::lock(&crate::native::hooks::LOCK);
+        let held = (0..MAX_OWNER_REPAIRS).map(|_| OwnerRepair::begin().expect("within capacity")).collect::<Vec<_>>();
+        assert!(OwnerRepair::begin().is_none(), "the next pending write must be refused");
+        drop(held);
+        assert!(OwnerRepair::begin().is_some(), "capacity returned after work");
+    }
     #[test]
     fn each_conversation_is_named_for_its_teammate_from_either_app() {
         let (_t, store) = fixture();
