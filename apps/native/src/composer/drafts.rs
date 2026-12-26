@@ -220,6 +220,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn job234_copy_receipt_follows_only_its_own_draft_and_project() {
+        let mut d=Drafts::default();
+        let folder=std::path::PathBuf::from("one-project");
+        let other=std::path::PathBuf::from("other-project");
+        let name=".locust/attachments/fixture.txt";
+        d.switch_box(None,Some("pending:one".into()),"", &[]);
+        d.mark_copy("pending:one",folder.clone(),name.into());
+        assert!(!d.copied_in("pending:two",&folder,name));
+        assert!(!d.copied_in("pending:one",&other,name));
+        d.promote("pending:one","m_one");
+        assert!(d.copied_in("m_one",&folder,name));
+        assert!(!d.copied_in("pending:one",&folder,name));
+        d.switch_box(Some("m_one".into()),Some("m_two".into()),"", &[name.into()]);
+        assert!(!d.copied_in("m_two",&folder,name));
+        d.switch_box(Some("m_two".into()),Some("m_one".into()),"", &[]);
+        assert!(d.copied_in("m_one",&folder,name));
+        d.forget_copy("m_one",name);
+        assert!(!d.copied_in("m_one",&folder,name));
+    }
+
+    #[test]
     fn switching_keeps_per_key_text() {
         let mut d = Drafts::default();
         assert_eq!(d.switch(Some("a".into()), ""), "");

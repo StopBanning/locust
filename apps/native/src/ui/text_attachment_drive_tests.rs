@@ -323,6 +323,18 @@ fn job234_actual_copies_keep_the_fact_on_the_tile_and_the_name_yields() {
     assert_eq!(name.text_color,Some(crate::look::tokens(true).color("text-muted")));
     assert!(open.help.as_deref().unwrap().contains("copied into .locust/attachments so your teammate can read it"));
     assert!(close.label.as_deref().unwrap().contains("copied into the workspace"));
+    // Replacing the shown project does not give a same-spelled path its
+    // earlier receipt. Restore the real project before the remove press.
+    let project=rt.state.home.folder_path.clone();
+    let other=dirs.0.join("other-project");
+    std::fs::create_dir_all(other.join(".locust/attachments")).unwrap();
+    std::fs::write(other.join(&copy),"another fixture").unwrap();
+    rt.update(|s,_|s.home.folder_path=Some(other.to_string_lossy().into_owned()));
+    settle(&mut rt);
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some(&format!("attachment-copied-{copy}"))));
+    rt.update(|s,_|s.home.folder_path=project);
+    settle(&mut rt);
+    assert!(rt.find(&format!("attachment-copied-{copy}")).is_some());
     click(&mut rt,&format!("remove-attachment-{copy}"));
     settle(&mut rt);
     assert_eq!(rt.state.attached,[".locust/attachments/already-there.txt"]);
