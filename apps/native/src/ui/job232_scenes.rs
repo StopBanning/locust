@@ -40,7 +40,7 @@ fn blank(s: &mut State, page: crate::pages::Page, dark: bool) {
 
 // FirstLaunch.tsx:418–432,505,646–652: the first connected account
 // makes the empty team's templates available, with discovery already answered.
-pub(super) fn first_ready(s: &mut State) {
+pub(crate) fn first_ready(s: &mut State) {
     blank(s, crate::pages::Page::Home, true);
     s.settings_panel.agents = Some(vec![
         found("codex", "Codex", true),
@@ -49,7 +49,7 @@ pub(super) fn first_ready(s: &mut State) {
     ]);
 }
 
-pub(super) fn first_ready_light(s: &mut State) {
+pub(crate) fn first_ready_light(s: &mut State) {
     first_ready(s);
     s.appearance = Some(false);
 }
@@ -68,21 +68,21 @@ fn room_roster(s: &mut State) {
 }
 
 // RoomScreen.tsx 774–797: the real form has two picked chips and a draft name.
-pub(super) fn room_form(s: &mut State) {
+pub(crate) fn room_form(s: &mut State) {
     room_roster(s);
     s.rooms.active = crate::room_screen::RoomView::New;
     s.rooms.readable = true;
     s.rooms.create_picks = vec!["tm_moss".into(), "tm_pip".into()];
     s.rooms.create_name.text = "Release plan".into();
 }
-pub(super) fn room_form_light(s: &mut State) {
+pub(crate) fn room_form_light(s: &mut State) {
     room_form(s);
     s.appearance = Some(false);
 }
 
 // RoomScreen.tsx:1003–1009,1107–1212; roomExchange.ts: a pair of settled
 // answers followed by a linked automatic reply that's still using a tool.
-pub(super) fn room_exchange(s: &mut State) {
+pub(crate) fn room_exchange(s: &mut State) {
     room_roster(s);
     s.rooms.readable = true;
     let post = RoomPost {
@@ -128,14 +128,14 @@ pub(super) fn room_exchange(s: &mut State) {
         }
     }
 }
-pub(super) fn room_exchange_light(s: &mut State) {
+pub(crate) fn room_exchange_light(s: &mut State) {
     room_exchange(s);
     s.appearance = Some(false);
 }
 
 // CompareView.tsx:345–421,611 (columns and Keep); seed two
 // complete answer snapshots using the same comparison store's public shapes.
-pub(super) fn compare_answers(s: &mut State) {
+pub(crate) fn compare_answers(s: &mut State) {
     blank(s, crate::pages::Page::Compare, true);
     let prompt = "How should we test a release?";
     let mut slots = Vec::new();
@@ -161,7 +161,7 @@ pub(super) fn compare_answers(s: &mut State) {
     s.compare.loaded = true;
     s.compare.active_id = Some("cmp_release".into());
 }
-pub(super) fn compare_answers_light(s: &mut State) {
+pub(crate) fn compare_answers_light(s: &mut State) {
     compare_answers(s);
     s.appearance = Some(false);
 }
