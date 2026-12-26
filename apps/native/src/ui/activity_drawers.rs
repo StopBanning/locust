@@ -348,10 +348,10 @@ fn sandbox_badge(s: &State, key: &str, status: ledger::Status, d: &ledger::ToolD
     let badge = el()
         .key(badge_key.clone())
         .label(said)
-        .px(6.0)
-        .radius(crate::look::shape::ACTIVITY_DRAWERS_SANDBOX_BADGE_BADGE)
-        .fill(l.c("amber-tint"))
-        .child(text("sandbox did not start").font(type_::LABEL.mono()).color(l.c("amber-text")));
+        .px(l.t.px("space-2")).py(1.0)
+        .radius(l.t.px("radius-control"))
+        .box_shadow(rune::Shadow { spread: 1.0, inset: true, color: l.c("amber-tint"), ..Default::default() })
+        .child(text("sandbox did not start").font(type_::COMMAND_NOTE.mono().lh(type_::COMMAND_NOTE.size * 1.5)).color(l.c("amber-text")));
     Some(super::hover::tip(s, &l, &badge_key, said, badge))
 }
 
@@ -707,6 +707,91 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
 
 /// A row per file, each folded but the one `default` names (or every one, in verbose mode). A new Markdown file opens
 /// as the document it is, and a new web page as the page, run beside the conversation.
+// ActivityCard.tsx:671–702,1102–1153 and shell.css:2127–2140,2233–2242,2332–2380.
+fn activity_row(l: &crate::look::controls::Look, in_steps: bool) -> El {
+    row().w_full().min_w(0.0).center_y().gap(l.t.px("space-5"))
+        .px(l.t.px(if in_steps { "space-4" } else { "space-5" })).py(l.t.px("space-4"))
+}
+fn activity_path(l: &crate::look::controls::Look, words: String) -> El {
+    text(words).font(l.ty.mono.lh(l.ty.mono.size * type_::LEADING))
+        .color(l.c("text-secondary")).min_w(0.0).shrink().truncate()
+}
+fn activity_tag(l: &crate::look::controls::Look, words: String, ink: &str) -> El {
+    let size = l.t.px("text-mono-label");
+    text(words).font(rune::TextStyle { size, line_height: size * type_::LEADING,
+        tracking: size * 0.14, ..l.ty.mono }).color(l.c(ink)).shrink_weight(0.0)
+}
+fn activity_result(l: &crate::look::controls::Look, words: String, ink: &str) -> El {
+    text(words).font(l.ty.mono.lh(l.ty.mono.size * type_::LEADING)).color(l.c(ink))
+}
+fn activity_toggle(line: El, key: String, label: String, open: bool, l: &crate::look::controls::Look) -> El {
+    let toggle = key.clone();
+    line.key(format!("fold/{key}")).role("button").label(label).expanded(open)
+        .focusable(true).hover(l.c("hover-surface")).focus_ring(STEP_FOCUS_WIDTH, STEP_FOCUS_OFFSET, l.c("focus-ring"))
+        .child(files_chevron(l, open, &key).shrink_weight(0.0))
+        .on_press(move |s: &mut State| { s.activity_open.insert(toggle.clone(), !open); })
+}
+fn helper_result_ink(status: ledger::Status, detail: &ledger::ToolDetail, _finished: bool) -> &'static str {
+    if status == ledger::Status::Running {
+        "amber-text"
+    } else if status == ledger::Status::Failed || detail.background_ended == "failed" {
+        "red-text"
+    } else if detail.background && detail.background_ended != "completed" {
+        "amber-text"
+    } else { "text-muted" }
+}
+fn helper_call_row(item: &ledger::Item, p: &Palette, s: &State, authority: &CloudFileAuthority, finished: bool) -> El {
+    use crate::look::icons;
+    let l = crate::look::controls::Look::of(p);
+    let ledger::Item::Tool { name, summary, status, detail } = item else { return col() };
+    let folder = authority.folder(s);
+    let files = locust_core::activity_entries::files(item);
+    let icon = |glyph: &'static rune::Icon, ink| crate::look::controls::glyph(&l, glyph, 14.0, Some(l.c(ink))).shrink_weight(0.0);
+    if !files.is_empty() {
+        let mut rows = col().w_full();
+        for f in files {
+            let path = &f.file.path;
+            let shown = locust_core::path_words::display_path(path, folder.as_deref());
+            let mut row = activity_row(&l, false).role("listitem")
+                .child(icon(&icons::FILE, "text-muted"))
+                .child(authority.file_menu(s, path, activity_path(&l, shown).help(path.clone())))
+                .child(activity_tag(&l, f.file.status.clone(), "text-muted"));
+            if f.large { row = row.child(activity_tag(&l, "LARGE".into(), "amber-text")); }
+            if let Some((added, removed)) = f.row_counts() { row = row.child(folded_line_counts(added, removed, l.t.px("space-3"), p)); }
+            rows = rows.child(row);
+        }
+        return rows;
+    }
+    let shell = step_shell(name, detail) && !detail.helper;
+    let target = locust_core::tool_fold::shown_name_with_target(name, summary, &detail.arguments, &detail.display_target);
+    let (word, ink) = if *status == ledger::Status::Running {
+        (if finished || detail.finished { "did not report" } else { "running" }, "amber-text")
+    } else if matches!(detail.runtime_status.as_str(), "refused" | "declined") {
+        (detail.runtime_status.as_str(), "amber-text")
+    } else if *status == ledger::Status::Failed {
+        ("failed", "red-text")
+    } else { ("done", "text-muted") };
+    let file = locust_core::activity_entries::unreported(item).is_some();
+    let mut row = activity_row(&l, false).role("listitem");
+    if detail.helper {
+        let generic = locust_core::tool_fold::shown_name(name, "", "");
+        row = row.child(icon(&icons::USERS, "text-muted"))
+            .child(activity_path(&l, locust_core::activity_entries::helper_description(name, if target == generic { "" } else { &target }).to_owned()))
+            .child(activity_tag(&l, if detail.helper_type.is_empty() { "subagent".into() } else { format!("{} subagent", detail.helper_type) }, "text-muted"));
+    } else if shell {
+        let command = if detail.arguments.trim().is_empty() { summary } else { &detail.arguments };
+        let title = locust_core::shell_words::displayed_command(&target);
+        row = row.child(icon(&icons::TERMINAL, "violet")).child(activity_path(&l, title).help(locust_core::shell_words::displayed_command(command)));
+    } else {
+        let shown = locust_core::path_words::display_path(&target, folder.as_deref());
+        let path = activity_path(&l, shown).help(target.clone());
+        let path = if crate::file_menu::looks_like_file_path(&target) { authority.file_menu(s, &target, path) } else { path };
+        row = row.child(icon(if file { &icons::FILE } else { &icons::ACTIVITY }, "text-muted")).child(path);
+        let tag = locust_core::activity_entries::file_tool_word(name);
+        if !tag.is_empty() { row = row.child(activity_tag(&l, tag.to_owned(), "text-muted")); }
+    }
+    row.child(activity_result(&l, word.into(), ink).key(format!("helper-call-result/{}", activity_id(item))))
+}
 fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option<&str>, p: &Palette, s: &State, scope: &str, authority: &CloudFileAuthority, helper_call: bool) -> El {
     let mut rows = col().w_full().gap(4.0);
     for entry in files {
@@ -724,26 +809,35 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         // None of them hands the file to the system to run.
         let folder = authority.folder(s);
         let shown = locust_core::path_words::relative_path(&entry.file.path, folder.as_deref());
-        let control = |word: &str, label: String, end: &str| {
-            text(word.to_owned()).font(type_::LABEL).color(p.secondary).role("button").label(label).key(format!("{key}/{end}"))
-        };
-        let mut filename = disclosure(key.clone(), label, open, p).grow(1.0).shrink().self_center();
-        if helper_call {
-            // HelperCalls holds the recorded path in the title untouched (ActivityCard.tsx:1108).
-            filename = filename.help(entry.file.path.clone());
-        } else if authority.here == Some(false) {
-            filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}"));
-        } else {
-            filename = filename.help(locust_core::path_words::display_path(&entry.file.path, folder.as_deref()));
+        let l = crate::look::controls::Look::of(p);
+        let path = &entry.file.path;
+        let name = crate::file_menu::file_base_name(path);
+        let duplicate = files.iter().filter(|other| crate::file_menu::file_base_name(&other.file.path) == name).count() > 1;
+        let tooltip = if helper_call { path.clone() } else if authority.here == Some(false) {
+            format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")
+        } else { locust_core::path_words::display_path(path, folder.as_deref()) };
+        let mut filename = activity_row(&l, true).grow(1.0).shrink()
+            .child(file_badge(path, p).a11y_hidden())
+            .child(text(name.clone()).font(rune::TextStyle { weight: 500.0, ..type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING) })
+                .color(l.c("text-primary")).shrink().truncate().help(tooltip.clone()));
+        if duplicate {
+            if let Some(dir) = shown.rsplit(['/', '\\']).filter(|part| !part.is_empty()).nth(1) {
+                filename = filename.child(text(dir.to_owned()).font(type_::BODY).color(l.c("text-muted")).max_w_frac(0.30).shrink().truncate());
+            }
         }
-        filename = authority.file_menu(s, &entry.file.path, filename);
-        let mut heading = row().w_full().center_y().gap(6.0)
-            .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::of(p).t.px("space-5"))
-                .child(file_badge(&entry.file.path, p)).child(filename));
+        if let Some(status) = match entry.file.status.as_str() {
+            "ADDED" => Some("new"), "DELETED" => Some("deleted"), "RENAMED" => Some("renamed"), _ => None
+        } { filename = filename.child(text(status).font(type_::BODY).color(l.c("text-muted"))); }
+        if entry.large { filename = filename.child(text("large").font(type_::BODY).color(l.c("amber-text"))); }
+        if let Some((added, removed)) = entry.row_counts() {
+            filename = filename.child(super::changes_panel::line_count_marks(added, removed, p));
+        }
+        let filename = authority.file_menu(s, path, activity_toggle(filename, key.clone(), label, open, &l).help(tooltip));
+        let mut heading = row().w_full().center_y().hover(l.c("hover-surface")).child(filename);
         if authority.show_disk_actions() && folder.is_some() {
             let open = authority.clone();
             let path = entry.file.path.clone();
-            heading = heading.child(control("Open", format!("Open {shown}"), "view").on_press(move |s: &mut State| {
+            heading = heading.child(foot_icon(&l, format!("{key}/view"), format!("Open {shown}"), &crate::look::icons::MAXIMIZE).on_press(move |s: &mut State| {
                 open.open(s, &path);
             }));
         }
@@ -754,7 +848,7 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
             let refusal = s.copy_feedback.as_ref().filter(|feedback| {
                 super::reply_actions::copy_label(Some(feedback), &copy_key, std::time::Instant::now()) == "Not copied"
             }).and_then(|feedback| feedback.refusal.as_deref());
-            let button = control("Copy", format!("Copy {shown}"), "copy");
+            let button = foot_copy(s, &l, copy_key.clone(), &shown);
             heading = heading.child(if let Some(why) = refusal { button.help(why) } else { button }
                 .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     if copy.files_on_disk_now(s) {
@@ -764,16 +858,12 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
                         refuse_foot_copy(s, tx, &copy_key, locust_core::text_files::NOT_THERE);
                     }
                 }));
-            if refusal.is_some() {
-                let l = crate::look::controls::Look::of(p);
-                heading = heading.child(super::reply_actions::copy_receipt(&l, "Not copied", l.c("text-secondary")));
-            }
         }
         if authority.show_disk_actions() {
             let reveal = entry.file.path.clone();
             let scope_key = key.clone();
             let reveal_here = authority.clone();
-            heading = heading.child(control("Show", format!("Show {shown} in the file manager"), "reveal")
+            heading = heading.child(foot_icon(&l, format!("{key}/reveal"), format!("Show {shown} in the file manager"), &crate::look::icons::FOLDER).mr(l.t.px("space-4"))
                 .on_press(move |s: &mut State| {
                     reveal_here.reveal(s, &scope_key, &reveal);
                 }));
@@ -1083,19 +1173,59 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         }
         _ => None,
     };
-    let heading = if let Some((result, badge, badges, took, help, command_help,background)) = shell {
+    let l = crate::look::controls::Look::of(p);
+    let heading = if let ledger::Item::Tool { name, summary, status, detail } = item && detail.helper {
+        // The helper's summary is one flexible cell, rather than part of a step disclosure label.
+        // ActivityCard.tsx:671–702,1183–1209; shell.css:12377–12385.
+        let target = locust_core::tool_fold::shown_name_with_target(name, summary, &detail.arguments, &detail.display_target);
+        let generic = locust_core::tool_fold::shown_name(name, "", "");
+        let description = locust_core::activity_entries::helper_description(name, if target == generic { "" } else { &target });
+        let result = tool_result(*status, detail, finished);
+        let outcome = if result == "reported back" && !detail.output.trim().is_empty() {
+            format!("{result} · {}", locust_core::thread_words::plain_summary(&detail.output))
+        } else if result == "working in the background" && !detail.progress.is_empty() {
+            format!("{result} · {}", detail.progress)
+        } else { result };
+        let mut row = activity_row(&l, in_steps)
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::USERS, 14.0, Some(l.c("text-muted"))).shrink_weight(0.0))
+            .child(activity_path(&l, description.to_owned()).key(format!("helper-path/{key}")))
+            .child(activity_tag(&l, if detail.helper_type.is_empty() { "subagent".into() } else { format!("{} subagent", detail.helper_type) }, "text-muted").key(format!("helper-type/{key}")));
+        if !detail.children.is_empty() {
+            row = row.child(activity_tag(&l, format!("{} {}", detail.children.len(), if detail.children.len() == 1 { "call" } else { "calls" }), "text-muted"));
+        }
+        let mut result = activity_result(&l, outcome, helper_result_ink(*status, detail, finished)).key(format!("helper-result/{key}")).grow(1.0).min_w(0.0).shrink().truncate();
+        if !detail.output.is_empty() { result = result.help(detail.output.clone()); }
+        row = row.child(result);
+        if !detail.children.is_empty() && !helper_call { activity_toggle(row, key.clone(), label, open, &l) } else { row }
+    } else if let Some((result, badge, badges, took, help, command_help,background)) = shell {
         shell_heading(key.clone(), label, &result, badge, badges, took, help.as_deref(), command_help, background,in_steps, expandable, open, p)
+    } else if let ledger::Item::Thought { .. } = item {
+        let row = activity_row(&l, in_steps).child(crate::look::controls::glyph(&l, &crate::look::icons::THOUGHT, 14.0, Some(l.c("text-muted"))))
+            .child(activity_path(&l, label.clone()).color(l.c("text-muted")));
+        if expandable { activity_toggle(row, key.clone(), label, open, &l) } else { row }
+    } else if let ledger::Item::Tool { name, summary, status, detail } = item {
+        // Tool rows follow the same path/status/result register, not a prose disclosure.
+        let target = locust_core::tool_fold::shown_name_with_target(name, summary, &detail.arguments, &detail.display_target);
+        let target = if let Some(did) = locust_core::steps_line::tool_did(name, 1) {
+            let mut chars = did.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+        } else { locust_core::path_words::display_path(&target, authority.folder(s).as_deref()) };
+        let tag = locust_core::activity_entries::file_tool_word(name);
+        let result = tool_result(*status, detail, finished);
+        let ink = if *status == ledger::Status::Running { "amber-text" }
+            else if matches!(detail.runtime_status.as_str(), "refused" | "declined") { "amber-text" }
+            else if *status == ledger::Status::Failed { "red-text" } else { "text-muted" };
+        let mut row = activity_row(&l, in_steps)
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::ACTIVITY, 14.0, Some(l.c("text-muted"))).shrink_weight(0.0))
+            .child(activity_path(&l, target));
+        if !tag.is_empty() { row = row.child(activity_tag(&l, tag.to_owned(), "text-muted")); }
+        let result = if result == "running" { "still running".into() } else { result };
+        row = row.child(activity_result(&l, result, ink).shrink_weight(0.0));
+        if expandable { activity_toggle(row, key.clone(), label, open, &l) } else { row }
     } else if expandable {
         disclosure(key.clone(), label, open, p)
     } else {
-        el().w_full().padding(8.0).child(
-            text(label)
-                .font(type_::LABEL)
-                .color(p.muted)
-                .w_full()
-                .shrink()
-                .wrap_anywhere(),
-        )
+        el().w_full().padding(8.0).child(text(label).font(type_::LABEL).color(p.muted).w_full().shrink().wrap_anywhere())
     };
     // HelperCalls :1138: name/target title, not the completion status.
     let heading = if helper_call {
@@ -1122,18 +1252,18 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         card = card.radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CARD).border(1.0, p.hairline);
     }
     card = card.child(heading);
-    if open {
+    if open && (!matches!(item, ledger::Item::Tool { detail, .. } if detail.helper) || helper_calls && !helper_call) {
         // Under the chevron, not flush with it; a command and its output in the code face on a quiet well.
         let l = crate::look::controls::Look::of(p);
         let code = rune::TextStyle::new(crate::look::type_::ACTIVITY_COMMAND_PREVIEW_PX, 400.0).mono().lh(17.0);
-        let mut body = col().w_full().pl(20.0).pr(4.0).pb(6.0).gap(8.0);
+        let mut body = if matches!(item, ledger::Item::Tool { detail, .. } if detail.helper) { col().w_full() } else { col().w_full().pl(20.0).pr(4.0).pb(6.0).gap(8.0) };
         match item {
             ledger::Item::Tool { name, summary, detail: d, status, .. } => {
                 // A shell row already shows its command; the fold repeats it only when the row led with a
                 // description, or showed just the first of its lines (ActivityCard.tsx: `entry.title !== undefined`).
                 let shell = step_shell(name,d) && !d.helper;
                 let command_shown = shell && !shell_command_folded(summary, &d.arguments);
-                if !d.arguments.is_empty() && !command_shown {
+                if !d.helper && !d.arguments.is_empty() && !command_shown {
                     let preview = if shell { locust_core::shell_words::displayed_command(&d.arguments) } else { d.arguments.clone() };
                     body = body.child(
                         el().w_full().padding(10.0).radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CORNER).fill(l.c("hover-surface")).child(text(preview).font(code).color(l.c("text-secondary")).w_full().wrap_anywhere().selectable(true)),
@@ -1143,7 +1273,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 if step_shell(name,d) && !d.helper && sandbox_never_started(*status, d) {
                     body = body.child(text(locust_core::codex_failure::SANDBOX_DID_NOT_START).font(type_::LABEL).color(l.c("amber-text")).w_full().wrap().key(format!("{key}/sandbox-why")));
                 }
-                if !d.output.trim().is_empty() {
+                if !d.helper && !d.output.trim().is_empty() {
                     let all_key = format!("{key}/output");
                     let all = s.activity_open.get(&all_key).copied().unwrap_or(false);
                     let output=ledger::bounded_output(&d.output,all);
@@ -1180,11 +1310,16 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 }
                 // A helper's own calls, one step in, each saying how it ended (HelperCalls).
                 if !d.children.is_empty() {
-                    body = body.child(text("What the helper did").font(type_::LABEL).color(p.muted).key(format!("{key}/helper-calls")));
-                }
-                for child in &d.children {
-                    body = body.child(activity_item_with_files(child, p, s, &key,
-                        locust_core::activity_entries::files(child), authority, false, true));
+                    if d.helper {
+                        let mut calls = col().w_full().role("list").label("What the helper did")
+                            .key(format!("{key}/helper-calls")).ml(14.0 + l.t.px("space-5"))
+                            .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout();
+                        for child in &d.children { calls = calls.child(helper_call_row(child, p, s, authority, finished || d.finished)); }
+                        body = body.child(calls);
+                    } else {
+                        for child in &d.children { body = body.child(activity_item_with_files(child, p, s, &key,
+                            locust_core::activity_entries::files(child), authority, false, true)); }
+                    }
                 }
             }
             ledger::Item::Plan { steps, finished: ended, .. } => {
@@ -1787,7 +1922,7 @@ fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>,
         if matches!(detail.runtime_status.as_str(), "refused" | "declined") {
             (detail.runtime_status.clone(), "amber-text")
         } else {
-            ("failed".into(), "red")
+            ("failed".into(), "red-text")
         }
     } else if detail.runtime_status == "result too large to keep" {
         ("result too large to keep".into(), "text-muted")
@@ -1811,10 +1946,8 @@ fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>,
         // shell.css:2332–2337: statuses in this static row use the tracked
         // mono label; the proportional override at :2343–2349 only follows a
         // counted file's .lc-filerow__name, not the static path span.
-        let size = l.ty.label.size;
-        let tag = rune::TextStyle { weight: 400.0, line_height: size * type_::LEADING, ..l.ty.label };
         let word = if unnamed { name.to_owned() } else { locust_core::activity_entries::file_tool_word(name).to_owned() };
-        line = line.child(text(word).font(tag).color(l.c("text-muted")));
+        line = line.child(activity_tag(&l, word, "text-muted"));
     }
     let mut result = text(outcome).font(style).color(l.c(ink)).shrink().truncate();
     if *status == ledger::Status::Running && finished {
@@ -2191,7 +2324,7 @@ fn activity_group_with_authority(
     // A thought that is only its headline has nothing to open onto (ActivityCard 0.875, Colin's frame of 13 Nov:
     // "Waiting for script output" opened onto an empty quote bar). The headline is already the line, so such a
     // thought draws nothing inside the step, and a step with nothing else inside is a line with no chevron.
-    let headline_only = |item: &ledger::Item| matches!(item, ledger::Item::Thought { text, .. } if without_headline(text).trim().is_empty());
+    let headline_only = |item: &ledger::Item| matches!(item, ledger::Item::Thought { text, .. } if !text.trim().is_empty() && without_headline(text).trim().is_empty());
     let listed: Vec<&ledger::Item> = items.iter().filter(|item| !headline_only(item)).collect();
     // The line's place in the thread, kept as it grows (missionView's steps key).
     let group_key = key.clone();
@@ -2242,19 +2375,50 @@ fn activity_group_with_authority(
     }
     if open {
         let mut list = step_list(&clip_key, &l);
-        if let [ledger::Item::Thought { text: words, .. }] = listed.as_slice() {
+        if let [ledger::Item::Thought { text: words, .. }] = listed.as_slice() && !words.trim().is_empty() {
             // The lone thought is both the list and the thought block (ActivityCard.tsx:550–553).
             list = step_thought_inset(list, &l).child(step_thought_words(words, p, &l));
         } else {
             list = list.pl(l.t.px("space-4"));
             // The disclosure line already summarizes these calls. Under it, draw each actual
             // call once, in its original order (ActivityCard.tsx:565, 976–1014).
-            for (i, item) in items.iter().enumerate() {
+            use locust_core::tool_fold::Row;
+            let candidates = locust_core::tool_fold::fold_plain_tool_runs(items);
+            // Core fold policy is deliberately narrow; also refuse this presentation shortcut
+            // when the group has a real file receipt or a child the projection must show.
+            let mut ordered = Vec::new();
+            for candidate in candidates {
+                match candidate {
+                    Row::Folded { items: indices, names, verb } if indices.iter().all(|i|
+                        !entries.iter().any(|(at, _)| at == i)
+                        && matches!(&items[*i], ledger::Item::Tool { detail, .. } if detail.children.is_empty() && !detail.background)
+                        && locust_core::activity_summary::unreported_paths(&items[*i]).is_empty()
+                    ) => {
+                        ordered.push(Row::Folded { items: indices, names, verb });
+                    }
+                    Row::Folded { items: indices, .. } => ordered.extend(indices.into_iter().map(Row::One)),
+                    one => ordered.push(one),
+                }
+            }
+            for row in ordered {
+                let i = match row {
+                    Row::One(i) => i,
+                    Row::Folded { items: indices, names, verb } => {
+                        let paths = names.iter().map(|name| locust_core::path_words::display_path(name, workspace)).collect::<Vec<_>>();
+                        list = list.child(activity_row(&l, true).key(format!("{scope}/folded-tools/{}", activity_id(&items[indices[0]])))
+                            .child(crate::look::controls::glyph(&l, &crate::look::icons::ACTIVITY, 14.0, Some(l.c("text-muted"))))
+                            .child(text(locust_core::tool_fold::folded_tools_lead(names.len(), verb.as_deref())).font(type_::BODY).color(l.c("text-secondary")).shrink_weight(0.0))
+                            .child(activity_path(&l, locust_core::tool_fold::folded_tools_names(&paths)))
+                            .child(activity_result(&l, "done".into(), "text-muted").shrink_weight(0.0)));
+                        continue;
+                    }
+                };
+                let item = &items[i];
                 if headline_only(item) {
                     continue;
                 }
                 // Beside other steps, a thought is its words, not a second headline or a new fold.
-                if let ledger::Item::Thought { text: words, .. } = item {
+                if let ledger::Item::Thought { text: words, .. } = item && !words.trim().is_empty() {
                     list = list.child(
                         step_thought_inset(col().key(format!("{scope}/steps-thought/{}", activity_id(item))).w_full(), &l)
                             .child(step_thought_words(words, p, &l)),
@@ -3197,3 +3361,7 @@ mod codex_public_thought_disclosure_tests;
 #[cfg(test)]
 #[path = "expanded_tool_calls_tests.rs"]
 mod expanded_tool_calls_tests;
+
+#[cfg(test)]
+#[path = "job233_activity_tests.rs"]
+mod job233_activity_tests;
