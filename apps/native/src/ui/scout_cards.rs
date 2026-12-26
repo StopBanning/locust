@@ -1999,7 +1999,9 @@ pub(super) mod tests {
                     fix_id:"fixture".into(),name:"Scout".into(),since:"2026-01-01T00:00:00Z".into(),
                 });
             });
-            rt.frame(0.0);
+            // Follow the visible color transition to its settled destination; the
+            // first zero-time frame still paints the old green edge.
+            for _ in 0..8 { rt.frame(0.05); }
             assert_eq!(scout_element(&rt,"scout-fix-seats").border,l.c("border-hairline"));
             let reading=scout_element(&rt,"scout-fix-said-seats");
             assert_eq!(reading.text_style,Some(type_::SCOUT_CARD_STAMP));
