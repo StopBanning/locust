@@ -259,3 +259,61 @@ fn home_follows_later_content_growth_only_after_the_reader_scrolls_to_its_end() 
     settle_page(&mut rt);
     assert_eq!(rt.scroll_at_bottom("home-pane"), Some(false), "a new visit opens at its cover again");
 }
+
+// HomeCover.tsx:49–50,119,127,227–256,435–453,487–528; shell.css:
+// 5033–5059,23978–23985. The transparent cover must reserve the reach over
+// its own top, neither draw a second border nor clip a mascot above it.
+#[test]
+fn job235_home_machine_cover_keeps_the_real_cast_above_its_borderless_box() {
+    for (width,height) in [(1120.0,720.0),(1240.0,960.0)] {
+        let rt=reference_home_window(width,height);
+        let elements=rt.elements();
+        let get=|key:&str| elements.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap();
+        let cover=get("home-cover");
+        let sections=get("home-sections");
+        assert_eq!(cover.border_width,0.0);
+        assert_eq!(cover.fill,rune::Color::TRANSPARENT);
+        let fit=if height<=860.0 {0.86}else{1.0};
+        let draw=f64::from(cover.rect[3])/254.0/fit;
+        let reach=(48.0*draw*fit) as f32;
+        assert!((cover.rect[1]-sections.rect[1]-reach).abs()<0.75,"cover {:?}, sections {:?}, reach {reach}",cover.rect,sections.rect);
+
+        // Independent component canvas units. Short-window CSS transforms
+        // already rounded boxes around the centre, not re-rounding them.
+        let w=f64::from(cover.rect[2]);
+        let scale=(w.round()/960.0*1000.0).round()/1000.0;
+        let origin=((scale-draw)*960.0/2.0).round();
+        let x=|v:f64| (w*(1.0-fit)/2.0+(origin+(v*draw).round())*fit) as f32;
+        let y=|v:f64| ((v*draw).round()*fit) as f32;
+        let side=y(96.0);
+        for (key,gx,gy) in [("wren",245.0,-10.0),("atlas",432.0,-4.0),("sable",619.0,-2.0)] {
+            let face=get(&format!("home-cover-face-{key}"));
+            let [cx,cy,_,_]=cover.rect;
+            let expected=[cx+x(gx),cy+y(gy),side,side];
+            assert!(face.rect.iter().zip(expected).all(|(a,b)|(a-b).abs()<1.0),"{key}: actual {:?}, expected {expected:?}",face.rect);
+            assert!(face.rect[1]<cover.rect[1],"the mascot reaches over the transparent wrapper");
+            assert!(face.visible.iter().zip(face.rect).all(|(a,b)|(a-b).abs()<1.0),"{key}: clipped {:?} of {:?}",face.visible,face.rect);
+            eprintln!("home at {width}x{height}: {key} {:?}; cover {:?}; above {reach}",face.rect,cover.rect);
+        }
+        let m=get("home-cover-machine");
+        let expected=[cover.rect[0]+x(200.0),cover.rect[1]+y(86.0),y(560.0),y(162.0)];
+        assert!(m.rect.iter().zip(expected).all(|(a,b)|(a-b).abs()<1.0),"machine {:?} expected {expected:?}",m.rect);
+        assert!(m.rect[0]>=cover.rect[0]&&m.rect[0]+m.rect[2]<=cover.rect[0]+cover.rect[2]);
+        let beam_or_card=rt.instances.iter().any(|i|i.params[1]!=rune::render::KIND_GLYPH
+            && i.rect.iter().zip(cover.rect).all(|(a,b)|(a-b).abs()<0.75) && i.border[3]>0.0);
+        assert!(!beam_or_card,"the transparent outer cover painted a border");
+    }
+}
+
+#[inline(never)]
+fn reference_home_window(width:f32,height:f32)->Box<Runtime<State>> {
+    let mut s=State::default();
+    super::home_reference_scene(&mut s);
+    s.demo=true;
+    s.browser.initialized=true;
+    s.window_focused=true;
+    let fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(width,height),Env::new(true,1.0),fonts));
+    for _ in 0..24 {rt.frame(0.1);}
+    rt
+}
