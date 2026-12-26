@@ -9,9 +9,19 @@ fn in_child(name: &str) -> bool {
     if std::env::var(CHILD).as_deref() == Ok(name) { return false; }
     let exact = format!("{}::{name}", module_path!());
     let exact = exact.split_once("::").map_or(exact.as_str(), |(_, rest)| rest);
+    let root = std::env::temp_dir().join(format!("locust-walk-b1-{}-{}",
+        std::process::id(), TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    // Both sources of the app's local profile must refer to this fixture:
+    // native::store uses the hook, native::load_looks uses Store::local.
+    // Set the child's environment before it starts, never mutate the harness.
+    let _cleanup = Dirs(root.clone());
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", exact, "--nocapture"])
-        .env(CHILD, name).output().unwrap();
+        .env(CHILD, name)
+        .env("LOCUST_TEST_JOB242_B1_PROFILE", &root)
+        .env("LOCUST_NATIVE_DATA", root.join("native"))
+        .env("LOCUST_ELECTRON_DATA", root.join("electron"))
+        .output().unwrap();
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
         "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     true
@@ -19,8 +29,7 @@ fn in_child(name: &str) -> bool {
 
 #[inline(never)]
 fn fixture(mode: &str, scenario: &str) -> (Dirs, Store, native::hooks::Guard, Box<Runtime<State>>) {
-    let root = std::env::temp_dir().join(format!("locust-walk-b1-{}-{}",
-        std::process::id(), TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let root = PathBuf::from(std::env::var_os("LOCUST_TEST_JOB242_B1_PROFILE").expect("isolated child profile"));
     std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
     std::fs::create_dir_all(root.join("work")).unwrap();
     let store = Store::new(root.join("native"), root.join("electron")).unwrap();
@@ -388,9 +397,11 @@ fn change_look(keyboard: bool) {
     activate(&mut rt,"team-hue-rose",keyboard);
     assert_eq!(crate::look_picker::tests::checked_in(&rt,"team-hues"),["Rose"]);
     activate(&mut rt,"team-save",keyboard);
+    let saved=locust_core::people::team(&store).unwrap()["teammates"][0].clone();
+    assert!(!rt.state.people_panel.form_open, "Save refusal: {}", rt.state.people_panel.error);
+    assert_eq!(saved["hue"],json!("rose"), "the real Save did not keep the chosen look");
     pump(&mut rt,"saved edit",|s|!s.people_panel.form_open && s.looks.get("tm_codec").is_some_and(|l|l.hue=="rose"));
     settle(&mut rt);
-    let saved=locust_core::people::team(&store).unwrap()["teammates"][0].clone();
     assert_eq!(saved["teammateId"],json!("tm_codec"));
     assert_eq!(saved["hue"],json!("rose"));
     assert_eq!(saved["avatar"]["bot"],json!({"shape":"ghost","face":"mouth","screen":false}));
