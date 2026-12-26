@@ -1269,7 +1269,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .gap(6.0)
         .center_y()
         .fill(l.c("bg-raised-2"))
-        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card"))
+        .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-card")).border_layout()
         .child(
             text(format!("{picked} of {total} teammate{plural} · each answers on its own model"))
                 .key("room-create-summary")
@@ -1292,7 +1292,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .max_w(620.0)
         .radius(l.t.px("radius-card"))
         .fill(l.c("bg-raised"))
-        .border(1.0, l.c("border-card"))
+        .border(1.0, l.c("border-card")).border_layout()
         .clip_rounded(l.t.px("radius-card"))
         .child(about)
         .child(fields)

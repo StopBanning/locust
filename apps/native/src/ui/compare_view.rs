@@ -5042,9 +5042,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .grow(1.0).flex_basis(220.0).min_w(0.0)
                 .min_h(34.0).max_h(7.0 * 18.0 + 16.0)
                 .px(11.0).py(7.0)
-                .radius(crate::look::shape::COMPARE_VIEW_CRITERION_INPUT)
-                .border(1.0, l.c("border-control"))
-                .fill(p.field)
+                .radius(l.t.px("radius-button"))
+                .border(1.0, l.c("border-card")).border_layout()
+                .fill(l.c("bg-raised"))
                 .color(p.text)
                 .on_edit(move |s: &mut State| s.compare.criteria.entry(criteria_id.clone()).or_insert_with(|| TextEdit::default().max_utf16(1000))),
         );
@@ -5651,7 +5651,15 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
     let words = active.and_then(|k| choices.iter().find(|one| &one.key == k))
         .map_or("No options", |one| one.label.as_str());
     let mut face = select_face(l, key, label, words, seen.is_some(), options.is_empty(), 0.0)
-        .max_w(340.0).border(1.0, l.c("border-control")).fill(l.c("bg-control"));
+        .max_w(340.0);
+    // CompareView.tsx:739–741, shell.css:10821–10829,14568–14580.
+    // The three judge pickers wear .lc-input, not the ordinary chip surface.
+    if index < ADD_MODEL_PICKER {
+        face=face.h(34.0).px(11.0).py(0.0).radius(l.t.px("radius-button"))
+            .border(1.0,l.c("border-card")).border_layout().fill(l.c("bg-raised"));
+    } else {
+        face=face.border(1.0,l.c("border-control")).fill(l.c("bg-control"));
+    }
     if options.is_empty() { return Some(face); }
 
     let compare_id = compare.to_owned();
