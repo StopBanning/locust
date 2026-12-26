@@ -111,3 +111,60 @@ fn a_compact_sequence_stays_text_until_closed_and_draws_both_messages() {
     press(&mut closed, "diagram-0/tab-code");
     assert!(shows(&closed, "A->>B: One; B->>A: Two"));
 }
+
+// ReplyDiagram.tsx:36–39,66–67; shell.css:16263–16308,23198–23204.
+// Measure the real mounted code tab: its own borderless viewport is capped
+// at 480, the words can scroll horizontally, and the language reserve is
+// 96 in addition to the pre's 12-point padding.
+#[test]
+fn job236_diagram_code_tab_has_its_own_scroll_cap_and_full_language_reserve() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let (mut rt,source)=job236_long_diagram_window();
+    assert!(rt.elements().iter().any(|e|e.role=="figure"&&e.label.as_deref()==Some("A diagram in this reply")));
+    let (x,y)=rt.find("diagram-0/tab-code").expect("actual diagram Code tab");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    for _ in 0..40 {rt.frame(0.05);}
+    let l=crate::look::controls::Look::new(false);
+    let els=rt.elements();
+    let frame=els.iter().find(|e|e.key.as_deref()==Some("diagram-0/code")).unwrap();
+    let scroll=els.iter().find(|e|e.key.as_deref()==Some("scroll")&&e.path.starts_with(&frame.path)).unwrap();
+    let words=els.iter().find(|e|e.text.as_deref().is_some_and(|t|t.trim_end()==source.as_str())).expect("the source as written");
+    let lang=els.iter().find(|e|e.text.as_deref()==Some("MERMAID")).expect("language corner");
+    let badge=&els[lang.parent.unwrap()];
+    assert_eq!((frame.fill,frame.border_width,frame.radius),(l.c("diff-surface"),0.0,0.0));
+    assert_eq!((scroll.rect[3],frame.rect[3]),(480.0,480.0));
+    assert_eq!(words.text_style,Some(crate::look::type_::REPLY_CODE));
+    assert_eq!(words.text_color,Some(l.c("text-secondary")));
+    assert!((words.rect[0]-scroll.rect[0]-12.0).abs()<0.75);
+    assert!((words.rect[1]-scroll.rect[1]-10.0).abs()<0.75);
+    assert!(words.rect[2]>scroll.rect[2]*2.0&&words.rect[3]>scroll.rect[3]);
+    assert!((badge.rect[1]-frame.rect[1]-6.0).abs()<0.75);
+    assert!((frame.rect[0]+frame.rect[2]-badge.rect[0]-badge.rect[2]-8.0).abs()<0.75);
+    assert!((lang.rect[0]-badge.rect[0]-7.0).abs()<0.75&&(lang.rect[1]-badge.rect[1]-2.0).abs()<0.75);
+    assert_eq!(lang.text_style,Some(crate::look::type_::REPLY_CODE_BADGE));
+    let code_rect=frame.rect;
+    let viewport=scroll.rect;
+    rt.wheel_xy(viewport[0]+viewport[2]/2.0,viewport[1]+viewport[3]/2.0,-100_000.0,0.0);
+    rt.frame(0.032);rt.frame(0.2);
+    let els=rt.elements();
+    let words=els.iter().find(|e|e.text.as_deref().is_some_and(|t|t.trim_end()==source.as_str())).unwrap();
+    let after=viewport[0]+viewport[2]-words.rect[0]-words.rect[2];
+    assert!((after-108.0).abs()<1.0,"actual trailing reserve {after}, source {:?}",words.rect);
+    assert_eq!(els.iter().find(|e|e.key.as_deref()==Some("diagram-0/code")).unwrap().rect,code_rect);
+    eprintln!("diagram source viewport {viewport:?}, actual source {:?}, trailing reserve {after}",words.rect);
+}
+
+#[inline(never)]
+fn job236_long_diagram_window()->(Box<rune::Runtime<(State,String)>>,String) {
+    // Valid flowchart with a long comment and enough comment lines to exceed
+    // the code viewport vertically. No provider and no hidden webview.
+    let mut source=String::from("graph LR\n  A --> B\n");
+    source.push_str(&format!("%% {}\n","long comment ".repeat(24).trim_end()));
+    for _ in 0..40 {source.push_str("%% Source line\n");}
+    let body=format!("Here is a diagram:\n\n```mermaid\n{source}```\n");
+    let s=State::default();
+    let mut rt=Box::new(rune::Runtime::with_text((s,body),|(s,body),_|crate::reply_actions::reply_markdown_for_tests(s,body,&Palette::new(false)),
+        (800.0,1800.0),rune::Env::new(false,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    (rt,source.trim_end().to_owned())
+}

@@ -58,7 +58,9 @@ pub(super) fn code(l: &Look, key: String, source: &str, language: Option<&str>, 
     let body = col().key(key).w_full().fill(l.c("diff-surface")).child(
         col().key("scroll").w_full().max_h(480.0).scroll_xy().child(
             // The badge stands over the top right corner; a long line ends before it.
-            col().px(12.0).py(10.0).pr(96.0).child(
+            // shell.css:16266,16306–16308: the 96pt code reserve is in
+            // addition to the pre's own 12pt padding, not instead of it.
+            col().px(12.0).py(10.0).pr(12.0 + if language.is_some() { 96.0 } else { 0.0 }).child(
                 text(source.to_owned()).font(type_::REPLY_CODE).color(p.secondary).selectable(true).no_wrap(),
             ),
         ),
@@ -66,7 +68,7 @@ pub(super) fn code(l: &Look, key: String, source: &str, language: Option<&str>, 
     body.children(language.map(|language| {
         col().pin(None, Some(6.0), Some(8.0), None).px(6.0).py(1.0)
             .radius(crate::look::shape::CODE_LANGUAGE_CHIP_CORNER)
-            .fill(l.c("bg-raised-2")).border(1.0, l.c("border-hairline"))
+            .fill(l.c("bg-raised-2")).border(1.0, l.c("border-hairline")).border_layout()
             .child(text(language.to_uppercase()).font(type_::REPLY_CODE_BADGE).color(p.muted))
     }))
 }
