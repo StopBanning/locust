@@ -118,6 +118,8 @@ pub(crate) struct PhoneAnywhereLink {
     relay_url: Option<String>,
     github_user: Option<Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>>,
     computer_name: Option<String>,
+    #[cfg(test)]
+    host_name: Option<fn() -> Option<String>>,
     open_browser: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     /// A test's WebSocket client under the real line to the relay, in place of NSURLSession's.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1373,13 +1375,15 @@ fn make_anywhere(s: &mut State) -> Option<PhoneAnywhere> {
     let relay_override = s.phone_anywhere_link.relay_url.clone();
     let connect = s.phone_anywhere_link.connector.clone().unwrap_or_else(|| default_connector(&s.phone_anywhere_link));
     let github_user = Some(s.phone_anywhere_link.github_user.clone().unwrap_or_else(|| Arc::new(locust_core::phone_anywhere::github_user)));
+    // Electron main/index.ts:10690,10938 both name os.hostname().
+    // Use the existing OS reader rather than depending on the shell that
+    // launched Locust. A Finder app need not inherit HOSTNAME.
     let computer_override = s.phone_anywhere_link.computer_name.clone();
+    let host_name: fn() -> Option<String> = locust_core::build_info::host_name;
+    #[cfg(test)]
+    let host_name = s.phone_anywhere_link.host_name.unwrap_or(host_name);
     let computer: Arc<dyn Fn() -> Option<String> + Send + Sync> = Arc::new(move || {
-        computer_override.clone().or_else(|| {
-            std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .ok()
-        })
+        computer_override.clone().or_else(host_name)
     });
     let desk: Arc<dyn DeskCallbacks> = desk_host(s, computer.clone());
     Some(PhoneAnywhere::new(PhoneAnywhereOptions {
@@ -3440,10 +3444,11 @@ mod tests {
         rt
     }
 
-    fn headless_window_pending(
+    #[inline(never)]
+    fn headless_state(
         store: locust_core::store::Store,
         link: impl FnOnce(&mut PhoneAnywhereLink),
-    ) -> rune::Runtime<State> {
+    ) -> State {
         let mut s = State::default();
         s.browser.initialized = true;
         s.engine = Some(Kind::Native);
@@ -3455,14 +3460,21 @@ mod tests {
         // test running beside this one, and their cards would be told (and withdrawn) here.
         s.phone_anywhere_link.desk_engine = Some(Arc::new(|| (Vec::new(), Vec::new())));
         link(&mut s.phone_anywhere_link);
+        s
+    }
+
+    fn phone_test_view(s: &State, cx: &mut rune::Cx<State>) -> El {
+        observe_system_theme(s,cx.system_dark());
+        if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() }
+    }
+
+    fn headless_window_pending(
+        store: locust_core::store::Store,
+        link: impl FnOnce(&mut PhoneAnywhereLink),
+    ) -> rune::Runtime<State> {
         let mut rt = rune::Runtime::new(
-            s,
-            |s, cx| {
-                observe_system_theme(s,cx.system_dark());
-                if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() }
-            },
-            (1200.0, 1400.0),
-            rune::Env::new(true, 1.0),
+            headless_state(store,link), phone_test_view,
+            (1200.0, 1400.0), rune::Env::new(true, 1.0),
         );
         rt.update(|s, tx| {
             crate::poll(s, 0.0, tx);
@@ -5790,6 +5802,48 @@ mod tests {
         assert_eq!(urls2.len(), 2, "expected second opened browser URL, got {urls2:?}");
         assert!(urls2[1].ends_with(".d"), "second desk_code URL must end with .d: {}", urls2[1]);
         assert!(rt.state.phone_anywhere.as_ref().and_then(|a| a.code.as_ref()).is_some_and(|c| c.desk));
+    }
+
+    // main/index.ts:10690,10938: both receipts name the OS host, not a
+    // shell environment variable that a Finder launch need not inherit.
+    #[inline(never)]
+    fn named_computer_runtime(store: locust_core::store::Store, relay: &FakeRelay) -> Box<rune::Runtime<State>> {
+        let connector = relay.connector();
+        let state = headless_state(store, move |link| {
+            link.set_test_relay(connector, "https://relay.test", None);
+            link.host_name = Some(|| Some("Made-up workstation".into()));
+            link.set_test_open_browser(Arc::new(|_| {}));
+        });
+        Box::new(rune::Runtime::new(state, phone_test_view, (1200.0, 1400.0), rune::Env::new(true, 1.0)))
+    }
+
+    #[test]
+    fn job238_the_phone_sign_in_and_browser_hello_name_the_os_host() {
+        let (_root, store) = temp_store("phone-host-name");
+        let relay = FakeRelay::new();
+        let mut rt = named_computer_runtime(store, &relay);
+        rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+        rt.frame(0.0);
+        pump_until(&mut rt, "saved phone state receipt", |s| !s.phone_anywhere_link.phone_busy());
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+
+        // The actual Settings button asks the fake relay to open sign-in.
+        click_key(&mut rt, "phone-github-btn");
+        pump_until(&mut rt, "phone request receipt", |s| !s.phone_anywhere_link.phone_busy());
+        {
+            let frames = relay.frames.lock().unwrap();
+            let name = frames.iter().find(|f| f["t"] == "github-open").and_then(|f| f["name"].as_str());
+            assert_eq!(name, Some("Made-up workstation"), "the sign-in names this computer");
+        }
+
+        // A sealed hello through the paired browser's separate consumer
+        // gets the same host name, before taking the window or sending.
+        let browser = pair_desk_browser(&mut rt, &relay);
+        desk_frame(&relay, &browser, 1, serde_json::json!([{ "kind":"hello", "id":"os-name" }]));
+        pump_until(&mut rt, "the sealed hello", |_| job219_desk_answer(&relay, &browser, "os-name").is_some());
+        let answer = job219_read_value(&relay, &browser, "os-name");
+        assert_eq!(answer["computer"], "Made-up workstation", "the browser names this same computer");
     }
 
     #[test]
