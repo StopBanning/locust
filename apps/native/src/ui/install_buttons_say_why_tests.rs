@@ -295,5 +295,15 @@ fn job231_home_checking_and_missing_dots_keep_distinct_drawn_states() {
     assert!(words(&rt).contains("ready to install"));
     rt.set_system_reduced_motion(true);
     rt.frame(0.016);
-    assert!(dot(&rt,"agents-checking-dot-codex").loop_phase.is_none());
+    // Rune retains the previous loop registration in ElementInfo (elements.rs:330–334),
+    // but the reduced-motion policy samples a static pose. Test the drawn dot, not
+    // whether this bookkeeping entry has been evicted.
+    let resting = dot(&rt,"agents-checking-dot-codex");
+    assert!(!resting.moving);
+    for _ in 0..12 { rt.frame(0.1); }
+    let later = dot(&rt,"agents-checking-dot-codex");
+    assert!(!later.moving);
+    assert_eq!(later.rect, resting.rect);
+    assert_eq!(later.opacity, resting.opacity);
+    assert_eq!(later.fill, resting.fill);
 }
