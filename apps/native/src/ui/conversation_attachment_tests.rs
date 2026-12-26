@@ -376,30 +376,31 @@ fn the_tiles_last_24_points_take_the_file_off_and_open_nothing() {
 #[test]
 fn only_the_part_under_the_pointer_lights_up() {
     // A group's colour is put on as its words are painted: the glyphs carry it, the element keeps its resting one.
-    let lit = |rt: &rune::Runtime<State>, key: &str, bright: rune::Color| {
+    let inks = |rt: &rune::Runtime<State>, key: &str| {
         let [x, y, w, h] = node(rt, key).rect;
         rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH)
             .filter(|i| {
                 let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
                 (x..x + w).contains(&cx) && (y..y + h).contains(&cy)
             })
-            .any(|i| [bright.premul(1.0), bright.premul_srgb(1.0)].iter().any(|b| (0..4).all(|k| (i.fill[k] - b[k]).abs() < 0.01)))
+            .map(|i| i.fill).collect::<Vec<_>>()
     };
     for dark in [true, false] {
         let s = window(Some(CA), "", &["notes.md"]).state;
         let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(dark, 1.0));
         for _ in 0..3 { rt.frame(0.2); }
         let bright = crate::look::tokens(dark).color("text-primary");
-        let (x, y) = rt.find("remove-attachment-notes.md").unwrap();
-        rt.pointer_move(x, y);
-        for _ in 0..4 { rt.frame(0.2); }
-        assert!(lit(&rt, "remove-attachment-notes.md", bright), "the x lights");
-        assert!(!lit(&rt, "open-attachment-notes.md", bright), "the name stays quiet under the x");
-        let (x, y) = rt.find("open-attachment-notes.md").unwrap();
-        rt.pointer_move(x, y);
-        for _ in 0..4 { rt.frame(0.2); }
-        assert!(lit(&rt, "open-attachment-notes.md", bright), "the name answers for itself");
-        assert!(!lit(&rt, "remove-attachment-notes.md", bright), "the x stays quiet under the name");
+        let lit = |fills: &[[f32; 4]]| fills.iter().any(|fill| [bright.premul(1.0), bright.premul_srgb(1.0)].iter()
+            .any(|b| (0..4).all(|k| (fill[k] - b[k]).abs() < 0.01)));
+        let (x, open) = ("remove-attachment-notes.md", "open-attachment-notes.md");
+        for (over, quiet) in [(x, open), (open, x)] {
+            let (px, py) = rt.find(over).unwrap();
+            rt.pointer_move(px, py);
+            for _ in 0..60 { rt.frame(1.0 / 60.0); }
+            let seen = [over, quiet].map(|key| (key, node(&rt, key).hover, inks(&rt, key)));
+            assert!(lit(&seen[0].2), "{over} lights under the pointer, dark={dark}, {:?}: {seen:?}", bright.premul(1.0));
+            assert!(!lit(&seen[1].2), "{quiet} stays quiet beside it, dark={dark}: {seen:?}");
+        }
     }
 }
 
