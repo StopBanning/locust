@@ -472,7 +472,7 @@ fn static_reply_words(words:&str)->bool {
 
 /// Only recorded non-live kinds whose on-screen contents are known from
 /// their immutable record or the input/poll generation are retained.
-fn static_column_item(item:&ledger::Item)->bool {
+pub(crate) fn static_column_item(item:&ledger::Item)->bool {
     let ordinary_words=|words:&str|!words.contains("![") && !words.contains("~~~")
         && !words.contains("```") && !words.contains('$') && !words.contains('<')
         && locust_core::reply_pictures::reply_picture_links(words).is_empty();

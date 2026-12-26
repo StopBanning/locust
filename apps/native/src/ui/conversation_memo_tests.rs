@@ -88,19 +88,33 @@ fn key(rt:&mut rune::Runtime<State>,key:rune::Key){rt.key(key.into());rt.frame(T
 
 #[derive(Debug,PartialEq,Eq)]
 struct Scene {tree:String,paint:String,pages:String,register:(bool,bool)}
-/// Every instance as it is, except where a picture sits in the shared picture sheet: that depends on which picture was
+/// Every instance as it is, except where a picture sits in the shared picture sheets: that depends on which picture was
 /// decoded first, not on what is drawn. Each place counts as the order its picture is first drawn in, so one picture
-/// standing in for another still shows.
-fn drawn_instances(rt:&rune::Runtime<State>)->Vec<rune::render::Instance>{
-    let mut places:Vec<[u32;2]>=Vec::new();
-    rt.instances.iter().copied().map(|mut i|{
+/// standing in for another still shows. A place is a sheet and a corner: a large picture has a sheet of its own.
+fn drawn_instances(rt:&rune::Runtime<State>)->Vec<rune::render::Instance>{places_by_order(&rt.instances)}
+fn places_by_order(instances:&[rune::render::Instance])->Vec<rune::render::Instance>{
+    let mut places:Vec<[u32;3]>=Vec::new();
+    instances.iter().copied().map(|mut i|{
         if i.params[1]==rune::render::KIND_IMAGE{
-            let place=[i.uv[0].to_bits(),i.uv[1].to_bits()];
+            let place=[i.params[0].to_bits(),i.uv[0].to_bits(),i.uv[1].to_bits()];
             let at=places.iter().position(|p|*p==place).unwrap_or_else(||{places.push(place);places.len()-1});
-            i.uv[0]=at as f32;i.uv[1]=0.0;
+            i.params[0]=0.0;i.uv[0]=at as f32;i.uv[1]=0.0;
         }
         i
     }).collect()
+}
+#[test]
+fn a_picture_counts_the_same_wherever_the_sheets_put_it(){
+    let picture=|sheet:f32,x:f32|{
+        let mut i=rune::render::Instance{rect:[0.0;4],fill:[0.0;4],border:[0.0;4],radii:[0.0;4],params:[0.0;4],uv:[0.0;4],clip:[0.0;4],fade:[0;4]};
+        i.params=[sheet,rune::render::KIND_IMAGE,0.0,1.0];i.uv=[x,0.0,144.0,144.0];i
+    };
+    let said=|drawn:&[rune::render::Instance]|format!("{:?}",places_by_order(drawn));
+    // The large picture has the second sheet to itself. The face came first in one run and second in the other.
+    let face_first=said(&[picture(1.0,0.0),picture(0.0,0.0),picture(0.0,150.0)]);
+    let face_second=said(&[picture(1.0,0.0),picture(0.0,150.0),picture(0.0,0.0)]);
+    assert_eq!(face_first,face_second);
+    assert_ne!(face_first,said(&[picture(1.0,0.0),picture(0.0,0.0),picture(0.0,0.0)]),"one picture in the place of another");
 }
 fn scene(rt:&rune::Runtime<State>)->Scene{
     Scene{tree:format!("{:?}",rt.elements()),paint:format!("{:?}",drawn_instances(rt)),
@@ -231,6 +245,53 @@ fn job238_finished_file_links_reuse_and_their_receipt_changes_the_words(){
     assert_eq!(rt.state.file_view.as_ref().map(|(f,read)|(f.path.as_str(),read.as_ref().map(String::as_str))),
         Some(("revised.rs",Ok("made-up revised file"))));
 }
+/// What must be drawn afresh on every key: each row below is one a kept row turns into by a single change.
+#[test]
+fn rows_that_can_still_change_are_never_kept_between_two_letters(){
+    use ledger::{Item,Status,ToolDetail};
+    let mut wrong=Vec::new();
+    let mut check=|keep:bool,item:&Item,what:&str|if crate::messages::static_column_item(item)!=keep{wrong.push(what.to_owned());};
+    let patch=|path:&str,new:bool|{
+        let from=if new{"/dev/null".into()}else{format!("a/{path}")};
+        let head=if new{"new file mode 100644\n"}else{""};
+        let hunk=if new{"@@ -0,0 +1 @@\n+new words\n"}else{"@@ -1 +1 @@\n-old words\n+new words\n"};
+        locust_core::activity_entries::Patch{text:format!("diff --git a/{path} b/{path}\n{head}--- {from}\n+++ b/{path}\n{hunk}"),
+            added:1,removed:usize::from(!new),truncated:false}
+    };
+    let row=|name:&str,status:Status,summary:&str,detail:ToolDetail|Item::Tool{name:name.into(),status,summary:summary.into(),detail:Box::new(detail)};
+    let run=||ToolDetail{id:"one".into(),arguments:"printf fixture".into(),finished:true,..Default::default()};
+    let edit=|path:&str,new|ToolDetail{id:"one".into(),finished:true,patch:Some(patch(path,new)),..Default::default()};
+    let command=|status,detail|row("shell",status,"printf fixture",detail);
+
+    check(true,&command(Status::Done,run()),"a finished command");
+    check(false,&command(Status::Failed,run()),"a failed command");
+    check(false,&command(Status::Running,run()),"a running command");
+    check(false,&command(Status::Done,ToolDetail{background:true,..run()}),"a command left running in the background");
+    check(false,&command(Status::Done,ToolDetail{helper:true,..run()}),"a helper's row");
+    check(false,&command(Status::Done,ToolDetail{children:vec![command(Status::Done,run())],..run()}),"a row with rows of its own");
+
+    let changed=|path:&str,detail|row("file_change",Status::Done,path,detail);
+    check(true,&changed("fixture.rs",edit("fixture.rs",false)),"a counted change");
+    check(true,&changed("fixture.rs",edit("fixture.rs",true)),"a new code file");
+    for path in ["notes.md","rows.csv","page.html"]{
+        check(true,&changed(path,edit(path,false)),&format!("a change to {path}"));
+        check(false,&changed(path,edit(path,true)),&format!("a new {path} is shown as a page of its own"));
+    }
+    check(false,&changed("picture.png",edit("picture.png",false)),"a picture");
+    check(false,&changed("fixture.rs",ToolDetail{observed_edit:true,..edit("fixture.rs",false)}),"a change read from the folder");
+    check(false,&changed("fixture.rs",ToolDetail{patch:None,..edit("fixture.rs",false)}),"a change with no record of its lines");
+
+    let says=|text:&str,done|Item::Assistant{item_id:"reply".into(),text:text.into(),r#final:done};
+    check(true,&says("Plain words.",true),"plain words");
+    check(false,&says("Plain words.",false),"a reply still arriving");
+    check(true,&says("```sh\necho $HOME > out\n```",true),"a dollar and an angle bracket inside code");
+    for (text,what) in [("The sum is $x^2$.","an equation"),("A <b>word</b>.","HTML in the words"),("![Shot](shot.png)","a picture"),
+        ("```html\n<!doctype html><html><body>Fixture</body></html>\n```","a whole page, which runs in the reply")]{
+        check(false,&says(text,true),what);
+    }
+    assert!(wrong.is_empty(),"kept or redrawn wrongly: {wrong:?}");
+}
+
 #[test]
 fn job238_a_late_unknown_activity_never_inherits_the_old_eligibility(){
     let mut rt=window(1,false,"changed-file",true);
