@@ -251,3 +251,27 @@ fn job231_d_scout_save_and_cancel_are_the_boxed_and_quiet_controls() {
         assert!(rt.find(&format!("scout-{pair}-save")).is_none());
     }
 }
+
+// ScoutSetting.tsx:92,97,101,133–149,244–247; shell.css:25095,9095–9131.
+#[test]
+fn job233_scout_settings_controls_use_compact_control_seats() {
+    let l = crate::look::controls::Look::new(true);
+    let mut s=state();
+    s.scout.state.as_mut().unwrap().settings.teammate_id=Some("fixture".into());
+    let mut rt=settings(s);
+    let control = |rt:&rune::Runtime<State>,key:&str| rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    let look=control(&rt,"scout-setting-look-now");
+    let change=control(&rt,"scout-setting-change-model");
+    let expected=l.ty.control.line_px()+10.0;
+    for e in [&look,&change] {
+        assert!((e.target[3]-expected).abs()<0.6,"{:?}",e.target);
+        assert_eq!(e.fill,l.c("bg-control"));
+        assert_eq!(e.border,l.c("border-control"));
+    }
+    click_key(&mut rt,"scout-saw-open");
+    let hide=control(&rt,"scout-saw-hide"); let refresh=control(&rt,"scout-saw-refresh");
+    assert_eq!(hide.fill,l.c("bg-control"));
+    assert_eq!(refresh.fill,rune::Color::TRANSPARENT);
+    assert!((refresh.target[0]-hide.target[0]-hide.target[2]-4.0).abs()<0.6);
+    assert!((hide.target[3]-expected).abs()<0.6);
+}

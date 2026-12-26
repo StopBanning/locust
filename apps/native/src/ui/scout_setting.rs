@@ -290,11 +290,11 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
     sec = sec.child(
         row()
             .w_full()
-            .gap(8.0)
+            .gap(l.t.px("space-2")).mt(l.t.px("space-2"))
             .center_y()
             .flex_wrap()
             .child(
-                controls::button(l, "Hide", Tone::Neutral, false)
+                controls::quiet_control(l, "Hide", true, false)
                     .role("button")
                     .label("Hide")
                     .key("scout-saw-hide")
@@ -304,7 +304,7 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
                     }),
             )
             .child(
-                controls::button(l, "Refresh", Tone::Neutral, false)
+                controls::quiet_control(l, "Refresh", false, false)
                     .role("button")
                     .label("Refresh")
                     .key("scout-saw-refresh")
@@ -365,8 +365,8 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
                 let more = SCOUT_SAW_PAGE.min(total - shown);
                 let label = format!("Show {more} more");
                 sec = sec.child(
-                    controls::ghost_button(l, &label)
-                        .role("button")
+                    controls::quiet_control(l, &label, false, false)
+                        .mt(l.t.px("space-2")).self_start().role("button")
                         .label(label)
                         .key("scout-saw-more")
                         .on_press(|s: &mut State| {
@@ -392,7 +392,7 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
     use locust_core::scout_away::{ScoutAwaySet, ScoutAwayStatus};
     let (status, busy) = crate::phone_section::scout_away_view(s);
     let mut words = Vec::new();
-    let mut actions = row().mt(l.t.px("space-2")).gap(l.t.px("space-2")).center_y();
+    let mut actions = row().mt(l.t.px("space-2")).gap(l.t.px("space-2")).center_y().flex_wrap();
     let (on, can_switch) = match status {
         None => (false, false),
         Some(ScoutAwayStatus::Off { blocked, message }) => {
@@ -415,7 +415,7 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
             words.push(format!("Merge the pull request in {repo} to start. Locust notices once it is merged."));
             if let Some(message) = message { words.push(message.clone()); }
             let (repo, pr) = (repo.clone(), pr.clone());
-            actions = actions.child(controls::button(l, "Open the pull request", Tone::Neutral, false)
+            actions = actions.child(controls::quiet_control(l, "Open the pull request", true, false)
                 .key("scout-away-open-pr").on_press(move |s: &mut State| open_away_pr(s, &repo, &pr)));
             (true, true)
         }
@@ -427,11 +427,11 @@ fn away_line(s: &State, l: &Look, now: chrono::DateTime<FixedOffset>) -> El {
             if let Some(pr) = update {
                 words.push(format!("Merge the update in {repo}. The away look goes on as it was until then."));
                 let (repo, pr) = (repo.clone(), pr.clone());
-                actions = actions.child(controls::button(l, "Open the pull request", Tone::Neutral, false)
+                actions = actions.child(controls::quiet_control(l, "Open the pull request", true, false)
                     .key("scout-away-open-pr").on_press(move |s: &mut State| open_away_pr(s, &repo, &pr)));
             } else if *outdated {
                 words.push("A newer away look is ready: your own /locust comments reach your phone as you write them. It comes in by a pull request you merge.".into());
-                let mut update = controls::button(l, "Update it", Tone::Neutral, busy).key("scout-away-update");
+                let mut update = controls::quiet_control(l, "Update it", true, busy).key("scout-away-update");
                 if !busy {
                     update = update.on_press(|s: &mut State| crate::phone_section::set_scout_away(s, ScoutAwaySet::Update));
                 }
@@ -492,7 +492,7 @@ pub(super) fn section_at(
     let mut header_keys = row().gap(8.0).center_y();
     if on {
         let look_label = "Look now";
-        let mut look_btn = controls::button(l_ref(&l), look_label, Tone::Neutral, s.scout.looking || busy)
+        let mut look_btn = controls::quiet_control(l_ref(&l), look_label, true, s.scout.looking || busy)
             .role("button")
             .label(look_label)
             .key("scout-setting-look-now");
@@ -503,7 +503,7 @@ pub(super) fn section_at(
 
         if let Some(tid) = st.and_then(|st| st.settings.teammate_id.clone()) {
             header_keys = header_keys.child(
-                controls::button(&l, "Change its model", Tone::Neutral, false)
+                controls::quiet_control(&l, "Change its model", true, false)
                     .role("button")
                     .label("Change its model")
                     .key("scout-setting-change-model")
@@ -659,7 +659,7 @@ pub(super) fn section_at(
     if goal_dirty {
         goal_col = goal_col.child(
             row()
-                .gap(8.0)
+                .gap(l.t.px("space-2")).mt(l.t.px("space-2")).center_y().flex_wrap()
                 .child(
                     controls::quiet_control(&l, "Save", true, busy)
                         .role("button")
@@ -751,7 +751,7 @@ pub(super) fn section_at(
     if notes_dirty {
         notes_col = notes_col.child(
             row()
-                .gap(8.0)
+                .gap(l.t.px("space-2")).mt(l.t.px("space-2")).center_y().flex_wrap()
                 .child(
                     controls::quiet_control(&l, "Save", true, busy)
                         .role("button")
