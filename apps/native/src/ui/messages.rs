@@ -1699,12 +1699,12 @@ fn finished_turn_meta(
         // shell.css:12370–12373,15077–15097; Thread.tsx:682–688.
         let clipped = i != 0 && !has_separator && copy.is_none();
         let part_descent =
-            if clipped { 0.0 } else if has_separator { descent.max(body_descent) } else { descent };
+            if has_separator { descent.max(body_descent) } else { descent };
         let ink = if segment.tone.as_deref() == Some("amber") { "amber-text" } else { ordinary_ink };
         let words = text(shown).key(format!("{}/words", key.replace("/trace/", "/trace-words/"))).font(font).color(l.c(ink));
         let words = if i == 0 { words.no_wrap() } else { words.shrink().min_w(0.0).wrap() };
         let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone())
-            .child(words.mb(if clipped { 0.0 } else { part_descent - descent }));
+            .child(words.mb(part_descent - descent));
         if has_separator {
             part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/")))
                 .font(body).color(l.c("text-muted")).mb(part_descent - body_descent));
