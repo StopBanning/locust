@@ -212,3 +212,37 @@ fn job209_shell_output_copy_does_not_follow_a_conversation_switch() {
     rt.frame(0.05);
     assert_eq!(job209_copy_label(&rt), "Copy all 30 lines", "returning does not remount an obsolete receipt");
 }
+
+// ActivityCard.tsx:93–148, shell.css:13558–13641. The actual failed
+// command drawer has a separate output recess; expanded output has no emphasis.
+#[test]
+fn job232_failed_shell_output_brings_the_tail_forward_until_more_is_pressed(){
+    let mut s=crate::messages::tests_live_state();
+    s.demo=true;
+    let item=ledger::Item::Tool{
+        name:"shell".into(),summary:"npm test".into(),status:ledger::Status::Failed,
+        detail:Box::new(ledger::ToolDetail{id:"failure".into(),arguments:"npm test".into(),output:lines(1,30),
+            exit_code:Some(1),finished:true,..Default::default()})
+    };
+    let key=activity_drawer_key("sweep",&item);
+    s.activity_open.insert(key.clone(),true);
+    s.ledger.as_mut().unwrap().items=vec![item];
+    let mut rt=Box::new(rune::Runtime::new(s,|s,_|activity_item(&s.ledger.as_ref().unwrap().items[0],&Palette::new(true),s,"sweep"),(900.,800.),rune::Env::new(true,1.)));
+    rt.frame(0.);
+    let l=crate::look::controls::Look::new(true);
+    let all=rt.elements();
+    let box_=all.iter().find(|e|e.key.as_deref()==Some(format!("shell-output/{key}").as_str())).unwrap();
+    let head=all.iter().find(|e|e.text.as_deref()==Some(lines(1,8).as_str())).unwrap();
+    let tail=all.iter().find(|e|e.text.as_deref()==Some(lines(23,30).as_str())).unwrap();
+    assert_eq!(box_.fill,l.c("bg-raised-2"));
+    assert_eq!(head.text_color,Some(l.c("text-secondary")));
+    assert_eq!(tail.text_color,Some(l.c("text-primary")));
+    assert_eq!(tail.text_style.unwrap().size,11.5);
+    let more=all.iter().find(|e|e.key.as_deref()==Some(format!("fold/{key}/output").as_str())).unwrap();
+    assert!((more.rect[2]+16.+2.-box_.rect[2]).abs()<2.,"elision fills the output recess");
+    assert!(head.rect[1]<more.rect[1]&&more.rect[1]<tail.rect[1]);
+    job209_press(&mut rt,&format!("fold/{key}/output"));
+    let full=rt.elements().into_iter().find(|e|e.text.as_deref()==Some(lines(1,30).as_str())).unwrap();
+    assert_eq!(full.text_color,Some(l.c("text-secondary")));
+    assert!(rt.find(&format!("fold/{key}/output")).is_none());
+}

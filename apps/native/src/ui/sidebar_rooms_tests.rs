@@ -363,3 +363,20 @@ fn job231_project_menu_waits_for_hover_or_keyboard_focus() {
     rt.frame(0.016);
     assert!(rt.find("group-menu-panel-g_test").is_some());
 }
+
+// Sidebar.tsx:821–831 and shell.css:19913–19942: a quiet room title
+// reads like the ordinary conversation beside it, until hover or selection.
+#[test]
+fn job232_room_title_uses_quiet_ink_then_name_ink() {
+    let mut rt=Box::new(release_sidebar("completed"));
+    let l=crate::look::controls::Look::new(true);
+    let ink=|rt:&Runtime<State>|rt.elements().into_iter().find(|e|e.key.as_deref()==Some("sidebar-room-title-room_release")&&!e.exiting).unwrap().text_color;
+    assert_eq!(ink(&rt),Some(l.c("text-secondary")));
+    let (x,y)=rt.find("sidebar-room-room_release").unwrap();
+    rt.pointer_move(x,y);for _ in 0..12{rt.frame(0.05);}
+    assert_eq!(ink(&rt),Some(l.c("text-name")));
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    rt.pointer_move(0.,0.);for _ in 0..12{rt.frame(0.05);}
+    assert_eq!(ink(&rt),Some(l.c("text-name")));
+    assert!(matches!(rt.state.rooms.active,crate::room_screen::RoomView::Room(ref id) if id=="room_release"));
+}

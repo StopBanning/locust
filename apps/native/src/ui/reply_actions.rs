@@ -881,31 +881,21 @@ pub(super) fn live_reply_markdown_for_tests(s: &State, body: &str, p: &Palette) 
     reply_markdown(s, body, true, true, true, true, p)
 }
 
-/// Sizes a rasterised math PNG (drawn at 2x in `math_tex::render_png`) to its point dimensions so
-/// `Markdown`'s layout does not measure the image at full column width and push the reply off-screen (LIVE2 #1).
-pub(super) fn math_image_size(px: [u32; 2], max_w: f32) -> Option<(f32, f32)> {
+/// A displayed equation keeps its glyph dimensions, even when it is much
+/// wider than the reply. MathTex.tsx:31–33; shell.css:22392–22398:
+/// the equation scrolls within its own line, not the conversation.
+pub(super) fn math_image_size(px: [u32; 2]) -> Option<(f32, f32)> {
     let [pw, ph] = px;
-    if pw == 0 || ph == 0 {
-        return None;
-    }
-    let scale = 2.0_f32;
-    let mut w = pw as f32 / scale;
-    let mut h = ph as f32 / scale;
-    if w > max_w {
-        h *= max_w / w;
-        w = max_w;
-    }
-    Some((w, h))
+    if pw == 0 || ph == 0 { return None; }
+    Some((pw as f32 / 2.0, ph as f32 / 2.0))
 }
 
 fn math_image_el(image: &rune::Image, alt: &str) -> Option<El> {
-    let (w, h) = math_image_size(image.size()?, super::thread_view::THREAD_MAX)?;
-    Some(
-        el().role("image")
-            .label(if alt.is_empty() { "Math" } else { alt })
-            .size(w, h)
-            .pixels(image.pixels()),
-    )
+    let (w, h) = math_image_size(image.size()?)?;
+    Some(col().w_full().min_w(0.0).scroll_x().child(
+        el().role("image").label(if alt.is_empty() { "Math" } else { alt })
+            .size(w, h).pixels(image.pixels()),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq)]
