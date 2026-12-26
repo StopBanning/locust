@@ -15,6 +15,8 @@ const KNOWN_RUNTIMES: &[&str] = &[
     "muse",
     "kilo",
     "acp",
+    // Apple's on-device model (shared/runtimes.ts:25-27).
+    "apple",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

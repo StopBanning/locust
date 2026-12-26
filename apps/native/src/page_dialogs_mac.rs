@@ -91,8 +91,8 @@ pub(super) fn choose(view: &WKWebView, name: &str, tell: impl FnOnce(Option<Path
 
 /// Saves a file of the page's own folder where the person chooses: read as the page itself reads it, so what the preview
 /// never serves is never saved either.
-pub(super) fn save_own(view: &WKWebView, host: &Shared, address: &str) {
-    let answer = crate::invariants::lock(host).read_preview(address);
+pub(super) fn save_own(view: &WKWebView, host: &Shared, id: u64, mount: &str, address: &str) {
+    let answer = crate::invariants::lock(host).read_preview(id, mount, address);
     let Some((name, body)) = rules::own_file(address, answer) else { return };
     let host = host.clone();
     choose(view, &name, move |place| {

@@ -3,20 +3,23 @@ use locust_core::agents::{Auth, Found, Probe};
 use locust_core::engine::{ConversationRow, Model, Models};
 
 const FREE: &str = "Use a free model";
-const TARGET: &str = "launch-fixture";
+/// Home's box is nobody's (App.tsx:740): the teammate in the team never lends it an agent.
+const TARGET: &str = crate::LEDGER_TARGET;
 const MODEL: &str = "opencode/example-free";
 
 fn state(runtime: Option<&str>) -> State {
     let mut s = State::default();
     s.browser.initialized = true;
     s.scene_live_now_ms = Some(1_700_000_000_000);
-    s.settings_panel.agents = Some(vec![Found {
-        id: "opencode".into(), display_name: "OpenCode".into(), installed: true, ready: true,
+    let ready = |id: &str, name: &str| Found {
+        id: id.into(), display_name: name.into(), installed: true, ready: true,
         version: None, auth: Auth::NotApplicable, status: Probe::Ready, unsupported_note: None,
         through_cli: false, checking: false,
-    }]);
+    };
+    // `runtime` is what the box starts on: the first agent that is ready here.
+    s.settings_panel.agents = Some(runtime.map(|id| ready(id, "Claude Code")).into_iter().chain([ready("opencode", "OpenCode")]).collect());
     s.teammates.push(Teammate {
-        id: TARGET.into(), name: "Mira".into(), role: "Code & Migrations".into(),
+        id: "launch-fixture".into(), name: "Mira".into(), role: "Code & Migrations".into(),
         runtime: runtime.map(str::to_owned), model: None, account: None, busy: false,
         runs_in: "ask".into(), folder: None,
     });

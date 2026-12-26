@@ -55,6 +55,7 @@ pub const BACKED_UP_FILES: &[&str] = &[
     "usage-carried.jsonl",
     "issue-origins.json",
     "panel-runs.json",
+    "conversation-names.json",
     "appearance.json",
     crate::workspace_settings::READING_FONTS_FILE,
     "folder-cautions.json",

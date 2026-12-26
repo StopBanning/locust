@@ -36,7 +36,7 @@ impl El {
                 continue;
             }
             let at = t.pills.partition_point(|p| p.start < start);
-            t.pills.insert(at, PillChip { start, end, icon: st.icon, bg: st.bg, fg: st.fg, bare: None });
+            t.pills.insert(at, PillChip { start, end, icon: st.icon, bg: st.bg, fg: st.fg, bare: None, status: None });
         }
         t.spans = with_pill_colors(&t.spans, &t.pills);
         self
@@ -70,8 +70,45 @@ impl El {
         let at = t.pills.partition_point(|p| p.start < start);
         let InlineIcon { icon, image, size, gap, radius, color } = icon;
         let bare = Some(Box::new(BareIcon { size, gap, radius, image }));
-        t.pills.insert(at, PillChip { start, end, icon, bg: None, fg: color, bare });
+        t.pills.insert(at, PillChip { start, end, icon, bg: None, fg: color, bare, status: None });
         self
+    }
+}
+
+/// A non-interactive, atomic status badge in a paragraph. Geometry is
+/// supplied in points; the caller sets the label's font through its span.
+/// The optional trailing dot has its own size, gap and ink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InlineStatusStyle {
+    pub margin_before: f32,
+    pub padding: f32,
+    pub height: f32,
+    pub rise: f32,
+    pub bg: Color,
+    pub fg: Color,
+    pub dot: Option<(f32, f32, Color)>,
+}
+
+impl El {
+    /// A real inline status, neither a button nor a separate selection.
+    /// Its help and accessibility name describe the status, and its label
+    /// bytes are derived decoration rather than part of the copied text.
+    pub fn inline_status(mut self, range: Range<usize>, key: impl Into<String>,
+        said: impl Into<String>, style: InlineStatusStyle) -> Self {
+        if self.input.is_some() {return self;}
+        let Some(t) = &mut self.text else {return self;};
+        if t.redacted || range.start >= range.end || !t.content.is_char_boundary(range.start)
+            || !t.content.is_char_boundary(range.end) || t.content[range.clone()].contains('\n') ||
+            ![style.margin_before, style.padding, style.height, style.rise].iter().all(|v|v.is_finite()&&*v>=0.0)
+            || style.dot.is_some_and(|(size,gap,_)|!size.is_finite()||!gap.is_finite()||size<0.0||gap<0.0)
+            || t.pills.iter().any(|p|(p.start as usize)<range.end&&range.start<(p.end as usize)) {return self;}
+        let (start,end)=(range.start as u32,range.end as u32);
+        let at=t.pills.partition_point(|p|p.start<start);
+        t.pills.insert(at,PillChip{start,end,icon:None,bg:Some(style.bg),fg:Some(style.fg),bare:None,status:Some(style)});
+        t.spans=with_pill_colors(&t.spans,&t.pills);
+        let said=said.into();
+        t.secondary_spans.push(crate::Link::new(range.clone(),key).role("status").label(said.clone()).help(said));
+        self.uncopied(range)
     }
 }
 

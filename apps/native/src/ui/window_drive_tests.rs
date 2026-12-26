@@ -2732,6 +2732,27 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
     on_quit(&mut rt.state, &mut Tx::default());
 }
 
+/// The running window: its own list read asks for the name, and the row and the open conversation's title take it.
+#[test]
+fn a_listed_conversation_takes_a_short_name_while_the_window_runs() {
+    let (_dirs, store, mut rt) = window();
+    let _hook = native::hooks::install(store.clone(), None);
+    rt.state.auto_names.model = Some(|_| Some("receipt tax rounding".into()));
+    let ledger = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger).unwrap();
+    let first = "The PDF receipt rounds the tax per line instead of once per order, so totals are a cent off. Find it.";
+    write_synthetic_turn(&ledger, "mission_receipt", None, first, "Found it.", None, "2026-12-25T09:00:00.000Z");
+    rt.update(|s, _| {
+        s.layout_pref = "wide".into();
+        refresh_recent(s);
+    });
+    pump(&mut rt, "the short name", |s| crate::sidebar::recent_as_missions(s).iter().any(|m| m.title == "Receipt tax rounding"));
+    click(&mut rt, "recent-mission_receipt");
+    pump(&mut rt, "the conversation opened", |s| s.ledger.as_ref().is_some_and(|p| p.snapshot.tip == "mission_receipt" && !p.loading));
+    assert!(crate::sidebar::recent_as_missions(&rt.state).iter().all(|m| m.title == "Receipt tax rounding"), "open, it keeps the name");
+    on_quit(&mut rt.state, &mut Tx::default());
+}
+
 #[test]
 fn deleting_a_conversation_moves_every_turn_to_the_trash_and_an_electron_one_says_why_not() {
     let (dirs, store, mut rt) = window();
@@ -7320,10 +7341,18 @@ fn recent_routes_reach_the_picker_in_history_order_and_choose_their_runtime() {
     let codex=rt.presented("recent-model-codex-synthetic-model").unwrap().0;
     let claude=rt.presented("recent-model-claude-fable").unwrap().0;
     assert!(codex[1]<claude[1],"the newest route is first");
+    let said=|key:&str|rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap().label;
+    // Nobody has picked one yet, so no row is marked: a shortcut says only its name.
+    assert!(said("recent-model-codex-synthetic-model").is_some_and(|l|l.contains("synthetic-model")&&!l.contains("in use")));
+    assert!(said("recent-model-claude-fable").is_some_and(|l|!l.is_empty()&&!l.contains("in use")));
     assert!(text_in(&rt,"model-menu").iter().any(|t|t=="Recent"));
     click(&mut rt,"recent-model-claude-fable");
     assert_eq!(rt.state.picks["tm_codec"].runtime.as_deref(),Some("claude"));
     assert_eq!(rt.state.picks["tm_codec"].model,"fable");
+    if rt.presented("model-menu").is_none(){click(&mut rt,"model-chip");}
+    rt.frame(0.016);
+    let picked=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("recent-model-claude-fable")).unwrap().label;
+    assert!(picked.is_some_and(|l|l.ends_with(", in use")),"a screen reader hears which one was picked");
 }
 
 // main/torn-ledger.test.ts: the records' damage, read with the list, reaches the window and is said under it.

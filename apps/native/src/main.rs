@@ -265,6 +265,8 @@ mod prompt_rail;
 mod jump_to_bottom;
 #[path = "ui/time_marker.rs"]
 mod time_marker;
+#[path = "ui/auto_names.rs"]
+mod auto_names;
 #[path = "ui/conversation_list.rs"]
 mod conversation_list;
 #[path = "ui/view_memo.rs"]
@@ -350,6 +352,8 @@ mod link_open;
 mod folder_line_pick;
 #[path = "ui/named_project_send.rs"]
 mod named_project_send;
+#[path = "ui/reply_figure.rs"]
+mod reply_figure;
 #[path = "ui/reply_page_ui.rs"]
 mod reply_page_ui;
 #[path = "ui/file_view_page.rs"]
@@ -460,6 +464,14 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LEDGER_TARGET: &str = "@ledger";
+
+/// Who a message typed on Home goes to: nobody (App.tsx:740 `addressedTeammate`, "a plain conversation -- the same thing
+/// the home screen sends"). It runs on the agent the box shows, and `native::nobody` is what its turn is sent as.
+fn nobody() -> &'static Teammate {
+    static NOBODY: std::sync::LazyLock<Teammate> =
+        std::sync::LazyLock::new(|| Teammate { id: LEDGER_TARGET.into(), name: String::new(), ..native::nobody(None, None) });
+    &NOBODY
+}
 const CARRY_TARGET: &str = "@carry-models";
 
 mod ledger_warming;
@@ -520,9 +532,7 @@ fn active_matches(s: &State, teammate_id: &str, conversation_id: Option<&str>) -
             && (conversation_id.is_none()
                 || pane.conversation.conversation_id.as_deref() == conversation_id)
     } else {
-        s.teammates
-            .get(s.selected)
-            .is_some_and(|t| t.id == teammate_id)
+        s.teammates.get(s.selected).map_or(LEDGER_TARGET, |t| t.id.as_str()) == teammate_id
             && (conversation_id.is_none()
                 || s.conversations
                     .get(teammate_id)
@@ -1379,6 +1389,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
+    s.auto_names.set_waker(waker.clone());
     s.opening.set_waker(waker.clone());
     s.model_job.set_waker(waker.clone());
     s.picker_usage_job.set_waker(waker.clone());
@@ -1504,6 +1515,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         compare_view::recover_once_joined(s);
     }
     if startup && !cfg!(test) && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+        // App.tsx:2350,2980: a window opens with nobody picked and no conversation on screen, which is Home.
+        home_panel::show_home(s);
         home_panel::begin_startup_boot(s, std::env::args().any(|arg| arg == "--background"));
     }
     // No secrets stored in native yet → keeps_key false → note stays down. Never reads the keychain.
@@ -1548,7 +1561,11 @@ fn selected_conversation(s: &State) -> Option<(&Teammate, &Conversation)> {
     if let Some(pane) = &s.ledger {
         return Some((&pane.header, &pane.conversation));
     }
-    let teammate = s.teammates.get(s.selected)?;
+    let Some(teammate) = s.teammates.get(s.selected) else {
+        // A message sent from Home, on its way: nobody's, until its conversation has a name and opens as a ledger.
+        let flight = s.flight.as_ref().filter(|f| f.teammate_id == LEDGER_TARGET)?;
+        return Some((flight.header.as_ref()?, s.conversations.get(LEDGER_TARGET)?));
+    };
     Some((teammate, s.conversations.get(&teammate.id)?))
 }
 
@@ -1613,9 +1630,13 @@ fn composer_target(s: &State) -> Option<ComposerTarget<'_>> {
         Some(ComposerTarget { teammate, conversation: Some(conversation), ledger: s.ledger.as_ref(), page })
     } else {
         // Electron draws the box on every workroom screen, picked teammate or not (App.tsx:10838 `screen ===
-        // 'workroom'`; addressedTeammate, App.tsx:740, may be undefined). usize::MAX is "no one picked", which
-        // opening an unowned conversation leaves behind: Home must still have its box, on the fallback route.
-        let teammate = s.teammates.get(s.selected).or_else(|| s.teammates.first())?;
+        // 'workroom'`). Going Home lets go of whoever was picked (App.tsx onHome), so its message is nobody's: it needs
+        // no team at all, and never goes to whoever happens to be first in one. Nor does the box of a window with
+        // nobody picked, which a conversation nobody owns leaves behind: its words are not the first teammate's draft.
+        let teammate = match page {
+            pages::Page::Home => nobody(),
+            _ => s.teammates.get(s.selected).unwrap_or_else(|| nobody()),
+        };
         Some(ComposerTarget { teammate, conversation: None, ledger: None, page })
     }
 }
@@ -1816,6 +1837,10 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         .unwrap_or_else(|| default_composer_runtime(s));
     let mode = locust_core::approval::Mode::parse(&target.mode(s, runtime));
     let fresh_model = target.fresh_account_default(runtime);
+    if from_page && teammate_id == LEDGER_TARGET {
+        // Named by its agent, as Recent names a conversation nobody owns (`recent_header`).
+        header.name = engine::runtime_name(runtime).into();
+    }
     if header.runtime.is_none() {
         header.runtime = Some(runtime.to_owned());
     }
@@ -1830,6 +1855,11 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         // saved route, which is not the unaddressed route shown by Home.
         model: model.to_owned(), effort: None, runtime: None, account: None,
     }));
+    if from_page && teammate_id == LEDGER_TARGET && let Some(pick) = &pick {
+        // Nobody has no saved route to read while it starts: the chip goes on naming the model this went to.
+        if pick.model != locust_core::models::ACCOUNT_DEFAULT { header.model = Some(pick.model.clone()); }
+        if let Some(account) = &pick.account { header.account = account.clone(); }
+    }
     if from_page {
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
@@ -1839,6 +1869,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         s.picks.remove(&teammate_id);
         s.conversations.insert(teammate_id.clone(), Conversation::default());
         s.composer_mode = picked_mode.clone();
+        if teammate_id == LEDGER_TARGET {
+            s.selected = usize::MAX;
+        }
     }
     let comment_card = s.scout.pending_send_card_id.take().or_else(|| {
         s.scout
@@ -1933,6 +1966,13 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
             if let Some(teammate) = native_job {
                 let teammate = teammate
                     .ok_or_else(|| "That teammate is no longer in the team.".to_string())?;
+                // The window's own name for nobody is not an owner to record.
+                let teammate = if teammate.id == LEDGER_TARGET {
+                    let Teammate { runtime, model, account, folder, .. } = teammate;
+                    Teammate { account, folder, ..native::nobody(runtime, model) }
+                } else {
+                    teammate
+                };
                 // Files first, so the teammate starts on the folder as it was (0.502). All of them or none; a refusal
                 // is still an edit, and the note above the new turn says nothing was put back (0.512).
                 if let Some((folder, turns)) = &put_back {
@@ -2084,7 +2124,7 @@ fn native_thread_models(s: &State) -> Option<String> {
         return None;
     }
     let teammate = composer_target(s)?.teammate;
-    let runtime = teammate.runtime.as_deref()?;
+    let runtime = teammate.runtime.as_deref().unwrap_or_else(|| default_composer_runtime(s));
     if s.models.contains_key(&teammate.id) {
         return None;
     }
@@ -2120,8 +2160,10 @@ fn request_models(s: &mut State, id: String) {
     // On the native engine the list is this computer's own (models.rs), in the door's words, read off the UI thread.
     let native_list = s.engine == Some(Kind::Native);
     runtime_commands_ui::model_retry_superseded(s);
+    // A teammate with no agent yet has no agent of its own to list first: every agent here, as for nobody.
+    let unset = s.teammates.iter().any(|t| t.id == id && t.runtime.is_none());
     s.model_job.request(id, move |id| {
-        let teammate = if id == LEDGER_TARGET || id == CARRY_TARGET { None } else { Some(id.as_str()) };
+        let teammate = if unset || id == LEDGER_TARGET || id == CARRY_TARGET { None } else { Some(id.as_str()) };
         let result = if native_list {
             // The teammate's own agent first (its saved model and level), then every other agent installed here, as
             // Electron's RoutePicker lists them: a model of another agent moves this reply there.
@@ -2452,6 +2494,8 @@ fn tracking_error(s: &mut State, teammate_id: &str, message: &str) {
 fn target_index(s: &mut State, teammate_id: &str) -> Option<usize> {
     match s.teammates.iter().position(|t| t.id == teammate_id) {
         Some(index) => Some(index),
+        // A conversation started on Home is nobody's, and has nobody to have left the team.
+        None if teammate_id == LEDGER_TARGET && s.ledger.is_none() => Some(usize::MAX),
         None => {
             // Fix: removal cancels all local tracking, including landed stale results.
             tracking_error(
@@ -2796,7 +2840,12 @@ fn fresh_conversation(s: &mut State) {
         s.status = "Ready".into();
         s.status_tone = StatusTone::Muted;
     }
+    // With nobody picked and nothing on screen, the workroom is Home (App.tsx:10018-10078).
+    let goes_home = s.teammates.get(s.selected).is_none() && pages::is(s, pages::Page::Conversation);
+    if goes_home { pages::show_without_draft(s, pages::Page::Home); }
+    // Once, from the conversation left to the box now on screen: again, and Home's own words go under that conversation.
     switch_recent_draft(s, previous);
+    if goes_home { home_panel::show_home(s); }
     s.tagged.clear();
     s.handed_file_refusal = None;
 }
@@ -3998,6 +4047,11 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         send_away::named_project_refused(s, origin, &error);
                         send_away::cloud_refused_on_screen(s, origin, &error);
                     }
+                    if id == LEDGER_TARGET && s.ledger.is_none() && pages::is(s, pages::Page::Conversation) {
+                        // It never became a conversation, so there is none to stand in: back where it was typed. While
+                        // its flight still says whose box is on screen: without it the words just put back are lost.
+                        pages::show(s, pages::Page::Home);
+                    }
                     s.flight = None;
                     if let Some(pane) = s.ledger.as_mut() {
                         if pane.worker.is_none()
@@ -4030,7 +4084,12 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         changed = true;
     }
 
-    changed |= land_recent(s, tx, now);
+    if land_recent(s, tx, now) {
+        changed = true;
+        auto_names::look(s);
+    }
+    changed |= auto_names::poll(s);
+    home_panel::history_landed(s);
     changed |= send_away::reconcile_unconfirmed_stops(s);
 
     if let Some(result) = s.opening.take() {
@@ -4873,7 +4932,14 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
         .args(Vec::<String>::new())
         .accessory()
         .open_inactive()
-        .macos_window(rune::MacWindowOptions::default().level(-1))
+        // Behind every other window, where WebKit paints nothing: a picture of a web page needs it in sight.
+        .macos_window(rune::MacWindowOptions::default().level(if std::env::var_os("LOCUST_BENCH_IN_SIGHT").is_some() { 0 } else { -1 }))
+        .on_window(move |window| {
+            #[cfg(target_os = "macos")]
+            if real { browser_mac::attach(window); }
+            #[cfg(not(target_os = "macos"))]
+            let _ = window;
+        })
         .window_options(rune::WindowOptions {
             click_through: true,
             ..if real { window_glass::window_options(std::env::consts::OS) } else { Default::default() }

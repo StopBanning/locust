@@ -326,6 +326,19 @@ mod renderer_conversation_tests {
     }
     fn said(id: &str, key: &str, text: &str) -> QueuedRow { QueuedRow { text: text.into(), ..row(id, key) } }
     fn ids(rows: &[QueuedRow]) -> Vec<&str> { rows.iter().map(|r| r.id.as_str()).collect() }
+    // The rule's own answers. The window hands it only the run on screen (App.tsx:7355-7362, 0.551), so nobody waits for a
+    // run elsewhere; that is held in src/ui/queue_io_tests.rs.
+    // case: waits in the conversation it was typed in, for the busy run
+    #[test]
+    fn waits_in_the_conversation_it_was_typed_in_for_the_busy_run() {
+        assert_eq!(queue_home(None, Some("run_h"), Some("run_x"), true), (Some("run_x"), Some("run_h")));
+    }
+    // case: goes to their busy run when the thread on screen is not theirs, or there is none
+    #[test]
+    fn goes_to_their_busy_run_when_the_thread_on_screen_is_not_theirs_or_there_is_none() {
+        assert_eq!(queue_home(None, Some("run_h"), Some("run_gem"), false), (Some("run_h"), None));
+        assert_eq!(queue_home(None, Some("run_h"), None, false), (Some("run_h"), None));
+    }
     // case: is its own rows, in the order they were typed
     #[test]
     fn is_its_own_rows_in_the_order_they_were_typed() {

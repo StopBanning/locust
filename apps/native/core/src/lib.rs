@@ -130,6 +130,7 @@ pub mod command_guard;
 pub mod command_plain;
 pub mod command_reach;
 pub mod commit_draft;
+pub mod conversation_names;
 pub mod panel_runs;
 pub mod compare;
 pub mod compare_chart;
@@ -623,6 +624,8 @@ mod recorded_picker_tests;
 mod recorded_routes_tests;
 #[cfg(test)]
 mod recorded_words_tests;
+#[cfg(test)]
+mod recorded_steps_tests;
 #[cfg(test)]
 mod recorded_cost_tests;
 #[cfg(test)]

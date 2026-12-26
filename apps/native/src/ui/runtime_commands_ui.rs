@@ -154,11 +154,8 @@ fn catalogue_waiting_here(s: &State) -> Option<String> {
     }
     let id = crate::composer_target(s)?.teammate.id.as_str();
     let awaiting = s.settings_panel.agents.as_deref()?.iter().any(|agent| {
-        // status.ts:131–133 and shared/runtimes.ts:25–27. Apple is also
-        // a mission runtime, though route_at_start's unaddressed picker
-        // never selects it as a fresh default.
         agent.ready && agent.status == locust_core::agents::Probe::Ready
-            && (locust_core::route_at_start::is_mission_runtime(&agent.id) || agent.id == "apple")
+            && locust_core::route_at_start::is_mission_runtime(&agent.id)
             && !s.models.listed_runtime_has_models(id, &agent.id)
     });
     awaiting.then(|| id.to_owned())

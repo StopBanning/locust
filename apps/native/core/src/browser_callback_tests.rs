@@ -85,7 +85,9 @@ fn window(root: &Path, mode: &str) {
         h.add(Profile(Some("tm_two".into()))).unwrap();
         h.add(Profile(None)).unwrap();
         fs::write(root.join("two").join("index.html"), "other folder").unwrap();
-        let address = h.preview.url_for(&root.join("two").join("index.html"), Some(&root.join("two"))).unwrap();
+        let tab = h.tabs[2].id;
+        h.open_page(tab, &root.join("two").join("index.html"), &root.join("two")).unwrap();
+        let Some(crate::browser::Command::Load(address)) = h.tabs[2].commands.pop_front() else { panic!("no page") };
         h.tabs[2].url = address;
         h.workspace = Some(root.join("two"));
         if mode == "policy" { h.refusal = Some("The browser panel is off. Set by your organization.".into()); }

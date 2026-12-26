@@ -491,3 +491,13 @@ fn pull_link_cache_does_not_drop_unexpired_entries_early() {
     assert!(reader.read_address(&hot).is_some());
     assert_eq!(gh.calls(), calls_before, "unexpired entry must not be evicted before cache_for_ms");
 }
+
+#[test]
+fn the_drawn_link_pieces_retain_each_exact_authored_range() {
+    let original="é [read here](https://github.com/acme/app/issues/3) then https://github.com/acme/app/pull/42.";
+    let pieces=conversation_pieces_with_ranges(original);
+    let restored=pieces.iter().map(|(r,_)|&original[r.clone()]).collect::<String>();
+    assert_eq!(restored,original);
+    assert_eq!(pieces.iter().filter_map(|(r,p)|matches!(p,ConversationPiece::Link{..}).then_some(&original[r.clone()])).collect::<Vec<_>>(),
+        ["[read here](https://github.com/acme/app/issues/3)","https://github.com/acme/app/pull/42"]);
+}

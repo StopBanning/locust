@@ -1,6 +1,8 @@
 //! The Install a NOT INSTALLED row offers while npm cannot be run (Electron Screens.tsx `npmMissing`, index.ts
 //! `npmSeen`): pressed, it starts nothing, and the row says why in Electron's words, its line still there to copy. With
 //! npm there, or never asked, it installs as before; and an install that finishes drops the remembered answer.
+//!
+//! The row is GitHub Copilot's, which has no installer but npm's; what the three with one of their makers' do is at the end.
 use super::*;
 use locust_core::agents::{Auth, Probe};
 use locust_core::npm_check::NPM_MISSING;
@@ -10,11 +12,15 @@ fn window(npm: Option<bool>) -> rune::Runtime<State> {
 }
 
 fn window_at(npm: Option<bool>, width: f32, whole_settings: bool) -> rune::Runtime<State> {
+    window_of(("copilot", "GitHub Copilot"), npm, width, whole_settings)
+}
+
+fn window_of((id, name): (&str, &str), npm: Option<bool>, width: f32, whole_settings: bool) -> rune::Runtime<State> {
     NPM_STAND_IN.with(|c| c.set(npm));
     let mut s = State::default();
     s.settings_panel.agents = Some(vec![Found {
-        id: "opencode".into(),
-        display_name: "OpenCode".into(),
+        id: id.into(),
+        display_name: name.into(),
         installed: false,
         version: None,
         auth: Auth::NotApplicable,
@@ -51,7 +57,7 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
 }
 /// Whether the row's Install can be reached (a greyed control cannot be focused).
 fn install_offered(rt: &rune::Runtime<State>) -> bool {
-    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("agents-install-opencode")).expect("an Install on the row").focusable
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("agents-install-copilot")).expect("an Install on the row").focusable
 }
 fn words(rt: &rune::Runtime<State>) -> String {
     rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join(" | ")
@@ -66,8 +72,8 @@ fn shows_the_npm_line_only_where_the_row_has_no_working_install() {
     for (npm, shows_command) in [(Some(true), false), (Some(false), true)] {
         let rt = window(npm);
         assert_eq!(install_offered(&rt), !shows_command);
-        assert_eq!(rt.find("agents-copy-install-opencode").is_some(), shows_command);
-        assert_eq!(words(&rt).contains("npm install -g opencode-ai"), shows_command);
+        assert_eq!(rt.find("agents-copy-install-copilot").is_some(), shows_command);
+        assert_eq!(words(&rt).contains("npm install -g @github/copilot"), shows_command);
     }
     NPM_STAND_IN.with(|c| c.set(None));
 }
@@ -77,9 +83,9 @@ fn an_install_npm_cannot_run_starts_nothing_and_says_why() {
     let mut rt = window(Some(false));
     assert!(words(&rt).contains(NPM_MISSING), "{}", words(&rt));
     assert!(!install_offered(&rt), "Install is greyed");
-    press(&mut rt, "agents-install-opencode");
+    press(&mut rt, "agents-install-copilot");
     assert!(rt.state.agents_install.id.is_none() && !rt.state.agents_install_job.is_pending(), "nothing was started");
-    assert!(words(&rt).contains("npm install -g opencode-ai"), "the line is still there to run by hand: {}", words(&rt));
+    assert!(words(&rt).contains("npm install -g @github/copilot"), "the line is still there to run by hand: {}", words(&rt));
 }
 
 #[test]
@@ -88,8 +94,8 @@ fn with_npm_there_or_never_asked_install_runs_and_its_end_asks_npm_again() {
         let mut rt = window(npm);
         assert!(!words(&rt).contains(NPM_MISSING));
         assert!(install_offered(&rt));
-        press(&mut rt, "agents-install-opencode");
-        assert_eq!(rt.state.agents_install.id.as_deref(), Some("opencode"));
+        press(&mut rt, "agents-install-copilot");
+        assert_eq!(rt.state.agents_install.id.as_deref(), Some("copilot"));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while rt.state.agents_install.outcome.is_none() && std::time::Instant::now() < until {
             rt.update(|s, _| {
@@ -125,7 +131,7 @@ fn disabled_install_buttons_show_electrons_reason_when_hovered() {
         rt.invalidate();
         settle(&mut rt);
         assert!(!install_offered(&rt));
-        let (x, y) = rt.find("agents-install-opencode").unwrap();
+        let (x, y) = rt.find("agents-install-copilot").unwrap();
         rt.pointer_move(x, y);
         rt.frame(0.0);
         rt.frame(1.0);
@@ -149,7 +155,7 @@ fn settings_install_paints_the_runtime_button_instead_of_the_generic_control() {
     let l = crate::look::controls::Look::new(true);
     for missing in [false, true] {
         let mut rt = window(Some(!missing));
-        let key = "agents-install-opencode";
+        let key = "agents-install-copilot";
         let button = |rt: &rune::Runtime<State>| rt.elements().into_iter()
             .find(|e| e.key.as_deref() == Some(key)).unwrap();
         let ink = |rt: &rune::Runtime<State>| {
@@ -184,11 +190,11 @@ fn settings_places_install_beside_status_and_reports_progress_then_refusal() {
         let mut rt = window_at(Some(true), width, true);
         let (release, hold) = std::sync::mpsc::channel();
         rt.update(|s, _| {
-            s.agents_install.id = Some("opencode".into());
+            s.agents_install.id = Some("copilot".into());
             s.agents_install.started = Some(std::time::Instant::now());
             s.agents_install_job.request(hold, |hold| {
                 hold.recv().unwrap();
-                ("opencode".into(), Err(locust_core::agent_install::Failure {
+                ("copilot".into(), Err(locust_core::agent_install::Failure {
                     what: "npm could not reach the registry.".into(),
                     next: "Check this machine's connection and try again.".into(),
                     command: None, restart: false,
@@ -201,9 +207,9 @@ fn settings_places_install_beside_status_and_reports_progress_then_refusal() {
         rt.frame(0.0);
         let all = rt.elements();
         let get = |key| all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
-        let button = get("agents-install-opencode");
-        let progress = get("agents-install-line-opencode");
-        let tag = get("agents-status-opencode");
+        let button = get("agents-install-copilot");
+        let progress = get("agents-install-line-copilot");
+        let tag = get("agents-status-copilot");
         assert_eq!(button.parent, tag.parent);
         assert!(button.rect[0] >= tag.rect[0] + tag.rect[2]);
         assert!(progress.rect[0] + progress.rect[2] <= tag.rect[0]);
@@ -213,20 +219,20 @@ fn settings_places_install_beside_status_and_reports_progress_then_refusal() {
         rt.state.agents_install.clock.set_waker(std::sync::Arc::new(move || { let _ = tick.send(()); }));
         rt.update(|s, _| {
             s.agents_install.started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(2));
-            *s.agents_install.line.lock().unwrap() = "fetching opencode-ai".into();
+            *s.agents_install.line.lock().unwrap() = "fetching @github/copilot".into();
             s.agents_install.clock.request((), |()| ());
         });
         ticked.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         rt.update(|s, _| { poll(s); });
         rt.frame(0.0);
-        assert!(words(&rt).contains("2s · fetching opencode-ai"));
+        assert!(words(&rt).contains("2s · fetching @github/copilot"));
         release.send(()).unwrap();
         woke.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         rt.update(|s, _| { poll(s); });
         rt.settle_all();
         rt.frame(0.0);
         assert!(!rt.state.agents_install.clock.is_pending());
-        assert!(rt.find("agents-install-line-opencode").is_none());
+        assert!(rt.find("agents-install-line-copilot").is_none());
         let all = rt.elements();
         let get = |key| all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
         let list = get("agents-settings-list");
@@ -234,4 +240,52 @@ fn settings_places_install_beside_status_and_reports_progress_then_refusal() {
         assert!(refusal.rect[1] >= list.rect[1] + list.rect[3]);
         assert_eq!(refusal.text.as_deref(), Some("npm could not reach the registry. Check this machine's connection and try again."));
     }
+}
+
+/// Runs nothing: keeps what it was asked to.
+struct Kept(std::sync::Mutex<Vec<(String, Vec<String>)>>);
+impl locust_core::agent_install::Run for Kept {
+    fn run(&self, command: &str, args: &[String], on_line: &mut dyn FnMut(&str)) -> (Option<i32>, String) {
+        self.0.lock().unwrap().push((command.to_owned(), args.to_vec()));
+        on_line("Setting up Claude Code...");
+        (Some(0), String::new())
+    }
+}
+
+/// Electron installs with the npm it carries (main/bundled-npm.ts:1-20) where a computer has none. Here the maker's own
+/// installer does it, so a newcomer's Install works there too, and nothing on the row sends them for Node.
+#[cfg(not(windows))]
+#[test]
+fn with_no_npm_an_agent_whose_maker_has_an_installer_installs_all_the_same() {
+    for (id, name) in [("claude", "Claude Code"), ("codex", "Codex CLI"), ("opencode", "OpenCode")] {
+        let mut rt = window_of((id, name), Some(false), 1100.0, false);
+        let key = format!("agents-install-{id}");
+        let said = words(&rt);
+        assert!(!said.contains("Node.js") && !said.contains("npm"), "{said}");
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(&key) && e.focusable), "{name}");
+        // The line is there to read before it runs.
+        let (x, y) = rt.find(&key).unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        let line = locust_core::agents::maker_line(id).unwrap();
+        assert_eq!(rt.help_tooltip().unwrap().0, format!("Runs {name}\u{2019}s own installer: {line}"));
+
+        let kept: &'static Kept = Box::leak(Box::new(Kept(Default::default())));
+        struct Lent(&'static Kept);
+        impl locust_core::agent_install::Run for Lent {
+            fn run(&self, command: &str, args: &[String], on_line: &mut dyn FnMut(&str)) -> (Option<i32>, String) { self.0.run(command, args, on_line) }
+        }
+        let installer = locust_core::agent_install::Installer::new(std::sync::Arc::new(Lent(kept)), Box::new(|_| true), None, "macos");
+        use_installer(Box::leak(Box::new(installer)));
+        press(&mut rt, &key);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while rt.state.agents_install.outcome.is_none() && std::time::Instant::now() < until {
+            rt.update(|s, _| { poll(s); });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(rt.state.agents_install.outcome, Some((id.to_owned(), Ok(()))));
+        assert_eq!(*kept.0.lock().unwrap(), [("bash".to_owned(), ["-o", "pipefail", "-c", line].map(str::to_owned).to_vec())]);
+    }
+    set_npm_stand_in(None);
 }

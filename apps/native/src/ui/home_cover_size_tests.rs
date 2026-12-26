@@ -13,11 +13,21 @@ fn clamp() -> [f32; 3] {
 
 const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
 
-fn window(width: f32) -> Runtime<State> {
+fn window(width: f32) -> Box<Runtime<State>> {
     window_at(width, 800.0)
 }
 
-fn window_at(width: f32, height: f32) -> Runtime<State> {
+fn window_at(width: f32, height: f32) -> Box<Runtime<State>> {
+    let mut rt = unsettled(width, height);
+    for _ in 0..30 {
+        rt.frame(0.05);
+    }
+    rt
+}
+
+/// Built in a call of its own, so its state is not on the stack while the window is drawn.
+#[inline(never)]
+fn unsettled(width: f32, height: f32) -> Box<Runtime<State>> {
     let mut s = State::default();
     crate::apply_team(&mut s, vec![crate::Teammate {
         id: "tm_wren".into(), name: "Wren".into(), role: "Custom".into(), runtime: None, model: None, account: None,
@@ -27,11 +37,7 @@ fn window_at(width: f32, height: f32) -> Runtime<State> {
     s.window_focused = true;
     s.settings_panel.agents = Some(Vec::new());
     crate::pages::show(&mut s, crate::pages::Page::Home);
-    let mut rt = Runtime::new(s, crate::view, (width, height), Env::new(true, 1.0));
-    for _ in 0..30 {
-        rt.frame(0.05);
-    }
-    rt
+    Box::new(Runtime::new(s, crate::view, (width, height), Env::new(true, 1.0)))
 }
 
 // case: .lc-empty__inner takes the thread's width curve, 68% of the window between 760 and 840

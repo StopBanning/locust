@@ -208,7 +208,9 @@ fn roster_reads_electrons_shape_and_marks_what_native_cannot_run() {
         !supported(&team[3]),
         "no route yet: nothing to run natively"
     );
-    assert_eq!(team[3].role, "Custom");
+    assert_eq!((team[3].role.as_str(), team[3].runs_in.as_str()), ("Custom", ""));
+    let on_one = Teammate { runtime: Some("claude".into()), ..team[3].clone() };
+    assert!(supported(&on_one), "and runs on whichever agent its turn names");
     assert_eq!(team[4].runs_in, IN_LOCUST);
     assert!(!supported(&team[4]), "Gemini still runs in Locust for now");
 }

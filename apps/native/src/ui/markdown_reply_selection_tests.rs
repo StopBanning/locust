@@ -232,3 +232,38 @@ fn job207_shift_arrows_offer_the_keyboard_selected_words_once() {
     assert_eq!(rt.state.draft.text, "> The\n\nKeep these drafted words");
     assert!(rt.find("selection-ask").is_none());
 }
+
+/// The button offered for selected words takes the next Tab, once: Tab again goes on, and Shift+Tab never lands on it.
+#[test]
+fn tab_reaches_a_selections_button_once_and_shift_tab_passes_it() {
+    fn view(_: &(), _: &mut rune::Cx<()>) -> El {
+        let button = |key: &'static str| el().key(key).size(80., 24.).role("button").focusable(true).on_press(|_: &mut ()| {});
+        col().w_full().h_full().padding(10.).gap(10.)
+            .child(text("some words to select").key("words").font(crate::look::type_::BODY).selectable(true))
+            .child(button("before"))
+            .child(button("offered").keeps_text_selection().selection_action())
+            .child(button("after"))
+    }
+    let selected = || {
+        let mut rt = rune::Runtime::new((), view, (400., 300.), rune::Env::new(true, 1.));
+        rt.frame(0.);
+        let [x, y, _, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("words")).unwrap().rect;
+        rt.pointer_down(x + 1., y + h / 2.);
+        rt.frame(0.016);
+        rt.pointer_move(x + 60., y + h / 2.);
+        rt.frame(0.016);
+        rt.pointer_up(x + 60., y + h / 2.);
+        rt.frame(0.016);
+        assert!(rt.selected_text().is_some());
+        rt
+    };
+    let tab = |rt: &mut rune::Runtime<()>, shift| {
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods { shift, ..Default::default() } });
+        rt.frame(0.016);
+        rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+    };
+    let mut rt = selected();
+    assert_eq!(tab(&mut rt, false).as_deref(), Some("offered"));
+    assert_eq!(tab(&mut rt, false).as_deref(), Some("after"), "it does not hold the keyboard");
+    assert_ne!(tab(&mut selected(), true).as_deref(), Some("offered"), "backwards is ordinary navigation");
+}

@@ -20,8 +20,7 @@ pub fn commands_run(items: &[Item], finished: bool) -> CommandsRun {
             detail,
             ..
         } = i
-            && is_shell(name)
-            && !crate::activity_summary::is_edit(i)
+            && crate::steps_line::kind_of(name, detail) == crate::steps_line::Kind::Shell
             && !matches!(detail.runtime_status.as_str(), "refused" | "declined")
         {
             run.ran += 1;

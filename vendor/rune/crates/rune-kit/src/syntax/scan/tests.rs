@@ -306,6 +306,7 @@ fn ranges_are_ordered_and_on_char_boundaries() {
     let langs = [
         Lang::Js, Lang::Ts, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html,
         Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff,
+        Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile, Lang::Markdown, Lang::Powershell, Lang::Php, Lang::Ruby, Lang::Lua, Lang::Batch,
     ];
     for src in fixed.into_iter().chain(fuzz.iter().map(std::string::String::as_str)) {
         let end = coloured_len(src);
@@ -347,12 +348,12 @@ fn hostile_input_finishes_quickly_and_stays_bounded() {
     ];
     let t0 = std::time::Instant::now();
     for src in &inputs {
-        for lang in [Lang::Js, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html, Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff] {
+        for lang in [Lang::Js, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html, Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff, Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile, Lang::Markdown, Lang::Powershell, Lang::Php, Lang::Ruby, Lang::Lua, Lang::Batch] {
             let t = highlight(lang, src);
             assert!(t.len() <= MAX_TOKENS);
         }
     }
-    // 247 scans of ~32 KiB each; linear scanning takes milliseconds even in a debug build.
+    // Hundreds of scans of ~32 KiB each; linear scanning takes milliseconds even in a debug build.
     assert!(t0.elapsed().as_secs_f32() < 5.0, "{:?}", t0.elapsed());
 }
 
@@ -454,5 +455,81 @@ fn goldens() {
     for (lang, src, want) in GOLDENS {
         let want: Vec<(std::string::String, Syntax)> = want.iter().map(|&(t, k)| (t.to_owned(), k)).collect();
         assert_eq!(toks(*lang, src), want, "{lang:?}");
+    }
+}
+
+#[test]
+fn job230_c_family_languages_have_their_own_keywords_and_literals() {
+    // No alias to Rust/JavaScript: the language's own declarations and
+    // strings are recognized, while old JS/TS grammar remains unchanged.
+    has(Lang::C, "#include <stdio.h>\nint main(void) { return 1; } // note", &[("#include", Keyword), ("<stdio.h>", String), ("int", Type), ("main", Function), ("return", Keyword), ("1", Number), ("// note", Comment)]);
+    has(Lang::Cpp, "constexpr int n = 2; namespace app { auto s = R\"tag(a\"b)tag\"; }", &[("constexpr", Keyword), ("namespace", Keyword), ("R\"tag(a\"b)tag\"", String)]);
+    has(Lang::Csharp, "using System; public record Item(string name); var p = @\"C:\\tmp\"\"x\";", &[("using", Keyword), ("record", Keyword), ("string", Type), ("@\"C:\\tmp\"\"x\"", String)]);
+    has(Lang::Java, "@Override public int count() { return 2; }", &[("@Override", Keyword), ("public", Keyword), ("int", Type), ("count", Function)]);
+    has(Lang::Kotlin, "/* outer /* inner */ still */ suspend fun work(): Int { val x = 2 }", &[("/* outer /* inner */ still */", Comment), ("suspend", Keyword), ("fun", Keyword), ("work", Function), ("Int", Type), ("val", Keyword)]);
+    assert_eq!(kind_of(Lang::C,"namespace app", "namespace"), None);
+    assert_eq!(kind_of(Lang::Java,"suspend();", "suspend"), Some(Function));
+}
+
+#[test]
+fn job230_configuration_and_docker_have_their_own_syntax() {
+    has(Lang::Toml, "[package]\nname = 'app'\nversion = 1\nactive = true # note\nitems = [1,\n 2]\nmessage = \"\"\"long\ntext\"\"\"", &[("package", Type), ("name", Property), ("'app'", String), ("true", Number), ("# note", Comment), ("\"\"\"long\ntext\"\"\"", String)]);
+    has(Lang::Ini, "[core]\neditor = vim\npath=C:\\src\n; note\nactive = false", &[("core", Type), ("editor", Property), ("vim", String), ("C:\\src", String), ("; note", Comment), ("false", Number)]);
+    has(Lang::Dockerfile, "# stage\nFROM alpine:3\nRUN echo hi && \\\n  echo bye\nCMD [\"echo\", \"hello\"]", &[("# stage", Comment), ("FROM", Keyword), ("alpine:3", String), ("RUN", Keyword), ("echo", Function), ("CMD", Keyword), ("\"hello\"", String)]);
+    assert_eq!(count(Lang::Dockerfile, "RUN echo hi && \\\n  echo bye", "echo", Function), 2);
+}
+
+#[test]
+fn job230_new_aliases_name_the_same_scanner() {
+    for (name, lang) in [(" c++ ", Lang::Cpp), ("cc", Lang::Cpp), ("hpp", Lang::Cpp), ("h", Lang::C), ("cs", Lang::Csharp), ("C#", Lang::Csharp), ("kt", Lang::Kotlin), ("docker", Lang::Dockerfile), ("cfg", Lang::Ini), ("conf", Lang::Ini), ("console", Lang::Shell)] {
+        assert_eq!(Lang::from_name(name), Some(lang), "{name}");
+    }
+}
+
+#[test]
+fn job230_markdown_source_keeps_delimiters_and_code() {
+    let src = "# Head\n- **bold** and *italic* with `x` and [link](https://example.invalid)\n2. list\n> quote\n\n```rust\nfn main() {}\n```\nplain _unterminated";
+    has(Lang::Markdown,src,&[("# Head",Keyword),("-",Punctuation),("**bold**",Keyword),("*italic*",Keyword),("`x`",String),("[link](",Property),("https://example.invalid)",String),("2.",Punctuation),(">",Punctuation),("```",Punctuation),("rust",Type),("fn main() {}",String)]);
+    assert_eq!(kind_of(Lang::Markdown,src,"_unterminated"),None);
+    assert_eq!(toks(Lang::Markdown,"an_unmarked_word \\*not emphasis"),vec![]);
+    has(Lang::Markdown,"~~~\n# plain in fence\n~~~\n# Head",&[("# plain in fence",String),("# Head",Keyword)]);
+    has(Lang::Markdown,"before ``a`b`` after",&[("``a`b``",String)]);
+}
+
+#[test]
+fn job230_powershell_source_has_its_own_quoting() {
+    let src = "# note\n<# comment #> if ($env:PATH -ne $null) { Get-Item -Path 'can''t' ; Write-Host \"hi $name `\"!\" }\n@'\n# literal\n'@";
+    has(Lang::Powershell,src,&[("# note",Comment),("<# comment #>",Comment),("if",Keyword),("$env:PATH",Property),("-ne",Keyword),("$null",Number),("Get-Item",Function),("-Path",Parameter),("'can''t'",String),("Write-Host",Function),("\"hi ",String),("$name",Property),(" `\"!\"",String),("@'\n# literal\n'@",String)]);
+    has(Lang::Powershell,"$x = 3; FOREACH ($item in $items) { Write-Host '$literal' }",&[("$x",Property),("3",Number),("FOREACH",Keyword),("'$literal'",String)]);
+    assert_eq!(kind_of(Lang::Powershell,"`# not comment","# not comment"),None);
+}
+
+#[test]
+fn job230_new_raw_language_names_and_caps() {
+    for (name, lang) in [("powershell",Lang::Powershell),("ps1",Lang::Powershell),("pwsh",Lang::Powershell),("ps",Lang::Powershell),("markdown",Lang::Markdown),("md",Lang::Markdown)] {
+        assert_eq!(Lang::from_name(name),Some(lang));
+        let src = "${é\n`é` **x** [link](x)\n".repeat(5000);
+        let got=highlight(lang,&src);
+        assert!(got.len()<=MAX_TOKENS);
+        assert!(got.iter().all(|&(a,b,_)| src.is_char_boundary(a as usize) && src.is_char_boundary(b as usize) && b as usize<=MAX_SOURCE));
+        assert!(got.windows(2).all(|pair| pair[0].1<=pair[1].0));
+    }
+}
+
+#[test]
+fn job230_php_and_ruby_have_distinct_code_and_comments() {
+    has(Lang::Php,"<p><?= $title ?></p>\n<?php function render($id) { /* note */ return true; } // done",&[("p",Keyword),("<?=",Keyword),("$title",Property),("?>",Keyword),("<?php",Keyword),("function",Keyword),("render",Function),("$id",Property),("/* note */",Comment),("return",Keyword),("true",Number),("// done",Comment)]);
+    has(Lang::Php,"$item = 'value'; new Item(); # note",&[("$item",Property),("'value'",String),("new",Keyword),("Item",Type),("# note",Comment)]);
+    has(Lang::Ruby,"=begin\ntext\n=end\nclass Item\ndef save(item)\n  @item = :value # note\n  return nil\nend\nend",&[("=begin\ntext\n=end",Comment),("class",Keyword),("Item",Type),("def",Keyword),("save",Function),("@item",Property),(":value",Property),("# note",Comment),("return",Keyword),("nil",Number)]);
+    assert_eq!(kind_of(Lang::Ruby,"x // y","// y"),None);
+}
+
+#[test]
+fn job230_lua_and_batch_have_their_own_variables_and_comments() {
+    has(Lang::Lua,"--[=[long\ncomment]=]\nlocal s = [==[text ]] here]==]\nfunction call(x) return nil end",&[("--[=[long\ncomment]=]",Comment),("local",Keyword),("[==[text ]] here]==]",String),("function",Keyword),("call",Function),("return",Keyword),("nil",Number)]);
+    has(Lang::Batch,"@echo off\nREM note\n:: note\n:again\nset name=%USERPROFILE%\necho !name! %1 %%a %~dp0\necho \"hi %name%\" ^& more",&[("echo",Function),("REM note",Comment),(":: note",Comment),(":again",Type),("set",Function),("%USERPROFILE%",Property),("!name!",Property),("%1",Property),("%%a",Property),("%~dp0",Property),("\"hi ",String),("%name%",Property),("\"",String)]);
+    assert_eq!(kind_of(Lang::Batch,"echo ^& more","&"),None);
+    for (name,lang) in [("php",Lang::Php),("ruby",Lang::Ruby),("rb",Lang::Ruby),("lua",Lang::Lua),("bat",Lang::Batch),("cmd",Lang::Batch),("batch",Lang::Batch)] {
+        assert_eq!(Lang::from_name(name),Some(lang));
     }
 }

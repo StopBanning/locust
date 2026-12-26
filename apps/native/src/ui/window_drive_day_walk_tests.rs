@@ -226,7 +226,7 @@ fn a_send_still_pending_keeps_its_sidebar_row_and_running_count_under_settings()
     rt.frame(0.032);
     rt.frame(0.048);
     assert!(rt.state.sending.is_pending(), "the send's answer is held");
-    assert!(rt.find("conversation-open-pending:codec").is_some(), "before Settings: the starting row is drawn in the sidebar");
+    assert!(rt.find("conversation-open-pending:@ledger").is_some(), "before Settings: the starting row is drawn in the sidebar");
     assert!(rt.find("titlebar-running").is_some(), "before Settings: the title bar says it is running. On screen: {:?}", drawn(&rt));
     // Electron Composer.tsx:3003 (af9822642): the model chip is disabled during handoff's starting phase.
     // No conversation/run receipt exists in this intentionally held send, so the same press does not open it yet.
@@ -258,7 +258,7 @@ fn a_send_still_pending_keeps_its_sidebar_row_and_running_count_under_settings()
     assert!(rt.state.sending.is_pending(), "the send is still pending under Settings");
     let texts = drawn(&rt);
     assert!(!texts.iter().any(|t| t == "No recent conversations."), "under Settings: the sidebar says nothing is listed. On screen: {texts:?}");
-    assert!(rt.find("conversation-open-pending:codec").is_some(), "under Settings: the starting row is still drawn. On screen: {texts:?}");
+    assert!(rt.find("conversation-open-pending:@ledger").is_some(), "under Settings: the starting row is still drawn. On screen: {texts:?}");
     assert!(rt.find("titlebar-running").is_some(), "under Settings: the title bar still says it is running. On screen: {texts:?}");
     rt.state.sending.cancel();
 }

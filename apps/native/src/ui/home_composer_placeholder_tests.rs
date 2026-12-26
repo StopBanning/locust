@@ -41,15 +41,15 @@ fn fresh_home_does_not_show_the_fallback_route_as_a_picked_teammate() {
         s.conversations.get_mut("scout").unwrap().conversation_id = Some("earlier_scout".into());
     });
     let target = composer_target(&rt.state).unwrap();
-    assert_eq!((target.teammate.id.as_str(), target.conversation_id()), ("codec", None));
+    assert_eq!((target.teammate.id.as_str(), target.conversation_id()), (LEDGER_TARGET, None));
     says(&rt, "Write a message…");
 }
 
 // case: App.tsx:4222–4233; the workroom can have a fallback route without an addressed teammate.
 #[test]
-fn home_keeps_its_route_without_addressing_the_roster_selection() {
+fn home_does_not_address_the_roster_selection() {
     let rt = home(|s| s.selected = 2);
-    assert_eq!(composer_target(&rt.state).unwrap().teammate.id, "scout");
+    assert_eq!(composer_target(&rt.state).unwrap().teammate.id, LEDGER_TARGET);
     says(&rt, "Write a message…");
 }
 
@@ -57,7 +57,14 @@ fn home_keeps_its_route_without_addressing_the_roster_selection() {
 #[test]
 fn home_keeps_its_message_box_when_no_teammate_is_picked() {
     let rt = home(|s| s.selected = usize::MAX);
-    assert_eq!(composer_target(&rt.state).unwrap().teammate.id, "codec");
+    assert_eq!(composer_target(&rt.state).unwrap().teammate.id, LEDGER_TARGET);
+    says(&rt, "Write a message…");
+}
+
+// App.tsx:10838: the box is on the workroom screen whether there is a team or not. A new person has none.
+#[test]
+fn home_has_its_message_box_with_no_team_at_all() {
+    let rt = home(|s| { s.teammates.clear(); s.conversations.clear(); });
     says(&rt, "Write a message…");
 }
 
@@ -73,17 +80,13 @@ fn codec_busy(s: &mut State) {
     s.mission_owners.insert("live_codec".into(), "codec".into());
 }
 
-// case: Electron 3f8b2e0b2 Composer.tsx:1154–1156, App.tsx:11081–11087; the invitation names the busy recipient.
+// Electron 3f8b2e0b2 App.tsx:7362: only a run on screen makes a message wait, and Home has none, so somebody working
+// elsewhere changes nothing in its invitation, nor do words waiting for them.
 #[test]
-fn the_home_invitation_queues_for_the_named_busy_teammate() {
+fn the_home_invitation_does_not_queue_for_a_teammate_working_elsewhere() {
     let rt = home(codec_busy);
-    assert!(composer_queue_waiting(&rt.state));
-    says(&rt, "Say what is next — it goes to Codec when this finishes…");
-}
-
-// case: Composer.tsx:1165–1167; once the destination has queued words, the invitation is for editing.
-#[test]
-fn the_home_invitation_offers_to_edit_when_its_target_already_has_words() {
+    assert!(!composer_queue_waiting(&rt.state));
+    says(&rt, "Write a message…");
     let rt = home(|s| {
         codec_busy(s);
         s.queue_rows.push(composer::QueuedRow {
@@ -92,7 +95,7 @@ fn the_home_invitation_offers_to_edit_when_its_target_already_has_words() {
             restored: false, held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
         });
     });
-    says(&rt, "Edit the queued message to change it…");
+    says(&rt, "Write a message…");
 }
 
 // case: Composer.tsx:410–412; somebody else's run does not change the fresh route's invitation.
@@ -115,7 +118,7 @@ fn the_home_codex_cloud_destination_overrides_the_local_busy_invitation() {
 fn the_home_claude_cloud_destination_reads_the_same_pick_as_send() {
     let rt = home(|s| {
         s.cloud.on = true;
-        pick_composer_model(s, "codec", TurnPick { model: "sonnet".into(), runtime: Some("claude".into()), account: None, effort: None });
+        pick_composer_model(s, LEDGER_TARGET, TurnPick { model: "sonnet".into(), runtime: Some("claude".into()), account: None, effort: None });
     });
     assert!(crate::claude_cloud_panel::claude_picked(&rt.state));
     says(&rt, "Describe a task for Claude’s cloud…");
@@ -325,8 +328,9 @@ fn home_with_an_unaddressed_queue_keeps_the_neutral_composer_invitation() {
     let target = composer_target(&rt.state).expect("Home still has a route");
     assert_eq!(target.teammate.id, LEDGER_TARGET, "the route does not address a teammate");
     assert_eq!(target.conversation_id(), None, "no running conversation is shown");
-    assert!(composer_queue_waiting(&rt.state), "the fixture reaches the working_now queue guard");
-    assert_eq!(queue_front(&rt.state).unwrap().id, "held-draft", "the queue really has a draft");
+    // App.tsx:7366: a message waits behind the run ON SCREEN and no other, so Home waits for nothing and shows no queue.
+    assert!(!composer_queue_waiting(&rt.state), "a run elsewhere never holds Home's box");
+    assert!(queue_front(&rt.state).is_none(), "the draft waiting elsewhere is not shown here");
     says(&rt, neutral);
 }
 

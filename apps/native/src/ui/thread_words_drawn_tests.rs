@@ -224,3 +224,52 @@ fn the_amber_failure_is_not_replaced_and_the_outcome_reserves_its_own_width() {
     let amber_count = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("1 failed")).expect("the failure count is not hidden");
     assert_eq!(amber_count.text_color, Some(amber));
 }
+
+// missionView.ts:3092–3101,3442–3468; ActivityCard.tsx:771–818.
+// The recorded typed tool, not a guess made from its label, decides the
+// actual expanded command row and its terminal mark.
+#[test]
+fn job230_a_recorded_typed_commands_open_with_their_own_terminal_marks() {
+    let case:serde_json::Value=include_str!("../../parity/recorded/steps.jsonl").lines()
+        .map(|line|serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|case|case["name"]=="typed-command-not-name"&&case["running"]==false).unwrap();
+    let mut t=ledger::Transcript::default();
+    t.metadata=Some(ledger::Metadata{mission_id:"mission_fixture".into(),runtime:"codex".into(),..Default::default()});
+    t.apply(case["events"].as_array().unwrap().iter().map(|event|serde_json::json!({"event":event})).collect());
+    let items=t.items.into_iter().filter(|i|matches!(i,ledger::Item::Tool{..})).collect::<Vec<_>>();
+    assert_eq!(items.len(),2);
+    let first=activity_id(&items[0]).to_owned();
+    let second=activity_id(&items[1]).to_owned();
+    let fold=format!("recorded/group/{first}");
+    let mut state=State::default();
+    crate::scenes::ledger_scene(&mut state,false,false);
+    state.browser.initialized=true;
+    state.ledger.as_mut().unwrap().items=items;
+    let mut rt=Box::new(rune::Runtime::new(state,
+        |s,_|activity_group(&s.ledger.as_ref().unwrap().items,&Palette::new(true),s,"recorded"),
+        (900.0,600.0),rune::Env::new(true,1.0)));
+    rt.frame(0.0);
+    for _ in 0..25 { rt.frame(0.016); }
+    let elements=rt.elements();
+    let fold_key=format!("fold/{fold}");
+    let header=elements.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(fold_key.as_str()))
+        .unwrap_or_else(||panic!("the recorded disclosure {fold_key}; drawn {:?}",elements.iter().map(|e|(&e.key,&e.text)).collect::<Vec<_>>()));
+    let expected=case["groups"][0]["closed"]["segments"][0]["text"].as_str();
+    assert!(elements.iter().any(|e|!e.exiting&&e.path.starts_with(&header.path)&&e.text.as_deref()==expected),
+        "the visible disclosure says the recorded oracle's full words; drawn {:?}",elements.iter().map(|e|(&e.key,&e.text)).collect::<Vec<_>>());
+    let (x,y)=rt.find(&fold_key).expect("recorded step disclosure");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    for _ in 0..25{rt.frame(0.016);}
+    let all=rt.elements();
+    let exact=|key:&str|all.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"));
+    assert_eq!(exact(&format!("fold/{fold}")).expanded,Some(true));
+    let a=exact(&format!("recorded/{first}/command"));
+    let b=exact(&format!("recorded/{second}/command"));
+    assert_eq!(a.text.as_deref(),Some("git status"));
+    assert_eq!(b.text.as_deref(),Some("rg --files"));
+    assert!(a.rect[1]<b.rect[1],"the command rows retain admission order");
+    for (id,command) in [(&first,a),(&second,b)]{
+        let terminal=exact(&format!("recorded/{id}/command-terminal"));
+        assert!(terminal.rect[2]>0.0&&terminal.rect[0]<command.rect[0],"the real terminal icon is drawn beside {id}");
+    }
+}

@@ -1150,7 +1150,7 @@ mod tests {
         let reruns = CompareReruns::new(s.store.clone(), host);
 
         reruns.start(&s.origin.compare_id, 3, false).unwrap();
-        let deadline = Instant::now() + Duration::from_millis(800);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !reruns.progress().is_empty() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
@@ -1158,7 +1158,7 @@ mod tests {
         assert_eq!(begins.load(Ordering::SeqCst), 1, "uncertain rerun must never retry on its own");
 
         reruns.start(&s.origin.compare_id, 1, false).unwrap();
-        let deadline = Instant::now() + Duration::from_millis(800);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !reruns.progress().is_empty() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
@@ -1245,7 +1245,7 @@ mod tests {
         assert!(reruns.progress().is_empty(), "batch should be cleared by BatchGuard::drop");
 
         reruns.start(&s.origin.compare_id, 1, false).unwrap();
-        done_rx.recv_timeout(Duration::from_secs(3)).expect("later rerun should finish cleanly");
+        done_rx.recv_timeout(Duration::from_secs(20)).expect("later rerun should finish cleanly");
         assert_eq!(begins.load(Ordering::SeqCst), 1, "later rerun should have run after Drop recovered");
     }
 

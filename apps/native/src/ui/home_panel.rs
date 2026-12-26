@@ -35,6 +35,8 @@ pub(super) struct Panel {
     pub away_said: HashMap<String, String>,
     away_job: Latest<AwayRead>,
     away_requested: Option<(std::path::PathBuf, Vec<away::AwayRow>, Vec<String>)>,
+    /// Home came on screen before any history had been read, as it does when the window opens.
+    away_waits: bool,
     #[cfg(test)]
     away_test_read: Option<crate::attention_watch::RecordReader>,
     pub to_look_at: HashSet<String>,
@@ -179,19 +181,25 @@ pub(super) fn open_home(s: &mut State) {
     // Electron's Home press deselects the teammate and the shown conversation (App.tsx onHome: setSelectedTeammateId and
     // setShownKey to undefined), so Home's message box starts a new conversation. Leaving the conversation open behind
     // Home sent a message typed there into it as a follow-up (Colin, 4 Dec: it went to an old lane's conversation).
-    if s.flight.is_none() || s.send_origin.is_some() {
-        fresh_conversation(s);
+    // A turn still running is let go of the same way, and goes on (App.tsx onHome asks nothing about one): held on to,
+    // the next message waited behind it.
+    fresh_conversation(s);
+    show_home(s);
+    // Home draws the AI agents (first, when none is installed): ask for them if nothing has answered yet.
+    if s.settings_panel.agents.is_none() {
+        crate::agents_section::request(s);
     }
+}
+
+/// Home, and everything it reads but the AI agents, which a window asks for as it starts.
+pub(super) fn show_home(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Home);
+    s.home.away_waits = s.recent.is_empty();
     sync_board_asks(s);
     refresh_away(s);
     refresh_changelog(s);
     crate::usage_line::request(s);
     crate::scout_cards::request_refresh_state(s);
-    // Home draws the AI agents (first, when none is installed): ask for them if nothing has answered yet.
-    if s.settings_panel.agents.is_none() {
-        crate::agents_section::request(s);
-    }
 }
 
 pub(super) fn open_board(s: &mut State) {
@@ -454,6 +462,14 @@ fn refresh_away(s: &mut State) {
         })).unwrap_or_default();
         AwayRead { root, summary, said }
     });
+}
+
+/// The conversations have been read: "While you were away" is said of them, if Home was waiting to say it.
+pub(super) fn history_landed(s: &mut State) {
+    if s.home.away_waits && !s.recent.is_empty() {
+        s.home.away_waits = false;
+        refresh_away(s);
+    }
 }
 
 /// The answer is global to the Home/tray receipt, as Electron's awaySummary
@@ -3802,6 +3818,40 @@ mod review_tests {
         assert!(calls.try_recv().is_err(), "one record read for this visit");
     }
 
+    /// The window opens on Home before any history is read. What ended while the person was away is said as soon as it
+    /// is, not at their next press of Home (App.tsx:8609-8612 works it out whenever the list changes).
+    #[test]
+    fn home_opened_before_the_history_says_what_ended_once_the_history_lands() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("home-away-waits-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        away::write_attention_mark(&store, "2026-01-01T00:00:00Z").unwrap();
+        let mut s = State::default();
+        board_scene(&mut s);
+        s.data = Some(store);
+        let mut rows = std::mem::take(&mut s.recent);
+        for row in &mut rows { row.state = "completed".into(); }
+        let (wake, woke) = std::sync::mpsc::channel();
+        set_away_waker(&s, Arc::new(move || { let _ = wake.send(()); }));
+        s.home.away_test_read = Some(Arc::new(|_| None));
+        let read = |s: &mut State| {
+            woke.recv_timeout(std::time::Duration::from_secs(30)).expect("the away reading wakes its window");
+            poll_away(s);
+        };
+        show_home(&mut s);
+        read(&mut s);
+        assert!(s.home.away.as_ref().is_none_or(|said| said.ran.is_empty()), "nothing is known to have ended yet");
+        history_landed(&mut s);
+        assert!(!s.home.away_job.is_pending(), "no history has landed: nothing to read again");
+        s.recent = rows;
+        history_landed(&mut s);
+        read(&mut s);
+        assert!(!s.home.away.as_ref().expect("said without another press of Home").ran.is_empty());
+        history_landed(&mut s);
+        assert!(!s.home.away_job.is_pending(), "once is enough");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn away_counts_conversations_once_across_continued_turns() {
         let root = { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); let root = std::env::temp_dir().join(format!("home-away-grouping-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))); let _ = std::fs::remove_dir_all(&root); root };
@@ -4487,13 +4537,13 @@ mod first_launch_tests {
     fn the_inline_free_button_only_picks_the_home_composer_model() {
         // case: FirstLaunch.tsx:915–955, App.tsx:10055–10060,6382–6403, shell.css:4029–4037,5776–5781,6427–6435.
         let mut s = first_launch_state();
-        s.settings_panel.agents = Some(vec![ready("opencode", "OpenCode")]);
+        s.settings_panel.agents = Some(vec![ready("claude", "Claude Code"), ready("opencode", "OpenCode")]);
         let id = "launch-fixture";
         let model = "opencode/test-free";
         s.teammates = vec![Teammate { id: id.into(), name: "Mira".into(), role: "Code".into(),
             runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }];
         s.selected = 0;
-        s.models.insert(id.into(), vec![locust_core::engine::Models {
+        s.models.insert(crate::LEDGER_TARGET.into(), vec![locust_core::engine::Models {
             teammate: None, runtime: "opencode".into(), model: None, effort: None,
             models: vec![locust_core::engine::Model { id: model.into(), name: "Free fixture".into(), efforts: vec![] }],
         }]);
@@ -4503,7 +4553,7 @@ mod first_launch_tests {
         assert_eq!(intro.text_color, Some(crate::look::tokens(true).color("text-muted")));
         close_to(intro.rect[3], 13.0 * 1.7);
         click(&mut rt, "Use a free model");
-        let chosen = &rt.state.page_picks[&(crate::pages::Page::Home, id.into())];
+        let chosen = &rt.state.page_picks[&(crate::pages::Page::Home, crate::LEDGER_TARGET.into())];
         assert_eq!((chosen.runtime.as_deref(), chosen.model.as_str()), (Some("opencode"), model));
         assert!(rt.state.picks.is_empty());
         assert!(rt.state.flight.is_none() && !rt.state.sending.is_pending(), "choosing never sends");
@@ -4518,12 +4568,12 @@ mod first_launch_tests {
         let mut opencode = ready("opencode", "OpenCode");
         opencode.ready = false;
         opencode.status = Probe::AuthRequired;
-        s.settings_panel.agents = Some(vec![opencode]);
+        s.settings_panel.agents = Some(vec![ready("claude", "Claude Code"), opencode]);
         let id = "launch-fixture";
         s.teammates = vec![Teammate { id: id.into(), name: "Mira".into(), role: "Code".into(),
             runtime: Some("claude".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None }];
         s.selected = 0;
-        s.models.insert(id.into(), vec![locust_core::engine::Models {
+        s.models.insert(crate::LEDGER_TARGET.into(), vec![locust_core::engine::Models {
             teammate: None, runtime: "opencode".into(), model: None, effort: None,
             models: vec![locust_core::engine::Model { id: "opencode/test-free".into(), name: "Free fixture".into(), efforts: vec![] }],
         }]);

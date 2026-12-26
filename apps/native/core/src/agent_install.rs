@@ -12,8 +12,8 @@
 //! - Off Windows, a permission failure (npm's global folder is the system's) is tried once more into `~/.npm-global`,
 //!   which the PATH Locust runs with already searches, and says so.
 //!
-//! Electron also carries an npm of its own for a machine with none; this app carries no Node, so a machine without npm
-//! gets the failure's words and the line to run.
+//! Electron also carries an npm of its own for a machine with none. This app carries no Node: there, an agent whose maker
+//! has an installer of its own is installed by that ([`Installer::install_by_maker`]), and the rest wait for npm.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,6 +87,33 @@ pub fn classify(package: &str, display_name: &str, output: &str, seconds: u64, p
     failure(format!("npm stopped with an error after {seconds}s."), "Show the output below \u{2014} the last lines usually name the cause.")
 }
 
+const UNREACHED: &str = r"(?i)curl: \((?:5|6|7|28|35|52|55|56)\)|could not resolve|failed to connect|unreachable|timed out";
+
+/// What went wrong in a maker's own installer, in the same shape. `line` is the one that ran, to try by hand.
+fn classify_maker(line: &str, display_name: &str, output: &str, seconds: u64) -> Failure {
+    let failed = |what: String, next: String| Failure { command: Some(line.to_owned()), ..failure(what, next) };
+    if matches(r"(?i)\b407\b|proxy", output) {
+        return failed(format!("{display_name}\u{2019}s installer was refused the connection."), "If this machine uses a proxy, the command below works in a terminal that already has one configured.".into());
+    }
+    if matches(UNREACHED, output) {
+        return failed(format!("{display_name}\u{2019}s installer could not be reached."), "Check this machine's connection and try again.".into());
+    }
+    let last = output.lines().rev().map(str::trim).find(|line| !line.is_empty());
+    failed(
+        format!("{display_name}\u{2019}s installer stopped with an error after {seconds}s."),
+        match last {
+            Some(last) => format!("Its last words were: {}", last.chars().take(300).collect::<String>()),
+            None => "Try again, or run the command below in a terminal.".into(),
+        },
+    )
+}
+
+/// A line as a terminal would leave it: no colours, and what a carriage return wrote over is gone.
+fn as_drawn(line: &str) -> String {
+    let line = crate::invariants::regex(r"\x1b\[[0-9;?]*[A-Za-z]").replace_all(line, "");
+    line.trim_end().rsplit('\r').next().unwrap_or_default().trim().to_owned()
+}
+
 /// npm said fine and the command is still not there.
 pub fn installed_but_not_found(display_name: &str) -> Failure {
     Failure {
@@ -136,6 +163,35 @@ impl Installer {
         self.running.load(Ordering::SeqCst)
     }
 
+    fn alone(&self) -> Result<Running<'_>, Failure> {
+        if self.running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return Err(failure("Another install is already running.", "Wait for it to finish, then try this one."));
+        }
+        Ok(Running(&self.running))
+    }
+
+    /// Install `id` with its maker's own installer, where npm cannot be run ([`crate::agents::maker_line`]).
+    pub fn install_by_maker(&self, id: &str, display_name: &str, on_line: &mut dyn FnMut(&str)) -> Outcome {
+        let Some(line) = crate::agents::maker_line(id) else {
+            return Err(failure("That runtime does not install from a package manager.", "Its own page has the installer."));
+        };
+        let _running = self.alone()?;
+        let started = std::time::Instant::now();
+        // `pipefail`: a download that failed hands the shell nothing, which it runs without a word and calls a success.
+        let args = ["-o", "pipefail", "-c", line].map(str::to_owned);
+        let mut said = |line: &str| {
+            let line = as_drawn(line);
+            if !line.is_empty() { on_line(&line); }
+        };
+        let (code, output) = self.run.run("bash", &args, &mut said);
+        if code != Some(0) {
+            let seconds = started.elapsed().as_secs_f64().round().max(1.0) as u64;
+            let output: String = output.lines().map(|line| as_drawn(line) + "\n").collect();
+            return Err(classify_maker(line, display_name, &output, seconds));
+        }
+        if (self.now_installed)(id) { Ok(()) } else { Err(installed_but_not_found(display_name)) }
+    }
+
     /// Install `id` (or, with `version`, that release over the one there), handing npm's lines to `on_line`.
     pub fn install(&self, id: &str, display_name: &str, version: Option<&str>, on_line: &mut dyn FnMut(&str)) -> Outcome {
         if let Some(v) = version
@@ -150,10 +206,7 @@ impl Installer {
             Some(v) => format!("{plain}@{v}"),
             None => plain,
         };
-        if self.running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-            return Err(failure("Another install is already running.", "Wait for it to finish, then try this one."));
-        }
-        let _running = Running(&self.running);
+        let _running = self.alone()?;
         let started = std::time::Instant::now();
         // Split from the same string the row showed, so the arguments and the line cannot drift apart.
         let mut words = line.split(' ').map(str::to_owned);
@@ -180,13 +233,15 @@ impl Installer {
 }
 
 /// npm on this machine, spawned with no shell (the PATH Locust adopted at launch finds it), its lines handed over as
-/// they arrive. Refuses an argument shaped like shell syntax.
+/// they arrive. Refuses an argument shaped like shell syntax; the one line that is, a maker's own, is known whole.
 pub struct Npm;
 
 impl Run for Npm {
     fn run(&self, command: &str, args: &[String], on_line: &mut dyn FnMut(&str)) -> (Option<i32>, String) {
         use std::io::{BufRead, BufReader};
-        if let Some(unsafe_token) = std::iter::once(command).chain(args.iter().map(String::as_str)).find(|t| !safe_to_spawn(t)) {
+        let makers = command == "bash" && matches!(args, [o, pipefail, c, line]
+            if o == "-o" && pipefail == "pipefail" && c == "-c" && crate::agents::is_maker_line(line));
+        if !makers && let Some(unsafe_token) = std::iter::once(command).chain(args.iter().map(String::as_str)).find(|t| !safe_to_spawn(t)) {
             return (None, format!("Locust would not run this install: {unsafe_token:?} contains characters a shell reads as syntax."));
         }
         if cfg!(test) {
@@ -200,7 +255,7 @@ impl Run for Npm {
             .spawn();
         let mut child = match child {
             Ok(c) => c,
-            Err(e) => return (None, format!("npm could not be started: {e}")),
+            Err(e) => return (None, format!("{command} could not be started: {e}")),
         };
         // stderr on its own thread into a channel, stdout here: both reach on_line in the order they arrive.
         let (tx, rx) = std::sync::mpsc::channel::<String>();

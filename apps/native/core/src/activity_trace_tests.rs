@@ -32,6 +32,15 @@ fn seg<'a>(t:&'a Trace,key:&str)->Option<&'a Segment>{t.segments.iter().find(|s|
 #[test] fn has_the_duration_as_its_floor_and_words_a_stop_honestly(){assert_eq!(activity_trace(&[],&[start(),done(2,275)],"completed").text(),"4m 35s");assert_eq!(crate::ledger::duration_text(3_960_000),"1h 06m");assert_eq!(outcome(&[ev(1,"run.failed",json!({"message":"x"}),0)],false),"failed");}
 // case: missionView.ts:3392,3445 at 3f8b2e0b2 name a command step `withoutShellWrapper(event.payload.command)`, and
 // :2060-2063 name the line's commands from those names. Codex reports each command inside `/bin/zsh -lc '…'`.
-#[test] fn names_codexs_commands_without_the_shell_that_launched_them(){let mut events=vec![start()];events.extend(tool(2,"a","commandExecution","/bin/zsh -lc 'sleep 6; ls | head -5'",1));events.extend(tool(4,"b","commandExecution","/bin/zsh -lc pwd",3));events.push(done(6,4));let t=trace(&events,false);assert_eq!(seg(&t,"commands").unwrap().text,"ran sleep and pwd");}
+#[test] fn names_codexs_commands_without_the_shell_that_launched_them(){let mut events=vec![start()];events.extend(tool(2,"a","shell","/bin/zsh -lc 'sleep 6; ls | head -5'",1));events.extend(tool(4,"b","shell","/bin/zsh -lc pwd",3));events.push(done(6,4));let t=trace(&events,false);assert_eq!(seg(&t,"commands").unwrap().text,"ran sleep and pwd");}
 // case: missionView.ts:2032-2034,2049 at 3f8b2e0b2: one command is named whole, from the same unwrapped name.
-#[test] fn names_codexs_one_command_whole_without_its_shell(){let mut events=vec![start()];events.extend(tool(2,"a","commandExecution","/bin/zsh -lc 'git status --short'",1));events.push(done(4,2));let t=trace(&events,false);assert_eq!(seg(&t,"commands").unwrap().text,"ran git status --short");}
+#[test] fn names_codexs_one_command_whole_without_its_shell(){let mut events=vec![start()];events.extend(tool(2,"a","shell","/bin/zsh -lc 'git status --short'",1));events.push(done(4,2));let t=trace(&events,false);assert_eq!(seg(&t,"commands").unwrap().text,"ran git status --short");}
+// case: tool-kinds.ts:14 at 3f8b2e0b2: a command is one by what its agent said it is, not only by a name we know.
+#[test]
+fn a_command_under_a_name_we_do_not_know_is_still_a_command() {
+    let run = |seq: u64, phase: &str, kind: &str| ev(seq, kind, json!({"itemId": "a", "name": "run it", "toolKind": "command_execution", "command": "npm test", "phase": phase, "exitCode": 0}), seq as i64);
+    let events = vec![start(), run(2, "started", "tool.started"), run(3, "completed", "tool.completed"), done(4, 4)];
+    let t = trace(&events, false);
+    assert_eq!(seg(&t, "commands").unwrap().text, "ran npm test");
+    assert!(seg(&t, "calls").is_none(), "{}", t.text());
+}

@@ -552,3 +552,37 @@ fn job227_each_young_unpublished_part_keeps_the_sweep_due_without_a_timer(){
         assert!(!f.dir.join("collection-pending").exists());
     }
 }
+
+/// A first copy still being taken has a hold with no turn yet. It is let go only once it is old enough to be a
+/// capture that died, never while its own program may still be writing it.
+#[test]
+fn a_first_copy_still_being_taken_keeps_its_hold_until_it_is_an_hour_old() {
+    let f = Fixture::new();
+    f.seed();
+    let held = Held { version: HOLD_VERSION, workspace: f.work.clone(), token: "still-copying".into(), mission: None,
+        phase: Phase::CapturingBefore, before: BTreeSet::new(), after: BTreeSet::new() };
+    durable_save(&f.store, &f.dir.join("holds"), "still-copying.json", &serde_json::to_vec(&held).unwrap()).unwrap();
+    let path = f.dir.join("holds/still-copying.json");
+    f.age(&path, f.now - Duration::from_secs(60));
+    f.collect().unwrap();
+    assert!(path.is_file(), "a minute old: another program may still be copying");
+    f.age(&path, f.old(0));
+    f.row("one_more", &super::super::hash(b"common"), &super::super::hash(b"common"), f.old(200));
+    f.collect().unwrap();
+    assert!(!path.exists(), "over an hour old: whoever was copying is gone");
+}
+
+/// A copy that died under a turn's own name keeps that turn, though its row does not say which copy is its.
+#[test]
+fn an_interrupted_copy_keeps_the_turn_it_names(){
+    let f=Fixture::new();
+    let (before,_,_)=f.seed();
+    let token="interrupted_copy";
+    let held=Held{version:HOLD_VERSION,workspace:f.work.clone(),token:token.into(),mission:Some("old_before".into()),
+        phase:Phase::InterruptedAfter,before:[before].into(),after:BTreeSet::new()};
+    durable_save(&f.store,&f.dir.join("holds"),&format!("{token}.json"),&serde_json::to_vec(&held).unwrap()).unwrap();
+    f.age(&f.dir.join("holds").join(format!("{token}.json")),f.old(0));
+    f.collect().unwrap();
+    assert!(f.row_path("old_before").exists(),"the copy names it");
+    assert!(!f.row_path("old_after").exists(),"its neighbour, as old, goes");
+}

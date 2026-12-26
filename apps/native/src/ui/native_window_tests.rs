@@ -80,8 +80,10 @@ fn pump(s: &mut State, what: &str, mut done: impl FnMut(&State) -> bool) {
     while !done(s) {
         assert!(
             std::time::Instant::now() < deadline,
-            "timed out waiting for {what}: status {:?}",
-            s.status
+            "timed out waiting for {what}: status {:?}, note {:?}, flight {:?}, conversation {:?}, waiting for a folder {}, running {:?}",
+            s.status, s.composer_note, s.flight.as_ref().map(|f| (&f.teammate_id, &f.conversation_id)),
+            s.ledger.as_ref().map(|pane| (&pane.conversation.conversation_id, pane.snapshot.running, pane.loading, pane.snapshot.items.len())),
+            s.folder_question.is_some(), s.seen_live
         );
         poll(s, now, &mut tx);
         now += 0.3;
@@ -575,8 +577,9 @@ fn save_home_fixture_route(s: &mut State, store: &Store) {
 #[test]
 fn a_message_typed_on_home_starts_a_new_conversation_not_a_follow_up() {
     // case: Home's composer starts a mission (App.tsx onHome + FirstLaunch under liveRun === undefined)
-    let (_dirs, store, mut s) = setup();
+    let (dirs, store, mut s) = setup();
     s.data = Some(store.clone());
+    open_folder(&mut s, &dirs, &store);
     save_home_fixture_route(&mut s, &store);
     let _g = native::hooks::install(store.clone(), fake("success"));
     s.draft.replace_text("Synthetic prompt");
@@ -601,8 +604,9 @@ fn a_message_typed_on_home_starts_a_new_conversation_not_a_follow_up() {
 #[test]
 fn a_send_on_home_is_new_even_with_the_teammates_last_conversation_on_file() {
     // case: Home's composer starts a mission (App.tsx FirstLaunch under liveRun === undefined)
-    let (_dirs, store, mut s) = setup();
+    let (dirs, store, mut s) = setup();
     s.data = Some(store.clone());
+    open_folder(&mut s, &dirs, &store);
     save_home_fixture_route(&mut s, &store);
     let _g = native::hooks::install(store.clone(), fake("success"));
     s.ledger = None;
@@ -620,7 +624,8 @@ fn a_send_on_home_is_new_even_with_the_teammates_last_conversation_on_file() {
 fn assert_main_composer(s: &mut State, page: pages::Page, id: Option<&str>, chip: Option<&str>) {
     assert_eq!(page_shown(s), page);
     let target = composer_target(s).expect("composer target");
-    assert_eq!(target.teammate.id, "tm_codec");
+    // Home picks nobody, and what it started stays nobody's wherever it is opened from.
+    assert_eq!(target.teammate.id, LEDGER_TARGET);
     assert_eq!(target.conversation_id(), id);
     let mut rt = rune::Runtime::new(std::mem::take(s), view, (1215.0, 800.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
@@ -636,8 +641,9 @@ fn assert_main_composer(s: &mut State, page: pages::Page, id: Option<&str>, chip
 // case: App.tsx onHome starts a fresh mission and followRouteOf follows the conversation opened from Recent
 #[test]
 fn the_main_composer_follows_home_recent_board_stop_and_follow_up() {
-    let (_dirs, store, mut s) = setup();
+    let (dirs, store, mut s) = setup();
     s.data = Some(store.clone());
+    open_folder(&mut s, &dirs, &store);
     save_home_fixture_route(&mut s, &store);
     let _hooks = native::hooks::install(store.clone(), fake("success"));
     let mut tx = Tx::default();
@@ -725,9 +731,10 @@ fn main_sends_from_board_team_and_missions_start_new_turns() {
 #[test]
 fn the_live_thread_says_looking_for_the_agent_while_readiness_is_held() {
     use std::sync::{Arc, Mutex, mpsc};
-    let (_dirs, store, mut s) = setup();
+    let (dirs, store, mut s) = setup();
     s.data = Some(store.clone());
     // Same saved Home route as the real fake-app-server Home send tests.
+    open_folder(&mut s, &dirs, &store);
     save_home_fixture_route(&mut s, &store);
     s.browser.initialized = true;
     s.selected_ready = true;
@@ -777,4 +784,104 @@ fn the_live_thread_says_looking_for_the_agent_while_readiness_is_held() {
     assert!(woke, "a phase-only data wake invalidates the mounted line");
     release.send(()).unwrap();
     pump(&mut rt.state, "the fake turn ended", idle);
+}
+
+/// Codex alone is ready on this computer, and `store` has a folder open.
+/// The open folder, which is where a message from Home works.
+fn open_folder(s: &mut State, dirs: &Dirs, store: &Store) {
+    let work = dirs.0.join("work").to_string_lossy().into_owned();
+    store.save_json("workspace.json", &json!({"schemaVersion": 1, "path": work})).unwrap();
+    s.home.folder_path = Some(work);
+}
+
+fn codex_ready(s: &mut State, dirs: &Dirs, store: &Store) {
+    open_folder(s, dirs, store);
+    s.data = Some(store.clone());
+    s.settings_panel.agents = Some(vec![locust_core::agents::Found {
+        id: "codex".into(), display_name: "Codex CLI".into(), installed: true, version: Some("1.0.0".into()),
+        auth: locust_core::agents::Auth::Unknown, ready: true, status: locust_core::agents::Probe::Ready,
+        unsupported_note: None, through_cli: false, checking: false,
+    }]);
+}
+
+// Electron status.ts:98-116: a teammate nobody chose an agent for starts on the first one ready here. Every ready-made
+// team is made of them. Read as the window reads them, not built by hand: the reader is what called them unable to run.
+#[test]
+fn a_teammate_with_no_agent_chosen_takes_its_first_message_on_the_one_that_is_ready() {
+    let (dirs, store, mut s) = setup();
+    store.save_json("teammates.json", &json!({"schemaVersion": 1, "teammates": [{
+        "teammateId": "tm_iris", "name": "Iris", "role": "Custom", "hue": "blue", "createdAt": "2026-12-01T09:00:00.000Z"
+    }]})).unwrap();
+    let team = native::roster_in(&store).unwrap();
+    assert_eq!((team.len(), team[0].runtime.as_deref()), (1, None));
+    apply_team(&mut s, team);
+    let _g = native::hooks::install(store.clone(), fake("no-model")); // no model chosen either: the account's own
+    codex_ready(&mut s, &dirs, &store);
+    select_teammate(&mut s, "tm_iris", &mut Tx::default());
+    assert_eq!(composer_target(&s).unwrap().teammate.id, "tm_iris");
+    pick_composer_mode(&mut s, "ask".into()); // the only mode the stand-in takes
+    s.draft.replace_text("Synthetic prompt");
+    assert!(can_send(&s));
+    send(&mut s, &mut Tx::default());
+    pump(&mut s, "the first answer", |s| answers(s) == 1 && idle(s));
+    let team = native::roster_in(&store).unwrap();
+    assert_eq!(team[0].runtime.as_deref(), Some("codex"), "and is remembered on it (index.ts rememberRoute)");
+}
+
+// App.tsx:740, 10838: a message typed on Home is a plain conversation, whether there is a team or not.
+#[test]
+fn a_message_from_home_with_no_team_starts_a_conversation_nobody_owns_and_goes_on_in_it() {
+    let (dirs, store, mut s) = setup();
+    apply_team(&mut s, Vec::new());
+    let _g = native::hooks::install(store.clone(), fake("success"));
+    codex_ready(&mut s, &dirs, &store);
+    save_home_fixture_route(&mut s, &store);
+    pages::show(&mut s, pages::Page::Home);
+    s.draft.replace_text("Synthetic prompt");
+    assert!(can_send(&s));
+    send(&mut s, &mut Tx::default());
+    assert!(pages::is(&s, pages::Page::Conversation));
+    assert_eq!(selected_conversation(&s).unwrap().0.name, "Codex", "on its way under its agent's name");
+    pump(&mut s, "the first answer", |s| answers(s) == 1 && idle(s));
+    let header = &s.ledger.as_ref().unwrap().header;
+    assert_eq!((header.id.as_str(), header.name.as_str()), (LEDGER_TARGET, "Codex"));
+
+    *crate::invariants::lock(&native::hooks::STATE) = (native::store(), fake("resume"));
+    s.draft.replace_text("Synthetic follow-up");
+    assert!(can_send(&s));
+    send(&mut s, &mut Tx::default());
+    pump(&mut s, "the second answer", |s| answers(s) == 2 && idle(s));
+    let owners = locust_core::people::team(&store).unwrap()["missionOwners"].clone();
+    assert!(owners.as_object().is_none_or(|all| all.is_empty()), "neither turn is anybody's: {owners}");
+}
+
+#[test]
+fn a_message_from_home_is_not_the_first_teammates() {
+    let (dirs, store, mut s) = setup();
+    let _g = native::hooks::install(store.clone(), fake("success"));
+    codex_ready(&mut s, &dirs, &store);
+    save_home_fixture_route(&mut s, &store);
+    pages::show(&mut s, pages::Page::Home);
+    s.draft.replace_text("Synthetic prompt");
+    send(&mut s, &mut Tx::default());
+    pump(&mut s, "the first answer", |s| answers(s) == 1 && idle(s));
+    assert_eq!(s.ledger.as_ref().unwrap().header.id, LEDGER_TARGET);
+    assert!(s.teammates.get(s.selected).is_none(), "nobody is picked");
+    assert!(s.conversations["tm_codec"].turns.is_empty());
+}
+
+#[test]
+fn a_message_from_home_that_is_refused_is_back_in_homes_box() {
+    let (dirs, store, mut s) = setup();
+    apply_team(&mut s, Vec::new());
+    codex_ready(&mut s, &dirs, &store);
+    s.test_send = Some(std::sync::Arc::new(|_, _| Err("Codex could not start.".into())));
+    pages::show(&mut s, pages::Page::Home);
+    composer_wiring::sync_draft_key(&mut s);
+    s.draft.replace_text("Synthetic prompt");
+    send(&mut s, &mut Tx::default());
+    pump(&mut s, "the refusal", |s| s.flight.is_none());
+    assert!(pages::is(&s, pages::Page::Home), "there is no conversation to stand in");
+    assert_eq!(s.draft.text, "Synthetic prompt");
+    assert!(can_send(&s));
 }
