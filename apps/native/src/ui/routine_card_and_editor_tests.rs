@@ -180,11 +180,23 @@ fn says_waiting_for_your_ok_on_the_routine_row() {
 
 #[test]
 fn asks_with_the_next_step_in_its_own_words_and_two_answers_ready_to_press() {
-    let all = draw(screen(vec![waiting()], None));
+    let mut rt = Runtime::new(screen(vec![waiting()], None), crate::view, (1200.0, 6000.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let all: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
     assert!(any_text(&all, "Waiting for your OK · Step 2 of 2"));
     assert!(any_text(&all, "Step 2: Push the branch and open a pull request."));
-    assert!(all.iter().any(|e| e.key.as_deref() == Some("routine-go-ahead-rt_ship") && e.text.as_deref() == Some("Go ahead with step 2")));
-    assert!(all.iter().any(|e| e.key.as_deref() == Some("routine-stop-rt_ship") && e.text.as_deref() == Some("Stop here")));
+    // RoutineRecovery.tsx:78–83: both are labelled button controls. The
+    // shared primary/ghost helper draws the label as a real child of the
+    // keyed hit target (instead of making its text the hit target).
+    for (key, words) in [("routine-go-ahead-rt_ship", "Go ahead with step 2"), ("routine-stop-rt_ship", "Stop here")] {
+        let button = all.iter().find(|e| e.key.as_deref() == Some(key)).expect(key);
+        assert_eq!(button.role, "button");
+        assert_eq!(button.label.as_deref(), Some(words));
+        assert!(button.focusable);
+        assert!(all.iter().any(|e| e.path.starts_with(&format!("{}/", button.path)) && e.text.as_deref() == Some(words)));
+        let fact = rt.layout_audit().into_iter().find(|p| p.path == button.path).expect("the actual target");
+        assert!(fact.pressable && fact.centre_hits, "{key} accepts the press");
+    }
     assert!(!any_text(&all, "I reviewed"));
     assert!(!any_text(&all, "Waiting for your review"));
     assert!(any_text(&all, "the routine runs again from step 1 when you press Run"));
