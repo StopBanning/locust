@@ -279,3 +279,63 @@ fn accepting_the_first_send_does_not_revive_a_saved_starting_draft() {
     shows(&rt, "", &[]);
     assert_eq!(rt.state.drafts.get(CA), Some("typed while it started"), "newer words belong to the accepted conversation");
 }
+
+struct AttachmentTestRoot(std::path::PathBuf);
+impl AttachmentTestRoot {
+    fn new() -> Self {
+        let path=std::env::temp_dir().join(format!("locust-attachment-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &std::path::Path { &self.0 }
+}
+impl Drop for AttachmentTestRoot {
+    fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); }
+}
+
+#[test]
+fn job233_attachment_opens_checked_file_then_only_remove_discards_it() {
+    let temp=AttachmentTestRoot::new();
+    let project=std::fs::canonicalize(temp.path()).unwrap();
+    std::fs::write(project.join("picked.txt"), "made up draft file contents").unwrap();
+    let mut rt=Box::new(window(Some(CA),"keep what I typed",&["picked.txt","other.txt"]));
+    rt.update(|s,_|s.home.folder_path=Some(project.to_string_lossy().into_owned()));
+    rt.frame(0.1);
+    let (x,y)=rt.find("open-attachment-picked.txt").expect("actual Open tile");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.1);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    rt.frame(0.1);
+    assert_eq!(rt.state.file_view.as_ref().map(|(f,read)| (f.path.as_str(),read.as_ref().map(String::as_str))),Some(("picked.txt",Ok("made up draft file contents"))));
+    assert_eq!(rt.state.attached,vec!["picked.txt","other.txt"]);
+    assert_eq!(rt.state.draft.text,"keep what I typed");
+    let (x,y)=rt.find("remove-attachment-picked.txt").expect("separate Remove button");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.1);
+    assert_eq!(rt.state.attached,vec!["other.txt"]);
+    assert_eq!(rt.state.draft.text,"keep what I typed");
+}
+
+#[test]
+fn job233_attachment_open_refuses_a_file_outside_the_checked_project() {
+    let temp=AttachmentTestRoot::new();
+    let path=temp.path().join("project");
+    std::fs::create_dir_all(&path).unwrap();
+    let project=std::fs::canonicalize(path).unwrap();
+    let outside=temp.path().join("outside.txt");
+    std::fs::write(&outside,"not in the project").unwrap();
+    let name=outside.to_string_lossy().into_owned();
+    let mut rt=Box::new(window(Some(CA),"still here",&[&name]));
+    rt.update(|s,_|s.home.folder_path=Some(project.to_string_lossy().into_owned()));
+    rt.frame(0.1);
+    let (x,y)=rt.find(&format!("open-attachment-{name}")).expect("actual Open tile");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.1);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    rt.frame(0.1);
+    assert!(rt.state.file_view.as_ref().is_some_and(|(_,read)|read.is_err()));
+    assert_eq!(rt.state.attached,vec![name]);
+}

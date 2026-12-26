@@ -939,6 +939,22 @@ pub(super) fn files_here(s: &State, mission: &str) -> Option<bool> {
     Some(locust_core::cloud_turns::cloud_files_here(Some(turn)))
 }
 
+/// Thread.tsx:1244–1252: the receipt's own outcome decides where the
+/// files are. If attribution was recorded but its sidecar is missing, the
+/// caller must not assume that a similarly named local file is this one.
+pub(super) fn files_elsewhere(s:&State,mission:&str)->Option<Option<&'static str>>{
+    use locust_core::cloud_turns::{CloudTurnOutcome,CloudTurnState};
+    let turns=stored_turns(s)?;
+    let turn=turns.get(mission)?;
+    if locust_core::cloud_turns::cloud_files_here(Some(turn)){return Some(None);}
+    let said=match (turn.state,turn.outcome){
+        (CloudTurnState::Pr,_)|(CloudTurnState::Carried,Some(CloudTurnOutcome::Pr))=>"In a pull request on GitHub, not in this folder",
+        (CloudTurnState::Discarded,_)|(CloudTurnState::Carried,Some(CloudTurnOutcome::Discarded))=>"Put back on your cloud computer, not in this folder",
+        _=>"On your cloud computer, not in this folder yet",
+    };
+    Some(Some(said))
+}
+
 /// The card for a turn in the window's thread, where that turn ran on the cloud computer.
 pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> {
     let turns = stored_turns(s)?;

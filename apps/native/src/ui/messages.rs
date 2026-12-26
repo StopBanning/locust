@@ -225,6 +225,11 @@ pub(super) fn cloud_files_here(s: &State, mission: &str) -> Option<bool> {
     cloud_turn::files_here(s, mission)
 }
 
+pub(super) fn cloud_files_elsewhere(s:&State,mission:&str,recorded:bool)->Option<&'static str>{
+    if !recorded && !s.cloud_computer.switch {return None;}
+    cloud_turn::files_elsewhere(s,mission).unwrap_or_else(||recorded.then_some("On your cloud computer, not in this folder yet"))
+}
+
 fn cloud_marker(place: &locust_core::cloud_turns::CloudPlace, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let which = place.branch.as_ref().map_or_else(

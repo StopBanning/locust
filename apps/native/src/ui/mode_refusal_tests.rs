@@ -216,4 +216,27 @@ fn job232_rerun_with_edits_note_stays_inside_reply_width() {
         "the fixture mounted its reading column: {:?}", messages.rect);
     assert!(edge(note.rect) <= edge(messages.rect) - 24.0 + 0.5,
         "note passes the reply column: {:?}, {:?}", note.rect, messages.rect);
+    // The real refusal can reveal its long receipt and the thread narrows
+    // with a pane beside it. Check the natural note, not a clipped viewport.
+    // Thread.tsx:2083–2098, shell.css:16494–16553: the 36px indent consumes
+    // the available reply width and the press ends at its right edge.
+    let long = format!("{REFUSED} {}", "detail/".repeat(180));
+    let mut refused = Box::new(drawn(&long, |_| {}));
+    assert!(refused.find("run-with-edits-said").is_some());
+    press(&mut refused,"run-with-edits-said");
+    for width in [800.0,560.0,470.0] {
+        refused.set_viewport((width,1200.0),1.0);
+        refused.settle_all();refused.frame(0.05);refused.settle_all();refused.frame(0.05);
+        let nodes=refused.elements();
+        let r=|key:&str|nodes.iter().find(|e|!e.exiting && e.key.as_deref()==Some(key)).expect(key).rect;
+        let note=r("run-with-edits");
+        let press=r("run-with-edits-button");
+        let detail=r("run-with-edits-words");
+        assert!((note[0]-(24.0+36.0)).abs()<0.5,"width {width}, note {note:?}");
+        assert!((edge(note)-(width-24.0)).abs()<0.5,"width {width}, note {note:?}");
+        assert!((edge(press)-edge(note)).abs()<0.5,"width {width}, press {press:?}");
+        assert!(detail[0]>=note[0]+12.0-0.5 && edge(detail)<=edge(note)+0.5,
+            "width {width}, expanded words {detail:?} stay inside {note:?}");
+    }
+
 }

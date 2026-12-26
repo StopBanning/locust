@@ -104,6 +104,7 @@ pub(super) fn choose_workspace(s: &mut State, tx: &mut Tx) {
     choose_workspace_in(s,tx,home.as_deref());
 }
 pub(super) fn choose_workspace_in(s: &mut State, tx: &mut Tx, home: Option<&Path>) {
+    s.workspace_notice=None;
     if let Some(home)=home {ask_scan(s,home,None);}
     crate::home_panel::choose_folder(tx);
 }

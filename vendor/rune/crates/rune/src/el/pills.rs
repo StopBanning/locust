@@ -77,7 +77,7 @@ impl El {
 
 /// A non-interactive, atomic status badge in a paragraph. Geometry is
 /// supplied in points; the caller sets the label's font through its span.
-/// The optional trailing dot has its own size, gap and ink.
+/// The optional trailing dot has its own size, gap and ink. A zero height is a plain inline status, at .86 of text size, with no pill; a leading space takes margin_before.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InlineStatusStyle {
     pub margin_before: f32,
@@ -102,6 +102,22 @@ impl El {
             ![style.margin_before, style.padding, style.height, style.rise].iter().all(|v|v.is_finite()&&*v>=0.0)
             || style.dot.is_some_and(|(size,gap,_)|!size.is_finite()||!gap.is_finite()||size<0.0||gap<0.0)
             || t.pills.iter().any(|p|(p.start as usize)<range.end&&range.start<(p.end as usize)) {return self;}
+        if style.height == 0.0 {
+            // A plain inline receipt may wrap like the rest of the sentence.
+            // It has an accessibility status, but no rounded pill or hit target.
+            let size = t.style.size * 0.86;
+            let start = range.start;
+            let end = range.end;
+            t.spans.push(crate::Span::new(start, end).size(size).weight(400.0).color(style.fg));
+            if let Some(first) = t.content[start..end].chars().next().filter(|c| *c == ' ') {
+                let own = crate::text::measure(" ", &[], crate::TextStyle::new(size, 400.0), None).0;
+                // The leading space is an independently measured margin, not part of the words.
+                t.spans.push(crate::Span::new(start, start + first.len_utf8()).tracking(style.margin_before - own));
+            }
+            let said = said.into();
+            t.secondary_spans.push(crate::Link::new(range.clone(),key).role("status").label(said.clone()).help(said));
+            return self.uncopied(range);
+        }
         let (start,end)=(range.start as u32,range.end as u32);
         let at=t.pills.partition_point(|p|p.start<start);
         t.pills.insert(at,PillChip{start,end,icon:None,bg:Some(style.bg),fg:Some(style.fg),bare:None,status:Some(style)});

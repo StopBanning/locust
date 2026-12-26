@@ -711,6 +711,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
 
         composer_stack = composer_stack.children(crate::voice_panel::call_notices(s, p));
+        composer_stack = composer_stack.children(crate::home_panel::workspace_notice_view(s,p));
         if let Some(question) = crate::folder_confirmation::view(s, p) {
             composer_stack = composer_stack.child(question);
         }
@@ -984,15 +985,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .child(apart(||crate::look::controls::ghost_button(&l,"Put back in the box").key("named-project-send-restore")
                     .on_press_tx(move |s:&mut State,tx|crate::named_project_send::restore(s,tx,handle)))));
         }
-        if let Some(note) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref())
-            && !crate::failed_turn_cards::persistence_start_here(s) {
-            composer_stack = composer_stack.child(
-                text(note.clone())
-                    .font(type_::LABEL)
-                    .color(p.amber)
-                    .w_full()
-                    .wrap(),
-            );
+        let refused=crate::send_away::refusal(s);
+        let note=refused.or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref());
+        if let Some(note)=note && !crate::failed_turn_cards::persistence_start_here(s) {
+            // A known send refusal speaks as a failure. A draft transfer or a
+            // plain host note is a fact, not an unsuccessful send.
+            let failure=refused.is_some() || note.starts_with("Not sent:");
+            let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
+            composer_stack=composer_stack.child(composer_notice(p,"composer-refusal",note,icon,failure));
         }
         let effective_runtime = picked
             .and_then(|p| p.runtime.as_deref())
@@ -1002,7 +1002,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .or(fresh_model)
             .or(teammate.model.as_deref())
             .or_else(|| current.and_then(|a| a.model.as_deref()));
-        if effective_runtime == "claude"
+        if note.is_none() && effective_runtime == "claude"
             && id != LEDGER_TARGET
             && s.teammate_connectors.get(&id).is_none_or(Vec::is_empty)
             && !s.connector_names.is_empty()
@@ -1010,17 +1010,11 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             && let Some(named) =
                 locust_core::connectors_off::connector_mentioned(&s.draft.text, &s.connector_names)
         {
-            composer_stack = composer_stack.child(
-                text(locust_core::connectors_off::connectors_off_hint(
-                    &teammate.name,
-                    &named,
-                ))
-                .key("connectors-off-hint")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .w_full()
-                .wrap(),
-            );
+            composer_stack = composer_stack.child(composer_notice(
+                p,"connectors-off-hint",
+                &locust_core::connectors_off::connectors_off_hint(&teammate.name,&named),
+                &crate::look::icons::PLUG,false,
+            ));
         }
         let oc_models = s
             .models
@@ -1029,7 +1023,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .and_then(|agents| agents.iter().find(|a| a.runtime == "opencode"))
             .map(|a| a.models.as_slice())
             .unwrap_or(&[]);
-        if let Some(dropped_id) = effective_model
+        if note.is_none() && let Some(dropped_id) = effective_model
             && locust_core::connectors_off::dropped_free_model(
                 effective_runtime,
                 Some(dropped_id),
@@ -1193,31 +1187,64 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             composer_stack.child(tags.child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()))
         }); }
 
-        // Composer.tsx:2175,2190–2203: the count labels the group, and Remove names its own file.
+        // Composer.tsx:2175,2190–2218; shell.css:13816–13914. Each
+        // attachment wraps within the row and its own path yields before the
+        // action. Colin's requested native difference: open is a separate
+        // checked press; only the close control removes the draft entry.
         if !s.attached.is_empty() { composer_stack = apart(|| {
-            let mut chips = row().gap(6.0).w_full().key("composer-attachments").role("group")
+            let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
+                .px(l.t.px("space-2")).pb(l.t.px("space-2")).key("composer-attachments").role("group")
                 .label(format!("{} attached", composer::attachment_label(s.attached.len())));
             for path in &s.attached {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
-                let drawn_file = path.clone();
-                let drawn_target = conversation_draft_key(s);
-                // A PDF is a card: its name and how many pages, never its path (pdf_pages_ui, Electron PdfTile).
-                let face = if crate::pdf::is_pdf_path(path) { crate::pdf_pages_ui::card(s, path, p) } else { text(name).font(type_::LABEL).color(p.text) };
-                chips = chips.child(
-                    el().padding(4.0)
-                        .radius(crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP)
-                        .fill(p.raised)
-                        .border(1.0, p.hairline)
-                        .key(format!("remove-attachment-{path}"))
-                        .role("button").focusable(true).label(format!("Remove {path}"))
-                        .help(format!("{path} — click to remove"))
-                        .child(face)
-                        .on_press(move |s: &mut State| {
-                            if conversation_draft_key(s) == drawn_target {
-                                s.attached.retain(|held| held != &drawn_file);
-                            }
-                        }),
-                );
+                let picked=path.clone();
+                let drawn_target=conversation_draft_key(s);
+                let drawn_workspace=crate::composer_wiring::attachment_workspace(s);
+                let picture_workspace=crate::activity_drawers::foot_workspace(s).map(std::path::PathBuf::from);
+                let thumbnail=(locust_core::image_files::is_image_path(path) && picture_workspace==drawn_workspace)
+                    .then(|| crate::step_pictures::thread_picture(s,path)).flatten()
+                    .and_then(|image| {
+                        let [w,h]=image.size()?;
+                        let (w,h)=(w.max(1) as f32,h.max(1) as f32);
+                        let scale=(40.0/w).max(40.0/h);
+                        let (w,h)=(w*scale,h*scale);
+                        let radius=crate::look::shape::THREAD_VIEW_ATTACHMENT_CHIP;
+                        Some(el().key(format!("attachment-image-{path}")).size(40.0,40.0).shrink_weight(0.0)
+                            .radius(radius).clip_rounded(radius)
+                            .child(el().absolute((40.0-w)/2.0,(40.0-h)/2.0).size(w,h).pixels(image.pixels())))
+                    });
+                let has_thumb=thumbnail.is_some();
+                let face=if crate::pdf::is_pdf_path(path) {
+                    crate::pdf_pages_ui::card(s,path,p)
+                } else {
+                    row().gap(l.t.px("space-2")).center_y().min_w(0.0).shrink()
+                        .child(thumbnail.unwrap_or_else(||crate::look::controls::glyph(&l,&crate::look::icons::FILE,13.0,Some(l.c("text-secondary")))))
+                        .child(text(name).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
+                            .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
+                };
+                let opening=path.clone();
+                let open_target=drawn_target.clone();
+                let open_workspace=drawn_workspace.clone();
+                let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y()
+                    .role("button").label(format!("Open {path}")).help(path.clone()).focusable(true)
+                    .child(face).on_press(move |s:&mut State| {
+                        if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
+                            && crate::composer_wiring::attachment_workspace(s)==open_workspace {
+                            crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
+                        }
+                    });
+                let remove=row().key(format!("remove-attachment-{path}")).center().size(16.0,16.0).shrink_weight(0.0)
+                    .role("button").focusable(true).label(format!("Remove {path}")).help(format!("{path} — click to remove"))
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))))
+                    .on_press(move |s:&mut State| {
+                        if conversation_draft_key(s)==drawn_target {
+                            s.attached.retain(|held|held!=&picked);
+                        }
+                    });
+                chips=chips.child(row().key(format!("attachment-tile-{path}")).max_w(260.0).min_w(0.0).shrink()
+                    .gap(l.t.px("space-2")).center_y().py(4.0).pl(if has_thumb {4.0}else{8.0}).pr(8.0)
+                    .radius(l.t.px("radius-control")).fill(l.c("bg-raised-2")).border(1.0,l.c("border-control")).border_layout()
+                    .hover_group().hover_border(l.c("border-strong")).child(open).child(remove));
             }
             composer_stack.child(chips)
         }); }
@@ -2435,7 +2462,7 @@ pub(super) fn enable_auto_mode(s: &mut State) {
 /// working in the corner").
 fn composer_status(s: &State, p: &Palette) -> Option<El> {
     if let Some(why) = send_away::failed_stop(s) {
-        return Some(status_line(why, p.status(StatusTone::Red)));
+        return Some(composer_notice(p,"composer-status",why,&crate::look::icons::SHIELD,true));
     }
     // App.tsx:5827–5843 / Thread.tsx:527–545 (3f8b2e0b2): the
     // provisional run speaks in the thread. Composer.tsx:1821–1828
@@ -2451,7 +2478,9 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
     if s.status_tone == StatusTone::Green && words == working { return None; }
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
-    Some(status_line(said, p.status(s.status_tone)))
+    Some(if matches!(s.status_tone,StatusTone::Red) {
+        composer_notice(p,"composer-status",said,&crate::look::icons::SHIELD,true)
+    } else {status_line(said,p.status(s.status_tone))})
 }
 
 // Composer.tsx:2040–2123, shell.css:13937–14047,25932–25952.
@@ -2515,6 +2544,21 @@ fn queued_meta(p: &Palette, note: String, held: bool) -> El {
 fn queued_action(p: &Palette, words: &str) -> El {
     row().role("button").focusable(true).label(words.to_owned()).hover_group()
         .child(text(words.to_owned()).font(type_::BODY).color(p.secondary).group_color(p.text))
+}
+
+/// Composer.tsx:1794–1827; shell.css:8640–8664. A status announces the
+/// complete words; the icon is the reason's own, never another reading.
+fn composer_notice(p:&Palette,key:&str,said:&str,icon:&'static rune::Icon,failure:bool)->El {
+    let l=crate::look::controls::Look::of(p);
+    let ink=l.c(if failure {"red-text"}else{"text-muted"});
+    row().key(key.to_owned()).role("status").live_region(rune::LiveRegion::Polite)
+        .w_full().min_w(0.0).center_y().gap(l.t.px("space-4"))
+        .px(l.t.px("space-5")).py(l.t.px("space-4"))
+        .radius(l.t.px("radius-button"))
+        .border(1.0,l.c(if failure {"red-border"}else{"border-card"})).border_layout()
+        .fill(if failure {l.c("red-tint")}else{Color::TRANSPARENT})
+        .child(crate::look::controls::glyph(&l,icon,13.0,Some(ink)).key(format!("{key}-icon")).shrink_weight(0.0).a11y_hidden())
+        .child(text(said.to_owned()).font(type_::BODY).color(ink).grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true))
 }
 
 fn status_line(said: &str, color: Color) -> El {

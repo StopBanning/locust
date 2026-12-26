@@ -4549,8 +4549,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
         .then(|| inspector_panel::panel(s, &p)).flatten();
     // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
+    // A draft attachment may be opened from Home, without changing the draft
+    // or treating an earlier conversation's viewer as that attachment.
+    let home_attachment_view=pages::is(s,pages::Page::Home)
+        && s.file_view_draft.is_some()
+        && s.file_view_draft==crate::composer_wiring::conversation_draft_key(s)
+        && s.file_view.as_ref().is_some_and(|(target,_)|s.attached.contains(&target.path));
     let file_viewer_shown = (pages::is(s, pages::Page::Conversation) && s.compare.file_column.is_none()
-        || compare_view::column_viewer_shown(s)) && reply_actions::viewer_in_slot(s);
+        || compare_view::column_viewer_shown(s) || home_attachment_view) && reply_actions::viewer_in_slot(s);
     let window = if terminal_shown || changes_shown || file_viewer_shown {
         cx.layout_with("app-window", |r| r[2])
     } else { None };
@@ -4569,6 +4575,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(col().key("conversation-delete-error-lane").children(sidebar::delete_error_view(s, &p)))
         .child(if pane_note || pane_receipts.is_some() { thread.grow(1.0).min_h(0.0) } else { thread })
         .children(pane_receipts)
+        .children(outside_composer.then(||home_panel::workspace_notice_view(s,&p)).flatten())
         .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
     if file_viewer_shown && s.layout_compact.get() {
         thread = thread.pr(reply_actions::viewer_width(window));

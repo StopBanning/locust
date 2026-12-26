@@ -1170,3 +1170,34 @@ mod link_notes {
         assert_eq!(drawn(&around, Style::Strong), ["read the notes (site)"]);
     }
 }
+
+#[test]
+fn job233_refused_reply_link_says_why_beside_the_pressed_citation_only() {
+    let url = format!("https://example.test/{}", "x".repeat(3000));
+    let first = format!("Read [this citation]({url}) before the next sentence.");
+    let second = format!("Another reply [same address]({url}) must not get this receipt.");
+    let mut s = State::default();
+    crate::scenes::reply_links_scene(&mut s);
+    if let Some(pane)=s.ledger.as_mut() {
+        pane.items=vec![
+            ledger::Item::Assistant{item_id:"first".into(),text:first,r#final:true},
+            ledger::Item::Assistant{item_id:"second".into(),text:second,r#final:true},
+        ];
+        pane.snapshot.items=pane.items.clone();
+    }
+    let mut rt=Box::new(rune::Runtime::new(s, |s,cx| crate::view(s,cx),(1280.0,900.0),rune::Env::new(true,1.0)));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let links=rt.elements().into_iter().filter(|e|e.role=="link" && e.key.as_deref()==Some(url.as_str())).collect::<Vec<_>>();
+    assert_eq!(links.len(),2,"both real citations draw");
+    let [x,y,w,h]=links[0].rect;
+    rt.pointer_down(x+w/2.0,y+h/2.0);
+    rt.pointer_up(x+w/2.0,y+h/2.0);
+    rt.frame(0.016);
+    let why=locust_core::published_links::NOT_OPENED;
+    let words=rt.elements().into_iter().filter_map(|e|e.text).collect::<Vec<_>>().join("\n");
+    assert!(words.contains(&format!("this citation {why} before")), "{words}");
+    assert!(words.contains("same address must not"),"{words}");
+    assert_eq!(words.matches(why).count(),1,"one receipt beside the pressed link only");
+    assert!(rt.state.opened_links.is_empty());
+}

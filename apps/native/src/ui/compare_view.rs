@@ -5902,7 +5902,14 @@ fn render_benchmark_section(s: &State, origin: &Compare, p: &Palette, l: &crate:
 // ---- Kept tune strip (KeptInstructions.tsx) -------------------------------------------------------------------------
 
 /// App.tsx:10560–10569: name the kept setup rather than listing rival models.
-pub(super) fn kept_tune_banner(cmp: &Compare) -> Option<String> {
+// The existing thread-column caller asks whether the outer recap owns
+// this comparison before drawing its old standalone Open button. The
+// outer recap now covers every comparison, including an unkept one.
+pub(super) fn kept_tune_banner(cmp:&Compare)->Option<String>{
+    Some(conversation_comparison_words(cmp))
+}
+
+fn tune_banner_words(cmp: &Compare) -> Option<String> {
     let kept = cmp.kept.as_ref()?;
     let slot = cmp.slots.iter().find(|s| s.slot == kept.slot)?;
     let setup = locust_core::compare::named_setup(&slot.route)?;
@@ -6331,10 +6338,8 @@ impl KeptSourceKey {
 
 /// App.tsx:10517–10533 / compareRows.ts:43–45: find the tune through any
 /// recorded turn of the conversation on screen, never the last Compare page.
-fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
-    if !crate::pages::is(s, crate::pages::Page::Conversation)
-        || !s.compare.compares.iter().any(locust_core::tune::is_kept_tune)
-    {
+fn shown_comparison(s: &State) -> Option<(&str, &Compare)> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) || s.compare.compares.is_empty() {
         return None;
     }
     let pane = s.ledger.as_ref().filter(|pane| !pane.loading)?;
@@ -6348,7 +6353,31 @@ fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
     let compare = s.compare.compares.iter().find(|cmp| {
         cmp.slots.iter().any(|slot| slot.mission_ids.iter().chain(&slot.retried).any(belongs))
     })?;
-    locust_core::tune::is_kept_tune(compare).then_some((conversation, compare))
+    Some((conversation,compare))
+}
+
+fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
+    shown_comparison(s).filter(|(_,compare)|locust_core::tune::is_kept_tune(compare))
+}
+
+/// App.tsx:10485–10509. Keep the recap distinct from the subsequent tune offer.
+fn conversation_comparison_words(cmp:&Compare)->String {
+    let Some(kept)=cmp.kept.as_ref() else {
+        return "This answer is one column of a comparison you have not kept an answer from yet.".into();
+    };
+    let mut words=tune_banner_words(cmp).unwrap_or_else(|| {
+        let others=cmp.slots.iter().filter(|column|column.slot!=kept.slot).map(|column|compare_route_name(&column.route)).collect::<Vec<_>>();
+        format!("Compared with {}.",others.join(" and "))
+    });
+    if let Some(files)=&kept.brought {
+        if files.is_empty() {
+            words.push_str(" It changed nothing, so nothing came into your folder.");
+        }else{
+            let fact=if files.len()==1 {files[0].clone()}else{format!("{} files",files.len())};
+            words.push_str(&format!(" Its changes came into your folder: {fact}."));
+        }
+    }
+    words
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -6471,10 +6500,10 @@ where F: Fn(&mut State, Option<&ThreadKeptScope>) + 'static
 
 /// The conversation band sits outside the thread scroller, like App.tsx:10517–10535.
 pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
-    let (conversation, cmp) = shown_kept_tune(s)?;
+    let (conversation, cmp) = shown_comparison(s)?;
     let l = crate::look::controls::Look::of(p);
     // App.tsx:10500–10515: the comparison recap is the band before the offer.
-    let words = kept_tune_banner(cmp)?;
+    let words = conversation_comparison_words(cmp);
     let id = cmp.compare_id.clone();
     let link = "Open the comparison";
     let caption = type_::BODY;
@@ -6486,11 +6515,11 @@ pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
             .child(text(link).font(caption).color(l.c("text-primary"))
                 .spans(vec![rune::Span::new(0, link.len()).underline(l.c("lime-border"))]).a11y_hidden())
             .on_press(move |s: &mut State| {
-                if shown_kept_tune(s).is_some_and(|(_, cmp)| cmp.compare_id == id) {
+                if shown_comparison(s).is_some_and(|(_, cmp)| cmp.compare_id == id) {
                     sidebar::open_comparison(s, &id);
                 }
             }));
-    let strip = s.data.as_ref().zip(cmp.teammate_id.as_deref()).and_then(|(store, teammate)| {
+    let strip = locust_core::tune::is_kept_tune(cmp).then(||s.data.as_ref().zip(cmp.teammate_id.as_deref())).flatten().and_then(|(store, teammate)| {
         let scope = ThreadKeptScope {
             conversation: conversation.to_owned(),
             compare: cmp.compare_id.clone(),
