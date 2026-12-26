@@ -1,6 +1,8 @@
 //! The PTY answers only terminal questions, never arbitrary output. vt100's
 //! own streaming parser dispatches complete CSI/OSC sequences at the exact
 //! cursor position; no second scanner can mistake a title for a request.
+//! The separate bounded VTE observer listens to handled printable events only
+//! for accessibility, and cannot send a device response.
 use super::terminal_mouse::{ModeScan,MouseMode,MouseProtocol,MouseEncoding};
 use std::{io::Write, sync::{Arc,Mutex,mpsc::{self,SyncSender,TrySendError},atomic::{AtomicBool,Ordering}}};
 
@@ -76,16 +78,134 @@ impl Responses {
     pub(super) fn colors(&self)->Arc<Mutex<TerminalColors>>{self.colors.clone()}
     fn send(&self,bytes:impl Into<Vec<u8>>){self.pipe.answer(bytes.into());}
 }
-pub struct LiveParser { inner:vt100::Parser<Responses>, scan:ModeScan }
+// xterm 6.0.0 AccessibilityManager.ts:15,133–171,199–208. The
+// observer is driven by the same version of VTE as vt100, not raw bytes or
+// screen differences. Its bounded no-std OSC parser never announces string
+// contents, query replies, mouse packets or the typed input itself.
+pub const A11Y_TOO_MUCH: &str = "Too much output to announce, navigate to rows manually to read";
+const A11Y_MAX_LINES: usize = 20;
+// Also bound a hostile single line and the transient expected echo queue.
+const A11Y_MAX_BYTES: usize = 16 * 1024;
+const A11Y_MAX_ECHO: usize = 4096;
+#[derive(Default)]
+struct Spoken {
+    text: String,
+    lines: usize,
+    full: bool,
+    echo: std::collections::VecDeque<char>,
+    // A paste larger than the queue retains only a count for the excess.
+    // Consume that many output characters conservatively, rather than read
+    // back arbitrary input. No byte of the excess is retained.
+    echo_excess: usize,
+    tab_spaces: usize,
+}
+impl Spoken {
+    fn clear(&mut self) {
+        self.text.clear();
+        self.lines = 0;
+        self.full = false;
+    }
+    fn key(&mut self, echo: &str) {
+        self.clear();
+        for c in echo.chars().filter(|c| !c.is_control()) {
+            if self.echo.len() >= A11Y_MAX_ECHO || self.echo_excess != 0 {
+                self.echo_excess = self.echo_excess.saturating_add(1);
+            } else {
+                self.echo.push_back(c);
+            }
+        }
+    }
+    fn overflow(&mut self) {
+        if !self.full {
+            self.text.push_str(A11Y_TOO_MUCH);
+            self.full = true;
+        }
+    }
+    fn output(&mut self, c: char) {
+        if self.full { return; }
+        let echo = if let Some(expected) = self.echo.pop_front() {
+            expected == c
+        } else if self.echo_excess != 0 {
+            self.echo_excess -= 1;
+            true
+        } else { false };
+        if !echo {
+            if self.text.len() + c.len_utf8() > A11Y_MAX_BYTES {
+                self.overflow();
+                return;
+            }
+            self.text.push(c);
+        }
+        if c == '\n' {
+            self.lines += 1;
+            if self.lines > A11Y_MAX_LINES { self.overflow(); }
+        }
+    }
+}
+impl vte::Perform for Spoken {
+    fn print(&mut self, c: char) {
+        // Same handled print set as vt100 perform.rs:7–12.
+        if c != '\u{fffd}' && !c.is_control() { self.output(c); }
+    }
+    fn execute(&mut self, byte: u8) {
+        match byte {
+            9 => for _ in 0..self.tab_spaces { self.output(' '); },
+            10..=12 => self.output('\n'),
+            _ => (),
+        }
+    }
+}
+pub struct LiveParser {
+    inner:vt100::Parser<Responses>, scan:ModeScan,
+    observer: vte::Parser, spoken: Spoken,
+}
 impl LiveParser {
     pub(super) fn new(responses:Responses)->Self{
-        Self{inner:vt100::Parser::new_with_callbacks(super::nz(24),super::nz(80),10_000,responses),scan:ModeScan::default()}
+        Self{inner:vt100::Parser::new_with_callbacks(super::nz(24),super::nz(80),10_000,responses),scan:ModeScan::default(),observer:vte::Parser::new(),spoken:Spoken::default()}
     }
     pub fn screen(&self)->&vt100::Screen{self.inner.screen()}
     pub fn screen_mut(&mut self)->&mut vt100::Screen{self.inner.screen_mut()}
     pub fn set_size(&mut self,rows:std::num::NonZeroU16,cols:std::num::NonZeroU16){self.inner.set_size(rows,cols);}
     pub fn mouse_mode(&self)->MouseMode{self.inner.callbacks().mouse}
+    pub fn announcement(&self) -> &str { &self.spoken.text }
+    pub fn clear_announcement(&mut self) {
+        self.spoken.clear();
+        self.spoken.echo.clear();
+        self.spoken.echo_excess = 0;
+    }
+    pub(super) fn input_with_echo(&mut self, pipe: &InputPipe, bytes: &[u8], echo: &str) -> Result<(), String> {
+        // This parser lock spans input admission and registering expected echo,
+        // so even an immediate child reply cannot be interpreted first.
+        if bytes.len() > MAX_USER_INPUT { return pipe.input(bytes); }
+        let old_len = self.spoken.echo.len();
+        let old_excess = self.spoken.echo_excess;
+        self.spoken.key(echo);
+        let result = pipe.input(bytes);
+        if result.is_err() {
+            self.spoken.echo.truncate(old_len);
+            self.spoken.echo_excess = old_excess;
+        }
+        result
+    }
     pub fn process(&mut self,bytes:&[u8]){
+        // Tab events need the actual cursor delta. Split only at TAB bytes;
+        // VTE decides if the byte is a handled tab or part of a string.
+        for chunk in bytes.split_inclusive(|&b| b == 9) {
+            let (prefix, tab) = if chunk.last() == Some(&9) {
+                chunk.split_at(chunk.len()-1)
+            } else { (chunk, &[][..]) };
+            self.process_screen(prefix);
+            self.observer.advance(&mut self.spoken, prefix);
+            if !tab.is_empty() {
+                let before = self.inner.screen().cursor_position().1;
+                self.process_screen(tab);
+                let after = self.inner.screen().cursor_position().1;
+                self.spoken.tab_spaces = usize::from(after.saturating_sub(before));
+                self.observer.advance(&mut self.spoken, tab);
+            }
+        }
+    }
+    fn process_screen(&mut self,bytes:&[u8]){
         // If a prior parser panic interrupted a cancellation, it cannot
         // suppress a later frame's independent query.
         self.inner.callbacks_mut().osc_cancelled=false;

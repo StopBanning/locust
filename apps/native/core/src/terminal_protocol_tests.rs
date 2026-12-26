@@ -166,3 +166,83 @@ fn a_paste_past_the_limit_is_refused_whole() {
     pipe.input(&vec![b'a'; MAX_USER_INPUT]).unwrap();
     assert_eq!(rx.try_recv().unwrap().len(), MAX_USER_INPUT);
 }
+
+#[test]
+fn screen_reader_observes_prints_tabs_and_linefeeds_not_escape_payloads() {
+    let (mut p, _rx, _pipe) = test_protocol(TerminalColors::default());
+    p.process(b"ab\tX\r\n\x1b]0;private-title");
+    p.process(b"\x07\x1bPprivate-dcs\x1b\\\x1b[3;2H");
+    p.process("界".as_bytes().split_at(1).0);
+    p.process("界".as_bytes().split_at(1).1);
+    assert_eq!(p.announcement(), "ab      X\n界");
+    // Explicit repeated print is new output even when it overwrites the same cell.
+    p.process(b"\rZ\rZ");
+    assert_eq!(p.announcement(), "ab      X\n界ZZ");
+    p.clear_announcement();
+    assert_eq!(p.announcement(), "");
+}
+
+#[test]
+fn screen_reader_caps_fast_output_without_retaining_an_unbounded_line() {
+    use super::terminal_protocol::A11Y_TOO_MUCH;
+    let (mut p, _rx, _pipe) = test_protocol(TerminalColors::default());
+    p.process(&b"line\r\n".repeat(20));
+    assert_eq!(p.announcement(), "line\n".repeat(20));
+    p.process(b"last\r\nsecret-not-announced\r\n");
+    assert_eq!(p.announcement(), format!("{}last\n{A11Y_TOO_MUCH}", "line\n".repeat(20)));
+    p.clear_announcement();
+    p.process(&vec![b'x'; 100_000]);
+    assert_eq!(p.announcement(), format!("{}{A11Y_TOO_MUCH}", "x".repeat(16 * 1024)));
+}
+
+#[test]
+fn screen_reader_consumes_echo_but_never_reads_input_by_itself() {
+    let (mut p, rx, pipe) = test_protocol(TerminalColors::default());
+    p.process(b"prompt");
+    p.input_with_echo(&pipe, b"abc", "abc").unwrap();
+    assert_eq!(rx.try_recv().unwrap(), b"abc");
+    assert_eq!(p.announcement(), "");
+    p.process(b"a"); p.process(b"bc\r\nreceived");
+    assert_eq!(p.announcement(), "\nreceived");
+    p.input_with_echo(&pipe, b"unspoken-made-up", "unspoken-made-up").unwrap();
+    assert_eq!(p.announcement(), "");
+    p.process(b"\r\naccepted");
+    assert_eq!(p.announcement(), "\naccepted");
+    p.clear_announcement();
+    p.input_with_echo(&pipe, &vec![b'x'; 8192], &"x".repeat(8192)).unwrap();
+    p.process(&vec![b'x'; 8192]);
+    assert!(p.announcement().is_empty());
+    p.clear_announcement();
+    p.process(b"new output");
+    assert_eq!(p.announcement(), "new output");
+}
+
+#[test]
+#[cfg(unix)]
+fn screen_reader_real_pty_echo_and_noecho_never_announce_hidden_input() {
+    let mut t = Terminal::open(&std::env::temp_dir(), Path::new("/bin/sh"), &[
+        "-c", "stty echo; printf 'Type now: '; read a; printf 'Received.\\n'; stty -echo; printf 'Password: '; read b; printf 'Accepted.\\n'",
+    ]).unwrap();
+    crate::load_waits::wait_for("echo prompt", || crate::invariants::lock(&t.screen).announcement().contains("Type now:"));
+    t.key_input(b"made-up-typed", "made-up-typed").unwrap();
+    t.key_input(b"\r", "").unwrap();
+    crate::load_waits::wait_for("hidden prompt", || crate::invariants::lock(&t.screen).announcement().contains("Password:"));
+    assert!(!crate::invariants::lock(&t.screen).announcement().contains("made-up-typed"));
+    t.key_input(b"xyzXYZ", "xyzXYZ").unwrap();
+    t.key_input(b"\r", "").unwrap();
+    crate::load_waits::wait_for("hidden answer", || crate::invariants::lock(&t.screen).announcement().contains("Accepted."));
+    let p = crate::invariants::lock(&t.screen);
+    assert!(!p.announcement().contains("xyzXYZ"));
+    assert!(!p.screen().contents().contains("xyzXYZ"));
+}
+
+#[test]
+#[cfg(unix)]
+fn real_fast_pty_printer_is_bounded_before_any_window_look() {
+    use super::terminal_protocol::A11Y_TOO_MUCH;
+    let t = Terminal::open(&std::env::temp_dir(), Path::new("/bin/sh"), &[
+        "-c", "i=0; while [ $i -lt 80 ]; do printf 'line\\n'; i=$((i+1)); done; printf 'end-marker'",
+    ]).unwrap();
+    crate::load_waits::wait_for("fast printer end", || crate::invariants::lock(&t.screen).screen().contents().contains("end-marker"));
+    assert_eq!(crate::invariants::lock(&t.screen).announcement(), format!("{}{A11Y_TOO_MUCH}", "line\n".repeat(21)));
+}

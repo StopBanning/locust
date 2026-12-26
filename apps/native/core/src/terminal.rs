@@ -104,6 +104,12 @@ impl Terminal {
         if !self.live() { return Ok(()); }
         self.writer.input(bytes)
     }
+    /// Keyboard/paste echo is expected, never itself announced. Mouse reports
+    /// continue through input(), without changing an announcement.
+    pub fn key_input(&mut self, bytes: &[u8], echo: &str) -> Result<(), String> {
+        if !self.live() { return Ok(()); }
+        crate::invariants::lock(&self.screen).input_with_echo(&self.writer, bytes, echo)
+    }
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
         if !self.live() { return Ok(()); }
         let cols = cols.clamp(2, 400);

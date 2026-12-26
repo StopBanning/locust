@@ -66,3 +66,48 @@ fn terminal_buffer_reads_whole_lines_with_their_retained_positions() {
     rt.frame(0.016);
     assert_rows(&rt, &[("older one", 1), ("older two", 2), ("whole 界 line", 3)]);
 }
+
+#[cfg(unix)]
+#[inline(never)]
+fn live_state() -> State {
+    let mut s = State::default();
+    s.terminal.open = true;
+    let term = terminal::Terminal::open(&std::env::temp_dir(), std::path::Path::new("/bin/sh"), &["-c", "printf 'live prompt '; read a; printf 'received'"]).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !crate::invariants::lock(&term.screen).announcement().contains("live prompt") {
+        assert!(std::time::Instant::now() < until, "the stand-in printed its prompt");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.terminal.tabs.push(term.into());
+    s
+}
+
+#[cfg(unix)]
+fn live_view(s: &State, _: &mut rune::Cx<State>) -> El {
+    row().w_full().h_full().child(text("Next").key("outside-terminal")
+        .w(100.).h(50.).focusable(true).role("button").on_press(|_: &mut State| {}))
+        .child(super::view_in(s, &Palette::new(true), Some(1400.)))
+}
+
+#[cfg(unix)]
+#[inline(never)]
+fn live_mounted() -> Box<rune::Runtime<State>> {
+    Box::new(rune::Runtime::new(live_state(), live_view, (1400., 800.), rune::Env::new(true, 1.)))
+}
+
+#[test]
+#[cfg(unix)]
+fn terminal_announces_actual_output_politely_and_clears_on_focus_leaving() {
+    let mut rt = live_mounted();
+    rt.frame(0.);
+    let tree = rt.accessibility_json();
+    let region = find(&tree, "terminal-announcement").expect("the actual live region");
+    assert_eq!(region["role"], "status");
+    assert_eq!(region["name"], "live prompt ");
+    assert!(region["states"].as_array().unwrap().iter().any(|s| s == "live-polite"));
+    let outside = rt.elements().iter().find(|e| e.key.as_deref() == Some("outside-terminal")).unwrap().rect;
+    rt.pointer_down(outside[0]+5., outside[1]+5.);
+    rt.pointer_up(outside[0]+5., outside[1]+5.);
+    rt.frame(0.016);
+    assert!(find(&rt.accessibility_json(), "terminal-announcement").unwrap()["name"].is_null());
+}

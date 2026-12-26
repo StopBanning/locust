@@ -69,6 +69,9 @@ impl Tab {
     fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.term.as_mut().map_or(Ok(()), |term| term.input(bytes))
     }
+    fn key_input(&mut self, bytes: &[u8], echo: &str) -> Result<(), String> {
+        self.term.as_mut().map_or(Ok(()), |term| term.key_input(bytes, echo))
+    }
     fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
         self.term.as_mut().map_or(Ok(()), |term| term.resize(cols, rows))
     }
@@ -1033,7 +1036,11 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Left => b"\x1b[D".to_vec(),
         _ => return false,
     };
-    if let Err(e) = t.input(&data) {
+    let echo = match &event.key {
+        Key::Text(words) if !event.mods.ctrl && !event.mods.cmd => words.as_str(),
+        _ => "",
+    };
+    if let Err(e) = t.key_input(&data, echo) {
         s.terminal.error = Some(e);
     }
     true
@@ -1042,8 +1049,8 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 fn paste_into(s: &mut State, data: &str) {
     if let Some(t) = s.terminal.tabs.get_mut(s.terminal.active) {
         let bracketed = crate::invariants::lock(&t.screen).screen().bracketed_paste();
-        let data = if bracketed { format!("\x1b[200~{data}\x1b[201~") } else { data.to_owned() };
-        if let Err(e) = t.input(data.as_bytes()) {
+        let wire = if bracketed { format!("\x1b[200~{data}\x1b[201~") } else { data.to_owned() };
+        if let Err(e) = t.key_input(wire.as_bytes(), data) {
             s.terminal.error = Some(e);
         }
     }
@@ -1213,6 +1220,9 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State| {
+                if s.terminal.active != i && let Some(old) = s.terminal.tabs.get(s.terminal.active) {
+                    crate::invariants::lock(&old.screen).clear_announcement();
+                }
                 s.terminal.active = i;
                 s.terminal.selection = None;
             });
@@ -1314,7 +1324,16 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         // The screen Arc is the tab's stable identity even when an earlier
         // tab is removed and its list index changes.
         body = body.focus_on_change(format!("terminal:{:p}", std::sync::Arc::as_ptr(&t.screen)));
-        body = body.child(grid(crate::invariants::lock(&t.screen).screen(), &l, s.terminal.selection, reporting));
+        let screen = t.screen.clone();
+        body = body.on_focus_change(move |_: &mut State, within, _| {
+            if !within { crate::invariants::lock(&screen).clear_announcement(); }
+        });
+        let parser = crate::invariants::lock(&t.screen);
+        body = body.child(grid(parser.screen(), &l, s.terminal.selection, reporting))
+            // A semantic-only, zero-paint region: actual terminal cells stay
+            // untouched. User requests polite rather than xterm's assertive.
+            .child(el().absolute(0., 0.).w(1.).h(1.).key("terminal-announcement")
+                .role("status").live_region(rune::LiveRegion::Polite).label(parser.announcement()));
         panel = panel.child(body);
     } else if let Some(parser) = &s.terminal.preview {
         panel = panel.child(body.child(grid(parser.screen(), &l, None,false)));
