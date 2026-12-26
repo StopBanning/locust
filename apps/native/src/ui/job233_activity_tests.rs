@@ -90,3 +90,47 @@ fn job233_empty_thought_is_a_static_duration_in_mixed_steps() {
     assert_eq!(duration.text_color,Some(crate::look::controls::Look::new(true).c("text-muted")));
     assert!(!rt.elements().iter().any(|e| e.key.as_deref()==Some("fold/steps/thought")));
 }
+
+#[test]
+fn job233_helper_result_amber_until_background_ends_and_red_on_failure() {
+    let helper = |id, status, background_ended: &str, finished| tool(id,"Agent",id,status,ledger::ToolDetail {
+        helper:true, background:true, background_ended:background_ended.into(), finished,
+        ..Default::default()
+    });
+    let mut rt=mount(vec![
+        helper("running",ledger::Status::Done,"",false),
+        helper("stalled",ledger::Status::Running,"",true),
+        helper("failed",ledger::Status::Done,"failed",true),
+        helper("ended",ledger::Status::Done,"ended",true),
+    ]);
+    click(&mut rt,"fold/steps/group/running");
+    let l=crate::look::controls::Look::new(true);
+    for (id,words,ink) in [
+        ("running","working in the background","amber-text"),
+        ("stalled","did not report","amber-text"),
+        ("failed","failed","red-text"),
+        ("ended","ended","amber-text")
+    ] {
+        let item=keyed(&rt,&format!("helper-result/steps/{id}"));
+        assert_eq!(item.text.as_deref(),Some(words));
+        assert_eq!(item.text_color,Some(l.c(ink)));
+    }
+}
+
+#[test]
+fn job233_sandbox_receipt_is_an_outline_and_unreported_failure_uses_text_red() {
+    let failed=tool("failed","write_file","src/lost.rs",ledger::Status::Failed,ledger::ToolDetail {finished:true,..Default::default()});
+    let sandbox=tool("sandbox","shell","node --version",ledger::Status::Failed,ledger::ToolDetail {
+        finished:true,output:"Failed to create unified exec process: helper_unknown_error: setup refresh had errors".into(),..Default::default()
+    });
+    let mut rt=mount(vec![failed,sandbox]);
+    click(&mut rt,"fold/steps/group/failed");
+    let l=crate::look::controls::Look::new(true);
+    let failure = word(&rt,"failed");
+    assert_eq!(failure.text_color, Some(l.c("red-text")));
+    let badge = keyed(&rt,"steps/sandbox/sandbox");
+    let text = word(&rt,"sandbox did not start");
+    assert_eq!(badge.fill,rune::Color::TRANSPARENT);
+    assert_eq!(text.text_style.unwrap().size,11.5);
+    assert!((badge.rect[2]-text.rect[2]-8.0).abs()<0.5);
+}
