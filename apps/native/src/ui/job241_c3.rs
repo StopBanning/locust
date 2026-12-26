@@ -39,7 +39,10 @@ fn tab_to(rt:&mut Runtime<State>, target:&str){
     panic!("keyboard did not reach {target}");
 }
 fn activate(rt:&mut Runtime<State>,target:&str,keyboard:bool){
-    if keyboard{tab_to(rt,target);key(rt,Key::Enter,Mods::default());}else{press(rt,target);}
+    // Native standard buttons are activated with Space (Rune focus.rs:
+    // 668–679); HTML buttons allow Space too. Return is reserved for a
+    // focused list-row or default button, not a generic Stop/radio/nav.
+    if keyboard{tab_to(rt,target);key(rt,Key::Text(" ".into()),Mods::default());}else{press(rt,target);}
 }
 fn pump(rt:&mut Runtime<State>, why:&str, mut done:impl FnMut(&Runtime<State>)->bool){
     let until=Instant::now()+Duration::from_secs(60);let mut now=0.;
@@ -178,7 +181,7 @@ fn teammate(p:&Profile,index:usize)->Teammate{
     Teammate{id:format!("tm_job241_{index}"),name:format!("Fixture {index}"),role:"Code".into(),runtime:Some("codex".into()),model:Some("synthetic-model".into()),account:None,busy:false,runs_in:"ask".into(),folder:Some(p.0.join("work").to_string_lossy().into_owned())}
 }
 fn save_team(p:&Profile){
-    let team:Vec<_>=(0..2).map(|n|serde_json::json!({"teammateId":format!("tm_job241_{n}"),"name":format!("Fixture {n}"),"role":"Code","folder":p.0.join("work"),"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}})).collect();
+    let team:Vec<_>=(0..2).map(|n|serde_json::json!({"teammateId":format!("tm_job241_{n}"),"name":format!("Fixture {n}"),"role":"Code","hue":"teal","createdAt":"2026-12-01T00:00:00Z","folder":p.0.join("work"),"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}})).collect();
     p.1.save_json("teammates.json",&serde_json::json!({"schemaVersion":1,"teammates":team,"missionOwners":{},"settings":{}})).unwrap();
 }
 #[inline(never)]
@@ -245,7 +248,9 @@ fn open_record(rt:&mut Runtime<State>,id:&str,keyboard:bool){
     let old=format!("recent-{id}");let new=format!("conversation-open-{id}");
     rt.update(|s,_|crate::refresh_recent(s));
     pump(rt,"record in actual sidebar",|rt|rt.find(&old).is_some()||rt.find(&new).is_some());
-    let key=if rt.find(&old).is_some(){old}else{new};activate(rt,&key,keyboard);
+    // `recent-*` is the row's painted wrapper; `conversation-open-*`
+    // is its real focusable title button (sidebar.rs:847–884).
+    let key=if rt.find(&new).is_some(){new}else{old};activate(rt,&key,keyboard);
     pump(rt,"record opened",|rt|rt.state.ledger.as_ref().is_some_and(|p|!p.loading&&p.snapshot.tip==id));
 }
 fn ready_codex()->locust_core::agents::Found{
