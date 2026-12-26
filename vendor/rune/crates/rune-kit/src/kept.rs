@@ -70,6 +70,21 @@ mod tests {
     }
 
     #[test]
+    fn job242_reclaim_all_departed_excess_on_the_next_use() {
+        let mut kept=Kept::new(2);
+        let owners=(0..6).map(Rc::new).collect::<Vec<_>>();
+        for value in &owners { kept.put(**value, value.clone()); }
+        kept.trim(|v|Rc::strong_count(v)==1);
+        assert_eq!(kept.entries.len(),6);
+        let keep_one=owners[0].clone();
+        drop(owners);
+        assert!(Rc::ptr_eq(&kept.get(&0).unwrap(),&keep_one));
+        kept.trim(|v|Rc::strong_count(v)==1);
+        assert_eq!(kept.entries.len(),2);
+        assert!(Rc::ptr_eq(&kept.get(&0).unwrap(),&keep_one));
+    }
+
+    #[test]
     fn job242_drawing_cache_evicts_its_least_recently_used_chunk_only() {
         let mut kept = Kept::new(2);
         kept.put(1, "first");

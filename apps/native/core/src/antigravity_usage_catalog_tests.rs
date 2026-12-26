@@ -208,7 +208,9 @@ fn agy_usage_runs_only_the_discovered_executable_and_argv() {
     assert!(!args.iter().any(|a| a == "--disable-slash-commands"));
     assert_eq!(env.get("AGY_TEST").map(String::as_str), Some("yes"));
     assert_eq!((USAGE_TIMEOUT, MAX_OUTPUT), (Duration::from_secs(30), 256 * 1024));
-    // And for real, through the catalog: the executable is run itself, each argument as one argument, no shell between.
+    // And for real, through the catalog: direct invocation of the fixture's
+    // interpreter with the script path and each subsequent argument separate;
+    // never a shell command string (the semicolon must remain an ordinary arg).
     let fake = FakeAgy::new(&answer(0.2).to_string(), 0);
     let reading = catalog_reading(fresh_cache(), Some(&fake.found(&["prefix; echo shell"])), wait(), run_usage).expect("a reading");
     assert!(reading.starts_with("Gemini: 5-hour window 95% left"), "{reading}");
