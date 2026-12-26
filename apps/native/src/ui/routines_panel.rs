@@ -1311,11 +1311,11 @@ fn editor_view(s: &State, p: &Palette) -> El {
             text(format!("Only while Locust is open, and only when {who} is free. A run missed while Locust was closed happens once, the next time it is open."))
                 .font(type_::BODY.lh(type_::BODY.size * 1.5))
                 .color(p.muted)
-                .wrap(),
+                .wrap().shrink().max_w_frac(1.0),
         );
         // Where it runs (0.512), the whole path on hover.
         if let Some((name, path)) = editor_folder(s) {
-            note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(p.muted).wrap());
+            note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(p.muted).wrap().shrink().max_w_frac(1.0));
         }
         schedule = schedule.child(note);
     }
@@ -2107,7 +2107,21 @@ pub(super) fn light_scene(s: &mut State) {
     scene(s);
     s.appearance = Some(false);
 }
-
+/// The editor over that routine, with a second step a teammate checks.
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn editor_scene(s: &mut State) {
+    scene(s);
+    let mut routine = s.routines.file["routines"][0].clone();
+    routine["steps"] = json!(["Review changes", "Check the review against the tests, and say what is still open"]);
+    routine["handOffs"] = json!([{}, {"check": true}]);
+    s.routines.file["routines"][0] = routine.clone();
+    edit(s, routine);
+}
+#[cfg(any(test, feature = "tooling"))]
+pub(super) fn light_editor_scene(s: &mut State) {
+    editor_scene(s);
+    s.appearance = Some(false);
+}
 
 /// The step's entry in who-takes-each-step, the list lined up with the steps first.
 fn hand_off(s: &mut State, i: usize) -> &mut Value {

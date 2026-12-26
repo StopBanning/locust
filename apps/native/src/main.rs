@@ -5330,6 +5330,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("approval-rules-light", approval_rules_scene_light),
     ("routines", routines_panel::scene),
     ("routines-light", routines_panel::light_scene),
+    ("routine-editor", routines_panel::editor_scene),
+    ("routine-editor-light", routines_panel::light_editor_scene),
     ("settings", settings_panel::scene),
     ("settings-reference-general", settings_reference_scenes::general),
     ("settings-reference-agents", settings_reference_scenes::agents),

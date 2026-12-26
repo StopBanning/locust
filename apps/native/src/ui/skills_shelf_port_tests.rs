@@ -183,8 +183,9 @@ fn kept_badges_say_kept_at_the_original_short_sha() {
     taken.skills[1].kept_at = Some("ba987fa05ad".into());
     state.skills_from_github.preview = Some(taken);
     let words: Vec<_> = page(state).elements().into_iter().filter_map(|item| item.text).collect();
-    assert!(words.iter().any(|text| text == "kept"), "the current commit's badge says kept");
-    assert!(words.iter().any(|text| text == "kept at ba987fa"), "the older commit's badge preserves the short SHA");
+    // Written "kept"; .lc-tag raises the first letter (shell.css:26142–26169).
+    assert!(words.iter().any(|text| text == "Kept"), "the current commit's badge says kept");
+    assert!(words.iter().any(|text| text == "Kept at ba987fa"), "the older commit's badge preserves the short SHA");
 }
 
 #[test]
