@@ -11,7 +11,13 @@ fn state(turns:usize,cold:bool,kind:&str,dark:bool)->Box<State>{
     s.view_memo.column_cold.set(cold);
     s.draft.replace_text("seed");
     s.scene_live_now_ms=Some(1_800_000_000_000);
-    if kind=="live"{return s;}
+    if kind=="live"{
+        let at="2026-12-01T12:00:00Z";
+        let events=[serde_json::json!({"type":"run.started","occurredAt":at,"payload":{}}),
+            serde_json::json!({"type":"tool.started","occurredAt":at,"payload":{"itemId":"working","name":"Bash","command":"made-up command"}})];
+        s.ledger.as_mut().unwrap().snapshot.live=locust_core::thread_view::live_line_in(&events,true,at,false,None,false);
+        return s;
+    }
     let pane=s.ledger.as_mut().unwrap();
     pane.items.clear();
     pane.snapshot.turn_metas.clear();
@@ -35,13 +41,18 @@ fn state(turns:usize,cold:bool,kind:&str,dark:bool)->Box<State>{
     pane.snapshot.tip=pane.snapshot.turn_metas.last().unwrap().mission_id.clone();
     pane.snapshot.items=pane.items.clone();
     pane.snapshot.running=false;
-    if kind=="page"{s.page_cards.here=true;}
+    if kind=="page"{s.page_cards.here=true;s.demo=false;}
     s
 }
 
 #[inline(never)]
 fn window(turns:usize,cold:bool,kind:&str,dark:bool)->Box<rune::Runtime<State>>{
-    let mut rt=Box::new(rune::Runtime::with_text(*state(turns,cold,kind,dark),crate::view,(1240.0,860.0),
+    mount(state(turns,cold,kind,dark))
+}
+#[inline(never)]
+fn mount(s:Box<State>)->Box<rune::Runtime<State>>{
+    let dark=s.appearance.unwrap_or(true);
+    let mut rt=Box::new(rune::Runtime::with_text(*s,crate::view,(1240.0,860.0),
         rune::Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
     rt.on_key=Some(crate::on_key);
     for _ in 0..60{rt.frame(TICK);}
@@ -72,6 +83,8 @@ fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
     assert_eq!(cold.state.draft.text,"seed");
     drop(cold);
     let mut rt=window(turns,false,kind,dark);
+    if kind=="page"{assert!(!rt.state.view_memo.drawn_pages().is_empty(),"actual page registration");}
+    if kind=="live"{assert!(rt.state.view_memo.live_register().0,"actual live register");}
     let before=rt.state.view_memo.column_hits.get();
     for (n,was) in expected.into_iter().enumerate(){
         key(&mut rt,if n<10{rune::Key::Text("x".into())}else{rune::Key::Backspace});
@@ -148,4 +161,50 @@ fn job237_unknown_editor_accessor_is_counted_even_when_focus_does_not_change(){
     assert_eq!(rt.state.own.text,"x");
     assert!(rt.state.access>before,"unknown accessor really ran in focus sync");
     assert_ne!(rune::non_text_edit_generation(),generation,"unknown accessor cannot ride a certified edit");
+}
+
+
+#[test]
+fn job237_real_profile_and_changed_poll_reuse_then_refresh_the_drawn_reply(){
+    let (_temp,root)=crate::messages::a_page_runs_tests::temp("memo");
+    let mut s=state(10,false,"ordinary",true);
+    s.data=Some(crate::store::Store::new(root.join("native"),root.join("electron")).unwrap());
+    s.demo=false;
+    s.engine=Some(Kind::Native);
+    let mut rt=mount(s);
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    assert!(rt.state.view_memo.column_hits.get()>0,"a real profile uses the optimization");
+    rt.poll=Some(|s,_,_|{
+        if s.status!="made-up pending event"{return false;}
+        s.status="Ready".into();
+        revise(s,"Change 9");
+        true
+    });
+    rt.state.status="made-up pending event".into();
+    key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("Change 9"))),"a new engine/poll receipt cannot be masked by a text edit");
+}
+
+fn revise(s:&mut State,words:&str) {
+    let pane=s.ledger.as_mut().unwrap();
+    let item=pane.items.iter_mut().rev().find_map(|it|if let ledger::Item::Assistant{text,..}=it{Some(text)}else{None}).unwrap();
+    let at=item.find("Result 9").or_else(||item.find("Change 9")).unwrap();
+    item.replace_range(at..at+8,words);
+}
+#[test]
+fn job237_a_declined_unknown_key_before_ordinary_typing_rebuilds_actual_words(){
+    let mut rt=window(10,false,"ordinary",true);
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    assert!(rt.state.view_memo.column_hits.get()>0);
+    // A global handler declining an unfamiliar function key can still
+    // mutate app state; the very next certified composer edit must not
+    // authorize reusing its prior column.
+    rt.on_key=Some(|s,e,tx|{
+        if matches!(e.key,rune::Key::Function(12)){revise(s,"Change 9");false}
+        else{crate::on_key(s,e,tx)}
+    });
+    rt.key(rune::Key::Function(12).into());
+    rt.key(rune::Key::Text("x".into()).into());
+    rt.frame(TICK);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("Change 9"))));
 }

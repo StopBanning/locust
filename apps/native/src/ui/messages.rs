@@ -394,6 +394,8 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         || s.status_change.is_some() || s.selection_ask.is_some() || s.find_open
         || s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu
         || s.row_menu.is_some() || s.palette_open || s.handoff_menu.is_some()
+        || s.edit.editing.is_some() || s.own_commands.ask.is_some()
+        || s.cloud_computer.switch || pane.snapshot.turn_metas.iter().any(|m|m.cloud_computer)
         || !s.draft.focused || s.draft.preedit.is_some()
         || s.draft.text.is_empty() || s.draft.text.starts_with(['!','/'])
         || s.draft.text.contains('@')
@@ -408,10 +410,11 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
     // is taken as a version by itself. The exact aperture and app theme are
     // separate because a native host can move geometry or change its palette.
     let version=rune::memo::digest(&("main-static-conversation-column",
-        rune::non_text_edit_generation(),pane.conversation.conversation_id.as_deref(),
-        &pane.snapshot.tip,items.as_ptr() as usize,items.len(),name,width.to_bits(),
-        p.dark,p.glass,&s.settings_panel.settings.reply_size,&s.settings_panel.settings.reply_font,
-        &s.settings_panel.settings.code_font,s.layout_compact.get()));
+        rune::non_text_edit_generation(),s.page_visit,pane.conversation.conversation_id.as_deref(),
+        (&pane.snapshot.tip,items.as_ptr() as usize,items.len(),name),
+        (width.to_bits(),p.dark,p.glass,s.layout_compact.get()),
+        (&s.settings_panel.settings.reply_size,&s.settings_panel.settings.reply_font,
+            &s.settings_panel.settings.code_font)));
     s.view_memo.static_column(version,build)
 }
 
