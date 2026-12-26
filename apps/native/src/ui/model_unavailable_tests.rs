@@ -100,3 +100,60 @@ fn a_non_unavailable_failure_does_not_draw_the_down_model_offer() {
     assert!(t.contains(locust_core::failure_words::AT_ITS_LIMIT_SENTENCE), "{t}");
     assert!(!t.contains(locust_core::failure_words::MODEL_DOWN_SENTENCE), "{t}");
 }
+
+// Thread.tsx:2136–2139, SignInButton.tsx:51–74,102–112, and shell.css
+// 16494–16511,5820–5842. The sign-in action is the runtime's own
+// compact neutral button, not the lime 28-point Continue button.
+#[test]
+fn job236_signed_out_thread_mounts_the_runtimes_own_sign_in_and_hides_it_during_a_run() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let mut rt=job236_signed_out_window();
+    let l=crate::look::controls::Look::new(true);
+    let all=rt.elements();
+    let sentence=all.iter().find(|e|e.text.as_deref()==Some("Claude Code is signed out. Sign in again, then send your message.")).expect("measured signed-out sentence");
+    let find=|key:&str|all.iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    let note=find("sign-in");
+    let column=find("sign-in-column");
+    let press=find("sign-in-action");
+    let title=all.iter().find(|e|e.text.as_deref()==Some("Sign in")).unwrap();
+    assert_eq!((note.border_width,note.border),(2.0,l.c("green-border")));
+    assert!((note.rect[0]-column.rect[0]-60.0).abs()<0.75);
+    assert!((sentence.rect[0]-note.rect[0]-12.0).abs()<0.75);
+    assert_eq!((sentence.text_style.unwrap().size,sentence.text_color),(13.0,Some(l.c("text-muted"))));
+    assert!((title.rect[0]-press.rect[0]-13.0).abs()<0.75);
+    assert!((press.rect[3]-title.rect[3]-10.0).abs()<0.75);
+    assert_eq!((press.fill,press.border,press.border_width),(l.c("bg-control"),l.c("border-control"),1.0));
+    assert_eq!((press.role,press.label.as_deref(),press.help.as_deref()),("button",Some("Sign in"),Some("Opens a window that runs: claude")));
+    eprintln!("signed-out note {:?}, sentence {:?}, Sign in {:?}",note.rect,sentence.rect,press.rect);
+
+    // The test-only built-in opener records the command and settles the same
+    // mounted SignInButton state without opening a real terminal or account.
+    let (x,y)=rt.find("sign-in-action").expect("actual Sign in");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.1);
+    assert_eq!(rt.state.agents_signed_in,vec!["claude".to_owned()]);
+    assert!(rt.find("sign-in-action").is_none());
+    assert!(rt.find("sign-in-action-opened").is_some());
+    rt.update(|s,_|s.ledger.as_mut().unwrap().snapshot.running=true);
+    rt.frame(0.1);
+    assert!(rt.find("sign-in").is_none());
+}
+
+#[inline(never)]
+fn job236_signed_out_window()->Box<Runtime<State>> {
+    let ev=json!({"type":"run.failed","payload":{"kind":"authentication-failed","message":"Made up sign-in refusal"}});
+    let snapshot=ledger::Snapshot { failed:true, sign_in:locust_core::failure_words::offers_sign_in([&ev],false),
+        tip:"made-up-auth-turn".into(),turn_metas:vec![ledger::Metadata{
+            mission_id:"made-up-auth-turn".into(),runtime:"claude".into(),prompt:"Check".into(),..Default::default()
+        }],..Default::default() };
+    assert!(snapshot.sign_in);
+    let mut s=State::default();
+    s.ledger=Some(LedgerPane {
+        cold_tip:None, header:Teammate{id:"tm_test".into(),name:"Wren".into(),role:"Engineer".into(),runtime:Some("claude".into()),model:None,account:None,busy:false,runs_in:"local".into(),folder:None},
+        conversation:Conversation::default(), items:Vec::new(),dir:std::path::PathBuf::new(),worker:None,snapshot,due:f64::INFINITY,loading:false,
+        after_tip:None,after_tip_deadline:None,backoff:0.0,
+    });
+    let mut rt=Box::new(Runtime::with_text(s,|s,_|col().w_full().h_full().children(view(s,&Palette::new(true),752.0)),
+        (800.0,240.0),Env::new(true,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.1);
+    rt
+}
