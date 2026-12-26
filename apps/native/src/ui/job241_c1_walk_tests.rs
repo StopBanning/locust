@@ -161,7 +161,8 @@ fn job241_c1_question_keyboard_through_to_durable_answer() {
 fn job241_c1_stop_and_continue_by_keyboard() {
     let (_dirs, store, hook, mut rt) = fixture("ask", "interrupt");
     enter_message(&mut rt, "Synthetic prompt", true);
-    pump(&mut rt, "the run is live", can_stop);
+    pump(&mut rt, "the run is live and recorded", |s| can_stop(s) && s.ledger.as_ref().is_some_and(|p|
+        kinds(&store, &p.snapshot.tip).iter().any(|k| k == "run.started")));
     let first = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
     assert!(receipt(&store, &first).iter().any(|r| r["event"]["type"] == "run.started"));
     activate(&mut rt, "send", true);
@@ -180,3 +181,47 @@ fn job241_c1_stop_and_continue_by_keyboard() {
     assert_eq!(first_records(&store).len(), 2);
     assert!(kinds(&store, &pane.snapshot.tip).iter().any(|k| k == "run.completed"));
 }
+
+// ApprovalCard.tsx:566–567 and its permission footer; the fake itself writes
+// a made-up file only on the accepted file-change protocol answer.
+fn edit_permission(allow: bool, keyboard: bool) {
+    let (_dirs, store, _hook, mut rt) = fixture("approve-each", if allow { "approve-edit-allow" } else { "approve-edit-deny" });
+    let path = store.root().parent().unwrap().join("work/walk-edit.txt");
+    std::fs::write(&path, "before\n").unwrap();
+    enter_message(&mut rt, "Synthetic prompt", keyboard);
+    pump(&mut rt, "the actual file-change question", |s| s.pending_approvals.first().is_some_and(|c| c.kind == approval::Kind::FileChange));
+    settle(&mut rt);
+    let card = rt.state.pending_approvals[0].clone();
+    seen(&rt, "Change 1 file"); seen(&rt, "walk-edit.txt"); seen(&rt, "Allow once"); seen(&rt, "Deny…");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
+    assert!(!receipt(&store, &card.mission_id).iter().any(|v| v["recordType"] == "mission.approval"));
+    if allow {
+        activate(&mut rt, "approve-once", keyboard);
+    } else {
+        activate(&mut rt, "deny", keyboard);
+        assert!(rt.find("approval-reason").is_some());
+        seen(&rt, "Deny");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
+        assert!(!receipt(&store, &card.mission_id).iter().any(|v| v["recordType"] == "mission.approval"), "opening denial is not deciding it");
+        activate(&mut rt, "approval-confirm-denial", keyboard);
+    }
+    let expected = if allow { "Edited the fixture." } else { "Left the fixture unchanged." };
+    pump(&mut rt, "the fake received the decision and ended", |s| idle(s, 1) && has_answer(s, expected));
+    settle(&mut rt);
+    seen(&rt, expected);
+    assert!(rt.find("approve-once").is_none() && rt.find("approval-confirm-denial").is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), if allow { "after\n" } else { "before\n" });
+    let actual: Vec<_> = receipt(&store, &card.mission_id).into_iter().filter(|r| r["recordType"] == "mission.approval").collect();
+    assert_eq!(actual.len(), 1);
+    assert_eq!(actual[0]["approval"]["approvalId"], card.approval_id);
+    assert_eq!(actual[0]["approval"]["answer"], if allow { "allowed" } else { "denied" });
+}
+
+#[test]
+fn job241_c1_file_edit_allow_pointer() { edit_permission(true, false); }
+#[test]
+fn job241_c1_file_edit_refuse_pointer() { edit_permission(false, false); }
+#[test]
+fn job241_c1_file_edit_allow_keyboard() { edit_permission(true, true); }
+#[test]
+fn job241_c1_file_edit_refuse_keyboard() { edit_permission(false, true); }

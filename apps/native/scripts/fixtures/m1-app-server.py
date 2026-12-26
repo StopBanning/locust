@@ -44,7 +44,7 @@ if scenario == 'auto':
     SANDBOX = 'danger-full-access'
 thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
-APPROVE_DECISION = 'accept' if scenario == 'approve-allow' else ('reject' if scenario == 'approve-deny' else 'decline')
+APPROVE_DECISION = 'accept' if scenario in ('approve-allow', 'approve-edit-allow') else ('reject' if scenario == 'approve-deny' else 'decline')
 PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Synthetic prompt'
 # Electron main/index.ts:8128–8135 retries the failed column's own last ask.
 # This scenario deliberately differs from the comparison's opening prompt.
@@ -379,6 +379,16 @@ for line in sys.stdin:
                 notify('item/agentMessage/delta', itemId='answer', delta='x' * 4096)
         if base == 'interrupt':
             continue
+        if scenario in ('approve-edit-allow', 'approve-edit-deny'):
+            # The real file-change approval arrives before any write. This
+            # fake edits only a made-up file in its own fixture cwd, after
+            # the app-server protocol explicitly permits it.
+            changes = [{'path':'walk-edit.txt','kind':{'type':'update'},'diff':'@@ -1 +1 @@\n-before\n+after\n'}]
+            item(False, id='walk-edit', type='fileChange', changes=changes)
+            send(dict(id='approval', method='item/fileChange/requestApproval',
+                      params={'threadId':thread_id,'turnId':'turn_fake','itemId':'walk-edit',
+                              'cwd':os.getcwd(),'changes':changes,'summary':'walk-edit.txt'}))
+            continue
         notify('item/agentMessage/delta', itemId='answer', delta='Hello ')
         time.sleep(0.4)  # CLI test must observe this delta before the turn can end.
         notify('item/agentMessage/delta', itemId='answer', delta='world')
@@ -398,6 +408,17 @@ for line in sys.stdin:
         notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
     elif msg.get('id') == 'approval':
         assert msg['result']['decision'] == APPROVE_DECISION, msg
+        if scenario in ('approve-edit-allow', 'approve-edit-deny'):
+            if scenario == 'approve-edit-allow':
+                with open('walk-edit.txt', 'w') as f:
+                    f.write('after\n')
+                reply = 'Edited the fixture.'
+                item(True, id='walk-edit', type='fileChange', status='completed')
+            else:
+                reply = 'Left the fixture unchanged.'
+            item(True, id='answer', type='agentMessage', text=reply)
+            notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
+            continue
         notify('warning', message='Synthetic warning')
         notify('thread/tokenUsage/updated', tokenUsage={'total':{'inputTokens':12,'outputTokens':4},'last':{'inputTokens':12,'outputTokens':4}})
         notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
