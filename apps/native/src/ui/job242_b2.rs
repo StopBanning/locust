@@ -192,7 +192,9 @@ fn job242_b2_task10_reply_file_link_opens_beside_and_closes_its_page(){
     rt.frame(0.0);
     open_saved(&mut rt,id);
     assert!(rt.find("file-reader").is_none());
-    click_into_view(&mut rt,"sample.html");
+    // A virtual text link has a line-box hit target, not an element_at key.
+    let (x,y)=rt.find("sample.html").expect("the drawn reply link");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
     pump(&mut rt,"the file link's viewer answered",|s|s.file_view.is_some());
     settle(&mut rt);
     assert!(rt.find("file-reader/frame").is_some(),"real file viewer runs its HTML page");
@@ -247,7 +249,7 @@ fn job242_b2_task13_find_and_answer_the_other_conversations_waiting_approval(){
     assert_eq!(rt.state.ledger.as_ref().unwrap().snapshot.tip,here);
     assert!(rt.find(&format!("approval-{}",card.approval_id)).is_none(),"not drawn in the wrong thread");
     click(&mut rt,"titlebar-needs-you");
-    let row=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="menuitem"&&e.key.as_deref().is_some_and(|k|k.contains(&there))).expect("title bar lists the waiting conversation").key.unwrap();
+    let row=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="menuitem"&&e.label.as_deref().is_some_and(|w|w.starts_with("Codec wants"))).expect("title bar lists the waiting conversation").key.unwrap();
     click(&mut rt,&row);
     pump(&mut rt,"the waiting conversation's exact card",|s|s.ledger.as_ref().is_some_and(|p|p.snapshot.tip==there)&&s.pending_approvals.iter().any(|p|p.approval_id==card.approval_id));
     settle(&mut rt);

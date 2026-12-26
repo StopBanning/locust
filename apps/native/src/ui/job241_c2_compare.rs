@@ -79,5 +79,6 @@ fn job242_b2_task12_compare_two_made_pages_and_keep_one(){
     assert_eq!(std::fs::read_to_string(project.join("index.html")).unwrap(),want_a);
     assert!(!copies.join(format!("{id}-b")).exists());
     pump(&mut rt,"only the kept page remains",|s|bodies(s)==[want_a.clone()]);
-    assert!(text_in(&rt,"compare-foot-a").join(" ").contains("Kept"));
+    let said=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("compare-bar-said")).and_then(|e|e.text).expect("kept sentence in the comparison's top bar");
+    assert!(said.starts_with("You kept model-alpha; the conversation carries on with it"),"{said}");
 }
