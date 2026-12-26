@@ -46,10 +46,11 @@ fn details(s: &State, l: &Look, r: &StopRow, first: bool) -> El {
     let name = locust_core::carry_on::display_name(r.runtime);
     let ink = l.c(if green { "green-text" } else { "text-muted" });
     // The late badge-system rule replaces the old outlined mono pills in all panes (shell.css:26142–26175).
+    let tag_style = crate::look::controls::status_tag_style();
     let tag = row().gap(l.t.px("space-3")).center_y().key(format!("{key}/reach"))
-        .child(el().size(6.0, 6.0).radius(crate::look::shape::WHAT_LOCUST_CAN_STOP_UI_DETAILS_STOPS).mt(1.86).fill(ink).a11y_hidden().key(format!("{key}/dot")))
+        .child(el().size(6.0, 6.0).radius(crate::look::shape::WHAT_LOCUST_CAN_STOP_UI_DETAILS_STOPS).mt(tag_style.line_px() * 0.1).fill(ink).a11y_hidden().key(format!("{key}/dot")))
         .child(text(r.reach.label()).key(format!("stops-{}-reach", r.runtime))
-            .font(type_::STATE_PILL.lh(type_::STATE_PILL.size * type_::LEADING)).color(ink));
+            .font(tag_style).color(ink));
 
     // shell.css:12515–12518: pointer hover and keyboard focus both take the
     // same tint, but pointer motion does not move focus to this summary.

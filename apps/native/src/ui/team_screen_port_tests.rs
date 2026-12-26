@@ -291,3 +291,18 @@ fn job217_team_remove_keeps_the_roster_and_typing_while_the_one_worker_is_held()
     assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
     assert_eq!(rt.state.draft.text,"Still typing while Team waits");
 }
+
+
+// Screens.tsx:952 counts members, not the New teammate card, even when Ready
+// must wrap into its own section.
+#[test]
+fn job231_narrow_ready_count_excludes_the_new_teammate_seat() {
+    let mut rt=Box::new(Runtime::new(fixture(),|s,_|view(s,&Palette::new(true)),(480.0,740.0),Env::new(true,1.0)));
+    flip(&mut rt);
+    let els=rt.elements();
+    let ready=els.iter().find(|e|e.key.as_deref()==Some("team-section-Ready")).unwrap();
+    let count=els.iter().find(|e|e.key.as_deref()==Some("team-section-count-Ready")).unwrap();
+    assert_eq!(count.text.as_deref(),Some("2"));
+    assert!(count.rect[0]>=ready.rect[0] && count.rect[0]+count.rect[2]<=ready.rect[0]+ready.rect[2]);
+    assert!(rt.find("team-new").is_some());
+}

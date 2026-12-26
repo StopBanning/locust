@@ -75,3 +75,19 @@ fn takes_the_newest_turn_that_reported_one_never_the_sum_of_the_turns() {
     // A live turn has reported nothing yet; the one before it still answers.
     assert_eq!(used(&read(&[turn("t1", None, held(10_000)), turn("t2", Some("t1"), held(20_000)), turn("t3", Some("t2"), None)])), Some(20_000));
 }
+
+
+#[test]
+fn job231_only_the_tip_receipt_supplies_events_and_its_own_cost(){
+    let snapshot=read(&[turn("t1",None,spent(100,10)),turn("t2",Some("t1"),spent(50,5))]);
+    assert_eq!(snapshot.cost,tokens(150,15));
+    let tip=snapshot.tip_receipt.expect("the existing Session projected its tip facts");
+    assert_eq!(tip.cost,tokens(50,5));
+    assert_eq!(tip.events,2);
+    assert!(!tip.truncated);
+    let snapshot=read(&[turn("t1",None,spent(100,10)),turn("t2",Some("t1"),None)]);
+    assert_eq!(snapshot.cost,tokens(100,10));
+    let tip=snapshot.tip_receipt.unwrap();
+    assert_eq!(tip.cost,None,"a prior run's cost is not today's receipt");
+    assert_eq!(tip.events,1);
+}

@@ -330,3 +330,36 @@ fn job227_sidebar_room_row_activates_by_tab_and_space() {
     rt.key(rune::Key::Enter.into());rt.frame(0.016);
     assert!(matches!(&rt.state.rooms.active,crate::room_screen::RoomView::Room(id) if id=="room_fresh"));
 }
+
+#[test]
+fn job231_project_menu_waits_for_hover_or_keyboard_focus() {
+    let mut rt = Box::new(release_sidebar("completed"));
+    rt.update(|s, _| s.org.groups.push(locust_core::groups::Group::new(
+        "g_test".into(), "Work".into(), "2026-09-23T04:00:00.000Z".into(), String::new(), None)));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    let menu = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("group-menu-g_test")).unwrap();
+    let hidden = menu(&rt);
+    assert_eq!(hidden.label.as_deref(), Some("Actions for Work"));
+    assert_eq!([hidden.rect[2], hidden.rect[3]], [24.0, 24.0]);
+    assert!(hidden.opacity < 0.01);
+    let head = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("group-head-g_test")).unwrap();
+    rt.pointer_move(head.rect[0] + 2.0, head.rect[1] + head.rect[3] / 2.0);
+    rt.frame(0.5);
+    assert!(menu(&rt).opacity > 0.99);
+    rt.pointer_move(-20.0, -20.0);
+    rt.frame(0.5);
+    rt.set_tab_visits_controls(true);
+    for _ in 0..200 {
+        if menu(&rt).focused { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+    }
+    rt.frame(0.5);
+    assert!(menu(&rt).focused && menu(&rt).focus_visible);
+    assert!(menu(&rt).opacity > 0.99);
+    rt.key(rune::Key::Text(" ".into()).into());
+    rt.frame(0.016);
+    assert!(rt.find("group-menu-panel-g_test").is_some());
+}

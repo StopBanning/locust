@@ -94,6 +94,23 @@ fn the_card_lists_the_missing_folder_with_the_one_found_already_chosen() {
 }
 
 #[test]
+fn job231_restored_folder_choices_are_the_real_ordinary_buttons(){
+    let mut t=setup(None);
+    let l=crate::look::controls::Look::new(true);
+    let check=|rt:&rune::Runtime<State>,busy:bool|{
+        for key in ["restore-folders-use-0","restore-folders-choose-0","restore-folders-later"] {
+            let b=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+            assert_eq!(b.rect[3],30.0);assert_eq!(b.fill,l.c("bg-control"));
+            assert_eq!(b.border,l.c("border-control"));assert_eq!(b.border_width,1.0);
+            assert!((b.opacity-if busy{0.5}else{1.0}).abs()<0.001);
+        }
+    };
+    check(&t.rt,false);
+    t.rt.update(|s,_|s.restore_applying=true);t.rt.settle_all();t.rt.frame(0.016);
+    check(&t.rt,true);
+}
+
+#[test]
 fn use_turns_the_found_folder_off_and_on_and_apply_waits_for_a_choice() {
     let mut t = setup(None);
     press(&mut t.rt, "restore-folders-use-0");

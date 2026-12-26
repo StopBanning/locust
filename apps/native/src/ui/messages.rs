@@ -113,15 +113,23 @@ pub(crate) fn thread_note(words: &str, p: &Palette) -> El {
 
 /// The same note round words of its own, for one that ends in a button.
 pub(crate) fn thread_note_of(said: El, p: &Palette) -> El {
-    let l = crate::look::controls::Look::of(p);
-    row()
-        .max_w(640.0)
-        .py(2.0)
-        .pl(10.0)
-        .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-button"))
-        .border_layout()
-        .role("note")
-        .child(said.shrink())
+    thread_note_rule(said,p,false)
+}
+fn thread_note_rule(said:El,p:&Palette,dashed:bool)->El{
+    let l=crate::look::controls::Look::of(p);
+    // Rune's dashed border is a whole ring, not a per-side rule. A
+    // pinned child starts inside a layout border, so for the dashed
+    // note reserve that same two-point edge in the padding instead.
+    // The two-point strip then starts at the actual left edge.
+    let rule=dashed.then(||el().key("group-leave-dashed-rule").w(2.0).pin(Some(0.0),Some(0.0),None,Some(0.0))
+        .border(2.0,l.c("border-button")).border_dash(6.0,4.0).a11y_hidden());
+    let note=row().max_w(640.0).py(2.0);
+    let note=if dashed {
+        note.pl(12.0)
+    } else {
+        note.pl(10.0).border_sides([0.0,0.0,0.0,2.0],l.c("border-button")).border_layout()
+    };
+    note.role("note").children(rule).child(said.shrink())
 }
 
 /// First turn's origin, displayed with the shown run's own mode. Electron
@@ -750,6 +758,9 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     after_note = true;
                     messages = messages.child(note);
                 }
+                if group_joins.iter().any(|j|j.before_turn==ui)||group_leavings.iter().any(|j|j.before_turn==ui){
+                    after_note=true;
+                }
                 messages = emit_group_lines_at(
                     messages,
                     &group_joins,
@@ -1064,7 +1075,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     if !locust_core::sent_again::stopped_before_saying(&items[from..=index]) {
                         continue;
                     }
-                    text(locust_core::sent_again::STOPPED_BEFORE_IT_REPLIED).key(format!("{key}-stopped-before-it-replied")).font(type_::LABEL).color(p.muted).w_full()
+                    thread_note(locust_core::sent_again::STOPPED_BEFORE_IT_REPLIED,p).key(format!("{key}-stopped-before-it-replied"))
                 } else {
                     // The time of the turn's last event, as Electron's stoppedAt reads it from the record.
                     let stopped_at = timing.and_then(|(_, time)| time.last_at.as_deref()).map(locust_core::time_marker::clock_time).filter(|at| at != "--:--");
@@ -2032,22 +2043,16 @@ fn emit_group_lines_at(
 ) -> El {
     for (idx, leaving) in leavings.iter().enumerate().filter(|(_, l)| pred(l.before_turn)) {
         messages = messages.child(
-            text(format!(
-                "{}'s instructions no longer apply from here",
-                leaving.group_name
-            ))
-            .key(format!("group-leaving-{idx}"))
-            .font(type_::LABEL)
-            .color(p.muted)
-            .w_full()
-            .wrap(),
+            thread_note_rule(text(format!("{}'s instructions no longer apply from here",leaving.group_name))
+                .font(type_::BODY).color(p.muted).wrap(),p,true).mt(12.0).key(format!("group-leaving-{idx}")),
         );
     }
+    let l=crate::look::controls::Look::of(p);
     for (idx, join) in joins.iter().enumerate().filter(|(_, j)| pred(j.before_turn)) {
         let toggle_key = format!("group-join:{idx}:{}", join.group_name);
         let open = s.activity_open.get(&toggle_key).copied().unwrap_or(false);
         let toggle_id = toggle_key.clone();
-        let mut block = col().w_full().gap(6.0).child(
+        let mut block = col().gap(4.0).child(
             row()
                 .w_full()
                 .center_y()
@@ -2058,14 +2063,14 @@ fn emit_group_lines_at(
                         join.group_name
                     ))
                     .key(format!("group-join-line-{idx}"))
-                    .font(type_::LABEL)
-                    .color(p.muted),
+                    .font(type_::BODY)
+                    .color(p.muted).shrink().wrap(),
                 )
-                .child(text("·").font(type_::LABEL).color(p.muted))
+                .child(text("·").font(type_::BODY).color(p.muted))
                 .child(
                     text(if open { "hide" } else { "view" })
                         .key(format!("group-join-toggle-{idx}"))
-                        .font(type_::LABEL)
+                        .font(type_::BODY)
                         .color(p.secondary)
                         .role("button")
                         .on_press(move |s: &mut State| {
@@ -2077,13 +2082,13 @@ fn emit_group_lines_at(
         if open {
             let mut quote = col()
                 .w_full()
-                .pl(12.0)
+                .px(6.0).py(4.0)
                 .gap(4.0)
-                .border_sides([0.0, 0.0, 0.0, 2.0], p.hairline)
+                .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-button")).border_layout()
                 .child(
                     text(join.instructions.clone())
                         .font(type_::BODY)
-                        .color(p.secondary)
+                        .color(p.text)
                         .wrap(),
                 );
             if let Some(gid) = active_group_id {
@@ -2091,7 +2096,7 @@ fn emit_group_lines_at(
                 quote = quote.child(
                     text("edit in Project settings")
                         .key(format!("group-join-edit-{idx}"))
-                        .font(type_::LABEL)
+                        .font(type_::COMMAND_NOTE.mono())
                         .color(p.muted)
                         .role("button")
                         .on_press(move |s: &mut State| {
@@ -2101,7 +2106,7 @@ fn emit_group_lines_at(
             }
             block = block.child(quote);
         }
-        messages = messages.child(block);
+        messages = messages.child(thread_note_of(block,p).key(format!("group-join-note-{idx}")).mt(12.0));
     }
     messages
 }
@@ -2765,6 +2770,30 @@ mod tests {
         assert!(!thread_text(&items, &mut s).contains("locust-share"));
         s.ledger.as_mut().unwrap().snapshot.turn_metas[0].started_by_kind = None;
         assert!(thread_text(&items, &mut s).contains("locust-share"));
+    }
+
+    #[test]
+    fn job231_group_join_and_leave_share_note_geometry_with_a_two_point_dashed_rule(){
+        let mut rt=Box::new(rune::Runtime::new(State::default(),|s,_|{
+            let joins=[locust_core::groups::GroupBoundary{group_name:"Made up".into(),instructions:"Do one thing.".into(),before_turn:0}];
+            let leaves=[locust_core::groups::GroupLeaving{group_name:"Old".into(),before_turn:0}];
+            emit_group_lines_at(col().w_full().gap(12.0),&joins,&leaves,None,|_|true,&Palette::new(true),s)
+        },(900.0,400.0),rune::Env::new(true,1.0)));
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        let nodes=rt.elements();
+        let select=|key:&str|nodes.iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+        let join=select("group-join-note-0");let leave=select("group-leaving-0");
+        let rule=select("group-leave-dashed-rule");
+        let said=select("group-join-line-0");
+        assert_eq!(join.role,"note");assert_eq!(leave.role,"note");
+        assert!(join.rect[2]<=640.5&&leave.rect[2]<=640.5);
+        assert!((said.rect[0]-join.rect[0]-12.0).abs()<0.6&& (said.rect[1]-join.rect[1]-2.0).abs()<0.6);
+        assert_eq!(said.text_style.unwrap().size,type_::BODY.size);
+        assert!((rule.rect[0]-leave.rect[0]).abs()<0.6&& (rule.rect[2]-2.0).abs()<0.6, "left strip {:?}, note {:?}", rule.rect, leave.rect);
+        assert!(rt.instances.iter().any(|i|i.params[1]==rune::render::KIND_DASHED&&i.rect.iter().zip(rule.rect).all(|(a,b)|(a-b).abs()<0.6)));
+        let (x,y)=rt.find("group-join-toggle-0").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Do one thing.")));
     }
 
     #[test]

@@ -648,14 +648,14 @@ pub(super) fn section_at(
             row()
                 .gap(8.0)
                 .child(
-                    controls::button(&l, "Save", Tone::Active, busy)
+                    controls::quiet_control(&l, "Save", true, busy)
                         .role("button")
                         .label("Save")
                         .key("scout-goal-save")
                         .on_press(|s: &mut State| save_goal(s)),
                 )
                 .child(
-                    controls::button(&l, "Cancel", Tone::Neutral, busy)
+                    controls::quiet_control(&l, "Cancel", false, busy)
                         .role("button")
                         .label("Cancel")
                         .key("scout-goal-cancel")
@@ -737,14 +737,14 @@ pub(super) fn section_at(
             row()
                 .gap(8.0)
                 .child(
-                    controls::button(&l, "Save", Tone::Active, busy)
+                    controls::quiet_control(&l, "Save", true, busy)
                         .role("button")
                         .label("Save")
                         .key("scout-notes-save")
                         .on_press(|s: &mut State| save_notes_draft(s)),
                 )
                 .child(
-                    controls::button(&l, "Cancel", Tone::Neutral, busy)
+                    controls::quiet_control(&l, "Cancel", false, busy)
                         .role("button")
                         .label("Cancel")
                         .key("scout-notes-cancel")

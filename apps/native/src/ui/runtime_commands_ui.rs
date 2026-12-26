@@ -19,6 +19,9 @@ pub(super) struct Commands {
     pub asked: bool,
     pub was_running: bool,
     claude_ready: bool,
+    opencode_ready: Option<String>,
+    #[cfg(test)]
+    test_reader: Option<std::sync::Arc<dyn Fn(&locust_core::store::Store,&std::path::Path,bool,Option<&str>,Option<rune::Waker>)->BTreeMap<String,Vec<CommandInfo>>+Send+Sync>>,
     /// The engine's `list_changes` and `catalog_changes` as this window last read them.
     seen_lists: u64,
     seen_catalog: u64,
@@ -51,18 +54,28 @@ pub(super) struct Commands {
 /// its own the first time they are read with it ready (index.ts:6934-6939), and with them the models its picker lists:
 /// once it has, the models are read again (index.ts `models-changed`).
 pub(super) fn poll(s: &mut State) -> bool {
-    poll_with_reader(s, |store, folder, claude_ready, wake| {
+    #[cfg(test)]
+    let stand_in=s.runtime_commands.test_reader.clone();
+    poll_with_runtime_reader(s, move |store, folder, claude_ready, opencode_ready, wake| {
+        #[cfg(test)]
+        if let Some(stand_in)=stand_in {return stand_in(store,folder,claude_ready,opencode_ready,wake);}
         // A test's window never starts this computer's Claude Code: its real list would reach every other test in the
         // process, and make them read their models again.
-        locust_core::runtime_commands::read_for_window(store, folder, claude_ready && !cfg!(test), wake)
+        locust_core::runtime_commands::read_for_window(store, folder, claude_ready && !cfg!(test), if cfg!(test){None}else{opencode_ready}, wake)
     })
 }
 
+#[cfg(test)]
 fn poll_with_reader(
-    s: &mut State,
-    read: impl FnOnce(&locust_core::store::Store, &std::path::Path, bool, Option<rune::Waker>)
-        -> BTreeMap<String, Vec<CommandInfo>> + Send + 'static,
-) -> bool {
+    s:&mut State,
+    read:impl FnOnce(&locust_core::store::Store,&std::path::Path,bool,Option<rune::Waker>)->BTreeMap<String,Vec<CommandInfo>>+Send+'static,
+)->bool{
+    poll_with_runtime_reader(s,move|store,folder,claude,_,wake|read(store,folder,claude,wake))
+}
+fn poll_with_runtime_reader(
+    s:&mut State,
+    read:impl FnOnce(&locust_core::store::Store,&std::path::Path,bool,Option<&str>,Option<rune::Waker>)->BTreeMap<String,Vec<CommandInfo>>+Send+'static,
+)->bool {
     let mut changed = false;
     if let Some(lists) = s.runtime_commands_job.take() {
         s.runtime_commands.by_runtime = lists;
@@ -76,16 +89,21 @@ fn poll_with_reader(
     let claude_ready = s.settings_panel.agents.as_deref().unwrap_or_default()
         .iter().any(|agent| agent.id == "claude" && agent.installed && agent.ready);
     let claude_became_ready = claude_ready && !s.runtime_commands.claude_ready;
-    if (!s.runtime_commands.asked || ended || told || claude_became_ready) && !s.runtime_commands_job.is_pending()
+    let opencode_ready=s.settings_panel.agents.as_deref().unwrap_or_default().iter()
+        .find(|agent|agent.id=="opencode"&&agent.installed&&agent.ready)
+        .map(|agent|agent.version.clone().unwrap_or_default());
+    let opencode_changed=opencode_ready!=s.runtime_commands.opencode_ready;
+    if (!s.runtime_commands.asked || ended || told || claude_became_ready || opencode_changed) && !s.runtime_commands_job.is_pending()
         && let Some(store) = s.data.clone()
     {
         s.runtime_commands.asked = true;
         s.runtime_commands.seen_lists = lists;
         s.runtime_commands.claude_ready = claude_ready;
+        s.runtime_commands.opencode_ready=opencode_ready.clone();
         let folder = commands_folder(s);
         let wake = s.send_waker.clone();
         s.runtime_commands_job.request((store, folder), move |(store, folder)| {
-            read(&store, &folder, claude_ready, wake)
+            read(&store, &folder, claude_ready, opencode_ready.as_deref(), wake)
         });
     }
     let catalog = locust_core::models::catalog_changes();
@@ -458,7 +476,8 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
             .font(type_::BODY.features("'tnum' 1")).color(l.c("text-muted")).wrap());
     }
     // The later .lc-menu--right rule at shell.css:18270–18275 wins over the earlier 300px declaration.
-    let mut menu = col().key("context-ring-menu").w(268.0).max_h(420.0)
+    let max_h = rune::memo::layout_with("app-window", |r| (r[3] * 0.6).min(420.0)).unwrap_or(420.0);
+    let mut menu = col().key("context-ring-menu").w(268.0).max_h(max_h)
         .radius(crate::look::shape::RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU).clip_rounded(crate::look::shape::RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU).fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong")).border_layout()
         .role("menu").label("Context")

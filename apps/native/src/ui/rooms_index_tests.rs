@@ -110,7 +110,7 @@ fn with_no_rooms_the_new_room_card_comes_first_and_the_none_yet_note_sits_under_
     assert_eq!(text_in(&rt, "room-create-about"), crate::room_screen::ROOM_ABOUT);
     assert!(crate::room_screen::ROOM_ABOUT.starts_with("Name it and pick who is in it. A post goes to everyone in the room at once"));
     let fields = text_in(&rt, "room-create-fields");
-    assert!(fields.contains("ROOM NAME") && fields.contains("WHO IS IN IT"), "{fields}");
+    assert!(fields.contains("Room name") && fields.contains("Who is in it"), "{fields}");
     // RoomScreen.tsx:843-846: under the card, not instead of it.
     assert_eq!(words_of(&rt, "rooms-none-yet").as_deref(), Some("No rooms yet. The first one you make appears in the sidebar under its own name."));
     let (card, note) = (rect(&rt, "room-create-card"), rect(&rt, "rooms-none-yet"));
@@ -283,4 +283,25 @@ fn job227_rooms_card_is_opened_by_tab_and_enter() {
     rt.key(rune::Key::Enter.into());rt.frame(0.016);
     assert!(matches!(&rt.state.rooms.active,RoomView::Room(id) if id=="r2"));
     assert!(rt.state.rooms.draft.text.is_empty());
+}
+
+#[test]
+fn job231_new_room_field_labels_and_picked_tick_match_the_measured_controls() {
+    let mut rt = window(rooms_screen(Vec::new()));
+    for (key, words, target) in [("room-create-name-label", "Room name", "room-create-name"),
+        ("room-create-members-label", "Who is in it", "room-create-members")] {
+        let e=shown(&rt).into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+        assert_eq!(e.text.as_deref(),Some(words));
+        let font=e.text_style.unwrap();
+        assert_eq!((font.size,font.weight,font.family),(12.0,600.0,rune::Family::Sans));
+        assert_eq!(e.text_color,Some(crate::look::controls::Look::of(&Palette::new(true)).c("text-secondary")));
+        let r=rect(&rt,target);
+        assert!((r[1]-e.rect[1]-e.rect[3]-4.0).abs()<1.0, "label sits four points above its own field");
+    }
+    press(&mut rt,"room-create-pick-codec");
+    let all=shown(&rt);
+    let tick=all.iter().find(|e|e.key.as_deref()==Some("room-create-tick-codec")).unwrap();
+    let name=all.iter().find(|e|e.text.as_deref()==Some("Codec") && e.path.starts_with(tick.path.rsplit_once('/').unwrap().0)).unwrap();
+    assert!((tick.rect[0]-name.rect[0]-name.rect[2]-6.0).abs()<1.0,"4px base gap plus 2px tick inset");
+    assert!((tick.opacity-0.85).abs()<0.01);
 }

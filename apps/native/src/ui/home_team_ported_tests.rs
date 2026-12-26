@@ -172,14 +172,18 @@ fn new_teammate_is_the_chip_button_with_its_plus_first() {
     assert!(near(chip.rect[3], px(&l, &decl_in(body, "height"))));
     assert!(same(chip.fill, l.c(token(&decl_in(body, "background")))), "chip-bg: {:?}", chip.fill);
     assert!(chip.radius >= chip.rect[3] / 2.0 - 0.5, "a pill: radius 50");
-    // The plus is typed into the words here (empty_home_team_tests pins "+  New teammate"); Electron draws a 13px icon.
-    let words = text_in(&rt, "home-new-teammate", "+  New teammate");
+    // HomeTeam.tsx:97–98: a separate icon precedes the words.
+    let plus = info(&rt, "home-new-teammate-plus");
+    let words = text_in(&rt, "home-new-teammate", "New teammate");
+    assert_eq!(chip.label.as_deref(), Some("New teammate"));
+    assert!(near(plus.rect[2], 13.0) && near(plus.rect[3], 13.0));
     assert!(same(words.text_color.unwrap(), l.c(token(&decl_in(body, "color")))));
     let size = px(&l, &decl_in(body, "font-size"));
-    assert!(wide(words.rect[2], advance("+  New teammate", size, 400.0)), "{:?} against {}", words.rect, advance("+  New teammate", size, 400.0));
+    assert!(wide(words.rect[2], advance("New teammate", size, 400.0)), "{:?} against {}", words.rect, advance("New teammate", size, 400.0));
     let lead = rule(".lc-chipbutton");
     let pad: Vec<f32> = decl_in(lead, "padding").split_whitespace().map(|v| px(&l, v)).collect();
-    assert!(near(words.rect[0] - chip.rect[0], pad[3]), "11px before the plus: {}", words.rect[0] - chip.rect[0]);
+    assert!(near(plus.rect[0] - chip.rect[0], pad[3]), "11px before the plus: {}", plus.rect[0] - chip.rect[0]);
+    assert!(near(words.rect[0] - plus.rect[0] - plus.rect[2], 6.0));
     assert!(near(chip.rect[0] + chip.rect[2] - (words.rect[0] + words.rect[2]), pad[1]), "14px after the words");
     // `box-shadow: inset 0 0 0 1px var(--lc-chip-ring), inset 0 1px 0 var(--lc-chip-highlight)`.
     let pose = rt.presented_pose("home-new-teammate").expect("the chip's pose");
