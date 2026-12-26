@@ -16,7 +16,6 @@ pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARK: f32 = 3.0;
 // Existing Electron reference: shell.css:21718-21723.
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARKER: f32 = 8.0;
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_SURFACE: f32 = 10.0;
-pub(crate) const ACTIVITY_DRAWERS_SANDBOX_BADGE_BADGE: f32 = 5.0;
 pub(crate) const ADD_CONNECTOR_SECTION_CORNER: f32 = 7.0;
 pub(crate) const AGENTS_SECTION_COPY_LINE_CORNER: f32 = 4.0;
 /// `.lc-code__lang` border-radius, shell.css:16291: the file viewer's language chip.
@@ -207,10 +206,8 @@ pub(crate) const PULL_REQUEST_CHIP_ISSUE_LINK_CHIP_ISSUE_LINK_STATE: f32 = 3.0;
 pub(crate) const PULL_REQUEST_CHIP_PULL_LINK_CHIP_PR_LINK_CHIP: f32 = 999.0;
 #[cfg(test)]
 pub(crate) const PULL_REQUEST_CHIP_PULL_LINK_CHIP_PR_LINK_MARK: f32 = 3.0;
-pub(crate) const QUESTION_CARD_QUESTION_FIELDS_LINE: f32 = 6.0;
 pub(crate) const QUICK_CORNER: f32 = 10.0;
 pub(crate) const QUICK_PANEL: f32 = 16.0;
-pub(crate) const QUICK_TILE: f32 = 11.0;
 pub(crate) const QUIT_GUARD_DIALOG_CORNER: f32 = 10.0;
 pub(crate) const RAIL_CORNER: f32 = 9.0;
 pub(crate) const RAIL_CORNER_BG_RAISED_2: f32 = 7.0;
@@ -257,7 +254,6 @@ pub(crate) const ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS: f32 = 6.0;
 pub(crate) const RUNTIME_COMMANDS_UI_AUTO_COMPACT_SECTION_AUTO_COMPACT_RECOMMENDED: f32 = 999.0;
 // Existing Electron reference: shell.css:18270–18275.
 pub(crate) const RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU: f32 = 11.0;
-pub(crate) const SAVE_RECORD_DIALOG: f32 = 12.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_CORNER: f32 = 10.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_DISMISS_BTN: f32 = 6.0;
 /// Scout cards emit ordinary .lc-status pills (shell.css:8235–8242 at 3f8b2e0b2).
@@ -313,14 +309,10 @@ pub(crate) const STEP_PICTURES_SMALL_INNER: f32 = STEP_PICTURES_CARD_PICTURE - 1
 pub(crate) const STEP_PICTURES_REPLY_LINK_STRIP_FRAME: f32 = 6.0;
 pub(crate) const TERMINAL_PANEL_VIEW_IN_TERMINAL_SCREEN: f32 = 0.0;
 pub(crate) const THREAD_VIEW_ATTACHMENT_CHIP: f32 = 4.0;
-pub(crate) const THREAD_VIEW_COMPLETION_ITEM: f32 = 6.0;
-pub(crate) const THREAD_VIEW_COMPLETION_MENU: f32 = 9.0;
 pub(crate) const THREAD_VIEW_COMPOSER_NOTE: f32 = 9.0;
 pub(crate) const COMPOSER_TAGGED_CHIP: f32 = 999.0;
 pub(crate) const THREAD_VIEW_MODEL_PICKER_MODEL_MENU: f32 = 4.0;
-pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_APP_QUEUED: f32 = 9.0;
 pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_MODEL_CHIP_DOT: f32 = 2.5;
-pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_QUEUED: f32 = 9.0;
 pub(crate) const THREAD_VIEW_THREAD_VIEW_WITH_LAYOUT_RETRY: f32 = 8.0;
 pub(crate) const TUNE_TEAMMATE_TUNE_ASK: f32 = 8.0;
 pub(crate) const TUNE_TEAMMATE_TUNE_CLOSE: f32 = 8.0;
