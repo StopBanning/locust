@@ -1,7 +1,7 @@
 //! Latest-wins property values. Sources outlive views and may be shared by windows.
 use std::marker::PhantomData;
 use std::sync::{Arc, Weak, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicU8, Ordering};
 use portable_atomic::AtomicU128;
 use crate::{Color, Spring, Waker};
 
@@ -284,8 +284,13 @@ impl Bound {
     }
 }
 
+const PAINT_PENDING: u8 = 1;
+const LAYOUT_PENDING: u8 = 2;
+
 pub(crate) struct Wake {
-    pub pending: AtomicBool,
+    // One atomic word: a publication that races the frame's paint latch
+    // either lands before the latch or keeps its own bit for the next frame.
+    pending: AtomicU8,
     visible: AtomicBool,
     callback: Waker,
     #[cfg(debug_assertions)]
@@ -295,28 +300,39 @@ pub(crate) struct Wake {
 }
 impl Wake {
     pub fn new(callback: Waker) -> Arc<Self> {
-        Arc::new(Self { pending: AtomicBool::new(false), visible: AtomicBool::new(true), callback,
+        Arc::new(Self { pending: AtomicU8::new(0), visible: AtomicBool::new(true), callback,
             #[cfg(debug_assertions)] audit_enabled: AtomicBool::new(false),
             #[cfg(debug_assertions)] audit_publications: Mutex::new(std::collections::BTreeMap::new()),
         })
     }
     pub fn visible(&self, visible: bool) {
         let was_visible = self.visible.swap(visible, Ordering::AcqRel);
-        if visible && !was_visible && self.pending.load(Ordering::Acquire) { (self.callback)(); }
+        if visible && !was_visible && self.has_pending() { (self.callback)(); }
     }
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire) != 0
+    }
+    pub(crate) fn take_all(&self) -> bool { self.pending.swap(0, Ordering::AcqRel) != 0 }
+    /// The frame's final value/image sampling can consume only paint-ready
+    /// publications. A resized picture may still need a layout on the next
+    /// frame, and a subsequent publication must leave its own pending bit.
+    pub(crate) fn take_paint(&self) -> bool {
+        self.pending.fetch_and(!PAINT_PENDING, Ordering::AcqRel) & PAINT_PENDING != 0
+    }
+    /// External surface notifications may change intrinsic dimensions.
     #[track_caller]
     pub(crate) fn notify(&self) {
-        self.notify_source(0);
+        self.notify_source(0, LAYOUT_PENDING);
     }
     #[track_caller]
-    fn notify_source(&self, source: u64) {
+    fn notify_source(&self, source: u64, kind: u8) {
         #[cfg(debug_assertions)]
         if self.audit_enabled.load(Ordering::Relaxed) {
             let at = std::panic::Location::caller();
             *self.audit_publications.lock().unwrap().entry((source, at.file(), at.line())).or_default() += 1;
         }
         let _ = source;
-        if !self.pending.swap(true, Ordering::AcqRel) && self.visible.load(Ordering::Acquire) {
+        if self.pending.fetch_or(kind, Ordering::AcqRel) == 0 && self.visible.load(Ordering::Acquire) {
             (self.callback)();
         }
     }
@@ -398,13 +414,17 @@ impl Source {
         }
     }
     #[track_caller]
-    pub(crate) fn notify(&self) {
+    pub(crate) fn notify(&self) { self.notify_kind(PAINT_PENDING); }
+    #[track_caller]
+    pub(crate) fn notify_layout(&self) { self.notify_kind(LAYOUT_PENDING); }
+    #[track_caller]
+    fn notify_kind(&self, kind: u8) {
         let mut p = self.listeners.load(Ordering::Acquire);
         while !p.is_null() {
             // SAFETY: this source is alive through the caller's Arc; list is immutable.
             let node = unsafe { &*p };
             if node.subscription.active.load(Ordering::Acquire)
-                && let Some(wake) = node.subscription.wake.upgrade() { wake.notify_source(self.id); }
+                && let Some(wake) = node.subscription.wake.upgrade() { wake.notify_source(self.id, kind); }
             p = node.next;
         }
     }
@@ -457,16 +477,16 @@ mod tests {
         assert!(!live.set(0.0));
         for n in 1..100 { live.set(n as f32); }
         assert_eq!(count.load(Ordering::Relaxed), 1);
-        wake.pending.store(false, Ordering::Release);
+        assert!(wake.take_all());
         wake.visible(false);
         live.set(100.0);
         assert_eq!(count.load(Ordering::Relaxed), 1);
         wake.visible(true);
         assert_eq!(count.load(Ordering::Relaxed), 2);
-        wake.pending.store(false, Ordering::Release);
+        assert!(wake.take_all());
         subscription.active.store(false, Ordering::Release);
         live.set(101.0);
-        assert!(!wake.pending.load(Ordering::Acquire));
+        assert!(!wake.has_pending());
         subscription.active.store(true, Ordering::Release);
         drop(wake);
         live.set(102.0);

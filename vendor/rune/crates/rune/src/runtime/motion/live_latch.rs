@@ -23,7 +23,7 @@ impl<S: 'static> Runtime<S> {
     }
     pub(crate) fn live_visible(&self) -> bool { self.surface_visible }
     pub fn live_pending(&self) -> bool {
-        self.surface_visible && (self.live_dirty || self.live_wake.pending.load(std::sync::atomic::Ordering::Acquire))
+        self.surface_visible && (self.live_dirty || self.live_wake.has_pending())
     }
 
     /// Opt-in headless diagnostic: attribute actual source notifications to
@@ -109,7 +109,13 @@ impl<S: 'static> Runtime<S> {
     /// a bound value): a concurrent publication either lands in this frame or keeps a wake for
     /// the next. Never clear after reading (lost wake race). Hidden hosts keep the wake for show.
     pub(super) fn take_live_wake(&self) -> bool {
-        self.surface_visible && self.live_wake.pending.swap(false, std::sync::atomic::Ordering::AcqRel)
+        self.surface_visible && self.live_wake.take_all()
+    }
+
+    /// After this frame's layout, only consume paint-ready notifications,
+    /// immediately before sampling. Any layout or later paint stays pending.
+    pub(super) fn take_live_paint_wake(&self) -> bool {
+        self.surface_visible && self.live_wake.take_paint()
     }
 
     pub(super) fn latch_live(&mut self, pending: bool) -> bool {

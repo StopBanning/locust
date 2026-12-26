@@ -681,9 +681,12 @@ impl<S: 'static> Runtime<S> {
         self.update_interaction(None);
         #[cfg(test)]
         if let Some(publish) = tests::MID_FRAME.with(|hook| hook.borrow_mut().take()) { publish(); }
-        // Poll and input can publish after the initial wake read without committing. Sample
-        // those values now, but retain the wake: a picture may still need next frame's layout.
-        let live_animating = self.latch_live(live_woke || self.live_pending());
+        // The current frame samples poll/input's paint-ready values. Spend
+        // their wake before reading them, not after (a concurrent later set
+        // must keep its own pending bit). A resized picture's layout wake
+        // is different and may still be needed on the next frame.
+        let paint_woke = self.take_live_paint_wake();
+        let live_animating = self.latch_live(live_woke || paint_woke || self.live_pending());
         if let Some(trace) = tx.trace.take() {
             for event in trace.events { self.trace_event(event); }
             for (name, kind, value) in trace.channels { self.trace_channel(name, kind, value); }
@@ -783,7 +786,8 @@ impl<S: 'static> Runtime<S> {
         animating |= source(self.reveals_active(), AnimSource::REVEAL);
         // Values set from `on_scroll_offset` show in the frame that scrolled.
         if self.tell_scroll_offsets(instant_scroll) {
-            let live = self.latch_live(self.take_live_wake());
+            let paint_woke = self.take_live_paint_wake();
+            let live = self.latch_live(paint_woke || self.live_pending());
             if live { sources |= AnimSource::LIVE; }
             let running = self.scene.store().running();
             waits = running.then(|| self.scene.store().waiting_until()).flatten();
