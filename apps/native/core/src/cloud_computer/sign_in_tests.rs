@@ -350,7 +350,7 @@ fn occupied_port_names_only_the_port_and_opens_nothing() {
     let mut opened = Vec::new();
     assert!(
         err(sign(&mut ports, CloudAgent::Codex, &mut opened))
-            .contains("port 1455 on this computer, and something here is using it")
+            .contains("port 1455 on this computer, and something here is using it — perhaps Codex signing in here.")
     );
     assert!(opened.is_empty());
     assert_eq!(ports.calls.len(), 1);

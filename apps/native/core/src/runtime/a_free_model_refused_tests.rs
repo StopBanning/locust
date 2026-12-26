@@ -45,5 +45,5 @@ fn while_a_model_of_the_persons_own_refused_the_same_way_is_still_pointed_at_its
     // case: while a model of the person's own, refused the same way, is still pointed at its sign-in
     let (_, failed) = said("anthropic/claude-sonnet-5-5");
     let failed = failed.unwrap();
-    assert!(failed.ends_with("Its sign-in may have expired -- `opencode auth login` in a terminal."), "{failed}");
+    assert!(failed.ends_with("Its sign-in may have expired — `opencode auth login` in a terminal."), "{failed}");
 }

@@ -1155,10 +1155,14 @@ mod until_check {
         let Set { mem, host, _dirs, .. } = set_up(vec![failing()], 1, true);
         let r = runner(&mem, &host);
         ok(r.run("rt_tests", None));
+        // Let this actual copy leave a change so the review notice is shown.
+        let copy=host.copies.as_ref().unwrap().path("rt_tests").unwrap();
+        std::fs::write(copy.join("made-up.txt"), "made-up change").unwrap();
         for m in ["mission_1", "mission_2"] {
             host.phase(m, Phase::Completed);
             r.on_run_ended(m).unwrap();
         }
+        assert!(host.last_notice().contains(" — whether work that does not pass is worth keeping is yours to judge."));
         let failures = mem.failures.lock().unwrap().clone();
         assert_eq!(failures, vec![Some("The check `npm test` still fails after 1 fix: FAIL cart.test.js / expected 6, got 0.".to_owned())]);
         assert_eq!(mem.get_one("rt_tests")["lastFailed"], json!(failures[0]));

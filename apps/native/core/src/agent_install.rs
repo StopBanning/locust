@@ -68,7 +68,7 @@ pub fn classify(package: &str, display_name: &str, output: &str, seconds: u64, p
     if windows && matches(IN_USE, output) {
         return failure(
             format!("A running program is holding {display_name}'s files, so npm could not replace them."),
-            format!("Close anything using {display_name} -- a terminal running it, or a Locust mission on it -- and try again."),
+            format!("Close anything using {display_name} — a terminal running it, or a Locust mission on it — and try again."),
         );
     }
     if matches(PERMISSION, output) {

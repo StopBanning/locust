@@ -205,6 +205,7 @@ fn and_the_one_that_is_not_npms_fault_at_all() {
 fn a_file_held_open_on_windows_is_a_lock_not_a_permission() {
     let seen = classify("opencode-ai", "OpenCode", "npm error EBUSY: resource busy or locked, rename", 3, "windows");
     assert!(seen.what.contains("holding OpenCode's files"));
+    assert_eq!(seen.next, "Close anything using OpenCode — a terminal running it, or a Locust mission on it — and try again.");
     assert!(classify("opencode-ai", "OpenCode", "npm error EBUSY: resource busy or locked, rename", 3, "macos").what.contains("stopped with an error"));
 }
 
