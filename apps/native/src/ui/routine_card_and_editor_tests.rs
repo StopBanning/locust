@@ -633,6 +633,8 @@ fn job231_step_grid_has_number_field_compact_remove_and_checkbox_box() {
     assert!(n.rect[0] < area.rect[0] && area.rect[0] < remove.rect[0], "{:?} {:?} {:?}", n.rect, area.rect, remove.rect);
     assert!((area.rect[1] - remove.rect[1]).abs() < 0.1, "field and Remove occupy one row");
     assert_eq!(line.rect[0], n.rect[0]);
+    // shell.css:17201–17212 fixes the step number column at 1.4rem.
+    assert!((n.rect[2] - 1.4 * type_::BODY_INHERITED.size).abs() < 0.6, "number column: {:?}", n.rect);
     assert_eq!(area.rect[3], 52.0);
     assert_eq!(area.radius, 8.0);
     assert_eq!(area.border_width, 1.0);
@@ -669,6 +671,7 @@ fn job231_editor_schedule_and_inputs_use_shared_control_chrome_and_note_types() 
     let value = get("routine-schedule-value-files");
     assert_eq!((value.rect[3], value.radius, value.border_width), (34.0, 8.0, 1.0));
     assert!(value.rect[2] < get("routine-schedule").rect[2]);
+    assert!((value.rect[2] - 220.0).abs() < 0.6, "file schedule field keeps its compact seat: {:?}", value.rect);
     let key = get("routine-input-key-0");
     let label = get("routine-input-label-0");
     assert!(key.rect[1] < label.rect[1]);

@@ -2315,8 +2315,13 @@ pub(super) mod tests {
         assert!((seat[0]+seat[2]-dismiss[0]-dismiss[2]-6.0).abs() < 0.6);
         assert!((dismiss[1]-seat[1]-6.0).abs() < 0.6);
         assert!(elements[card("scout-invite-go")].opacity < 0.01);
+        // The painter snaps the two edges separately at 1x. Compare the
+        // resulting pixel seat, not a fractional width rounded in isolation.
+        let snapped = [seat[0].round(), seat[1].round(),
+            (seat[0]+seat[2]).round()-seat[0].round(),
+            (seat[1]+seat[3]).round()-seat[1].round()];
         assert!(home.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
-            i.rect.iter().zip(seat).all(|(a,b)| (*a-b).abs()<0.6)), "invitation's painted dashed outline: seat {seat:?}; dashed instances {:?}", home.instances.iter().filter(|i|i.params[1]==rune::render::KIND_DASHED).map(|i|i.rect).collect::<Vec<_>>());
+            i.rect == snapped), "invitation's painted dashed outline: seat {seat:?}; dashed instances {:?}", home.instances.iter().filter(|i|i.params[1]==rune::render::KIND_DASHED).map(|i|i.rect).collect::<Vec<_>>());
 
         click_key(&mut home, "scout-invite-card");
         assert!(home.state.scout.invite_open);
