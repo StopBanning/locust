@@ -924,3 +924,94 @@ fn job240_prefix_eligibility_is_not_inherited_after_the_version_changes(){
     assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("A later visible receipt.")));
     assert_eq!(rt.state.view_memo.prefix_attempts.get(),before,"old eligible version must not authorize a changed prefix");
 }
+
+#[test]
+fn job240_real_running_prefix_respects_the_shared_cold_gates(){
+    // Each case starts from the same positive admitted-prefix fixture,
+    // toggles only the named input, and mounts the actual transcript.
+    let cases:&[(&str,fn(&mut State))]=&[
+        ("loading",|s|s.ledger.as_mut().unwrap().loading=true),
+        ("approval",|s|{
+            let mission=s.ledger.as_ref().unwrap().snapshot.tip.clone();
+            s.pending_approvals=vec![approval::Request{approval_id:"synthetic-approval".into(),mission_id:mission,runtime:"codex".into(),
+                kind:approval::Kind::Command,summary:"Run a synthetic command".into(),detail:"echo fixture".into(),cwd:None,
+                requested_at:"2026-12-01T12:00:00Z".into(),always_covers:None,always_key:None,data_sent_says:None,
+                reversible_says:None,patch:None,skippable:false,answer_in:None,claude_input:None,questions:Vec::new()}];
+        }),
+        ("reply copy receipt",|s|s.copy_feedback=Some(crate::reply_actions::settle_copy_feedback("synthetic words",true,std::time::Instant::now()))),
+        ("shell copy receipt",crate::activity_drawers::job240_hold_shell_copy_for_guard),
+        ("plan peek",crate::messages::job240_hold_plan_peek_for_guard),
+        ("status change",|s|s.status_change=Some(crate::reply_actions::StatusChange{reply:0,tone:"waiting".into(),item:"synthetic-item".into()})),
+        ("selection Ask",|s|s.selection_ask=Some(crate::side_chat::SelectionAskState{scope:"synthetic-scope".into(),text:"Selected words".into()})),
+        ("Find",|s|s.find_open=true),
+        ("model menu",|s|s.model_menu=Some("synthetic-menu".into())),
+        ("mode menu",|s|s.mode_menu=true),
+        ("plus menu",|s|s.plus_menu=true),
+        ("references menu",|s|s.reference_menu=true),
+        ("row menu",|s|s.row_menu=Some(crate::context_menu::MenuState::default())),
+        ("palette",|s|s.palette_open=true),
+        ("handoff menu without model menu",|s|{
+            s.engine=Some(Kind::Native);
+            s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().run_id=Some("synthetic-run".into());
+            let crate::live_handoff::Availability::Available(source)=crate::live_handoff::availability(s)
+                else{panic!("actual live handoff source")};
+            s.handoff_menu=Some(source);
+            assert!(s.model_menu.is_none(),"independent from ordinary model menu");
+        }),
+        ("earlier edit",|s|{
+            let pane=s.ledger.as_ref().unwrap();
+            s.edit.editing=Some(crate::edit_message::Editing{conversation:pane.conversation.conversation_id.clone().unwrap(),
+                tip:pane.snapshot.tip.clone(),turn:"fixture-turn-0".into(),before:None,set_aside:Vec::new(),folder:None,offer:None,put_back:false});
+        }),
+        ("own command ask",|s|s.own_commands.ask=Some(crate::own_commands_ui::Ask{
+            name:"synthetic-command".into(),source:locust_core::own_commands::Source::Project,args:String::new(),
+            lines:vec!["echo fixture".into()],target:None,context:None})),
+        ("cloud enabled",|s|s.cloud_computer.switch=true),
+        ("historical cloud meta",|s|s.ledger.as_mut().unwrap().snapshot.turn_metas[0].cloud_computer=true),
+        ("draft unfocused",|s|s.draft.focused=false),
+        ("IME preedit",|s|s.draft.preedit=Some(("synthetic composition".into(),None))),
+        ("slash draft",|s|s.draft.replace_text("  /fixture")),
+        ("shell draft",|s|s.draft.replace_text("  !fixture")),
+        ("scene popup",|s|s.scene_popup=ComposerScenePopup::Blocked),
+        ("mention draft",|s|s.draft.replace_text("Hello @fixture")),
+        ("peer link",|s|s.ledger.as_mut().unwrap().snapshot.peer_links.push(ledger::PeerLink{
+            direction:"out".into(),message_id:"synthetic-message".into(),peer_teammate_id:"synthetic-peer".into(),
+            occurred_at:"2026-12-01T12:00:00Z".into()})),
+        ("workroom messages",|s|{
+            let message=locust_core::workroom::Message{message_id:"synthetic-message".into(),sequence:1,
+                from:locust_core::workroom::Party{teammate_id:"synthetic-peer".into(),name:"Peer".into()},
+                from_mission:"synthetic-turn".into(),to:locust_core::workroom::Party{teammate_id:"synthetic-target".into(),name:"Target".into()},
+                text:"A made-up exchange".into(),posted_at:"2026-12-01T12:00:00Z".into(),observed:None};
+            s.workroom_messages.insert(message.message_id.clone(),message);
+        }),
+        ("pet rig",|s|{
+            s.looks.insert("synthetic-peer".into(),locust_core::native::FaceLook{
+                pet:Some(locust_core::bot_spec::PetRef{source:locust_core::bot_spec::PetSource::Bundled,id:"synthetic-pet".into(),screen:None}),
+                ..Default::default()});
+        }),
+        ("call pieces",|s|{
+            s.calls.saved.push(serde_json::json!({"callId":"synthetic-call","teammateId":"synthetic-peer","name":"Peer",
+                 "startedAt":1000,"endedAt":2000,"afterMissionId":"fixture-turn-0",
+                 "lines":[{"role":"you","text":"Synthetic call words","at":1100}],"turns":[]}));
+            assert!(!crate::call_words::pieces(s).is_empty());
+        }),
+    ];
+    for &(label,alter) in cases {job240_prefix_guard_case(label,alter);}
+}
+#[test]
+fn job240_running_prefix_respects_the_old_cloud_sidecar_without_the_switch(){
+    // No account or service: a historical sidecar on a temporary local
+    // profile is sufficient evidence that the old row is dynamic.
+    let (_temp,root)=crate::messages::a_page_runs_tests::temp("prefix-cloud-receipt");
+    let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+    std::fs::create_dir_all(store.electron()).unwrap();
+    std::fs::write(store.electron().join("cloud-turns.json"),serde_json::json!({
+        "tasks":{"t_synthetic":{"taskId":"t_synthetic","codespace":"made-up-space","repo":"example/fixture","branch":"main"}},
+        "turns":{"fixture-turn-0":{"missionId":"fixture-turn-0","taskId":"t_synthetic","state":"none"}}
+    }).to_string()).unwrap();
+    let mut s=running_work(false,3);s.draft.focused=true;s.data=Some(store);
+    assert!(!s.cloud_computer.switch);
+    assert!(s.ledger.as_ref().unwrap().snapshot.turn_metas.iter().all(|m|!m.cloud_computer));
+    let rt=job240_prefix_probe(s);
+    assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"old sidecar alone denies reuse");
+}

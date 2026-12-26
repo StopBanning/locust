@@ -1646,6 +1646,11 @@ pub(super) struct PlanPeekHover {
     deadline: Option<PeekDeadline>,
 }
 
+#[cfg(test)]
+pub(super) fn job240_hold_plan_peek_for_guard(s: &mut State) {
+    s.plan_peek_hover=Some(PlanPeekHover {key:"synthetic-plan".into(),full_plan:None,button:true,card:false,deadline:None});
+}
+
 const PLAN_PEEK_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 fn plan_peek_hover(s: &mut State, key: &str, full_plan: Option<&str>, card: bool, over: bool, tx: &mut Tx) {
