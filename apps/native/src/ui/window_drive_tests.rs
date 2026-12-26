@@ -3238,9 +3238,10 @@ fn a_dropped_free_model_is_said_before_the_send() {
     let composer = elements.iter().find(|e| e.key.as_deref() == Some("composer-box")).unwrap();
     assert_eq!(notice.role, "status", "the real composer announces the dropped model as a status");
     assert_eq!(switch.role, "button", "the single switch is an exposed button");
-    // Composer.tsx:1818: .lc-button, not the compact menu label.
+    // Composer.tsx:1815–1818 uses `.lc-notice.is-offer .lc-button`;
+    // the late shell.css:8678–8680 override sets 28px, not the base 30.
     let l=crate::look::controls::Look::new(true);
-    assert_eq!(switch.rect[3],30.0);
+    assert_eq!(switch.rect[3],28.0);
     assert_eq!(switch.border_width,1.0);
     assert_eq!(switch.border,l.c("border-control"));
     assert_eq!(switch.fill,l.c("bg-control"));
