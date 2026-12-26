@@ -93,6 +93,12 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = ["
 # System notifications for the app bundle (attention: a card waiting, a limit hit, a long turn ended).
 objc2-user-notifications = { version = "0.3", features = ["UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger", "UNNotification", "UNNotificationResponse", "block2"] }
 
+# No debug notes in the test build. With them the window's test program takes 23.5 GB and 7 min 30 s to compile on a
+# Mac, without them 12 GB and 1 min 44 s (26 Dec), and GitHub's 16 GB Linux machine ran out. A failing test still names
+# its file and line; for a debugger, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = false
+
 # Tests and day-to-day builds: the libraries (Rune, regex, zip...) built optimized once, our own two crates in debug so an
 # edit rebuilds in seconds. Measured 16 Nov: see notes/BUILD-SPEED-NOTES.md.
 [profile.dev.package."*"]

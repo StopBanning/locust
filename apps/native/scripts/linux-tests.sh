@@ -48,13 +48,16 @@ watch_the_machine() {
     [ "$SECONDS" -ge "$limit" ] && why="$((SECONDS / 60)) minutes have passed"
     [ "$free" -lt "$low" ] && why="only $free MB of memory is left"
     if [ -n "$why" ]; then
-      echo "linux-tests: STOPPED: $why. The largest programs (KB, id, age, command):"
+      echo "linux-tests: $why. The largest programs (KB, id, age, command):"
       ps -eo rss,pid,etime,args --sort=-rss | head -12 | cut -c1-200
       # The test program itself: what it had printed names the tests still running ("running for over 60 seconds").
       biggest=$(ps -eo rss=,pid=,args= --sort=-rss | awk '$3 ~ /\/(out|deps)\/locust_(core|native)-/ { print $2; exit }')
       if [ -n "$biggest" ]; then
         for task in /proc/"$biggest"/task/*; do echo "  thread: $(cat "$task/comm" 2> /dev/null) $(cat "$task/wchan" 2> /dev/null)"; done | sort | uniq -c
         kill -KILL "$biggest"
+        echo "linux-tests: STOPPED the test program above"
+      else
+        echo "linux-tests: no test program is running yet, nothing was stopped"
       fi
       sleep 30
     elif [ $((SECONDS / 300)) -gt "$said" ]; then
