@@ -359,3 +359,58 @@ fn job233_f_tune_skill_form_uses_input_chrome_and_two_point_label_gaps() {
     assert!(rt.find("tune-know-input").is_some());
     assert!(rt.state.compare.active_id.is_none());
 }
+
+// TuneTeammate.tsx:103,120 and shell.css:4029–4037. The old ink
+// mutation switched `lime` to `text-primary`, which is pixel-identical in
+// both Electron palettes (tokens.css:255,278 and 842,849). Prove this
+// redundancy explicitly, then test the actual glyph AND underline paint.
+#[test]
+fn job234_a3_tune_alternative_paints_a_lime_underlined_link_in_both_themes() {
+    let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        assert_eq!(l.c("lime"), l.c("text-primary"), "the old ink fault is redundant");
+        assert_ne!(l.c("lime"), l.c("text-secondary"), "the new wrong-ink fault is visible");
+        let mut card = sample_card("claude");
+        card.know_skill_mode = true;
+        card.skill_name.replace_text("sample-skill");
+        card.skill_desc.replace_text("When checking a sample.");
+        card.skill_body.replace_text("Check the sample.");
+        let mut s = State::default();
+        s.tune_card = Some(card);
+        s.appearance = Some(dark);
+        let mut fonts = rune::text::TextSystem::new(crate::look::BASE_FONTS, crate::look::FAMILIES);
+        fonts.set_font_smoothing(type_::SMOOTHING);
+        let mut rt = Box::new(Runtime::with_text(s, crate::view, (1280.0, 1000.0), Env::new(dark, 1.0), fonts));
+        settle(&mut rt);
+        for words in ["Use instructions instead", "Write a skill instead"] {
+            rt.update(|_, tx| tx.scroll_into_view_in("tune-body", "tune-skill-toggle"));
+            settle(&mut rt);
+            let button = item(&rt, "tune-skill-toggle");
+            let drawn = rt.elements().into_iter().find(|e| !e.exiting && e.path.starts_with(&button.path)
+                && e.text.as_deref() == Some(words)).expect("actual toggle's words");
+            assert_eq!(drawn.visible[2], drawn.rect[2]);
+            assert_eq!(drawn.visible[3], drawn.rect[3]);
+            let [x,y,w,h] = drawn.rect;
+            let ink = l.c("lime").premul(1.0);
+            let same = |fill: [f32; 4]| fill.iter().zip(ink).all(|(a,b)| (*a-b).abs()<0.004);
+            let glyphs: Vec<_> = rt.instances.iter().filter(|i| {
+                let cx=i.rect[0]+i.rect[2]/2.0; let cy=i.rect[1]+i.rect[3]/2.0;
+                i.params[1] == rune::render::KIND_GLYPH && cx>=x && cx<x+w && cy>=y && cy<y+h
+            }).collect();
+            assert!(!glyphs.is_empty(), "{words} paints glyphs, not merely element metadata");
+            assert!(glyphs.iter().all(|i| same(i.fill)), "{words} paints the link ink in dark={dark}");
+            // Rune emits a one-device-pixel underline rectangle per glyph run
+            // at this scale (text/decorations.rs); expect a full word-span rule.
+            let underline: f32 = rt.instances.iter().filter(|i| {
+                i.params[1] == rune::render::KIND_RECT && same(i.fill)
+                    && i.rect[0] >= x-1.0 && i.rect[0]+i.rect[2] <= x+w+1.0
+                    && i.rect[1]>=y && i.rect[1] <= y+h+2.0
+                    && (i.rect[3]-1.0).abs()<0.1
+            }).map(|i|i.rect[2]).sum();
+            assert!(underline>=w-2.0 && underline<=w+2.0,"{words} underlines its full text; width {w}, rule {underline}");
+            press(&mut rt, "tune-skill-toggle");
+            assert!(rt.state.compare.active_id.is_none(),"switching what the draft edits never starts a trial");
+        }
+    }
+}
