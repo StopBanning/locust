@@ -1729,6 +1729,7 @@ mod job236_shared_paint_tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(debug_assertions), ignore = "names the wake source (the release build omits it)")]
     fn job236_stage_shares_band_slots_without_changing_a_sampled_pose() {
         let separate = BotStage::default();
         let shared = BotStage::default();

@@ -838,7 +838,8 @@ fn job236_count_rate(rt: &mut Runtime<State>, incoming: bool) -> Job236Rates {
         for (file,line,paint,delay) in requests {
             let suffix = file.split_once("apps/native/").map_or_else(|| file.split_once("vendor/rune/").map_or(file,|(_,p)|p),|(_,p)|p);
             *out.sources.entry((suffix,line,paint)).or_default() += 1;
-            if file.ends_with("bot_stage.rs") && paint && sidebar::shimmering_as_built(&rt.state)
+            if std::env::var_os("JOB236_B_MEASURE_BASELINE").is_none() &&
+                file.ends_with("bot_stage.rs") && paint && sidebar::shimmering_as_built(&rt.state)
                 && !rt.state.reduced_motion.get() {
                 let at = rt.clock + delay.as_secs_f64();
                 let band = at * 20.0;
