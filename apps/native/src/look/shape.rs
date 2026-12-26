@@ -78,7 +78,7 @@ pub(crate) const CHANGES_PANEL_VIEWER_ACTION_CORNER: f32 = 7.0;
 pub(crate) const CHAT_APPS_SECTION_PAIRING_CODE_CHAT_APP_DIGITS: f32 = 8.0;
 // Existing Electron reference: shell.css:24637–24640.
 pub(crate) const CHAT_APPS_SECTION_TELEGRAM_QR_PHONE_CODE: f32 = 10.0;
-pub(crate) const CHIP_MARK_EL_CHIP_MARK: f32 = 3.5;
+pub(crate) const CHIP_MARK_EL_CHIP_MARK: f32 = 3.0;
 pub(crate) const CLAUDE_CLOUD_PANEL_TASK_STATE_CLOUD_TASK_PENDING_DOT: f32 = 3.5;
 pub(crate) const COMMAND_PALETTE_ON_COMMAND_PALETTE: f32 = 14.0;
 pub(crate) const COMMIT_PANEL_CARD: f32 = 11.0;
