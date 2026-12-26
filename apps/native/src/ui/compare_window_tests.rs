@@ -2126,3 +2126,26 @@ fn job223_compare_unknown_reopen_button_does_not_send(){
     assert!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().next().is_none(),"acknowledgement never launches an agent");
     assert!(rt.find("compare-reopen-unknown").is_none());
 }
+
+// CompareView.tsx:506–509. A real comparison's known empty terminal judge
+// says so; an absent ledger is not an empty answer, and a running one starts.
+#[test]
+fn job232_empty_finished_judge_has_its_quiet_sentence_not_before(){
+    let (_dirs,store,mut s)=window_state();
+    let cs=locust_core::compare::CompareStore::from_store(&store).unwrap();
+    let c=cs.create(locust_core::compare::CreateCompareInput{
+        teammate_id:Some("tm_codec".into()),prompt:"Fixture".into(),routes:(0..2).map(|i|locust_core::compare::CompareRoute::new("codex",&format!("fixture-{i}"))).collect(),
+        changes:false,changes_in:None,blind:false,base:None,rerun_of:None
+    }).unwrap();
+    let c=cs.judge(&c.compare_id,locust_core::compare::CompareRoute::new("codex","fixture-judge"),"fixture-empty-judge",None,vec![]).unwrap();
+    s.compare.active_id=Some(c.compare_id.clone());s.compare.compares=vec![c];
+    let mut rt=Box::new(Runtime::new(s,|s,_|crate::compare_view::view(s,&Palette::new(true)),(1280.,900.),Env::new(true,1.)));
+    rt.frame(0.);
+    let quiet=|rt:&Runtime<State>|rt.elements().iter().any(|e|e.text.as_deref()==Some("No answer was recorded.")&&e.path.contains("compare-judge-view"));
+    assert!(!quiet(&rt),"not yet read is not no answer");
+    rt.update(|s,_|{s.compare.snapshots.insert("fixture-empty-judge".into(),ledger::Snapshot{running:true,..Default::default()});});rt.frame(0.05);
+    assert!(!quiet(&rt));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Starting the judge…")));
+    rt.update(|s,_|{s.compare.snapshots.insert("fixture-empty-judge".into(),ledger::Snapshot::default());});rt.frame(0.05);
+    assert!(quiet(&rt));
+}

@@ -5,11 +5,10 @@ use std::sync::Arc;
 use rune::Latest;
 
 use locust_core::mission_export;
-use rune::{El, FileDialogOptions, Tx, col, el, row, text};
-use rune_kit::Checkbox;
+use rune::{El, FileDialogOptions, Tx, col, row, text};
 
-use crate::look::controls::{Look, ghost_button, primary_button};
-use crate::look::icons;
+use crate::look::controls::{self, primary_button, Tone};
+#[cfg(test)] use crate::look::controls::Look;
 use crate::{Palette, State, type_};
 
 const LOCUST_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -147,7 +146,7 @@ type TestWriter = Arc<dyn Fn(&std::path::Path) -> String + Send + Sync>;
 thread_local! { static TEST_WRITER: std::cell::RefCell<Option<TestWriter>> = const { std::cell::RefCell::new(None) }; }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::of(p);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     // Electron keeps this name during the save and only disables the button (SaveRecordDialog.tsx:73–75).
     let save_label = "Save the record…";
     let mut submit = primary_button(&l, save_label, s.save_record.busy).key("save-record-submit");
@@ -155,64 +154,21 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         submit = submit.on_press_tx(|s: &mut State, tx: &mut Tx| start_save(s, tx));
     }
 
-    // Never taller than the window: the head and the buttons keep their size and what is between them scrolls
-    // (`.lc-dialog`, `__head`, `__body` and `__foot`, shell.css:10705-10717,10719-10735,10785-10794,11262-11270). The
-    // three parts divide the card's own padding of 20 and gap of 14 between them, so nothing moves while it fits.
-    let card = col()
-        .w_full().max_w(440.0)
-        .shrink().min_h(0.0)
-        .fill(p.raised)
-        .border(1.0, p.hairline)
-        .radius(crate::look::shape::SAVE_RECORD_DIALOG)
-        .key("save-record-dialog")
-        .child(
-            row()
-                .key("save-record-head")
-                .w_full()
-                .px(20.0).pt(20.0).pb(7.0)
-                .center_y()
-                .child(
-                    text("Save the record")
-                        .font(type_::TITLE)
-                        .color(p.text)
-                        .grow(1.0),
-                )
-                // The x (`lc-dialog__close`, aria-label Close): a button the keyboard reaches, named Close.
-                .child(
-                    crate::look::controls::head_icon(&icons::CLOSE, "Close", "Close")
-                        .on_press(|s: &mut State| close(s))
-                        .build(l.k)
-                        .key("save-record-x"),
-                ),
-        );
-    let mut body = col()
-        .key("save-record-body")
-        .w_full()
-        .shrink().min_h(0.0)
-        .px(20.0).py(7.0)
-        .gap(14.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false })
-        .child(
-            text(RECORD_CLAIM)
-                .font(type_::BODY)
-                .color(p.secondary)
-                .wrap()
-                .key("save-record-claim"),
-        )
-        .child(
-            Checkbox::new(s.save_record.include_raw)
-                .label("Include the raw record (JSON, not scrubbed)")
-                .on_toggle(|s: &mut State| {
-                    s.save_record.include_raw = !s.save_record.include_raw;
-                })
-                .build(l.k)
-                .key("save-record-include-raw"),
-        );
+    // SaveRecordDialog.tsx:49–76 uses the shared dialog frame; its only
+    // overrides are 460 wide and an 8px body gap (shell.css:23372–23398).
+    let raw_caption = "Include the raw record (JSON, not scrubbed)";
+    let mut body = col().w_full().gap(8.0)
+        .child(text(RECORD_CLAIM).font(type_::BODY).color(l.c("text-muted"))
+            .pretty_lines().key("save-record-claim"))
+        .child(controls::form_checkbox(&l, "save-record-include-raw", raw_caption, s.save_record.include_raw,
+            text(raw_caption).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                .color(l.c("text-primary")).wrap())
+            .on_press(|s: &mut State| { s.save_record.include_raw = !s.save_record.include_raw; }));
 
     if let Some(said) = &s.save_record.said {
         body = body.child(
             text(said.clone())
-                .font(type_::LABEL)
+                .font(type_::BODY)
                 // SaveRecordDialog.tsx:63–66; shell.css:23497–23500 uses the same secondary ink for either receipt.
                 .color(l.c("text-secondary"))
                 .role("status")
@@ -222,21 +178,14 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         );
     }
 
-    crate::window_glass::frosted_surface(s, p.dark, card).child(body).child(
-        row()
-            .key("save-record-foot")
-            .w_full()
-            .gap(8.0)
-            // The gap's other 7, and the 4 the row always had above it.
-            .px(20.0).pt(11.0).pb(20.0)
-            .child(el().grow(1.0))
-            .child(
-                ghost_button(&l, "Close")
-                    .key("save-record-close")
-                    .on_press(|s: &mut State| close(s)),
-            )
-            .child(submit),
-    )
+    let foot = row().w_full().center_y().gap(10.0)
+        .child(controls::button(&l, "Close", Tone::Neutral, false).border_layout().key("save-record-close")
+            .on_press(|s: &mut State| close(s)))
+        .child(submit);
+    crate::window_glass::frosted_surface(s, p.dark,
+        controls::dialog(&l, "Save the record", None, body, foot, |x| x.key("save-record-x").on_press(close)))
+        .max_w(460.0).key("save-record-dialog")
+
 }
 
 #[cfg(test)]

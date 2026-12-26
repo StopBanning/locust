@@ -229,7 +229,7 @@ impl CloudComputerHost<'_> {
                                     let page = sign_in_page(agent, text).ok_or_else(bad_page)?;
                                     if !io.port_free(page.port) {
                                         return Err(CloudComputerError::Other(format!(
-                                            "{who}'s sign-in comes back to port {} on this computer, and something here is using it -- perhaps {who} signing in here. Finish or close that, then try again.",
+                                            "{who}'s sign-in comes back to port {} on this computer, and something here is using it — perhaps {who} signing in here. Finish or close that, then try again.",
                                             page.port
                                         )));
                                     }

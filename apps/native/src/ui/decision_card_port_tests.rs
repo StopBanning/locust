@@ -354,7 +354,7 @@ fn a_late_decision_press_cannot_answer_an_older_ledger_tip() {
     assert!(rt.find("decision-option-1").is_some());
 }
 
-// case: shell.css:1697–1710,9461–9466 — the title and standing align on their first baseline.
+// case: shell.css:1697–1710,9461–9466 — Job232 corrects the actual optical offset while keeping the row.
 #[test]
 fn the_drawn_decision_header_aligns_title_and_standing_on_the_baseline() {
     const STYLE: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
@@ -367,12 +367,15 @@ fn the_drawn_decision_header_aligns_title_and_standing_on_the_baseline() {
             rt.set_font_smoothing(smoothing);
             rt.frame(0.0);
             let drawn = rt.elements();
-            let actual_offset = said(&drawn, standing).rect[1] - keyed(&drawn, "decision-title-group").rect[1];
+            let title=keyed(&drawn,"decision-title-group").rect;
+            let meta=said(&drawn,standing).rect;
+            close(title[1]+title[3]/2.0,meta[1]+meta[3]/2.0);
+            let actual_offset=meta[1]-title[1];
             let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
             let mut reference = Runtime::with_text(standing, |standing, _| {
                 let title = TextStyle { weight: 600.0, ..type_::said(px("var(--lc-text-body)")) };
                 let meta = type_::said(px("var(--lc-text-mono-caption)")).mono();
-                row().w_full().items_baseline()
+                row().w_full().center_y()
                     .child(row().center_y().key("title").child(el().h(13.0))
                         .child(text("Wren needs a decision to continue").font(title)))
                     .child(text(*standing).key("standing").font(meta))

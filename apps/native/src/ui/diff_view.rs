@@ -203,7 +203,7 @@ pub(super) fn diff_view(
     }
     let more = shown < f.hunks.len();
     let statement = changes::completeness(f, shown, truncated && !more);
-    let mut foot = row().w_full().key("diff-foot").pt(1.0).center_y().justify_center()
+    let mut foot = row().w_full().key("diff-foot").mt(l.t.px("space-2")).pt(1.0).center_y().justify_center()
         .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
     let pad = l.t.px("space-5");
     if more {

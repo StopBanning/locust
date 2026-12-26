@@ -345,6 +345,9 @@ fn job231_project_menu_waits_for_hover_or_keyboard_focus() {
     assert_eq!([hidden.rect[2], hidden.rect[3]], [24.0, 24.0]);
     assert!(hidden.opacity < 0.01);
     let head = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("group-head-g_test")).unwrap();
+    let name=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("group-name-g_test")).unwrap();
+    assert!((name.rect[1]+name.rect[3]/2.0-hidden.rect[1]-hidden.rect[3]/2.0).abs()<0.6,
+        "the project name is centred beside its menu");
     rt.pointer_move(head.rect[0] + 2.0, head.rect[1] + head.rect[3] / 2.0);
     rt.frame(0.5);
     assert!(menu(&rt).opacity > 0.99);
@@ -362,4 +365,36 @@ fn job231_project_menu_waits_for_hover_or_keyboard_focus() {
     rt.key(rune::Key::Text(" ".into()).into());
     rt.frame(0.016);
     assert!(rt.find("group-menu-panel-g_test").is_some());
+}
+
+// Sidebar.tsx:821–831 and shell.css:19913–19942: a quiet room title
+// reads like the ordinary conversation beside it, until hover or selection.
+#[test]
+fn job232_room_title_uses_quiet_ink_then_name_ink() {
+    let mut rt=Box::new(release_sidebar("completed"));
+    let l=crate::look::controls::Look::new(true);
+    // ElementInfo.text_color is the ungrouped base; paint/content.rs mixes
+    // the inherited hover-group tint into the actual glyphs afterwards.
+    let ink=|rt:&Runtime<State>,expected:rune::Color|{
+        let [x,y,w,h]=rect(rt,"sidebar-room-title-room_release");
+        let painted=rt.instances.iter().find(|i| {
+            let [gx,gy,gw,gh]=i.rect;
+            i.params[1]==rune::render::KIND_GLYPH
+                && (x..x+w).contains(&(gx+gw/2.0))
+                && (y..y+h).contains(&(gy+gh/2.0))
+        }).expect("the room title paints glyphs").fill;
+        let expected=expected.premul(1.0);
+        assert!(painted.iter().zip(expected).all(|(a,b)|(a-b).abs()<4e-3),"painted {painted:?}, expected {expected:?}");
+    };
+    ink(&rt,l.c("text-secondary"));
+    let (x,y)=rt.find("sidebar-room-room_release").unwrap();
+    rt.pointer_move(x,y);for _ in 0..12{rt.frame(0.05);}
+    ink(&rt,l.c("text-name"));
+    rt.pointer_move(-20.,-20.);for _ in 0..12{rt.frame(0.05);}
+    ink(&rt,l.c("text-secondary"));
+    let (x,y)=rt.find("sidebar-room-room_release").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    assert!(matches!(rt.state.rooms.active,crate::room_screen::RoomView::Room(ref id) if id=="room_release"));
+    rt.pointer_move(-20.,-20.);for _ in 0..12{rt.frame(0.05);}
+    ink(&rt,l.c("text-name"));
 }

@@ -1084,7 +1084,7 @@ impl Inner {
                 let failed: String = hand_off::head16(&format!("{capital}."), 600).to_owned();
                 let staged = self.complete(&progress.routine_id, &execution, Some(failed))?;
                 let waiting = staged
-                    .map(|s| format!(" {} -- whether work that does not pass is worth keeping is yours to judge.", waiting_words(&s)))
+                    .map(|s| format!(" {} — whether work that does not pass is worth keeping is yours to judge.", waiting_words(&s)))
                     .unwrap_or_default();
                 self.notice(&progress, format!("Routine \"{name}\" stopped: {said}.{waiting}"), Level::Warning);
                 return Ok(());

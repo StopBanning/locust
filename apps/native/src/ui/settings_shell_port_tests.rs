@@ -375,7 +375,11 @@ fn job180_ai_agents_title_and_more_lead_the_installed_rows() {
         assert!(lede.text.as_deref().unwrap().ends_with("Claude Code and Codex can also use accounts you add here."));
         let more = first_section_more(&rt, "how-it-works-agents", &heading);
         assert!(lede.target[1] + lede.target[3] <= more.target[1]);
-        assert!(more.target[1] + more.target[3] <= element(&rt, "agents-settings-list").target[1]);
+        let list=element(&rt, "agents-settings-list");
+        let gap=list.target[1]-more.target[1]-more.target[3];
+        assert!(gap>=6.0, "the disclosure is clear of the following card: {gap}");
+        let check=element(&rt,"agents-check-again");
+        assert!(check.target[1]-(list.target[1]+list.target[3])>=6.0, "Check again is clear of the card");
         press(&mut rt, "how-it-works-agents");
         let detail = element(&rt, "how-it-works-agents-text");
         assert!(detail.target[1] + detail.target[3] <= element(&rt, "agents-settings-list").target[1]);
@@ -517,4 +521,17 @@ fn the_default_general_sections_keep_their_controls_inside_the_pane_at_minimum_w
                 "{key} clips {:?}", control.key);
         }
     }
+}
+
+#[test]
+fn job232_short_workspace_uses_the_same_card_measure_as_the_other_pane(){
+    let mut rt=Box::new(window(SettingsPageId::Workspace,true,FontSmoothing::Off));
+    rt.update(|s,tx|{crate::settings_reference_scenes::workspace(s);s.settings_panel.landed=(Some(SettingsPageId::Workspace),None);tx.instant();});
+    rt.frame(0.016);
+    let work=element(&rt,"settings-project-card").rect;
+    rt.update(|s,tx|{crate::settings_reference_scenes::agents(s);s.settings_panel.landed=(Some(SettingsPageId::Runtimes),None);tx.instant();});
+    rt.frame(0.016);
+    let agents=element(&rt,"agents-settings-list").rect;
+    near(work[0],agents[0]);
+    near(work[2],agents[2]);
 }

@@ -623,7 +623,9 @@ fn diff_card(
     reported: Option<(usize, usize)>, p: &Palette, review: Option<&Look>, scope: &str,
 ) -> El {
     let (a, d) = f.counts();
-    let mut head = row().w_full().center_y();
+    // Match the file header's 10px side inset in Changes itself
+    // (shell.css:8171–8184); the old shared Undo header touched the rail.
+    let mut head = row().w_full().px(10.0).center_y();
     if let Some(l) = review {
         // ReviewChanges.tsx:199–209, shell.css:21065–21084. The audit's path colour misses the more specific name rule.
         head = head.gap(l.t.px("space-2")).key(format!("review-file-head-{}", f.path))

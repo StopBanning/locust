@@ -1623,7 +1623,11 @@ fn run_with_edits_row(why: &str, action: &'static str, prompt: String, refused: 
         }
         note = note.child(fold);
     }
-    note
+    // The note is a column (including the optional runtime's words), so
+    // account for its indent *inside* the width of the enclosing reply.
+    // The ordinary row form's auto margin does not reserve width here.
+    row().w_full().min_w(0.0).pl(crate::look::shape::THREAD_FAILURE_NOTE_INDENT)
+        .child(note.ml(0.0).grow(1.0).shrink().min_w(0.0))
 }
 
 const RUNTIME_SAID: &str = "What the runtime said";
@@ -1699,12 +1703,12 @@ fn finished_turn_meta(
         // shell.css:12370–12373,15077–15097; Thread.tsx:682–688.
         let clipped = i != 0 && !has_separator && copy.is_none();
         let part_descent =
-            if clipped { 0.0 } else if has_separator { descent.max(body_descent) } else { descent };
+            if has_separator { descent.max(body_descent) } else { descent };
         let ink = if segment.tone.as_deref() == Some("amber") { "amber-text" } else { ordinary_ink };
         let words = text(shown).key(format!("{}/words", key.replace("/trace/", "/trace-words/"))).font(font).color(l.c(ink));
         let words = if i == 0 { words.no_wrap() } else { words.shrink().min_w(0.0).wrap() };
         let mut part = row().shrink().min_w(0.0).items_end().gap(TRACE_GAP).key(key.clone())
-            .child(words.mb(if clipped { 0.0 } else { part_descent - descent }));
+            .child(words.mb(part_descent - descent));
         if has_separator {
             part = part.child(text("·").key(format!("{}/dot", key.replace("/trace/", "/trace-dots/")))
                 .font(body).color(l.c("text-muted")).mb(part_descent - body_descent));
@@ -1804,8 +1808,10 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
     let provisional = || {
         let label = send_away::phase_id(s).and_then(|id| send_away::shown_start_label(s, id));
+        let at = send_away::started_at(s).map(Cow::Borrowed)
+            .unwrap_or_else(|| Cow::Owned(chrono::Utc::now().to_rfc3339()));
         locust_core::thread_view::live_line_starting(
-            &[], true, &chrono::Utc::now().to_rfc3339(), false, label.as_deref(),
+            &[], true, &at, false, label.as_deref(),
         ).map(Cow::Owned)
     };
     // App.tsx:5827–5843 (3f8b2e0b2): a follow-up gets a provisional line

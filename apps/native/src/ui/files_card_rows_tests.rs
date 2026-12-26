@@ -383,3 +383,26 @@ fn job206_finished_files_open_the_menu_on_each_actual_path_not_on_a_tool_name() 
     rt.frame(0.04);
     assert!(rt.state.row_menu.is_none(), "a pathless tool is not offered as a file");
 }
+
+/// ActivityCard.tsx:609–646; shell.css:2127–2140,2168–2184; Thread.tsx:668–688.
+#[test]
+fn job232_file_card_rows_and_trace_have_named_controls_and_measured_space() {
+    let rt = draw(scene(false));
+    let els = shown(&rt);
+    let foot = card(&rt);
+    let names = ["receipt.ts", "plan.md", "rows.ts"].map(|word| said(&rt, word));
+    for pair in names.windows(2) {
+        let gap = pair[1].rect[1] - pair[0].rect[1] - pair[0].rect[3];
+        assert!(gap >= 8.0, "file names have distinct rows: {gap} points");
+    }
+    for e in els.iter().filter(|e| e.role == "button" && e.path.starts_with(&format!("{}/", foot.path))) {
+        assert!(e.label.as_deref().is_some_and(|name| !name.is_empty()) || e.text.as_deref().is_some_and(|name| !name.is_empty()),
+            "file card button has no accessible name: {:?}", e.key);
+    }
+    let duration = els.iter().find(|e| e.key.as_deref().is_some_and(|key| key.contains("/trace-words/") && key.ends_with("/time/words")))
+        .or_else(|| els.iter().find(|e| e.key.as_deref().is_some_and(|key| key.contains("/trace-words/"))))
+        .expect("trace time");
+    assert!((duration.rect[0] - foot.rect[0]).abs() < 0.6, "trace and files share their left edge");
+    let copy = els.iter().find(|e| e.key.as_deref().is_some_and(|key| key.contains("/trace-copy/"))).expect("copy at trace's end");
+    assert_eq!(copy.label.as_deref(), Some("Copy this reply"));
+}

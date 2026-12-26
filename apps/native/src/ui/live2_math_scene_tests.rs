@@ -82,9 +82,42 @@ fn math_scene_draws_question_answer_and_equations_on_screen() {
     // 2x retina PNGs are drawn at half their pixel dimensions, not double size.
     assert!(math_imgs[0].rect[2] < 70.0 && math_imgs[0].rect[3] < 24.0, "inline math too large: {:?}", math_imgs[0].rect);
 
-    // Wide equations clamp to max_w preserving aspect ratio, and zero dimensions are rejected.
+    // MathTex.tsx:31–33, shell.css:22392–22398: wide display equations scroll in their own line,
+    // so keep the same glyph dimensions. Zero dimensions still refuse.
     assert_eq!(crate::reply_actions::math_image_size([0, 40], 840.0), None);
     assert_eq!(crate::reply_actions::math_image_size([40, 0], 840.0), None);
     assert_eq!(crate::reply_actions::math_image_size([200, 100], 840.0), Some((100.0, 50.0)));
     assert_eq!(crate::reply_actions::math_image_size([2000, 200], 500.0), Some((500.0, 50.0)));
+    assert_eq!(crate::reply_actions::math_image_size([2000, 200], f32::INFINITY), Some((1000.0, 100.0)));
+}
+
+// MathTex.tsx:31–33, shell.css:22392–22398. The equation keeps its retina
+// dimensions and has an actual local horizontal viewport.
+#[test]
+fn job232_long_display_math_scrolls_without_shrinking_or_moving_the_reply(){
+    let mut s=State::default();
+    s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(||{}))));
+    crate::scenes::math_scene(&mut s);
+    let equation=format!("{}x","x + ".repeat(55));
+    let expected = s.image_cache.as_ref().unwrap().load(crate::math_tex::render_png(&equation,true,true).expect("valid display TeX"));
+    let _ = expected.wait();
+    let [pw,ph]=expected.size().expect("display pixels");
+    s.ledger.as_mut().unwrap().items=vec![ledger::Item::Assistant{
+        item_id:"fixture-wide-math".into(),r#final:true,text:format!("Before.\n\n$$ {equation} $$\n\nAfter.")
+    }];
+    let mut rt=Box::new(Runtime::new(s,crate::view,(1200.,800.),Env::new(true,1.)));
+    rt.frame(0.);rt.frame(0.016);
+    let all=rt.elements();
+    let img=all.iter().find(|e|e.role=="image"&&e.label.as_ref().is_some_and(|l|l.contains("x + x"))).unwrap();
+    let port=&all[img.parent.unwrap()];
+    assert!(img.rect[2]>port.rect[2]+50.,"equation retains its natural width");
+    assert_eq!([img.rect[2],img.rect[3]],[pw as f32/2.,ph as f32/2.],"the displayed glyphs never scale down");
+    assert!(rt.layout_audit().iter().any(|node|node.path==port.path&&node.scroll_x));
+    let before=img.rect;
+    let [x,y,w,h]=port.visible;
+    rt.wheel_xy(x+w/2.,y+h/2.,-100.,0.);
+    for _ in 0..12{rt.frame(0.05);}
+    let after=rt.elements().into_iter().find(|e|e.path==img.path).unwrap().rect;
+    assert!(after[0]<before[0]-10.);
+    assert_eq!([after[1],after[2],after[3]],[before[1],before[2],before[3]]);
 }

@@ -48,6 +48,8 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     s.approval_forms.entry(id).or_default().answers.chosen.insert(question, label);
     // ApprovalCard.tsx:86–91: the next unanswered option, otherwise Send.
     tx.focus_key_within(scope, next);
+    // No CSS transition for the chosen background or edge (18936–18940).
+    tx.instant();
     true
 }
 
@@ -163,40 +165,49 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
             .find(|card| !card.questions.is_empty() && card.answer_in.is_none())
             .is_some_and(|first| first.approval_id == card.approval_id);
     let initial_question = card.questions.iter().find(|q| !q.options.is_empty()).map(|q| q.id.as_str());
-    let mut out = col().w_full().gap(10.0).key("questions");
+    let mut out = col().w_full().gap(12.0).key("questions");
     for question in &card.questions {
         let mut block = col().w_full().gap(6.0).key(format!("question-{}", question.id));
         if let Some(header) = question.header.as_ref().filter(|h| !h.is_empty()) {
-            block = block.child(text(header.clone()).font(type_::LABEL.mono()).color(p.muted));
+            block = block.child(text(header.clone()).font(type_::GROUP_LABEL).color(p.secondary));
         }
-        block = block.child(text(question.question.clone()).font(type_::BODY).color(p.text).w_full().wrap());
+        block = block.child(text(question.question.clone()).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).w_full().pretty_lines());
         if !question.options.is_empty() {
             let mut options = col().w_full().gap(4.0).role("radiogroup").label(question.question.clone());
             for (index, option) in question.options.iter().enumerate() {
                 let on = inputs.chosen.get(&question.id) == Some(&option.label);
                 let (qid, label) = (question.id.clone(), option.label.clone());
-                let mut words = col().grow(1.0).gap(2.0).child(text(option.label.clone()).font(type_::LABEL).color(p.text).wrap());
+                let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(text(option.label.clone())
+                    .font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
+                    .color(if on { p.text } else { p.secondary }).group_color(p.text).wrap());
                 if let Some(desc) = option.description.as_ref().filter(|d| !d.is_empty()) {
-                    words = words.child(text(desc.clone()).font(type_::LABEL).color(p.secondary).wrap());
+                    words = words.child(text(desc.clone()).font(type_::BODY).color(p.muted).pretty_lines());
                 }
                 let pick = target.clone();
-                let mut line = row()
+                // ApprovalCard.tsx:120–137 and shell.css:18918–18974: a numbered
+                // option has a key on the label's baseline; the rest are a column.
+                let mut line = (if index < 9 { row().items_baseline().gap(8.0) } else { col().gap(2.0) })
                     .w_full()
-                    .gap(8.0)
                     .px(8.0)
                     .py(6.0)
-                    .radius(crate::look::shape::QUESTION_CARD_QUESTION_FIELDS_LINE)
-                    .border(1.0, if on { p.amber } else { p.hairline })
+                    .radius(l.t.px("radius-control"))
+                    .border(1.0, l.c(if on { "green" } else { "border-control" })).border_layout()
+                    .fill(l.c(if on { "green-tint" } else { "bg-raised-2" }))
+                    .focus_ring(2.0, 2.0, l.c("green"))
+                    .hover_group()
+                    .hover_border(l.c(if on { "green" } else { "border-strong" }))
                     .key(format!("question-{}-option-{index}", question.id))
                     .role("radio")
                     .checked(on)
                     .focusable(!busy)
                     .disabled(busy)
                     .label(option.label.clone())
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         if pick.current(s).is_some() && !pick.busy(s) {
                             let inputs = pick.inputs_mut(s);
                             inputs.chosen.insert(qid.clone(), label.clone());
+                            // shell.css:18918–18940 has no transition for these choices.
+                            tx.instant();
                         }
                     });
                 // ApprovalCard.tsx:61–68: only the first visible question form takes
@@ -205,12 +216,18 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
                     line = line.focus_on_change_if_idle(card.approval_id.clone(), "composer");
                 }
                 if index < 9 {
-                    line = line.child(text(format!("{}", index + 1)).font(type_::LABEL.mono()).color(p.muted));
+                    // shell.css:1799–1815,18966–18968.
+                    let number = (index + 1).to_string();
+                    line = line.child(row().min_w(18.0).h(18.0).px(4.0).center()
+                        .key(format!("question-{}-key-{index}", question.id))
+                        .radius(crate::look::shape::DECISION_CARD_CARD_CORNER)
+                        .fill(l.c("bg-window")).border_sides([1.0, 1.0, 2.0, 1.0], l.c("border-control"))
+                        .border_layout().a11y_hidden()
+                        .child(text(number.clone()).font(type_::REPLY_CODE_BADGE.tracking(0.0).lh(type_::REPLY_CODE_BADGE.size))
+                            .color(if on { p.text } else { p.secondary }).group_color(p.text)))
+                        .shortcut_hint(number);
                 }
                 line = line.child(words);
-                if on {
-                    line = line.fill(p.selected);
-                }
                 options = options.child(line);
             }
             block = block.child(options);
@@ -221,14 +238,19 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
             let typed = inputs.typed.get(&question.id).unwrap_or(&empty);
             let qid = question.id.clone();
             let edit = target.clone();
-            let mut field = text_input(typed, type_::BODY)
+            let mut field = text_input(typed, type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING))
                 .key(format!("question-{}-free", question.id))
                 .single_line()
                 .disabled(busy)
                 .label(if question.options.is_empty() { question.question.clone() } else { "Something else".into() })
                 .placeholder(if question.options.is_empty() { "Your answer" } else { "Something else\u{2026}" }, p.muted)
                 .w_full()
-                .h(34.0)
+                .h(type_::BODY_INHERITED.size * type_::LEADING + 14.0)
+                .px(8.0).py(6.0)
+                .radius(l.t.px("radius-control"))
+                .fill(l.c("bg-field")).color(p.text)
+                .border(1.0,l.c("border-control")).border_layout()
+                .focus_ring(2.0, 2.0, l.c("green"))
                 .on_edit(move |s: &mut State| edit.inputs_mut(s).typed.entry(qid.clone()).or_default());
             if question.is_secret {
                 field = field.secure();
@@ -267,7 +289,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
         } else {
             "This goes back to the runtime as your answer. Stop the run below if you would rather not answer."
         })
-            .font(type_::LABEL)
+            .font(type_::BODY)
             .color(p.muted)
             .w_full()
             .wrap(),

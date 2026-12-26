@@ -391,7 +391,9 @@ pub(super) fn discovered_ready(s: &State) -> Option<bool> {
 
 /// Whether the box's agent can take this message: discovery's word when it has one, else the window's.
 pub(super) fn selected_ready_now(s: &State) -> bool {
-    if s.settings_panel.agents.is_none() && s.settings_panel.agents_discovery_error {
+    if s.settings_panel.agents.is_none()
+        && (s.settings_panel.agents_discovery_error || s.settings_panel.agents_job.is_pending())
+    {
         return false;
     }
     discovered_ready(s).unwrap_or(s.selected_ready)
@@ -476,7 +478,7 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
         selected_display,
         teammate_name,
         discovery_loading: s.settings_panel.agents.is_none() && s.settings_panel.agents_job.is_pending(),
-        discovery_error: s.settings_panel.agents_discovery_error,
+        discovery_error: s.settings_panel.agents.is_none() && s.settings_panel.agents_discovery_error,
         ready_elsewhere,
         auth_required,
         installed_silent,

@@ -194,3 +194,26 @@ fn a_run_that_failed_for_anything_else_is_still_offered_run_it_again() {
         assert!(!t.contains("Run again with edits allowed"), "{said}: {t}");
     }
 }
+
+#[test]
+fn job232_rerun_with_edits_note_stays_inside_reply_width() {
+    let rt = finished("ask", CODE, |_| {});
+    let all = rt.elements();
+    let note = all.iter().find(|e| e.key.as_deref() == Some("run-with-edits")).unwrap();
+    let button = all.iter().find(|e| e.key.as_deref() == Some("run-with-edits-button")).unwrap();
+    let edge = |r: [f32; 4]| r[0] + r[2];
+    assert!(edge(note.rect) <= 800.0 + 0.5, "note passes frame: {:?}", note.rect);
+    assert!(edge(button.rect) <= edge(note.rect) + 0.5, "button passes note: {:?}", button.rect);
+    // This fixture mounts message_column directly, whereas the whole
+    // workspace supplies the outer "messages" key. Follow the drawn
+    // ancestor path to the mounted column rather than inventing that key.
+    let mut column = note.parent.expect("the note belongs to the column");
+    while let Some(parent) = all[column].parent {
+        column = parent;
+    }
+    let messages = &all[column];
+    assert!(messages.rect[2] > 0.0 && (messages.rect[2] - 800.0).abs() < 0.5,
+        "the fixture mounted its reading column: {:?}", messages.rect);
+    assert!(edge(note.rect) <= edge(messages.rect) - 24.0 + 0.5,
+        "note passes the reply column: {:?}, {:?}", note.rect, messages.rect);
+}

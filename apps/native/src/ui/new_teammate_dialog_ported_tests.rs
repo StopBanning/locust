@@ -1417,3 +1417,17 @@ fn job231_d_teammate_title_uses_the_dialog_tracking() {
     let probe=audit.iter().find(|p|p.path==subtitle.path).unwrap();
     assert!(probe.cuts_text && !probe.wraps_text,"subtitle is a cut single line");
 }
+
+
+// NewTeammateDialog.tsx:581 and routeName.ts:216–226: the account's
+// sentinel is not a person-facing model name, even before the catalogue arrives.
+#[test]
+fn job232_new_teammate_names_the_runtime_not_the_account_default_sentinel() {
+    let mut entry=wren();
+    entry["route"]=json!({"runtime":"codex","model":"account-default","mode":"ask"});
+    let mut s=state(Some(entry));
+    s.models.insert(LEDGER_TARGET.into(),vec![]);
+    let rt=Box::new(draw(s));
+    assert_eq!(info(&rt,"team-model-name").text.as_deref(),Some("Codex"));
+    assert!(!texts(&rt).iter().any(|t|t.contains("account-default")));
+}

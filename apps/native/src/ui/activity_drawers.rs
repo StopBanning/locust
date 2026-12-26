@@ -934,10 +934,10 @@ fn shell_output_foot(s: &State, key: &str, output: &str, l: &crate::look::contro
     let key = key.to_owned();
     let muted = l.c("text-muted");
     let lit = l.c("text-primary");
-    // shell.css:13621–13641: 6px top margin instead of the body's 8px
-    // gap; a transparent inline-flex control, 4px gap, description (13px).
+    // shell.css:13621–13641: the foot is within the output recess,
+    // 6px below its last line; 4px gap, description (13px).
     row().key(format!("shell-output-copy/{key}")).self_start().center_y()
-        .mt(l.t.px("space-3") - l.t.px("space-4"))
+        .mt(l.t.px("space-3")).focus_ring(2.0, 2.0, l.c("green"))
         .gap(l.t.px("space-2")).hover_group().cursor(rune::Cursor::Pointer)
         .role("button").label(label.clone()).focusable(true)
         .child(crate::look::controls::glyph(l, &crate::look::icons::COPY, 12.0, Some(muted)).group_color(lit))
@@ -1148,12 +1148,35 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                     let all = s.activity_open.get(&all_key).copied().unwrap_or(false);
                     let output=ledger::bounded_output(&d.output,all);
                     let lines: Vec<_>=d.output.trim_end().split('\n').collect();
-                    if !all && lines.len()>16 {
+                    if shell {
+                        // ActivityCard.tsx:93–148, shell.css:13558–13641: a
+                        // recessed shell output; only the failure's tail is bright.
+                        let code = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * 1.5);
+                        let failed = *status == ledger::Status::Failed;
+                        let line = |words: String, ink| text(words).font(code).color(l.c(ink))
+                            .w_full().shrink().wrap_anywhere().selectable(true);
+                        let mut recess = col().key(format!("shell-output/{key}")).self_stretch().ml(14.0).mb(4.0)
+                            .px(8.0).py(6.0).border_sides([0.0,0.0,0.0,2.0], l.c("border-card"))
+                            .border_layout().fill(l.c("bg-raised-2"));
+                        if !all && lines.len()>16 {
+                            let label = format!("{} more lines",lines.len()-16);
+                            recess = recess.child(line(lines[..8].join("\n"), "text-secondary"))
+                                .child(row().key(format!("fold/{all_key}")).w_full().my(4.0).py(2.0).center()
+                                    .role("button").label(label.clone()).focusable(true).expanded(false)
+                                    .border_sides([1.0,0.0,1.0,0.0],l.c("border-card")).border_layout()
+                                    .hover(l.c("bg-raised")).hover_group().focus_ring(2.0,2.0,l.c("green"))
+                                    .child(text(label).font(code).color(l.c("text-muted")).group_color(l.c("text-primary")))
+                                    .on_press(move |s: &mut State| { s.activity_open.insert(all_key.clone(),true); }))
+                                .child(line(lines[lines.len()-8..].join("\n"), if failed { "text-primary" } else { "text-secondary" }));
+                        } else {
+                            recess = recess.child(line(output, if failed && !all { "text-primary" } else { "text-secondary" }));
+                        }
+                        body = body.child(recess.child(shell_output_foot(s, &key, &d.output, &l)));
+                    } else if !all && lines.len()>16 {
                         body=body.child(text(lines[..8].join("\n")).font(code).color(l.c("text-muted")).w_full().shrink().wrap_anywhere().selectable(true));
                         body=body.child(disclosure(all_key,format!("{} more lines",lines.len()-16),false,p));
                         body=body.child(text(lines[lines.len()-8..].join("\n")).font(code).color(l.c("text-muted")).w_full().shrink().wrap_anywhere().selectable(true));
                     } else { body=body.child(text(output).font(code).color(l.c("text-muted")).w_full().shrink().wrap_anywhere().selectable(true)); }
-                    if shell { body = body.child(shell_output_foot(s, &key, &d.output, &l)); }
                 }
                 // A helper's own calls, one step in, each saying how it ended (HelperCalls).
                 if !d.children.is_empty() {
@@ -1678,7 +1701,7 @@ fn finished_file_row(
             .color(l.c("text-primary")).shrink().truncate().help(tooltip));
     if duplicate {
         if let Some(dir) = shown.rsplit(|c| c == '/' || c == '\\').filter(|part| !part.is_empty()).nth(1) {
-            expand = expand.child(text(dir.to_owned()).font(type_::BODY).color(l.c("text-muted")).shrink().truncate());
+            expand = expand.child(text(dir.to_owned()).font(type_::BODY).color(l.c("text-muted")).max_w_frac(0.30).shrink().truncate());
         }
     }
     let status = match entry.file.status.as_str() {
@@ -1820,7 +1843,7 @@ fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &F
             .color(l.c("text-primary")).shrink().truncate().help(tooltip)));
     if duplicate {
         if let Some(dir) = shown.rsplit(|c| c == '/' || c == '\\').filter(|part| !part.is_empty()).nth(1) {
-            line = line.child(text(dir.to_owned()).font(type_::BODY).color(l.c("text-muted")).shrink().truncate());
+            line = line.child(text(dir.to_owned()).font(type_::BODY).color(l.c("text-muted")).max_w_frac(0.30).shrink().truncate());
         }
     }
     // missionView.ts:521 (`tool: detail.tool === detail.name ? undefined : detail.tool`), ActivityCard.tsx:919.
@@ -2346,6 +2369,39 @@ mod tests {
             } else {
                 ledger::Status::Done
             },
+        }
+    }
+
+    // ActivityCard.tsx:573,918 and shell.css:2253–2262. Both
+    // counted and seen-file rows cap a duplicate's directory at 30%.
+    #[test]
+    fn job232_duplicate_file_directories_have_the_same_cap(){
+        let dir="long-directory-".repeat(14);
+        let path=format!("{dir}/same.txt");
+        let mut item=sample_tool("duplicate-file","edit",&path,false);
+        if let ledger::Item::Tool{detail,..}=&mut item{
+            detail.patch=Some(locust_core::activity_entries::Patch{
+                text:format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+after\n"),
+                added:1,removed:1,truncated:false
+            });
+        }
+        let view=|(s,item,path):&(State,ledger::Item,String),_:&mut rune::Cx<(State,ledger::Item,String)>|{
+            let p=Palette::new(true);
+            let guard=FilesPress::new(s,std::slice::from_ref(item),"fixture",None,None);
+            let files=locust_core::activity_entries::files(item);
+            col().w_full().gap(8.).child(finished_file_row(&files[0],None,true,&guard,&p,s,"counted"))
+                .child(finished_seen_row(item,path,true,&guard,&p,s,"seen"))
+        };
+        let mut rt=Box::new(rune::Runtime::new((State::default(),item,path),view,(640.,500.),rune::Env::new(true,1.)));
+        rt.frame(0.);
+        let all=rt.elements();
+        let dirs:Vec<_>=all.iter().filter(|e|e.text.as_deref()==Some(dir.as_str())).collect();
+        assert_eq!(dirs.len(),2);
+        for label in dirs{
+            let parent=&all[label.parent.unwrap()];
+            assert!(label.rect[2]<=parent.rect[2]*0.30+1.,"directory takes more than 30%: {:?} of {:?}",label.rect,parent.rect);
+            let same_name=all.iter().find(|e|e.text.as_deref()==Some("same.txt")&&e.path.starts_with(&format!("{}/",parent.path))).unwrap();
+            assert!(same_name.rect[2]>30.,"the file itself has room");
         }
     }
 

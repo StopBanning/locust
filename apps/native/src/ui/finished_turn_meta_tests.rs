@@ -94,10 +94,9 @@ fn the_finished_trace_keeps_order_type_and_six_point_separator_margins() {
             // CSS's inherited unitless 1.6 acts separately on mono and UI.
             near(word.rect[3], font.line_px());
             near(last_baseline(word, font), last_baseline(dot, ui));
-            // With no Copy button the last inline-block clips and its bottom
-            // is the baseline (shell.css:12370–12373,15077–15082).
-            let next_base = if name == "calls" { bottom(next) } else { last_baseline(next, ui) };
-            near(last_baseline(word, font), next_base);
+            // Job232 fixes the actual Electron clipping-baseline fault
+            // (shell.css:12370–12373,15077–15082), even without Copy.
+            near(last_baseline(word, font), last_baseline(next, ui));
         }
         assert!(!els.iter().any(|e| e.key.as_deref() == Some("preview/trace-dots/1/declined/dot")));
     }
@@ -174,8 +173,8 @@ fn stopped_piece<'a>(els: &'a [ElementInfo], words: &str) -> &'a ElementInfo {
 }
 
 // Thread.tsx:682–688 and shell.css:12370–12373,15072–15097.
-// In the actual 3f8b2e0b2 window the last amber box without Copy is clipped:
-// its bottom aligns with the preceding text baseline (6.796875px lift at 1219px).
+// In 3f8b2e0b2 the last amber box without Copy is clipped and lifts
+// 6.796875px at 1219px. Job232 expressly corrects that same Electron fault.
 #[test]
 fn a_stopped_footer_without_copy_aligns_the_amber_box_bottom() {
     let _fonts = rune::text::with_families("Figtree", "Geist Mono");
@@ -189,9 +188,8 @@ fn a_stopped_footer_without_copy_aligns_the_amber_box_bottom() {
             near(duration.rect[3], mono.line_px());
             near(amber.rect[3], ui.line_px());
             near(last_baseline(duration, mono), last_baseline(unchanged, ui));
-            near(bottom(amber), last_baseline(unchanged, ui));
-            assert!(unchanged.rect[1] - amber.rect[1] > ui.line_px() / 4.0,
-                "the raised amber part must visibly lift from the ordinary UI words");
+            near(last_baseline(amber, ui), last_baseline(unchanged, ui));
+            near(amber.rect[1], unchanged.rect[1]);
             assert_eq!(amber.text_color, Some(crate::look::tokens(dark).color("amber-text")));
         }
     }

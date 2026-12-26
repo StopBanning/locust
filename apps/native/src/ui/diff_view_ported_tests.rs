@@ -115,6 +115,11 @@ fn changes_diff_folds_show_an_ellipsis_and_the_foot_centers_its_statement() {
     let fold = els.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("diff-fold-"))).unwrap();
     let area = keyed(&els, "diff-view");
     let foot = keyed(&els, "diff-foot");
+    // Job232 corrects the reference's border immediately against the
+    // last diff line (shell.css:2694–2702).
+    let end=els.iter().filter(|e|e.key.as_deref().is_some_and(|k|k.starts_with("diff-row-")||k.starts_with("diff-fold-")))
+        .map(|e|e.rect[1]+e.rect[3]).fold(0.0,f32::max);
+    close(foot.rect[1]-end,crate::look::tokens(true).px("space-2"));
     let words = els.iter().find(|e| e.text.as_deref() == Some("The whole change is shown")).unwrap();
     assert!(els.iter().any(|e| e.text.as_deref() == Some("⋯")));
     assert!(fold.label.as_deref().unwrap().ends_with(" unchanged lines"));

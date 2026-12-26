@@ -270,7 +270,7 @@ pub(super) fn teammate_dialog(s: &State, p: &Palette) -> Option<El> {
 
 fn teammate_dialog_open(s: &State) -> bool {
     let panel = &s.people_panel;
-    let from_home = crate::pages::is(s, crate::pages::Page::Home)
+    let from_home = (crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Conversation))
         && panel.home_form_visit == Some(s.page_visit);
     let from_team = crate::pages::is(s, crate::pages::Page::Team)
         && !panel.memory_tab && panel.tab != 2 && panel.home_form_visit.is_none();
@@ -815,8 +815,13 @@ fn model_row(s: &State, p: &Palette) -> El {
     let label = route.as_ref().map(|r| {
         let name = catalog.into_iter().flatten().filter(|a| a.runtime == r.runtime)
             .flat_map(|a| &a.models).find(|m| m.id == r.model).map(|m|m.name.clone())
-            .unwrap_or_else(|| model_fallback_name(&r.model));
-        format!("{} / {}", engine::runtime_name(&r.runtime), name)
+            .unwrap_or_else(|| if r.model == "account-default" { "Account default".to_owned() } else { model_fallback_name(&r.model) });
+        // routeName.ts:216–226 spells the account-default sentinel as the runtime alone.
+        if r.model == "account-default" {
+            locust_core::teammate_tooltip::route_chrome(&r.runtime, &r.model, "Account default", " / ")
+        } else {
+            format!("{} / {}", engine::runtime_name(&r.runtime), name)
+        }
     }).unwrap_or_else(|| "The chat box’s, when they start".into());
     // The account first, when the route names one (`accountName(shownRoute.account) · `).
     let account = route.as_ref().and_then(|r| r.account.as_deref()).map(|id| {
@@ -3573,13 +3578,14 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
                 .shrink()
                 .min_w(0.0)
                 .gap(l.t.px("space-1"))
+                .mt((32.0 - memory_text(l).line_px())/2.0)
                 .child(memory_words(l, format!("memory-suggestion-text-{key}"), Some((format!("memory-suggestion-lead-{key}"), "Suggested for About you: ")), suggestion["text"].as_str().unwrap_or(""), l.c("text-primary"), false))
                 .child(text(format!("{by} · {when}")).font(MEMORY_META).color(l.c("text-muted")).w_full().wrap()),
         )
         .child(
             row()
-                .gap(l.t.px("space-1"))
-                .child(crate::look::controls::button(l, "Add to About you", crate::look::controls::Tone::Active, false).key(format!("memory-suggestion-add-{key}")).on_press(answer(true)))
+                .gap(l.t.px("space-2")).center_y()
+                .child(crate::look::controls::button(l, "Add to About you", crate::look::controls::Tone::Active, false).h(32.0).key(format!("memory-suggestion-add-{key}")).on_press(answer(true)))
                 .child(crate::look::controls::ghost_button(l, "Dismiss").key(format!("memory-suggestion-dismiss-{key}")).on_press(answer(false))),
         )
 }
@@ -3692,7 +3698,9 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
     body = body.child(memory_meta(s, memory, &id, l));
     // `.lc-memory__actions` (shell.css:3770-3774): at the row's right, space-1 apart; the yes is `lc-button is-active`,
     // the rest `lc-ghostbutton` (MemoryScreen.tsx:295-325).
-    let mut actions = row().key(format!("memory-actions-{id}")).gap(l.t.px("space-1"));
+    let mut actions = row().key(format!("memory-actions-{id}"))
+        .gap(l.t.px(if is_proposed {"space-2"}else{"space-1"}));
+    if is_proposed { actions=actions.center_y(); }
     if is_proposed {
         let (keep_label, drop_label) = if memory.get("merges").is_some_and(|v| !v.is_null()) {
             ("Merge them", "Keep them apart")
@@ -3705,7 +3713,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
         };
         let (id_keep, id_drop) = (id.clone(), id.clone());
         actions = actions
-            .child(crate::look::controls::button(l, keep_label, crate::look::controls::Tone::Active, false).key(format!("memory-keep-{id}")).on_press(move |s: &mut State| action(s, &id_keep, "keep")))
+            .child(crate::look::controls::button(l, keep_label, crate::look::controls::Tone::Active, false).h(32.0).key(format!("memory-keep-{id}")).on_press(move |s: &mut State| action(s, &id_keep, "keep")))
             .child(crate::look::controls::ghost_button(l, drop_label).key(format!("memory-drop-{id}")).on_press(move |s: &mut State| action(s, &id_drop, "remove")));
     } else if editing {
         let empty = panel.memory_edit.text.trim().is_empty();
@@ -3723,6 +3731,10 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
             }))
             .child(crate::look::controls::ghost_button(l, "Remove").key(format!("memory-remove-{id}")).on_press(move |s: &mut State| action(s, &id_remove, "remove")));
     }
+    // Electron aligns the row at the top (shell.css:3694–3698) and
+    // gives actions 2px apart (:3770–3774). Job232 corrects its optical
+    // mismatch: the first written line aligns to the 32px action seat.
+    let body=if is_proposed {body.mt((32.0-memory_text(l).line_px())/2.0)} else {body};
     memory_card(l, memory_edge_dashed(memory)).key(format!("memory-{id}")).child(lead).child(body).child(actions)
 }
 
@@ -4184,7 +4196,7 @@ pub(super) fn import_team_from_image(s: &mut State, tx: &mut Tx) {
     s.people_panel.team_import_picking = true;
     let scope = ReadScope::current(s);
     let store = s.data.clone();
-    let from_home = crate::pages::is(s, crate::pages::Page::Home);
+    let from_home = crate::home_panel::workroom_home(s);
     let visit = s.page_visit;
     let ws = current_workspace_id(s);
     let options = rune::FileDialogOptions {

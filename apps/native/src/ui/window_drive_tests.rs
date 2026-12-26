@@ -1256,7 +1256,7 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
     assert!(msg_texts.contains("docs/report.md"), "{msg_texts}");
     assert!(msg_texts.contains("the rollup you asked for"), "{msg_texts}");
     assert!(
-        msg_texts.contains("Not shown as a file: //server/share/bad.md -- a file is handed over by its path on this computer, and this is not one."),
+        msg_texts.contains("Not shown as a file: //server/share/bad.md — a file is handed over by its path on this computer, and this is not one."),
         "{msg_texts}"
     );
     // Copy and Save a copy sit beside each file (Thread.tsx's handed files). A file not written is said, nothing copied.
@@ -5327,7 +5327,7 @@ fn a_key_asked_for_is_kept_from_its_card_and_listed_in_the_teammates_form() {
     pump(&mut rt, "the key names are read", |s| s.keys.names.contains_key("tm_mira"));
     settle(&mut rt);
     let card = text_in(&rt, "key-card").join(" ");
-    assert!(card.contains("Mira asks for a key: STRIPE_KEY -- To make test charges") && card.contains("Kept encrypted on this computer, for Mira alone"), "{card}");
+    assert!(card.contains("Mira asks for a key: STRIPE_KEY — To make test charges") && card.contains("Kept encrypted on this computer, for Mira alone"), "{card}");
     assert!(card.contains("OPENAI_API_KEY is a name an agent or this computer reads for itself") && rt.find("key-card-value-OPENAI_API_KEY").is_none(), "a reserved name gets no box: {card}");
     click(&mut rt, "key-card-value-STRIPE_KEY");
     rt.update(|s, _| s.keys.drafts.entry(("tm_mira".into(), "STRIPE_KEY".into())).or_default().replace_text("locust-made-up-key-value-0042"));
@@ -8239,3 +8239,6 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
     crate::join_engine_with(true,false,||panic!("never choose a second owner behind the definite fallback")).unwrap();
     assert!(dirs.0.is_dir());
 }
+
+#[path = "window_drive_first_hour_232_tests.rs"]
+mod window_drive_first_hour_232_tests;

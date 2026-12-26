@@ -733,8 +733,9 @@ pub(super) fn commands(s: &State, p: &Palette) -> El {
         .w_full()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: true })
-        .gap(l.t.px("space-4"))
-        .px(l.t.px("space-6"));
+        // CommandEntry uses the same bubble/column edge as the person's message
+        // (OwnCommand.tsx:47–48); this log already sits in the measured column.
+        .gap(l.t.px("space-4"));
     if own_command::bang(&s.draft.text).is_some() {
         out = out.child(
             text(own_command::MODE_NOTE)

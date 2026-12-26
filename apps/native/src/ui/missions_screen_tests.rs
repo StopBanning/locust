@@ -355,6 +355,10 @@ fn delete_sits_at_the_far_end() {
     let (_dirs, _store, _ledger, _hook, mut rt) = with_records(six);
     click(&mut rt, "missions-pick-c1");
     let bar = element(&rt, "missions-pickbar").rect;
+    let filters = element(&rt, "missions-filters").rect;
+    let list = element(&rt, "missions-rows").rect;
+    assert!((bar[1] - filters[1] - filters[3] - 6.0).abs() < 0.6, "selection bar has breathing room below All");
+    assert!((bar[0] - list[0]).abs() < 0.6 && (bar[2] - list[2]).abs() < 0.6, "selection bar shares the list's edges: {bar:?}, {list:?}");
     let delete = element(&rt, "missions-delete").rect;
     let clear = element(&rt, "missions-clear").rect;
     let all = element(&rt, "missions-select-all").rect;

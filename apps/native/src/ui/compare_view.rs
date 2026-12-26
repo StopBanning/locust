@@ -4432,6 +4432,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
         let any_running = all_snaps.iter().any(|(_, snap)| snap.is_some_and(|sn| sn.running));
         let first_text = first_snap.map(snapshot_final_text).unwrap_or_default();
+        // CompareView.tsx:506–509: say no answer only for a known empty
+        // terminal judge, never while its ledger is still unknown.
+        let empty_finished = first_snap.is_some_and(|sn| !sn.running && !sn.failed && !sn.interrupted
+            && sn.items.iter().all(|item| matches!(item, ledger::Item::User(_) | ledger::Item::Trace(_))));
         let slot_ids: Vec<CompareSlotId> = cmp.slots.iter().map(|c| c.slot).collect();
         let slot_strs: Vec<&str> = slot_ids.iter().map(|s| s.as_str()).collect();
         let points = criteria_lines(j.criteria.as_deref());
@@ -4489,7 +4493,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         };
         let prose = without_scorecard(&first_text);
         let words_of = j.route.label.clone().unwrap_or_else(|| j.route.model.clone());
-        (judge_title, any_running, scorecard, pick, prose, j.panel.is_empty(), panel_names, silent_names, words_of)
+        (judge_title, any_running, scorecard, pick, prose, j.panel.is_empty(), panel_names, silent_names, words_of, empty_finished)
     });
 
     // Top bar sentence
@@ -4957,7 +4961,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         && (!cmp.reruns.is_empty()
             || judge_view.as_ref().is_some_and(|(_, running, card, ..)| !*running && card.is_some()));
     // Judge's view & Scorecard
-    if let Some((judge_title, any_running, scorecard_opt, _pick, prose, is_single, panel_names, silent_names, words_of)) = judge_view {
+    if let Some((judge_title, any_running, scorecard_opt, _pick, prose, is_single, panel_names, silent_names, words_of, empty_finished)) = judge_view {
         let mut jbox = compare_margin_note(&l, "compare-judge-view").role("group").label("The judge's view")
             .child(
                 row().gap(l.t.px("space-3")).center_y()
@@ -4994,6 +4998,8 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             jbox = jbox.child(text(prose).font(l.ty.body.prose()).color(p.text).wrap());
         } else if any_running {
             jbox = jbox.child(text("Starting the judge…").font(l.ty.body).color(p.muted));
+        } else if empty_finished {
+            jbox = jbox.child(text("No answer was recorded.").font(l.ty.body).color(p.muted));
         }
 
         let subject = if setups { "setup" } else { "model" };

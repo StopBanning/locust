@@ -239,12 +239,24 @@ fn toggle_line(
     l: &Look,
     on_toggle: impl Fn(&mut State) + 'static,
 ) -> El {
+    toggle_line_note(heading, scout_note(l, lede), checked, disabled, key, l, on_toggle)
+}
+
+fn toggle_line_note(
+    heading: &'static str,
+    note: El,
+    checked: bool,
+    disabled: bool,
+    key: &'static str,
+    l: &Look,
+    on_toggle: impl Fn(&mut State) + 'static,
+) -> El {
     let mut sw = controls::switch(l, checked, heading, disabled)
         .key(key);
     if !disabled {
         sw = sw.on_press(move |s: &mut State| on_toggle(s));
     }
-    setting_line(heading, lede, sw, l)
+    scout_subline(l, col().gap(1.0).child(scout_heading(l, heading)).child(note), sw)
 }
 
 fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
@@ -324,28 +336,27 @@ fn scout_saw_section(s: &State, l: &Look, tz: FixedOffset) -> El {
             }
             let total = entries.len();
             let shown = s.scout.log_shown.min(total);
-            let mut list = col().w_full().gap(8.0).key("scout-saw-list").role("list").label("What Scout saw");
+            // ScoutSetting.tsx:143–147, shell.css:25103–25107: one bounded
+            // scroll seat with separators, never an unbounded column of cards.
+            let mut list = col().w_full().mt(l.t.px("space-2")).max_h(420.0).min_h(0.0)
+                .key("scout-saw-list").role("list").label("What Scout saw")
+                .border(1.0, l.c("border-hairline")).border_layout()
+                .radius(l.t.px("radius-control")).clip_rounded(l.t.px("radius-control"))
+                .fill(l.c("bg-raised")).scroll(ScrollSpec { stick_bottom: false });
             for (idx, entry) in entries.iter().take(shown).enumerate() {
-                let mut item = col()
-                    .w_full()
-                    .gap(3.0)
-                    .padding(8.0)
-                    .radius(crate::look::shape::SCOUT_SETTING_SCOUT_SAW_SECTION_ITEM)
-                    .fill(l.c("bg-raised"))
-                    .border(1.0, l.c("border-card"))
+                let mut item = col().w_full().gap(2.0).px(6.0).py(4.0)
                     .key(format!("scout-saw-entry-{idx}")).role("listitem")
-                    .child(
-                        text(look_name(entry, tz))
-                            .font(rune::TextStyle::new(crate::look::type_::SCOUT_SETTINGS_NOTE_LABEL_PX, 600.0))
-                            .color(l.c("text-primary")),
-                    );
+                    .child(text(look_name(entry, tz)).key(format!("scout-log-date-{idx}"))
+                        .font(type_::COMPOSER_CHIP.features("'tnum' 1").lh(type_::COMPOSER_CHIP.size * type_::LEADING))
+                        .color(l.c("text-secondary")));
+                if idx > 0 {
+                    item = item.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout();
+                }
+                let style = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * 1.5);
                 for line in look_lines(entry, &snap.held) {
-                    item = item.child(
-                        text(line)
-                            .font(type_::LABEL)
-                            .color(l.c("text-secondary"))
-                            .wrap(),
-                    );
+                    item = item.child(row().w_full().pl(18.0).items_start()
+                        .child(text("•").font(style).color(l.c("text-primary")).a11y_hidden().ml(-16.0).w(16.0))
+                        .child(text(line).font(style).color(l.c("text-primary")).grow(1.0).min_w(0.0).wrap_anywhere()));
                 }
                 list = list.child(item);
             }
@@ -600,11 +611,10 @@ pub(super) fn section_at(
         .goal_draft
         .as_ref()
         .is_some_and(|e| e.text.trim() != saved_goal);
-    let goal_field = text_input(goal_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
+    let goal_field = text_input(goal_edit, type_::COMPOSER_CHIP.lh(type_::COMPOSER_CHIP.size * 1.5))
         .key("scout-goal-input")
         .w_full()
-        .min_h((l.t.px("text-body") * 1.5 * 2.0 + 18.0).max(64.0))
-        .mt(l.t.px("space-2"))
+        .min_h(64.0)
         .px(11.0)
         .py(8.0)
         .radius(l.t.px("radius-button"))
@@ -639,6 +649,9 @@ pub(super) fn section_at(
     } else {
         goal_field
     };
+    let goal_field = rune::resize_textarea_vertical(goal_field, &s.scout.goal_resize, rune::VerticalTextarea {
+        initial_height: 64.0, min_height: 64.0, handle_key: "scout-goal-resize".into(),
+    }, |s: &mut State| (!s.scout.setting_busy).then_some(&mut s.scout.goal_resize)).mt(l.t.px("space-2"));
     let mut goal_col = col().w_full().gap(1.0)
         .child(scout_heading(&l, SCOUT_GOAL_HEADING))
         .child(scout_note(&l, SCOUT_GOAL_LEDE))
@@ -684,11 +697,10 @@ pub(super) fn section_at(
         .notes_draft
         .as_ref()
         .is_some_and(|e| e.text != saved_notes);
-    let notes_field = text_input(notes_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
+    let notes_field = text_input(notes_edit, type_::COMPOSER_CHIP.lh(type_::COMPOSER_CHIP.size * 1.5))
         .key("scout-notes-input")
         .w_full()
-        .min_h((l.t.px("text-body") * 1.5 * 4.0 + 18.0).max(64.0))
-        .mt(l.t.px("space-2"))
+        .min_h(64.0)
         .px(11.0)
         .py(8.0)
         .radius(l.t.px("radius-button"))
@@ -726,6 +738,10 @@ pub(super) fn section_at(
                 .get_or_insert_with(|| TextEdit::new(&saved))
         })
     } else { notes_field };
+    let notes_field = rune::resize_textarea_vertical(notes_field, &s.scout.notes_resize, rune::VerticalTextarea {
+        initial_height: type_::COMPOSER_CHIP.size * 1.5 * 4.0 + 18.0, min_height: 64.0,
+        handle_key: "scout-notes-resize".into(),
+    }, |s: &mut State| (!s.scout.setting_busy).then_some(&mut s.scout.notes_resize)).mt(l.t.px("space-2"));
     let mut notes_col = col().w_full().gap(1.0)
         .child(scout_heading(&l, view::notes_heading(st.notes.len())))
         .child(scout_note(&l, format!(
@@ -838,13 +854,16 @@ pub(super) fn section_at(
     ));
 
     let check_lede = match check_command {
-        None => "Set a check in Settings > Project folder first, such as npm test.".to_owned(),
-        Some(cmd) => format!(
-            "When the folder has changed, Scout runs {cmd}, never while a turn is working here. A check that starts failing needs you now."
-        ),
+        None => scout_note(&l, "Set a check in Settings > Project folder first, such as npm test."),
+        Some(cmd) => {
+            // ScoutSetting.tsx:308–310: only the actual command is a mono run.
+            let before = "When the folder has changed, Scout runs ";
+            scout_note(&l, format!("{before}{cmd}, never while a turn is working here. A check that starts failing needs you now."))
+                .spans(vec![rune::Span::new(before.len(), before.len() + cmd.len()).mono()])
+        }
     };
     let check_disabled = busy || (check_command.is_none() && !watches.check);
-    root = root.child(toggle_line(
+    root = root.child(toggle_line_note(
         "This folder’s check",
         check_lede,
         watches.check,
@@ -1681,6 +1700,55 @@ mod tests {
         assert!(on_rt.find("scout-saw-open").is_some());
         assert!(on_rt.state.scout.log.is_none());
         assert!(!on_rt.state.scout.log_loading);
+    }
+
+    // ScoutSetting.tsx:257,273,143–147 and shell.css:25094,25103–25107:
+    // drag the actual textarea handle without changing its text or focus, and
+    // scroll the single bounded log viewport, not the whole Settings page.
+    #[test]
+    fn job232_scout_log_scrolls_and_the_real_goal_and_notes_fields_resize() {
+        let mut s=State::default();
+        s.scout.state=Some(on_state(|_|{},|st|{st.notes=vec!["A saved note".into()];}));
+        s.scout.log_open=true;
+        s.scout.log=Some(Ok(ScoutLogSnapshot{entries:(0..30).map(|i|ScoutLogEntry{
+            at:"2026-10-22T12:00:00.000Z".into(),until:None,looks:i+1,skipped_quiet_hours:true,
+            raised:vec![],aside:vec![],off:vec![],github_unread:false,github:None,away:false
+        }).collect(),held:vec![]}));
+        let mut rt=Box::new(render_state(s,draw_npm_cmd));
+        let get=|rt:&rune::Runtime<State>,key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).unwrap();
+        for (field,handle,initial) in [("scout-goal-input","scout-goal-resize",64.0),
+            ("scout-notes-input","scout-notes-resize",102.0)] {
+            rt.update(|_,tx|tx.scroll_key_to(field,0.0));rt.frame(0.0);
+            let original=get(&rt,field);
+            assert!((original.rect[3]-initial).abs()<=1.0,"initial textarea height: {:?}",original.rect);
+            let [x,y,w,h]=get(&rt,field).visible;
+            assert!(w>0. && h>0.,"the field really is visible");
+            rt.pointer_down(x+w/2.,y+h/2.);rt.pointer_up(x+w/2.,y+h/2.);rt.frame(0.0);
+            assert!(get(&rt,field).focused,"the field owns the caret before dragging its grip");
+            let (x,y)=rt.find(handle).unwrap();
+            rt.pointer_down(x,y);rt.pointer_move(x,y+40.);rt.pointer_up(x,y+40.);rt.frame(0.0);
+            let grown=get(&rt,field);
+            assert!((grown.rect[3]-original.rect[3]-40.).abs()<1.0,"the mounted grip changes the field: {:?} to {:?}",original.rect,grown.rect);
+            assert_eq!(grown.text,original.text);
+            assert!(grown.focused,"vertical resize leaves the caret on its field");
+        }
+        rt.update(|_,tx|tx.scroll_key_to("scout-saw-list",0.0));rt.frame(0.0);
+        let list=get(&rt,"scout-saw-list");
+        assert!((list.rect[3]-420.).abs()<1.0);
+        assert!(rt.layout_audit().iter().any(|p|p.path==list.path&&p.scroll_y));
+        let l=Look::new(true);
+        let date=get(&rt,"scout-log-date-0");
+        assert_eq!(date.text_style.unwrap().size,14.);
+        assert_eq!(date.text_color,Some(l.c("text-secondary")));
+        let all=rt.elements();
+        let line=all.iter().find(|e|e.text.as_deref()==Some("Not taken: Scout’s quiet hours. The first look after them catches up.")).unwrap();
+        assert_eq!(line.text_style.unwrap().size,13.5);
+        assert_eq!(line.text_color,Some(l.c("text-primary")));
+        let [x,y,w,h]=list.visible;
+        rt.wheel(x+w/2.,y+h/2.,-100.);
+        for _ in 0..8{rt.frame(0.05);}
+        assert!(get(&rt,"scout-log-date-0").rect[1]<date.rect[1]-10.);
+        assert_eq!(get(&rt,"scout-saw-list").rect,list.rect,"only the log scrolls");
     }
 
     #[test]

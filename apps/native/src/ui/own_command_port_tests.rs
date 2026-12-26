@@ -95,6 +95,8 @@ fn finished_commands_draw_in_a_right_aligned_bubble_and_output_card_without_a_du
     let cap = value(rule(".lc-command"), "max-width").trim_end_matches('%').parse::<f32>().unwrap() / 100.0;
     near(width.rect[2], cap * full.rect[2]);
     near(entry.rect[0] + entry.rect[2], full.rect[0] + full.rect[2]);
+    let log = element(&rt, "command-log");
+    near(entry.rect[0] + entry.rect[2], log.rect[0] + log.rect[2]);
     assert!(entry.rect[2] < width.rect[2], "a short command hugs its contents");
     let bubble = element(&rt, "command-bubble-0");
     let bubble_css = rule(".lc-bubble");

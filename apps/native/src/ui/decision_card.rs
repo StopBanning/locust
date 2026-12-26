@@ -225,14 +225,15 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let sizes = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size);
     let title = decision_title(decision.teammate_name.as_deref());
 
-    // shell.css:1697–1711, 9461–9466. The title and standing share their first text baseline.
+    // shell.css:1697–1711, 9461–9466 used a baseline; Job232 fixes
+    // the optical offset between the two unlike line boxes.
     let card_gap = l.t.px("space-4");
     let head = row()
         .key("decision-head")
         .w_full()
         .gap(card_gap)
         .justify_between()
-        .items_baseline()
+        .center_y()
         .flex_wrap()
         .child(
             row()

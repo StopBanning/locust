@@ -268,7 +268,7 @@ fn parts_of(within: &str) -> Option<(&'static str, &'static str, Option<&'static
         "dialog-scrim-keyboard-sheet" => ("keyboard-sheet", "keyboard-head", None),
         "dialog-scrim-team-card" => ("team-card-frame", "dialog-head", Some("dialog-foot")),
         "dialog-scrim-setup" => ("setup-card", "setup-head", Some("setup-foot")),
-        "dialog-scrim-save-record" => ("save-record-dialog", "save-record-head", Some("save-record-foot")),
+        "dialog-scrim-save-record" => ("save-record-dialog", "dialog-head", Some("dialog-foot")),
         "dialog-scrim-import" => ("import-dialog", "dialog-head", Some("dialog-foot")),
         "dialog-scrim-scout-invite" => ("scout-invite-dialog", "scout-invite-head", Some("scout-invite-foot")),
         "dialog-scrim-feedback" => ("feedback-sheet", "dialog-head", Some("dialog-foot")),
@@ -338,11 +338,11 @@ fn main_window_no_dialog_is_taller_than_the_window_and_its_head_and_foot_stay_on
     }
 }
 
-// The same rule on the two dialogs drawn without the shared frame: what does not fit is reached by scrolling, and the
+// The same rule on these two dialogs (SaveRecordDialog.tsx:50–76 now draws the shared frame): what does not fit is reached by scrolling, and the
 // head and the buttons stay where they are.
 #[test]
 fn main_window_the_save_and_scout_dialogs_scroll_what_is_between() {
-    for (within, body) in [("dialog-scrim-save-record", "save-record-body"), ("dialog-scrim-scout-invite", "scout-invite-body")] {
+    for (within, body) in [("dialog-scrim-save-record", "dialog-body"), ("dialog-scrim-scout-invite", "scout-invite-body")] {
         let (_, head, foot) = parts_of(within).unwrap();
         let mut rt = Runtime::new(State::default(), crate::view, (1120.0, 240.0), Env::new(true, 1.0));
         settle(&mut rt);

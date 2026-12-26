@@ -181,6 +181,14 @@ fn general_leaves_electrons_section_margin_between_the_standalone_settings() {
     let rt = drawn(general());
     let nodes = rt.elements();
     let keys = ["Startup", "Updates", "Report a problem", "Help"].map(section_key);
+    // The contact boxes have the same external margin, rather than a
+    // child margin plus the stack gap (28) or merely the stack gap (8).
+    let contact_keys = [DOOR_HEADING, crate::your_account_section::HEADING, crate::phone_section::HEADING, "Chat apps"].map(section_key);
+    for pair in contact_keys.windows(2) {
+        let r = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let (a, b) = (r(&pair[0]), r(&pair[1]));
+        assert!((b[1] - a[1] - a[3] - margin).abs() < 0.25, "{pair:?}: wrong section gap");
+    }
     let rects = keys.map(|key| nodes.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap().rect);
     for pair in rects.windows(2) {
         let gap = pair[1][1] - pair[0][1] - pair[0][3];

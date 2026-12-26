@@ -215,7 +215,7 @@ fn the_waiting_line_in_home_uses_the_muted_description_rule() {
     let size = px(&l, &decl(".lc-empty p", "font-size"));
     let line = info(&rt, "home-away-waiting");
     let said = line.text.clone().unwrap();
-    assert_eq!(said, "2 conversations are waiting on you -- the sidebar marks them.");
+    assert_eq!(said, "2 conversations are waiting on you — the sidebar marks them.");
     // The line wraps, so its box is the column's; its glyphs span Home’s description size, not the standalone Away body size.
     let advance = rune::text::advance(&said, TextStyle { size, ..crate::look::type_::BODY });
     let standalone = px(&l, &decl(".lc-away__waiting", "font-size"));
