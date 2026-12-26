@@ -29,7 +29,7 @@ is_forked_turn = False
 base = scenario[len('resume-'):] if scenario.startswith('resume-') else ('success' if scenario == 'resume' else scenario)
 # `rewind`: an edited earlier message starts again COLD from the turn before it (thread/start, never thread/resume),
 # told what was said up to there.
-rewinding = scenario == 'rewind'
+rewinding = scenario in ('rewind', 'rewind-edited')
 # `cold`: a follow-up whose session is not on this computer starts again (thread/start), told what was said.
 cold = scenario == 'cold'
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
@@ -46,6 +46,8 @@ thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
 APPROVE_DECISION = 'accept' if scenario in ('approve-allow', 'approve-edit-allow') else ('reject' if scenario == 'approve-deny' else 'decline')
 PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Synthetic prompt'
+if scenario == 'rewind-edited':
+    PROMPT = 'Synthetic edited follow-up'
 # Electron main/index.ts:8128–8135 retries the failed column's own last ask.
 # This scenario deliberately differs from the comparison's opening prompt.
 if scenario == 'compare-retry':
