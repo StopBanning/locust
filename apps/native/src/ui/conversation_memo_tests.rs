@@ -28,13 +28,32 @@ fn state(turns:usize,cold:bool,kind:&str,dark:bool)->Box<State>{
             finished:true,stopped:false,proposed:false});
         pane.items.push(ledger::Item::Tool{name:"read".into(),status:ledger::Status::Done,
             summary:format!("Read synthetic change {n}"),detail:Box::new(ledger::ToolDetail{id:format!("read-{n}"),..Default::default()})});
+        if kind=="command" {
+            pane.items.push(ledger::Item::Tool{name:"shell".into(),status:ledger::Status::Done,
+                summary:"printf fixture".into(),detail:Box::new(ledger::ToolDetail{id:format!("command-{n}"),
+                    arguments:"printf fixture".into(),output:"made-up printed words".into(),output_reported:true,
+                    exit_code:Some(0),finished:true,..Default::default()})});
+        }
+        if kind=="changed-file" {
+            pane.items.push(ledger::Item::Tool{name:"file_change".into(),status:ledger::Status::Done,
+                summary:"fixture.rs".into(),detail:Box::new(ledger::ToolDetail{id:format!("edit-{n}"),
+                    finished:true,patch:Some(locust_core::activity_entries::Patch{
+                        text:"diff --git a/fixture.rs b/fixture.rs\n--- a/fixture.rs\n+++ b/fixture.rs\n@@ -1 +1,2 @@\n-old words\n+new words\n+more words\n".into(),
+                        added:2,removed:1,truncated:false}),..Default::default()})});
+        }
         let body=match kind{
             "page"=>format!("Here is a page.\n\n```html\n<!doctype html><html><body><h1>Fixture {n}</h1></body></html>\n```"),
             "picture"=>format!("A picture: ![Synthetic picture {n}](./fixture.png)"),
+            "code"=>"A Rust example.\n\n```rust\nlet words: Vec<&str> = vec![\"sample\"];\nprintln!(\"{:?}\", words);\n```".into(),
+            "table"=>"A table.\n\n|Name|Count|\n|---|---:|\n|Fixture|23|".into(),
+            "file-link"=>"Open [fixture.rs](fixture.rs:12).".into(),
+            "diagram"=>"A diagram.\n\n```mermaid\nflowchart LR\n A[Start] --> B[End]\n```".into(),
             _=>format!("### Result {n}\n\nThe **synthetic answer** uses *emphasis*, `code` and [documentation](https://example.invalid/docs).")
         };
         pane.items.push(ledger::Item::Assistant{item_id:format!("reply-{n}"),text:body,r#final:true});
-        pane.items.push(ledger::Item::Trace(locust_core::activity_trace::Trace::default()));
+        let mut trace=locust_core::activity_trace::Trace::default();
+        if kind=="changed-file"{trace.changed_paths.push("fixture.rs".into());}
+        pane.items.push(ledger::Item::Trace(trace));
         pane.snapshot.turn_metas.push(ledger::Metadata{mission_id:format!("fixture-turn-{n}"),
             created_at:"2026-12-01T12:00:00Z".into(),..Default::default()});
     }
@@ -105,6 +124,80 @@ fn job237_an_ordinary_mixed_conversation_reuses_the_same_tree_and_paint_while_ty
         let hits=compare_frames(turns,"ordinary",dark);
         assert!(hits>=10,"the ordinary mounted column was reused {hits} times");
     }
+}
+
+/// Each newly eligible kind compares every drawn node and paint instance
+/// after each real composer key, on both themes. The mixed fixture's
+/// completed state comes from the same ledger item path as the app.
+#[test]
+fn job238_finished_command_reuses_and_its_fold_remains_live(){
+    assert!(compare_frames(1,"command",true)>=10);
+    assert!(compare_frames(1,"command",false)>=10);
+    let mut rt=window(1,false,"command",true);
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    let fold=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|k.starts_with("fold/")&&k.contains("/group/"))).unwrap().key.unwrap();
+    press(&mut rt,&fold);
+    let command=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|k.ends_with("/command-0"))).unwrap().key.unwrap();
+    press(&mut rt,&command);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("made-up printed words")),"opened shell output");
+    press(&mut rt,"composer");key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("made-up printed words")),"the expanded recorded output remains drawn");
+}
+#[test]
+fn job238_recorded_file_rows_and_receipts_reuse_and_show_a_late_count(){
+    assert!(compare_frames(1,"changed-file",true)>=10);
+    assert!(compare_frames(1,"changed-file",false)>=10);
+    let mut rt=window(1,false,"changed-file",true);
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    assert!(rt.elements().iter().any(|e|e.key.as_deref().is_some_and(|k|k.ends_with("/turn-foot"))));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("fixture.rs")));
+    rt.update(|s,_|{
+        for row in &mut s.ledger.as_mut().unwrap().items {
+            if let ledger::Item::Tool{detail,..}=row && let Some(patch)=&mut detail.patch {
+                patch.text=patch.text.replace("+more words\n","+more words\n+late receipt\n").replace("+1,2","+1,3");
+                patch.added=3;
+            }
+        }
+    });
+    key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("+3")),"new recorded count replaces the held receipt");
+}
+#[test]
+fn job238_finished_code_and_table_rows_reuse_the_actual_markdown(){
+    for kind in ["code","table"] {
+        assert!(compare_frames(1,kind,true)>=10,"{kind}");
+        assert!(compare_frames(1,kind,false)>=10,"{kind}");
+    }
+    let mut rt=window(1,false,"code",true);
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    rt.update(|s,_|for item in &mut s.ledger.as_mut().unwrap().items {
+        if let ledger::Item::Assistant{text,..}=item{*text=text.replace("sample","revised sample");}
+    });
+    key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("revised sample"))));
+}
+#[test]
+fn job238_finished_file_links_reuse_and_their_receipt_changes_the_words(){
+    assert!(compare_frames(1,"file-link",true)>=10);
+    assert!(compare_frames(1,"file-link",false)>=10);
+    let mut rt=window(1,false,"file-link",true);
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    rt.update(|s,_|for item in &mut s.ledger.as_mut().unwrap().items {
+        if let ledger::Item::Assistant{text,..}=item{*text=text.replace("fixture.rs","revised.rs");}
+    });
+    key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("revised.rs"))));
+}
+#[test]
+fn job238_drawn_diagram_reuses_and_its_tab_press_is_not_stale(){
+    assert!(compare_frames(1,"diagram",true)>=10);
+    assert!(compare_frames(1,"diagram",false)>=10);
+    let mut rt=window(1,false,"diagram",true);
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    press(&mut rt,"diagram-0/tab-code");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("flowchart LR"))));
+    press(&mut rt,"composer");key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("flowchart LR"))));
 }
 #[test]
 fn job237_page_picture_and_live_columns_keep_their_registration_and_stay_cold(){

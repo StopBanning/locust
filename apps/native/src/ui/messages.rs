@@ -404,7 +404,6 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         || s.looks.values().any(|look|look.pet.is_some())
         || !cloud_places(s).is_empty()
         || !crate::call_words::pieces(s).is_empty()
-        || !items.iter().all(static_column_item)
     {return build()}
     // The input generation includes unknown handlers (even declined), changed
     // polls, external writes and non-input commits. No evolving ledger pointer
@@ -416,11 +415,36 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         (width.to_bits(),p.dark,p.glass,s.layout_compact.get()),
         (&s.settings_panel.settings.reply_size,&s.settings_panel.settings.reply_font,
             &s.settings_panel.settings.code_font)));
+    // This classification is about the exact ledger and input generation,
+    // not the letters in the box. Avoid parsing every recorded patch and
+    // Markdown fence again at each certified key.
+    if !s.view_memo.column_eligible(version, || items.iter().all(static_column_item)) {return build()}
     s.view_memo.static_column(version,build)
 }
 
-/// Permit only recorded non-live kinds with no image, page, math, local-file
-/// or protocol action body. Other kinds keep their existing ordinary draw.
+/// The recorded bodies of code, diagrams and tables are as settled as
+/// plain prose. Pictures, live pages and math still have other owners.
+fn static_reply_words(words:&str)->bool {
+    if words.contains("![") || !locust_core::reply_pictures::reply_picture_links(words).is_empty() {
+        return false;
+    }
+    // A code block may contain Rust generics, HTML fragments or shell
+    // variables without being a live page or a rendered equation.
+    let mut fenced=crate::markdown_prep::Fenced::default();
+    if words.lines().any(|line| !fenced.holds(line) && (line.contains('$') || line.contains('<'))) {
+        return false;
+    }
+    if words.contains('<') {
+        let fenced=crate::markdown_prep::fence_tool_calls(words);
+        if !crate::diagram::framed_code(&fenced, |code| locust_core::reply_page::is_whole_page(code,None)).is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Only recorded non-live kinds whose on-screen contents are known from
+/// their immutable record or the input/poll generation are retained.
 fn static_column_item(item:&ledger::Item)->bool {
     let ordinary_words=|words:&str|!words.contains("![") && !words.contains("~~~")
         && !words.contains("```") && !words.contains('$') && !words.contains('<')
@@ -429,20 +453,40 @@ fn static_column_item(item:&ledger::Item)->bool {
         ledger::Item::User(words) => ordinary_words(words)
             && locust_core::attachments::split_attachments(words).1.is_empty()
             && locust_core::diff_notes::split_diff_notes(words).1.is_empty(),
-        ledger::Item::Assistant{text,r#final,..} => *r#final && ordinary_words(text)
+        ledger::Item::Assistant{text,r#final,..} => *r#final && static_reply_words(text)
             && locust_core::protocol_tags::parse_file_blocks(text).is_empty()
             && locust_core::protocol_tags::refused_file_lines(text).is_empty()
             && locust_core::protocol_tags::parse_next_steps(text).is_empty(),
         ledger::Item::Plan{finished,stopped,proposed,..} => *finished && !*stopped && !*proposed,
-        ledger::Item::Tool{name,status,summary,detail} => *status==ledger::Status::Done
-            && locust_core::activity_entries::file_tool_word(name)=="Read"
-            && !locust_core::image_files::is_image_path(summary)
-            && !locust_core::image_files::is_image_path(&detail.arguments)
-            && detail.patch.is_none() && detail.children.is_empty()
-            && !detail.helper && !detail.background && !detail.observed_edit,
-        ledger::Item::Trace(trace) => trace.changed_paths.is_empty(),
+        ledger::Item::Tool{name,status,summary,detail} =>
+            static_recorded_tool(item,name,*status,summary,detail),
+        ledger::Item::Trace(_) => true,
         _ => false,
     }
+}
+/// Activity rows only read the recorded command, outcome and output on
+/// these paths. Counted patches have their exact recorded hunks; the
+/// unreported/observed path instead may check a file on disk during a draw.
+fn static_recorded_tool(item:&ledger::Item,name:&str,status:ledger::Status,summary:&str,detail:&ledger::ToolDetail)->bool {
+    use locust_core::{activity_entries as entries,changes, image_files::is_image_path};
+    if status==ledger::Status::Running || !detail.children.is_empty() || detail.helper
+        || detail.background || detail.observed_edit
+        || is_image_path(summary) || is_image_path(&detail.arguments) {
+        return false;
+    }
+    if detail.patch.is_some() {
+        let files=entries::files(item);
+        return !files.is_empty() && files.iter().all(|entry| {
+            !is_image_path(&entry.file.path) && changes::new_document(&entry.file).is_none()
+        });
+    }
+    // Without a recorded patch an edit may ask the filesystem whether
+    // its path has come into reach. Do not retain that unknown row.
+    if locust_core::activity_summary::is_edit(item) { return false; }
+    matches!(entries::file_tool_word(name),"Read"|"Grep"|"Glob")
+        || detail.recorded_step.as_ref().map_or_else(
+            || crate::activity_drawers::is_shell_tool(name),
+            |r|r.kind==locust_core::steps_line::Kind::Shell)
 }
 pub(super) fn message_column_beside(s:&State,beside:&crate::beside::BesideState,owner:Option<&Teammate>,p:&Palette)->El{
     message_column_at(&beside.items,owner.map_or("Conversation",|mate|mate.name.as_str()),p,s,Some((beside,owner)))

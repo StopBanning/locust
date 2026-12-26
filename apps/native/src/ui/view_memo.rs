@@ -39,6 +39,9 @@ pub(crate) struct ViewMemo {
     // If an apparently ordinary column registered live/page work, keep
     // it cold instead of skipping that per-build registration.
     column_unreusable: Cell<Option<(u64,u64)>>,
+    /// The exact generation/ledger/aperture classifier is independent of
+    /// ordinary draft letters. Never retain its answer across that version.
+    column_eligibility: Cell<Option<((u64,u64),bool)>>,
     // Every registration call, not merely the final map's length or value.
     column_registrations: Cell<u64>,
     #[cfg(test)]
@@ -77,6 +80,15 @@ impl ViewMemo {
         self.pages.borrow_mut().clear();
         self.reply_pages.borrow_mut().clear();
         Open(self)
+    }
+
+    pub(super) fn column_eligible(&self, version:(u64,u64), check:impl FnOnce()->bool)->bool {
+        if let Some((held,eligible))=self.column_eligibility.get() && held==version {
+            return eligible;
+        }
+        let eligible=check();
+        self.column_eligibility.set(Some((version,eligible)));
+        eligible
     }
 
     /// Only the main static column calls this. Rune preserves the original
