@@ -385,3 +385,33 @@ fn job209_handoff_preview_has_one_deadline_and_no_idle_wakes() {
     assert!(texts(&rt).contains(&"Preview answer".to_owned()));
     assert!(rt.wake_deadline().is_none(), "one answer leaves the idle screen asleep");
 }
+
+// Job236 rank50 measurement only. Composer.tsx:1981–2028 uses one
+// inline sentence with its own removable phrase controls. Record what the
+// real Native controls draw instead, without pinning that difference as
+// desired parity. The press must continue to remove and restore the part.
+#[test]
+fn job236_d_measure_handoff_strip_rows_and_actual_type() {
+    let mut rt = Box::new(drawn(composer("claude", &[])));
+    let geometry = |rt: &Runtime<State>| {
+        let all = rt.elements();
+        for e in all.iter().filter(|e| !e.exiting && (
+            e.key.as_deref() == Some("handoff-omissions")
+            || e.key.as_deref().is_some_and(|k| k.starts_with("handoff-omit-") || k == "handoff-put-back")
+            || e.text.as_deref().is_some_and(|t| t.starts_with("It carries") || t.starts_with("You are leaving out"))))
+        {
+            eprintln!("HANDOFF GEOMETRY key={:?} text={:?} rect={:?} type={:?} fill={:?} edge={:?} radius={} border={}",
+                e.key, e.text, e.rect, e.text_style, e.fill, e.border, e.radius, e.border_width);
+        }
+    };
+    geometry(&rt);
+    press(&mut rt, "handoff-omit-earlier");
+    rt.settle_all();
+    rt.frame(0.0);
+    geometry(&rt);
+    assert!(texts(&rt).iter().any(|t| t == "You are leaving out the earlier messages."));
+    press(&mut rt, "handoff-put-back");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(controls(&rt).iter().any(|t| t == "Leave out the earlier messages"));
+}
