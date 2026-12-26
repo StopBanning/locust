@@ -884,8 +884,12 @@ fn prefix_fixture(s:&PrefixFixture,cx:&mut Cx<PrefixFixture>)->El{
     let root=if !s.show{col().key("column").gap(6.0).w_full()}
         else if s.keep{crate::memo::cached_prefix(crate::memo::digest(&s.revision),make)}
         else{make()};
+    // The live tail has an unrelated entry whose changing id retires
+    // on every update. Prefix child ids must survive that eviction.
+    let live=||text(format!("Live tail {}",s.tick)).key(if s.duplicate{"earlier"}else{"tail"});
+    let live=if s.keep{crate::memo::cached(crate::memo::digest(&("live",s.tick,s.duplicate)),live)}else{live()};
     let content=root
-        .child(text(format!("Live tail {}",s.tick)).key(if s.duplicate{"earlier"}else{"tail"}))
+        .child(live)
         .child(text_input(&s.draft,TextStyle::new(14.0,400.0)).key("draft")
             .on_edit_field(|s:&mut PrefixFixture|&mut s.draft));
     let content=if s.inert{content.inert()}else{content};
@@ -914,6 +918,12 @@ fn job240_retained_prefix_moves_existing_nodes_without_changing_the_live_suffix(
     let actual=crate::memo::take_prefix_reuse_stats();
     assert!(actual.moved_prefix_nodes>0,"the real flattened prefix moved, not rebuilt: {actual:?}");
     assert!(actual.skipped_release_nodes>=actual.moved_prefix_nodes,"moved empty layout slots need no release: {actual:?}");
+    for _ in 0..3{
+        step_both(&mut fast,&mut cold,dt,"unrelated memo retires",|rt|rt.update(|s,_|s.tick+=1));
+        same(&fast,&cold,"unrelated memo retires");
+        assert!(crate::memo::take_prefix_reuse_stats().moved_prefix_nodes>0,
+            "retiring a different memo must not lose the retained child ids");
+    }
     let (x,y)=fast.find("earlier").unwrap();
     step_both(&mut fast,&mut cold,dt,"press earlier",|rt|{rt.pointer_down(x,y);rt.pointer_up(x,y);});
     assert_eq!((fast.state.clicks,cold.state.clicks),(1,1));
