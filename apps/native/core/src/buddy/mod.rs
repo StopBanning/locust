@@ -1,6 +1,7 @@
 //! Locust Buddy: a small helper that shows which Claude Code sessions need the person.
 
 pub mod answer;
+pub mod ascii;
 pub mod board;
 pub mod claude_events;
 pub mod hook_setup;
