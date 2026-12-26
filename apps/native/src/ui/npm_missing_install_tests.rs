@@ -225,7 +225,11 @@ fn settings_places_install_beside_status_and_reports_progress_then_refusal() {
         ticked.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         rt.update(|s, _| { poll(s); });
         rt.frame(0.0);
-        assert!(words(&rt).contains("2s · fetching @github/copilot"));
+        // The clock keeps running while the test does: a slow machine may read 3s or more here, never less than 2s.
+        let said = words(&rt);
+        let (before, _) = said.split_once("s · fetching @github/copilot").expect(&said);
+        let secs: u64 = before.rsplit(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        assert!((2..60).contains(&secs), "{said}");
         release.send(()).unwrap();
         woke.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         rt.update(|s, _| { poll(s); });

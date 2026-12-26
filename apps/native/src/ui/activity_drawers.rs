@@ -1179,7 +1179,8 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         _ => None,
     };
     let l = crate::look::controls::Look::of(p);
-    let heading = if let ledger::Item::Tool { name, summary, status, detail } = item && detail.helper {
+    // Each heading is built in a frame of its own (thread_view::apart): together they took this function from 112 KB to 176.
+    let heading = if let ledger::Item::Tool { name, summary, status, detail } = item && detail.helper { super::thread_view::apart(|| {
         // The helper's summary is one flexible cell, rather than part of a step disclosure label.
         // ActivityCard.tsx:671–702,1183–1209; shell.css:12377–12385.
         let target = locust_core::tool_fold::shown_name_with_target(name, summary, &detail.arguments, &detail.display_target);
@@ -1201,17 +1202,17 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         let mut result = activity_result(&l, outcome, helper_result_ink(*status, detail, finished)).key(format!("helper-result/{key}")).grow(1.0).min_w(0.0).shrink().truncate();
         if !detail.output.is_empty() { result = result.help(detail.output.clone()); }
         row = row.child(result);
-        if !detail.children.is_empty() && !helper_call { activity_toggle(row, key.clone(), label, open, &l) } else { row }
-    } else if let Some((result, badge, badges, took, help, command_help,background)) = shell {
+        if !detail.children.is_empty() && !helper_call { activity_toggle(row, key.clone(), label.clone(), open, &l) } else { row }
+    }) } else if let Some((result, badge, badges, took, help, command_help,background)) = shell {
         shell_heading(key.clone(), label, &result, badge, badges, took, help.as_deref(), command_help, background,in_steps, expandable, open, p)
-    } else if let ledger::Item::Thought { .. } = item {
+    } else if let ledger::Item::Thought { .. } = item { super::thread_view::apart(|| {
         let row = activity_row(&l, in_steps).child(crate::look::controls::glyph(&l, &crate::look::icons::THOUGHT, 14.0, Some(l.c("text-muted"))))
             .child(activity_path(&l, label.clone()).color(l.c("text-muted")));
-        if expandable { activity_toggle(row, key.clone(), label, open, &l) } else { row }
-    } else if expandable {
+        if expandable { activity_toggle(row, key.clone(), label.clone(), open, &l) } else { row }
+    }) } else if expandable {
         disclosure(key.clone(), label, open, p)
     } else {
-        el().w_full().padding(8.0).child(text(label).font(type_::LABEL).color(p.muted).w_full().shrink().wrap_anywhere())
+        super::thread_view::apart(|| el().w_full().padding(8.0).child(text(label.clone()).font(type_::LABEL).color(p.muted).w_full().shrink().wrap_anywhere()))
     };
     // HelperCalls :1138: name/target title, not the completion status.
     let heading = if helper_call {
@@ -1296,13 +1297,13 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 }
                 // A helper's own calls, one step in, each saying how it ended (HelperCalls).
                 if !d.children.is_empty() {
-                    if d.helper {
+                    if d.helper { body = super::thread_view::apart(|| {
                         let mut calls = col().w_full().role("list").label("What the helper did")
                             .key(format!("{key}/helper-calls")).ml(14.0 + l.t.px("space-5"))
                             .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout();
                         for child in &d.children { calls = calls.child(helper_call_row(child, p, s, &key, authority, finished || d.finished)); }
-                        body = body.child(calls);
-                    } else {
+                        body.child(calls)
+                    }); } else {
                         for child in &d.children { body = body.child(activity_item_with_files(child, p, s, &key,
                             locust_core::activity_entries::files(child), authority, false, true)); }
                     }
@@ -2981,8 +2982,9 @@ mod tests {
     fn shows_no_counts_and_lets_large_say_it_when_true_counts_cannot_be_known() {
         let text = format!("{}\n--- a/src/other.ts\n+++ b/src/other.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n", cut_lines());
         let nodes = opened(edit(text, 1701, 1701, true));
-        // Each cut file has no knowable individual counts, so only large is drawn.
-        counted_row(&nodes,"fold/conv/t1/file/0",&["big.ts","large"]);
+        // Electron reads this cut patch as one file (the hunk's counts decide) and, one file, trusts the tool's total
+        // (diff.ts fileRowCounts: `reported` first): the whole change, never the 747 lines that were kept.
+        counted_row(&nodes,"fold/conv/t1/file/0",&["big.ts","large","+1701","\u{2212}1701"]);
         let said = nodes.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
         assert!(!said.contains("+0"), "{said}");
         assert!(!said.contains("\u{2212}747"), "{said}");
@@ -3182,7 +3184,6 @@ mod tests {
     fn puts_the_command_before_its_badge_and_the_path_before_done() {
         let els = group_elements(&left_edge_items(false), "conv/group/e1");
         let x = |words: &str| els.iter().find(|e| e.text.as_deref() == Some(words)).map(|e| (e.rect[0], e.rect[1])).unwrap_or_else(|| panic!("{words} not drawn"));
-        let path = els.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("src/webhook.ts "))).expect("the file row");
         let (command_x, command_y) = x("rg handleLegacyWebhook src/");
         let (badge_x, badge_y) = x("exit 0");
         let terminal = els.iter().find(|e| e.key.as_deref() == Some("conv/c1/command-terminal"))
@@ -3190,7 +3191,7 @@ mod tests {
         let gap = crate::look::controls::Look::new(true).t.px("space-5");
         assert_eq!(command_x, terminal.rect[0] + terminal.rect[2] + gap, "the command follows its own icon");
         assert!(command_x < badge_x && command_y == badge_y, "the badge follows the command on the same line");
-        assert!(path.text.as_deref().unwrap().ends_with("+1 \u{2212}1"), "the path leads its row");
+        counted_row(&els, "fold/conv/e1/file/0", &["webhook.ts", "+1", "\u{2212}1"]);
         // A command with nothing behind it keeps the same edge.
         let mut quiet = left_edge_items(false);
         if let ledger::Item::Tool { detail, .. } = &mut quiet[1] { detail.output = String::new(); }

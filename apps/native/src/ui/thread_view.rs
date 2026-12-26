@@ -992,7 +992,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // plain host note is a fact, not an unsuccessful send.
             let failure=refused.is_some() || note.starts_with("Not sent:");
             let icon=if failure {&crate::look::icons::SHIELD}else{&crate::look::icons::FILE};
-            composer_stack=composer_stack.child(composer_notice(p,"composer-refusal",note,icon,failure));
+            composer_stack=composer_stack.child(apart(||composer_notice(p,"composer-refusal",note,icon,failure)));
         }
         let effective_runtime = picked
             .and_then(|p| p.runtime.as_deref())
@@ -1189,7 +1189,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Composer.tsx:2175,2190–2218; shell.css:13816–13914. Each
         // attachment wraps within the row and its own path yields before the
-        // action. Colin's requested native difference: open is a separate
+        // action. Unlike Electron, as Claude and ChatGPT do: open is a separate
         // checked press; only the close control removes the draft entry.
         if !s.attached.is_empty() { composer_stack = apart(|| {
             let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
