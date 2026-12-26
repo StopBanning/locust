@@ -1104,6 +1104,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             ledger::Item::Limit { .. } => crate::failed_turn_cards::limit(s, items, index, &key, p),
             // Thread.tsx:1972: the runtime's words about a refused tool are folded under the offer instead.
             ledger::Item::Note { .. } if refused_note == Some(index) => continue,
+            // Thread.tsx:2050-2057: a failure on Locust's own side is a card of its own; the agent's last word is a line.
+            ledger::Item::Note { text: body, .. } if crate::failed_turn_cards::ended_the_run(s, items, index) => super::thread_view::apart(||
+                crate::failed_turn_cards::could_not_continue(
+                    body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p)),
             ledger::Item::Note { level, text: body } if !level.is_empty() => crate::failed_turn_cards::diagnostic_with(
                 level, body, if busy_note == Some(index) { crate::free_offer::busy_press(s, p) } else { None }, p),
             ledger::Item::Note { text: body, .. } => text(body.clone())

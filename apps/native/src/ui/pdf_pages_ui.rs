@@ -221,11 +221,15 @@ pub(super) fn card(s: &State, path: &str, p: &Palette) -> El {
         .key(format!("pdf-card/{path}"))
         .gap(8.0)
         .center_y()
-        .child(page)
+        .min_w(0.0)
+        .shrink()
+        .child(page.shrink_weight(0.0))
         .child(
             col()
                 .gap(1.0)
-                .child(text(name).font(type_::LABEL).color(p.text))
+                .min_w(0.0)
+                .shrink()
+                .child(text(name).font(type_::LABEL).color(p.text).min_w(0.0).shrink().truncate())
                 .child(text(pdf_meta(pages)).font(type_::LABEL).color(p.muted)),
         )
 }
