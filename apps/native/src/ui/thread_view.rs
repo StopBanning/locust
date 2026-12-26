@@ -378,7 +378,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             }
             empty.children(crate::failed_turn_cards::persistence_card(s, p)).children(crate::approval_card::cards(s, p))
         }) } else {
-            let column = apart(|| crate::messages::message_column_mounted(items, &teammate.name, p, s, width));
+            let column = apart(|| message_column_mounted(items, &teammate.name, p, s, width));
             apart(|| rune_kit::ScrollBar::scroll_bar_styled(
                 col()
                     .key("messages")

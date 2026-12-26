@@ -208,3 +208,145 @@ fn job237_a_declined_unknown_key_before_ordinary_typing_rebuilds_actual_words(){
     rt.frame(TICK);
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("Change 9"))));
 }
+
+#[inline(never)]
+fn named_window(make:fn(&mut State),cold:bool)->Box<rune::Runtime<State>>{
+    let mut s=Box::new(State::default());
+    make(&mut s);
+    s.scene_live_now_ms=Some(1_800_000_000_000);
+    s.view_memo.column_cold.set(cold);
+    let dark=s.appearance.unwrap_or(true);
+    let mut rt=Box::new(rune::Runtime::with_text(*s,crate::view,(1240.0,860.0),
+        rune::Env::new(dark,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.on_key=Some(crate::on_key);
+    for _ in 0..60{rt.frame(TICK);}
+    if rt.find("composer").is_some(){press(&mut rt,"composer");}
+    for _ in 0..60{rt.frame(TICK);}
+    rt
+}
+fn has_composer_focus(rt:&rune::Runtime<State>)->bool{
+    rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some("composer")&&e.focused)
+}
+#[test]
+fn job237_every_mounted_conversation_scene_keeps_the_same_tree_paint_and_registers(){
+    // Existing scene constructors can read the same virtual wall time.
+    struct Reset;impl Drop for Reset{fn drop(&mut self){crate::messages::TEST_NOW_MS.set(None);}}
+    crate::messages::TEST_NOW_MS.set(Some(1_800_000_000_000));let _reset=Reset;
+    let prefixes=["thread-","ledger-","reply-","live-","approval","attached-files","org-beside","native",
+        "diagram","math","documents","file-viewer","recovery","carry-on","reviews-","composer",
+        "context-menu","menu-","org-find","org-sidebar","replay","references","models","picker-names",
+        "mode-menu","plus-menu","browser","terminal","changes","commit","undo","nobodys-conversation"];
+    let mut typed=0;
+    for &(name,make) in crate::SCENES{
+        if !prefixes.iter().any(|pre|name.starts_with(pre)){continue;}
+        let mut cold=named_window(make,true);
+        let accepted=has_composer_focus(&cold);
+        let original=cold.state.draft.text.clone();
+        let mut expected=vec![scene(&cold)];
+        if accepted{
+            for n in 0..20{
+                key(&mut cold,if n<10{rune::Key::Text("x".into())}else{rune::Key::Backspace});
+                expected.push(scene(&cold));
+            }
+        }
+        let final_draft=cold.state.draft.text.clone();
+        drop(cold);
+        let mut rt=named_window(make,false);
+        assert_eq!(has_composer_focus(&rt),accepted,"{name} same focus/disabled state");
+        assert_eq!(rt.state.draft.text,original,"{name} same starting draft");
+        for (n,was) in expected.into_iter().enumerate(){
+            if n>0{key(&mut rt,if n<=10{rune::Key::Text("x".into())}else{rune::Key::Backspace});}
+            let now=scene(&rt);
+            assert!(now.tree==was.tree,"{name} key {n}: exact drawn elements");
+            assert!(now.paint==was.paint,"{name} key {n}: exact paint instances");
+            assert_eq!(now.register,was.register,"{name} key {n}: live register");
+            assert_eq!(now.pages,was.pages,"{name} key {n}: drawn pages");
+        }
+        assert_eq!(rt.state.draft.text,final_draft,"{name} same actual typed/deleted words");
+        if accepted{typed+=1;eprintln!("JOB237 scene {name}: 20 key events, {} column hits",rt.state.view_memo.column_hits.get());}
+        else{eprintln!("JOB237 scene {name}: composer cannot take focus, mounted tree/paint only");}
+    }
+    assert!(typed>20,"the witness actually typed across the fixture register");
+}
+
+#[test]
+fn job237_empty_command_and_mention_boundaries_do_not_reuse_the_column(){
+    let mut rt=window(1,false,"ordinary",true);
+    for _ in 0..4{key(&mut rt,rune::Key::Text("x".into()));}
+    assert!(rt.state.view_memo.column_hits.get()>0);
+    rt.update(|s,_|s.draft.replace_text("x"));rt.frame(TICK);
+    let hits=rt.state.view_memo.column_hits.get();
+    key(&mut rt,rune::Key::Backspace);
+    assert!(rt.state.draft.text.is_empty());
+    assert_eq!(rt.state.view_memo.column_hits.get(),hits,"empty changes the composer controls; no hit");
+    for ch in ["/","a","b"]{key(&mut rt,rune::Key::Text(ch.into()));}
+    assert_eq!(rt.state.view_memo.column_hits.get(),hits,"slash draft remains cold");
+    rt.update(|s,_|s.draft.replace_text("seed"));
+    rt.frame(TICK);
+    let hits=rt.state.view_memo.column_hits.get();
+    for ch in ["@","a","b"]{key(&mut rt,rune::Key::Text(ch.into()));}
+    assert_eq!(rt.state.view_memo.column_hits.get(),hits,"mention draft remains cold");
+}
+
+#[test]
+fn job237_fold_copy_link_type_permission_and_end_update_the_next_drawn_column(){
+    use locust_core::pull_requests::{PullLinkAddress,LinkedPullRequest,PullRequestState,PullLinkChecks};
+    let mut rt=window(1,false,"ordinary",true);
+    for _ in 0..4{key(&mut rt,rune::Key::Text("x".into()));}
+    assert!(rt.state.view_memo.column_hits.get()>0);
+    let fold=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref().is_some_and(|k|k.starts_with("fold/")))
+        .expect("actual work disclosure");
+    let fold_key=fold.key.unwrap();
+    press(&mut rt,&fold_key);
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some(&fold_key)&&e.expanded==Some(true)));
+    press(&mut rt,"composer");
+    key(&mut rt,rune::Key::Text("x".into()));
+    // Copied receipt changes Copy's drawn words even though the reply did not.
+    let reply=rt.state.ledger.as_ref().unwrap().items.iter().find_map(|i|match i{ledger::Item::Assistant{text,..}=>Some(text.clone()),_=>None}).unwrap();
+    rt.update(|s,_|s.copy_feedback=Some(crate::reply_actions::settle_copy_feedback(&reply,true,std::time::Instant::now())));
+    key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.elements().iter().any(|e|e.label.as_deref().is_some_and(|t|t.contains("Copied"))||e.text.as_deref()==Some("Copied")),"Copy's actual receipt");
+    rt.update(|s,_|{
+        s.copy_feedback=None;
+        let pane=s.ledger.as_mut().unwrap();
+        for item in &mut pane.items{if let ledger::Item::Assistant{text,..}=item{*text="See [the made-up pull request](https://github.com/example/test/pull/42).".into();}}
+        pane.snapshot.items=pane.items.clone();
+    });
+    key(&mut rt,rune::Key::Text("x".into()));
+    let pr=PullLinkAddress{owner:"example".into(),repo:"test".into(),number:42};
+    rt.update(|s,_|{
+        s.pr.link_watch.show(&[pr.clone()],10_000,|_|false);
+        s.pr.link_watch.finish_read(&pr,Some(LinkedPullRequest{state:PullRequestState::Merged,checks:PullLinkChecks::Passing,
+            passed:1,failed:0,running:0,total:1}),10_000,|_|false);
+    });
+    key(&mut rt,rune::Key::Text("x".into()));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("Merged"))||e.label.as_deref().is_some_and(|t|t.contains("Merged"))),"the held link's new standing is drawn");
+    let before=rt.elements().into_iter().find(|e|e.text.as_deref().is_some_and(|t|t.contains("made-up pull request"))).unwrap().text_style.unwrap().size;
+    rt.update(|s,_|s.settings_panel.settings.reply_size="largest".into());
+    key(&mut rt,rune::Key::Text("x".into()));
+    let after=rt.elements().into_iter().find(|e|e.text.as_deref().is_some_and(|t|t.contains("made-up pull request"))).unwrap().text_style.unwrap().size;
+    assert!(after>before,"the changed reply font size is actually drawn");
+    // A waiting command belongs to this exact turn and must appear, not
+    // be hidden behind a retained previously-completed column.
+    rt.update(|s,_|{
+        let mission=s.ledger.as_ref().unwrap().snapshot.tip.clone();
+        s.pending_approvals=vec![approval::Request{approval_id:"made-up-approval".into(),mission_id:mission,runtime:"codex".into(),
+            kind:approval::Kind::Command,summary:"Run a made-up command".into(),detail:"echo fixture".into(),cwd:None,
+            requested_at:"2026-12-01T12:00:00Z".into(),always_covers:None,always_key:None,data_sent_says:None,
+            reversible_says:None,patch:None,skippable:false,answer_in:None,claude_input:None,questions:Vec::new()}];
+        s.ledger.as_mut().unwrap().snapshot.running=true;
+    });
+    rt.frame(TICK);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("echo fixture"))),"the newly waiting command");
+    rt.update(|s,_|{
+        s.pending_approvals.clear();
+        let pane=s.ledger.as_mut().unwrap();
+        pane.snapshot.running=false;
+        pane.snapshot.live=None;
+        pane.items.push(ledger::Item::Assistant{item_id:"end".into(),text:"The made-up turn ended.".into(),r#final:true});
+        pane.snapshot.items=pane.items.clone();
+    });
+    rt.frame(TICK);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("The made-up turn ended."))));
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains("echo fixture"))));
+}
