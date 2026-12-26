@@ -149,9 +149,10 @@ fn job239_diff_context_separators_plain_comments_and_crlf_ranges() {
         ("---",None),("+++",Some(Inserted)),("--- 1,2 ----",None),
         ("--- old path",Some(Deleted)),("+++ new path",Some(Inserted)),
         ("-",Some(Deleted)),("+",Some(Inserted)),(" context",None),
-        ("< old",Some(Deleted)),("> new",Some(Inserted)),("# comment",Some(Comment)),
+        ("< old",Some(Deleted)),("> new",Some(Inserted)),("<word",None),(">word",None),("# comment",Some(Comment)),
         ("@@ -1 +1 @@",None),("\\ No newline at end of file",None),
-        ("*** 1,2 ****",None),("*** old path",Some(Deleted)),
+        ("*** 1,2 ****",None),("*** old path",Some(Deleted)),("*** ",None),
+        ("--- old ----",None),("--- x ---- no",Some(Deleted)),("--- ----",Some(Deleted)),
         ("+ café",Some(Inserted)),("--- café",Some(Deleted)),
     ];
     let text=rows.iter().map(|(line,_)|*line).collect::<Vec<_>>().join("\r\n");

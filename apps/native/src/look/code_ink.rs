@@ -111,6 +111,13 @@ fn diff_source(code: &str) -> Vec<rune_kit::syntax::Highlight> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn job239_diff_collection_stops_before_the_cache_has_to_trim_it() {
+        // The public cache also caps spans, so test this producer before
+        // that redundant safety net. It must not allocate every dense row.
+        assert_eq!(diff_source(&"+\n".repeat(9000)).len(),8192);
+    }
+
     fn contrast(a: Color, b: Color) -> f32 {
         let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
         let (x, y) = (light(a) + 0.05, light(b) + 0.05);
