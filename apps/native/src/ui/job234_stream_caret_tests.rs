@@ -57,3 +57,28 @@ fn job234_stream_code_and_empty_reply_have_one_caret_but_settled_code_has_none()
         }));
     }
 }
+
+#[test]
+fn job234_caret_stays_at_the_wrapped_end_and_not_each_disjoint_reply_chunk() {
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let rt=reply_window("one two three four five six seven eight nine ten eleven twelve lastword",true,160.0);
+    let marks=rules(&rt);
+    assert_eq!(marks.len(),1);
+    let words=rt.elements().into_iter().find(|e| e.text.as_ref().is_some_and(|t|t.ends_with("lastword"))).unwrap();
+    assert!(marks[0][1]>words.rect[1]+words.text_style.unwrap().line_px(),"the caret follows the wrapped lines");
+    assert!(marks[0][0]+marks[0][2]<=words.rect[0]+words.rect[2]+1.0,"not past the paragraph edge");
+    let split=reply_window("before\n<truncated 10 bytes>\nafter",true,460.0);
+    assert_eq!(rules(&split).len(),1,"reported gap cannot make a second caret");
+}
+
+#[test]
+fn job234_static_markdown_does_not_accept_a_stream_rule_opt_in() {
+    let mut rt=Box::new(rune::Runtime::new(State::default(),|_,_| {
+        let p=Palette::new(true);
+        rune_kit::Markdown::new("static").streaming(false)
+            .streaming_tail_rule(Some((7.0,2.0,1.5,crate::look::controls::Look::of(&p).c("lime"))))
+            .render(&reply_style(&p,"default"))
+    },(460.0,600.0),rune::Env::new(true,1.0)));
+    rt.frame(0.0);
+    assert!(rules(&rt).is_empty(),"opt-in cannot put a stream mark on settled text");
+}
