@@ -218,6 +218,15 @@ fn switching_tabs_clears_the_old_announcement_but_preserves_the_other_tabs_outpu
     rt.frame(0.016);
     assert_eq!(live_words(&rt).as_deref(), Some("late old words"));
     click(&mut rt, "terminal-tab-1");
+    // Check the receipt at the exact press boundary, before returning to the
+    // old screen or allowing another poll/focus transition to mask stale
+    // words. The previous mounted region proved these words were published.
+    assert_eq!(rt.state.terminal.active, 1);
+    {
+        let old = crate::invariants::lock(&rt.state.terminal.tabs[0].screen);
+        assert!(old.announcement().is_empty(), "the actual tab press clears the old tab's speech at once");
+        assert!(old.pending_announcement().1.is_empty(), "no stale published receipt survives the press");
+    }
     rt.update(|s, _| { super::poll(s); });
     rt.frame(0.016);
     assert_eq!(live_words(&rt).as_deref(), Some("other prompt "));
