@@ -328,3 +328,6 @@ fn job241_c2_task12_two_room_answers_then_a_third_teammate_asked_to_judge(){
     assert!(judge.contains("Codec room answer.")&&judge.contains("Pip room answer."),"{judge}");
     assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t=="Room answer.")));
 }
+
+#[path = "job242_b2.rs"]
+mod job242_b2;
