@@ -5516,7 +5516,7 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
                             .link_help(crate::markdown_prep::link_host)
                             .link_note(crate::markdown_prep::link_host_note)
                             .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
-                            .highlight(move |language, code| crate::reply_actions::highlight_reply_code(live, language, code))
+                            .highlighter(crate::reply_actions::reply_highlighter(live))
                             .omit_unavailable_images().render(&style));
                     }
                 }

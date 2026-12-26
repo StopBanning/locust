@@ -80,6 +80,14 @@ pub(crate) fn highlight_reply_code(
     }
 }
 
+/// Shared by the thread and Compare. A closure's captured live state is
+/// not part of Rune's type-based highlighter identity unless named here.
+pub(crate) fn reply_highlighter(live: bool) -> rune_kit::syntax::Highlighter {
+    rune_kit::syntax::Highlighter::new(move |language, code| {
+        highlight_reply_code(live, language, code)
+    }).key(live)
+}
+
 /// A file's language from its name (`codeColors.ts` `languageOfPath`): `cart.py` -> `Some("py")`,
 /// `src/App.TSX` -> `Some("tsx")`, `deploy/Dockerfile` -> `Some("dockerfile")`; `None` for dotfiles
 /// like `.env`, bare names like `README`, or unrecognised extensions like `notes.txt`.
@@ -1854,11 +1862,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                 let _ = image.wait();
                 Some(image)
             })
-            // The same words may go from live (plain) to settled (inked).
-            // Rune's highlighter cache keys closures by type, not captures.
-            .highlighter(rune_kit::syntax::Highlighter::new(move |language, code| {
-                highlight_reply_code(live, language, code)
-            }).key(live))
+            .highlighter(reply_highlighter(live))
             .diagram_frame({
                 let tabs = diagram_tabs.clone();
                 let side_key=side.map(|side|side.key_prefix());

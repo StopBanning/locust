@@ -35,7 +35,7 @@ impl Drop for Fixture {
     }
 }
 
-fn window() -> (Fixture, Box<Runtime<State>>) {
+fn window_state() -> (Fixture, State) {
     use locust_core::activity_entries::Patch;
     let folder = std::env::temp_dir().join(format!("locust-column-worktree-{}", locust_core::invariants::unique_nanos()));
     let conversation = folder.join("conversation");
@@ -90,9 +90,14 @@ fn window() -> (Fixture, Box<Runtime<State>>) {
     }
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(compare.clone());
+    (Fixture { folder, worktree: worktree.canonicalize().unwrap(), compare, store }, s)
+}
+
+fn window() -> (Fixture, Box<Runtime<State>>) {
+    let (fixture,s)=window_state();
     let mut rt = Box::new(Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0)));
     settle(&mut rt);
-    (Fixture { folder, worktree: worktree.canonicalize().unwrap(), compare, store }, rt)
+    (fixture, rt)
 }
 
 fn settle(rt: &mut Runtime<State>) {
@@ -459,4 +464,48 @@ fn a_column_without_a_copy_opens_only_the_folder_its_turn_still_records() {
         assert_eq!(column.current_folder(s), None, "{changed:?}");
         assert_eq!(column.file_for_copy(s, "same.txt"), Err(None));
     }
+}
+
+// CompareView.tsx:443–444, ColouredCode.tsx:12–30: a compared reply
+// also stays plain as it streams, and settles the same block into ink.
+#[test]
+fn job239_compare_fence_changes_ink_when_its_own_turn_settles() {
+    let (_fixture, mut s)=window_state();
+    let _families=rune::text::with_families(crate::look::FAMILIES.0,crate::look::FAMILIES.1);
+    let source="const chosen = sum([4, 8]);";
+    let change=|s:&mut State,live:bool|{
+        let snap=s.compare.snapshots.get_mut("second").unwrap();
+        snap.running=live;
+        for item in &mut snap.items {
+            if let ledger::Item::Assistant {text,r#final,..}=item {
+                *text=format!("```typescript\n{source}\n```").into();
+                *r#final=!live;
+            }
+        }
+    };
+    change(&mut s,true);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1450.0,1350.0),Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    settle(&mut rt);
+    let paint=|rt:&Runtime<State>|{
+        let [x,y,w,h]=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.trim_end()==source))
+            .expect("the compared code line").rect;
+        let mut glyphs:Vec<_>=rt.instances.iter().filter(|i|i.params[1]==rune::render::KIND_GLYPH
+            &&i.rect[0]+i.rect[2]*0.5>=x&&i.rect[0]+i.rect[2]*0.5<x+w
+            &&i.rect[1]+i.rect[3]*0.5>=y&&i.rect[1]+i.rect[3]*0.5<y+h).collect();
+        glyphs.sort_by(|a,b|a.rect[0].total_cmp(&b.rect[0]));
+        assert_eq!(glyphs.len(),source.chars().filter(|c|!c.is_whitespace()).count());
+        glyphs.into_iter().map(|i|i.fill).collect::<Vec<_>>()
+    };
+    let colour=|actual:&[[f32;4]],token:&str|{
+        let expected=crate::look::tokens(true).color(token);
+        let inks=[expected.premul(1.0),expected.premul_srgb(1.0)];
+        assert!(actual.iter().all(|got|inks.iter().any(|want|want.iter().zip(got).all(|(a,b)|(a-b).abs()<2e-3))),
+            "{token}: {actual:?}");
+    };
+    colour(&paint(&rt),"text-secondary");
+    rt.update(|s,_|change(s,false));settle(&mut rt);
+    colour(&paint(&rt)[..5],"violet-text");
+    rt.update(|s,_|change(s,true));settle(&mut rt);
+    colour(&paint(&rt),"text-secondary");
 }
