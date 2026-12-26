@@ -64,19 +64,6 @@ fn job233_helper_result_has_its_own_mono_cell_and_nested_calls_are_flat() {
 }
 
 #[test]
-fn job233_folded_plain_calls_have_lead_path_and_result_next_to_each_other() {
-    let read = |id, path| tool(id,"Read",path,ledger::Status::Done,ledger::ToolDetail {finished:true,..Default::default()});
-    let mut rt=mount(vec![read("one","a.ts"),read("two","b.ts"),read("three","c.ts")]);
-    click(&mut rt,"fold/steps/group/one");
-    let lead=word(&rt,"Read 3 files"); let names=word(&rt,"a.ts, b.ts, c.ts"); let done=word(&rt,"done");
-    assert_eq!(lead.text_style.unwrap().size,13.0);
-    assert_eq!(names.text_style.unwrap().size,11.5);
-    assert!((gap(&lead,&names)-12.0).abs()<0.5);
-    assert!((gap(&names,&done)-12.0).abs()<0.5);
-    assert_eq!(done.text_color,Some(crate::look::controls::Look::new(true).c("text-muted")));
-}
-
-#[test]
 fn job233_file_row_uses_separate_name_status_counts_and_fixed_controls() {
     let patch = "--- /dev/null\n+++ b/src/new.rs\n@@ -0,0 +1 @@\n+hello\n";
     let item = tool("create", "write_file", "src/new.rs", ledger::Status::Done, ledger::ToolDetail {

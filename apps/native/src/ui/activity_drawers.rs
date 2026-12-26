@@ -1203,25 +1203,6 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         let row = activity_row(&l, in_steps).child(crate::look::controls::glyph(&l, &crate::look::icons::THOUGHT, 14.0, Some(l.c("text-muted"))))
             .child(activity_path(&l, label.clone()).color(l.c("text-muted")));
         if expandable { activity_toggle(row, key.clone(), label, open, &l) } else { row }
-    } else if let ledger::Item::Tool { name, summary, status, detail } = item {
-        // Tool rows follow the same path/status/result register, not a prose disclosure.
-        let target = locust_core::tool_fold::shown_name_with_target(name, summary, &detail.arguments, &detail.display_target);
-        let target = if let Some(did) = locust_core::steps_line::tool_did(name, 1) {
-            let mut chars = did.chars();
-            chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
-        } else { locust_core::path_words::display_path(&target, authority.folder(s).as_deref()) };
-        let tag = locust_core::activity_entries::file_tool_word(name);
-        let result = tool_result(*status, detail, finished);
-        let ink = if *status == ledger::Status::Running { "amber-text" }
-            else if matches!(detail.runtime_status.as_str(), "refused" | "declined") { "amber-text" }
-            else if *status == ledger::Status::Failed { "red-text" } else { "text-muted" };
-        let mut row = activity_row(&l, in_steps)
-            .child(crate::look::controls::glyph(&l, &crate::look::icons::ACTIVITY, 14.0, Some(l.c("text-muted"))).shrink_weight(0.0))
-            .child(activity_path(&l, target));
-        if !tag.is_empty() { row = row.child(activity_tag(&l, tag.to_owned(), "text-muted")); }
-        let result = if result == "running" { "still running".into() } else { result };
-        row = row.child(activity_result(&l, result, ink).shrink_weight(0.0));
-        if expandable { activity_toggle(row, key.clone(), label, open, &l) } else { row }
     } else if expandable {
         disclosure(key.clone(), label, open, p)
     } else {
@@ -2324,7 +2305,7 @@ fn activity_group_with_authority(
     // A thought that is only its headline has nothing to open onto (ActivityCard 0.875, Colin's frame of 13 Nov:
     // "Waiting for script output" opened onto an empty quote bar). The headline is already the line, so such a
     // thought draws nothing inside the step, and a step with nothing else inside is a line with no chevron.
-    let headline_only = |item: &ledger::Item| matches!(item, ledger::Item::Thought { text, .. } if !text.trim().is_empty() && without_headline(text).trim().is_empty());
+    let headline_only = |item: &ledger::Item| matches!(item, ledger::Item::Thought { text, .. } if (items.len() == 1 || !text.trim().is_empty()) && without_headline(text).trim().is_empty());
     let listed: Vec<&ledger::Item> = items.iter().filter(|item| !headline_only(item)).collect();
     // The line's place in the thread, kept as it grows (missionView's steps key).
     let group_key = key.clone();
@@ -2382,38 +2363,7 @@ fn activity_group_with_authority(
             list = list.pl(l.t.px("space-4"));
             // The disclosure line already summarizes these calls. Under it, draw each actual
             // call once, in its original order (ActivityCard.tsx:565, 976–1014).
-            use locust_core::tool_fold::Row;
-            let candidates = locust_core::tool_fold::fold_plain_tool_runs(items);
-            // Core fold policy is deliberately narrow; also refuse this presentation shortcut
-            // when the group has a real file receipt or a child the projection must show.
-            let mut ordered = Vec::new();
-            for candidate in candidates {
-                match candidate {
-                    Row::Folded { items: indices, names, verb } if indices.iter().all(|i|
-                        !entries.iter().any(|(at, _)| at == i)
-                        && matches!(&items[*i], ledger::Item::Tool { detail, .. } if detail.children.is_empty() && !detail.background)
-                        && locust_core::activity_summary::unreported_paths(&items[*i]).is_empty()
-                    ) => {
-                        ordered.push(Row::Folded { items: indices, names, verb });
-                    }
-                    Row::Folded { items: indices, .. } => ordered.extend(indices.into_iter().map(Row::One)),
-                    one => ordered.push(one),
-                }
-            }
-            for row in ordered {
-                let i = match row {
-                    Row::One(i) => i,
-                    Row::Folded { items: indices, names, verb } => {
-                        let paths = names.iter().map(|name| locust_core::path_words::display_path(name, workspace)).collect::<Vec<_>>();
-                        list = list.child(activity_row(&l, true).key(format!("{scope}/folded-tools/{}", activity_id(&items[indices[0]])))
-                            .child(crate::look::controls::glyph(&l, &crate::look::icons::ACTIVITY, 14.0, Some(l.c("text-muted"))))
-                            .child(text(locust_core::tool_fold::folded_tools_lead(names.len(), verb.as_deref())).font(type_::BODY).color(l.c("text-secondary")).shrink_weight(0.0))
-                            .child(activity_path(&l, locust_core::tool_fold::folded_tools_names(&paths)))
-                            .child(activity_result(&l, "done".into(), "text-muted").shrink_weight(0.0)));
-                        continue;
-                    }
-                };
-                let item = &items[i];
+            for (i, item) in items.iter().enumerate() {
                 if headline_only(item) {
                     continue;
                 }
