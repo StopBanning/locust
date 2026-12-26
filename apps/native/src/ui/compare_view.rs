@@ -4790,7 +4790,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 scroll.columns[idx].place(scroll.port);
                 tx.live_only();
             })
-            .children((!railed).then(|| column_answer(s, p, cmp, slot, newest_index, format!("compare-said-{letter}"), name, kept_page_name(cmp, &col_names))));
+            .children((!railed).then(|| column_answer(s, p, cmp, slot, newest_index, format!("compare-said-{letter}"), &col_names[idx], kept_page_name(cmp, &col_names))));
 
         // What your check said in its copy after that turn (0.810): its judges read the same.
         if let Some(chk) = check
