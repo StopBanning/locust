@@ -2197,6 +2197,11 @@ pub(super) fn phone_boxed(l: &crate::look::controls::Look, words: &str, disabled
     if disabled { control } else { control.hover(l.c("hover-surface")).hover_border(l.c("border-hover")) }
 }
 
+// Both code routes use the same wrapping side seat (shell.css:24625).
+fn pairing_side() -> El {
+    col().key("phone-pair-side").grow(1.0).shrink().flex_basis(220.0).min_w(0.0).gap(8.0)
+}
+
 /// shell.css:24623–24625. The quiet zone is part of the 176px square, not added to it.
 fn settings_qr(url: &str, label: &str) -> Option<El> {
     qr(url, label, Some(176.0))
@@ -2314,10 +2319,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
             .message
             .as_deref()
             .unwrap_or(if anywhere.connected { CONNECTED_RELAY } else { CONNECTING_RELAY });
-        let mut side = col().key("phone-pair-side")
-            .grow(1.0).shrink().flex_basis(220.0)
-            .min_w(0.0)
-            .gap(8.0)
+        let mut side = pairing_side()
             .child(note(&l, status_line).key("phone-anywhere-status").role("status"));
         let is_desk_code = anywhere.code.as_ref().is_some_and(|c| c.desk);
         if let Some(code) = &anywhere.code {
@@ -2452,7 +2454,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     }
 
     if on && mode == PhoneMode::Wifi && let Some(url) = &phone.url {
-        let side = col().key("phone-pair-side").grow(1.0).shrink().flex_basis(220.0).min_w(0.0).gap(8.0);
+        let side = pairing_side();
         // PhoneSettings.tsx:217 is specifically a Windows firewall prompt.
         #[cfg(target_os = "windows")]
         let side = side.child(note(&l, WINDOWS_ASKS));

@@ -347,7 +347,9 @@ fn job233_f_tune_skill_form_uses_input_chrome_and_two_point_label_gaps() {
     assert_eq!(item(&rt,"tune-skill-body").target[3],120.0);
     let text=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("Use instructions instead")).unwrap();
     assert_eq!(text.text_color,Some(l.c("lime")));
-    rt.update(|s,_|s.tune_card.as_mut().unwrap().skill_desc.replace_text(&"A longer sentence about checking this sample. ".repeat(30)));
+    let counter=rt.elements().into_iter().find(|e|e.path.contains("/tune-know-foot")&&e.text.as_deref().is_some_and(|t|t.contains(" / "))).unwrap();
+    assert_eq!(counter.text_style.unwrap().line_height,19.5);
+    rt.update(|s,_|s.tune_card.as_mut().unwrap().skill_desc.replace_text("A longer sentence about checking this sample. ".repeat(30)));
     settle(&mut rt);
     let grown=item(&rt,"tune-skill-desc").target[3];
     assert!(grown>34.0 && grown<=88.0,"the description grows to no more than four lines, got {grown}");
