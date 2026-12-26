@@ -3818,6 +3818,40 @@ mod review_tests {
         assert!(calls.try_recv().is_err(), "one record read for this visit");
     }
 
+    /// The window opens on Home before any history is read. What ended while the person was away is said as soon as it
+    /// is, not at their next press of Home (App.tsx:8609-8612 works it out whenever the list changes).
+    #[test]
+    fn home_opened_before_the_history_says_what_ended_once_the_history_lands() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("home-away-waits-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        away::write_attention_mark(&store, "2026-01-01T00:00:00Z").unwrap();
+        let mut s = State::default();
+        board_scene(&mut s);
+        s.data = Some(store);
+        let mut rows = std::mem::take(&mut s.recent);
+        for row in &mut rows { row.state = "completed".into(); }
+        let (wake, woke) = std::sync::mpsc::channel();
+        set_away_waker(&s, Arc::new(move || { let _ = wake.send(()); }));
+        s.home.away_test_read = Some(Arc::new(|_| None));
+        let read = |s: &mut State| {
+            woke.recv_timeout(std::time::Duration::from_secs(30)).expect("the away reading wakes its window");
+            poll_away(s);
+        };
+        show_home(&mut s);
+        read(&mut s);
+        assert!(s.home.away.as_ref().is_none_or(|said| said.ran.is_empty()), "nothing is known to have ended yet");
+        history_landed(&mut s);
+        assert!(!s.home.away_job.is_pending(), "no history has landed: nothing to read again");
+        s.recent = rows;
+        history_landed(&mut s);
+        read(&mut s);
+        assert!(!s.home.away.as_ref().expect("said without another press of Home").ran.is_empty());
+        history_landed(&mut s);
+        assert!(!s.home.away_job.is_pending(), "once is enough");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn away_counts_conversations_once_across_continued_turns() {
         let root = { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); let root = std::env::temp_dir().join(format!("home-away-grouping-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))); let _ = std::fs::remove_dir_all(&root); root };
