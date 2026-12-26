@@ -964,3 +964,49 @@ fn job240_retained_prefix_moves_existing_nodes_without_changing_the_live_suffix(
     assert!(fast.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("Earlier text 1"))));
     same(&fast,&cold,"return");
 }
+
+#[derive(Clone)]
+struct PrefixColdFixture{kind:u8,keep:bool,tick:u32}
+
+fn prefix_cold_fixture(s:&PrefixColdFixture,_:&mut Cx<PrefixColdFixture>)->El{
+    let base=||col().key("prefix-cold").w_full().gap(4.);
+    let static_row=||text("ordinary static sibling").key("static").w_full();
+    let build=||match s.kind{
+        // An already shared root with a fresh ordinary child.
+        0=>maybe_memo(s.keep,"prefix-cold",0,||base().child(text("already shared").key("inner")))
+            .child(static_row()),
+        // A virtual descendant beside an ordinary row; the actual scroll seat
+        // and its growth stack are unchanged by this test.
+        1=>base().child(static_row()).child(
+            col().w_full().h(100.).scroll(ScrollSpec{stick_bottom:false}).child(
+                col().key("virtual").w_full().growth(GrowthSpec::default()).virtualize(28.)
+                    .children((0..8).map(|i|text(format!("virtual row {i}")).key(format!("v-{i}")).h(28.))))),
+        // A collision in the original prefix, not in the new suffix.
+        2=>base().child(static_row())
+            .children([text("first").key("duplicate"),text("second").key("duplicate")]),
+        // An already retained child belongs to its original memo.
+        3=>base().child(maybe_memo(s.keep,"static",0,static_row)),
+        _=>unreachable!(),
+    };
+    let prefix=if s.keep{crate::memo::cached_prefix(crate::memo::digest(&s.kind),build)}else{build()};
+    prefix.child(text(format!("Fresh suffix {}",s.tick)).key("fresh"))
+}
+
+#[test]
+fn job240_prefix_respects_existing_owners_virtual_rows_and_key_repair(){
+    for kind in 0..4{
+        let mut fast=Runtime::new(PrefixColdFixture{kind,keep:true,tick:0},prefix_cold_fixture,(400.,420.),Env::new(true,1.));
+        let mut cold=Runtime::new(PrefixColdFixture{kind,keep:false,tick:0},prefix_cold_fixture,(400.,420.),Env::new(true,1.));
+        let dt=1./60.;
+        for _ in 0..12{fast.frame(dt);cold.frame(dt);}
+        assert_same_state(&fast,&cold,"cold retained-prefix kind");
+        crate::memo::take_prefix_reuse_stats();
+        for _ in 0..3{
+            step_both(&mut fast,&mut cold,dt,"new live sibling beside excluded prefix",|rt|rt.update(|s,_|s.tick+=1));
+            assert_eq!(fast.accessibility_json(),cold.accessibility_json());
+            assert_eq!(fast.keyboard_audit(),cold.keyboard_audit());
+            let stats=crate::memo::take_prefix_reuse_stats();
+            assert_eq!(stats.moved_prefix_nodes,0,"cold kind {kind} has no additional prefix owner");
+        }
+    }
+}
