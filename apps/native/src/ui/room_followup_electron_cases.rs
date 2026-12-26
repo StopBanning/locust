@@ -258,10 +258,35 @@ fn each_rendered_answer_gets_its_own_reply_and_open_controls() {
 // Electron apps/desktop/src/renderer/src/a-room-names-who-it-asked.test.tsx:74–77.
 #[test]
 fn only_a_targeted_post_names_its_target_at_the_time() {
-    let rt = targeted();
-    let targeted = job107_item(&rt, "room-post-time-wren").text.unwrap();
-    assert!(targeted.starts_with("To Wren · "), "the recipient starts the post time line");
-    assert!(!job107_item(&rt, "room-post-time-all").text.unwrap().contains("To Wren"));
+    let mut rt = targeted();
+    // RoomScreen.tsx:1004–1015 puts recipient and time inside the person's
+    // bubble, while :1023–1049 puts the run counts in the separate sticky head.
+    // shell.css:4289–4293,14074–14076: mono caption, recipient secondary,
+    // clock muted. These were one mixed header in the old Native fixture.
+    rt.update(|_,tx|tx.scroll_to_instant("room-thread-scroll",0.0,10000.0));
+    rt.settle_all();rt.frame(0.016);
+    let caption = job107_item(&rt, "room-post-caption-wren");
+    let all = job107_item(&rt, "room-post-caption-all");
+    assert!(caption.text.as_deref().unwrap().starts_with("To Wren · "), "the recipient starts the post time line");
+    assert!(!all.text.as_deref().unwrap().contains("To Wren"));
+    let said=job107_item(&rt,"room-post-words-wren");
+    let head=job107_item(&rt,"room-post-time-wren");
+    assert!(!head.text.as_deref().unwrap().contains("To Wren"),"the separate counts never repeat addressee");
+    assert!(caption.rect[1]>=said.rect[1]+said.rect[3]-0.5 && caption.rect[1]+caption.rect[3]<=head.rect[1]+0.5,
+        "the caption is after the person's words and before the post's counts");
+    let ink=Look::new(true);
+    assert_eq!(caption.text_style.unwrap().size,11.5);
+    assert_eq!(caption.text_color,Some(ink.c("text-muted")));
+    let glyphs=rt.instances.iter().filter(|g|{
+        let x=g.rect[0]+g.rect[2]*0.5;let y=g.rect[1]+g.rect[3]*0.5;
+        g.params[1]==rune::render::KIND_GLYPH && x>=caption.rect[0]&&x<=caption.rect[0]+caption.rect[2]&&
+        y>=caption.rect[1]&&y<=caption.rect[1]+caption.rect[3]
+    }).collect::<Vec<_>>();
+    let has_ink=|g:&rune::render::Instance,c:rune::Color|[c.premul(1.0),c.premul_srgb(1.0)].iter()
+        .any(|want|g.fill.iter().zip(want).all(|(a,b)|(a-b).abs()<0.002));
+    let recipient=glyphs.iter().min_by(|a,b|a.rect[0].total_cmp(&b.rect[0])).expect("painted recipient");
+    let clock=glyphs.iter().max_by(|a,b|a.rect[0].total_cmp(&b.rect[0])).expect("painted clock");
+    assert!(has_ink(recipient,ink.c("text-secondary"))&&has_ink(clock,ink.c("text-muted")),"address and time are separately painted in reading order");
 }
 
 // case: does not report the others as not asked on the post put to Wren -- but still does on a post to everyone
