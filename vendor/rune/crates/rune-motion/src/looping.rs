@@ -178,6 +178,40 @@ impl LoopTrack {
         let slot = (wall / step + 1e-9).floor();
         Some((slot + 1.0) * step - wall)
     }
+    /// A pure staircase translation has no new pose between its authored
+    /// discontinuities. Return the next discontinuity on the node's clock,
+    /// not a display-rate approximation. A single sloping segment, an
+    /// unsettled amplitude or a capped loop keeps its existing clock policy.
+    pub fn stepped_offset_wake_in(&self, now: f64) -> Option<f64> {
+        let LoopKind::SlideEased { easing: Easing::Piecewise(stops), .. } = self.spec.kind else { return None };
+        if self.spec.max_fps.is_some() || !self.active(now) || !self.amplitude.is_settled(now)
+            || stops.len() < 2 || stops.first()?[0] != 0.0 || stops.last()?[0] != 1.0
+            || stops.iter().any(|p| !p[0].is_finite() || !p[1].is_finite())
+            || stops.windows(2).any(|w| w[1][0] < w[0][0] || (w[1][0] > w[0][0] && w[1][1] != w[0][1]))
+        {
+            return None;
+        }
+        let phase = self.phase(now);
+        let sampled = phase as f32;
+        let jumps = || stops.windows(2).filter(|w| w[0][0] == w[1][0] && w[0][1] != w[1][1] && w[0][0] < 1.0);
+        let next = jumps().find(|w| w[0][0] > sampled).map(|w| f64::from(w[0][0]));
+        // At the cycle edge the sampled phase wraps to zero. Include a
+        // change there, even when the last keyframe closes the curve.
+        let before_wrap = f32::from_bits(1.0_f32.to_bits() - 1);
+        let ease = Easing::Piecewise(stops);
+        let next = next.or_else(|| {
+            if ease.eval(before_wrap) != ease.eval(0.0) || ease.eval(1.0) != ease.eval(0.0) {
+                Some(1.0)
+            } else {
+                jumps().next().map(|w| 1.0 + f64::from(w[0][0]))
+            }
+        })?;
+        // The arithmetic sampling the phase is f64, then the authored curve
+        // receives f32. A nanosecond past the edge prevents a zero-delay
+        // repeat if the clock lands infinitesimally before its own edge.
+        Some(((next - phase).max(0.0) * self.spec.period).max(1e-9))
+    }
+
     /// Wall-clock cycles retain their cadence even when animation time is paused.
     pub fn frame_interval(&self) -> Option<f64> {
         match self.spec.kind {

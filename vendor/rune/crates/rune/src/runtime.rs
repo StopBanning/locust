@@ -625,6 +625,9 @@ pub struct Runtime<S: 'static> {
     liquid_surfaces: HashMap<NodeId, crate::liquid::Surface>,
     loop_clock: loop_clock::LoopClock,
     loops_active: bool,
+    /// Actual visible loops admitted by the painter to their cadence lane.
+    #[cfg(debug_assertions)]
+    audit_loop_owners: Vec<(NodeId, &'static str)>,
     /// `El::scale` per node that has one or had one: (factor, animation time it last changed,
     /// whether it has ever changed). See [`ScaleMotion`].
     static_scales: HashMap<NodeId, (f32, f64, bool)>,
@@ -1001,6 +1004,8 @@ impl<S: 'static> Runtime<S> {
             liquid_surfaces: HashMap::default(),
             loop_clock: Default::default(),
             loops_active: false,
+            #[cfg(debug_assertions)]
+            audit_loop_owners: Vec::new(),
             static_scales: HashMap::default(),
             static_scale_settling: false,
             time_scaled: false,

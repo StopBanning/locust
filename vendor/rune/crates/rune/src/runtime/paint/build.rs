@@ -24,6 +24,8 @@ impl<S: 'static> Runtime<S> {
         self.clear_help_hits();
         self.clear_drop_hits();
         self.loops_active = false;
+        #[cfg(debug_assertions)]
+        self.audit_loop_owners.clear();
         if !self.liquid_surfaces.is_empty() {
             let keep: std::collections::HashSet<_> = self.nodes.iter().filter(|n| n.vis.liquid.is_some()).map(|n| n.id).collect();
             self.liquid_surfaces.retain(|id, _| keep.contains(id));
@@ -544,13 +546,21 @@ impl<S: 'static> Runtime<S> {
                 && self.loop_active_here(track) && track.requests_own_frames()
             {
                 let node_k = self.scene.store().node_time_scale(n.id) as f64;
-                if let Some(dt) = track.stepped_wake_in(wall).or_else(|| track.frame_interval()).filter(|_| track.active(lnow)) {
+                let interval = track.stepped_wake_in(wall).or_else(|| track.frame_interval()).filter(|_| track.active(lnow));
+                let offset_step = if interval.is_none() && self.time_scale > 0.0 && node_k > 0.0 {
+                    track.stepped_offset_wake_in(lnow).map(|dt| dt / (node_k * f64::from(self.time_scale)))
+                } else { None };
+                if let Some(dt) = interval.or(offset_step) {
+                    #[cfg(debug_assertions)]
+                    self.audit_loop_owners.push((n.id, if offset_step.is_some() { "authored-step" } else { "capped" }));
                     ambient = Some(ambient.map_or(dt as f32, |a| a.min(dt as f32)));
                     let wake = self.clock + dt;
                     if self.loop_wake.is_none_or(|w| wake < w.0) {
                         self.loop_wake = Some((wake, now + dt * self.time_scale as f64));
                     }
                 } else if self.time_scale > 0.0 && node_k > 0.0 {
+                    #[cfg(debug_assertions)]
+                    if track.active(lnow) { self.audit_loop_owners.push((n.id, "display")); }
                     self.loops_active |= track.active(lnow);
                 }
                 if self.time_scale > 0.0 && node_k > 0.0 && let Some(start) = track.pending_start(lnow) {
