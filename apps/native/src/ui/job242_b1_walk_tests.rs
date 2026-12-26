@@ -275,7 +275,7 @@ fn job242_b1_picture_paste_drop_and_refusal() {
     rt.paste_content(rune::ClipboardContent::new("").with_image(too_large));
     rt.frame(0.0);
     settle(&mut rt);
-    seen(&rt, "That image is too large to attach.");
+    seen(&rt, "That is too large to paste. Attach it with the + button instead.");
     assert_eq!(rt.state.attached, [pasted, dropped]);
     assert_eq!(rt.state.draft.text, "Keep my picture note.");
     assert!(focused(&rt, "composer"));
