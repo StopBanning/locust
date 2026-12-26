@@ -40,7 +40,7 @@ if approving or scenario in ('resume-undone', 'resume-model-effort') or rewindin
     base = 'success'
 SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-point-walk', 'cards-attached', 'cards-carry-default')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
-if scenario == 'auto':
+if scenario in ('auto', 'cards-job242-page'):
     SANDBOX = 'danger-full-access'
 thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
@@ -226,6 +226,20 @@ for line in sys.stdin:
                     reply = 'Got the note about the port.'
                 else:
                     reply = 'Checked the server.\n\n<locust-share to="Pip">The dev server listens on port 3001, set in vite.config.ts.</locust-share>'
+            elif scenario == 'cards-job242-page':
+                # This test's two isolated compare copies each receive a
+                # different page. Never write a real project even if asked.
+                assert compare_sessions and any(part.startswith('locust-compare-drive-') for part in os.getcwd().split(os.sep)), os.getcwd()
+                assert os.path.basename(os.getcwd()).endswith(('-a', '-b')), os.getcwd()
+                model = p['model']
+                html = '<h1>Made by ' + model + '</h1>\n'
+                assert not os.path.exists('index.html')
+                changes = [{'path':'index.html','kind':{'type':'add'},'diff':'@@ -0,0 +1 @@\n+' + html}]
+                item(False, id='page-write', type='fileChange', changes=changes)
+                with open('index.html', 'x') as f:
+                    f.write(html)
+                item(True, id='page-write', type='fileChange', changes=changes, status='completed')
+                reply = 'I made a sample page in index.html.'
             elif scenario == 'cards-file':
                 reply = 'Here is the rollup.\n\n<locust-file>\ndocs/report.md :: the rollup you asked for\n\\\\server\\share\\bad.md\n</locust-file>'
             elif scenario == 'cards-streaming':
