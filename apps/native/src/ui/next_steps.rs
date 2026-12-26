@@ -246,6 +246,10 @@ pub(super) fn view(
             .grow(1.0)
             .min_w(0.0)
             .gap(WORDS_GAP)
+            // The 28px icon button and the first text line share their
+            // centre. Electron's start-aligned grid (:7006–7008) left
+            // the × visually lower than the title.
+            .pt((AWAY_SIZE-TITLE.line_px())/2.0)
             .child(
                 // `.lc-nextstep__title`: primary, weight 500.
                 text(step.title.clone())

@@ -2065,9 +2065,11 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                     .key(format!("group-head-{gid}"))
                                     .grow(1.0)
                                     .min_w(0.0)
-                                    .pt(HEAD_TOP)
+                                    // Keep the total header padding, sharing it
+                                    // symmetrically beside the 24pt actions box.
+                                    .pt((HEAD_TOP+HEAD_BOTTOM)/2.0)
                                     .px(HEAD_SIDE)
-                                    .pb(HEAD_BOTTOM)
+                                    .pb((HEAD_TOP+HEAD_BOTTOM)/2.0)
                                     .center_y()
                                     .hover_group()
                                     .role("button")

@@ -345,6 +345,9 @@ fn job231_project_menu_waits_for_hover_or_keyboard_focus() {
     assert_eq!([hidden.rect[2], hidden.rect[3]], [24.0, 24.0]);
     assert!(hidden.opacity < 0.01);
     let head = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("group-head-g_test")).unwrap();
+    let name=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("group-name-g_test")).unwrap();
+    assert!((name.rect[1]+name.rect[3]/2.0-hidden.rect[1]-hidden.rect[3]/2.0).abs()<0.6,
+        "the project name is centred beside its menu");
     rt.pointer_move(head.rect[0] + 2.0, head.rect[1] + head.rect[3] / 2.0);
     rt.frame(0.5);
     assert!(menu(&rt).opacity > 0.99);
