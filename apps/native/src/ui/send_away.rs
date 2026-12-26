@@ -37,7 +37,7 @@ pub(super) struct Detached {
     flight: Option<Flight>,
     window_send_id: Option<String>,
     stop_when_named: Option<String>,
-    request: Latest<Result<Started, String>>,
+    pub(super) request: Latest<Result<Started, String>>,
     queued: Option<composer::QueuedRow>,
     originals: Vec<composer::QueuedRow>,
     scout: Option<(String, String, Option<String>)>,

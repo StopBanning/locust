@@ -204,11 +204,17 @@ fn reduced_motion_draws_the_still_lit_lockup_and_asks_for_no_frames() {
 /// HANDOFF-lockup-1: Home at rest stays cheap. Once the power-on ends the poll stops asking for frames.
 #[test]
 fn after_the_power_on_ends_no_frame_is_asked_for() {
+    // The cover's clock is held from before the first frame: on a slow machine the real one runs into the parts' next
+    // beat while Home settles, and that beat's own wake is still to come at the end.
+    let cover_at = |seconds: f64| super::COVER_CLOCK.with(|clock| clock.set(Some(seconds)));
+    cover_at(50.0);
     let mut rt = home("subtle", false, (1215.0, 1600.0));
     rt.update(|s, _| s.window_focused = false);
+    cover_at(51.0);
     at_age(&mut rt, Lighting::Power, 1.0);
     let clock = rt.wake_deadline();
     assert!(clock.is_some(), "while it lights, the poll asks for the next frame");
+    cover_at(53.0);
     at_age(&mut rt, Lighting::Power, 3.0);
     // The lit copy's own exit fade takes a few frames; then nothing at all is asked for.
     settle(&mut rt);
