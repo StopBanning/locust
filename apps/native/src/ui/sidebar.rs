@@ -715,8 +715,8 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     if let Some(id) = s.rename_id.as_deref().filter(|id| conversation_keys(item).iter().any(|key| key == id)) {
         // Sidebar.tsx:878–910; shell.css:20248–20255. The field replaces this row, not the foot of the list.
         return row().key(format!("recent-{}", item.mission_id)).w_full().h(CONVERSATION_ROW_HEIGHT).center_y()
-            .child(inline_name(s, p, id, "rename-draft".into(), "Name this conversation")
-                .h(28.0).ml(l.t.px("space-3")).mr(32.0).px(l.t.px("space-3")));
+            .child(inline_name(s, &l, id, "rename-draft".into(), "Name this conversation")
+                .h(28.0).ml(l.t.px("space-3")).mr(32.0));
     }
     let compare = undecided_comparison(s, item);
     let blind = compare.is_some_and(|compare| compare.blind);
@@ -1826,15 +1826,43 @@ fn name_keys(input: El, id: &str) -> El {
     })
 }
 
+/// All three names use the same lc-input frame. shell.css:10821–10830,
+/// 10846–10862 and :20248–20255/:20751–20757 override only the field
+/// height and horizontal padding, not its edge, raised ground or soft glow.
+fn sidebar_name_field(s: &State, l: &crate::look::controls::Look, id: &str, key: String, label: &str) -> El {
+    let focused=s.rename_draft.focused;
+    let mut field=text_input(&s.rename_draft, type_::BODY)
+        .key(key).label(label.to_owned()).grow(1.0).shrink().min_w(0.0)
+        .single_line().color(l.c("text-primary")).placeholder(label.to_owned(), l.c("text-muted"))
+        .px(l.t.px("space-3")).py(0.0).radius(l.t.px("radius-button"))
+        .fill(l.c("bg-raised")).border(1.0,l.c(if focused {"focus-edge"}else{"border-card"})).border_layout()
+        .no_focus_ring().on_edit(|s: &mut State| &mut s.rename_draft);
+    if focused {
+        field=field.box_shadow(rune::Shadow{spread:3.0,color:l.c("focus-glow"),..Default::default()});
+    }
+    name_keys(field,id)
+}
+
 // Both inline edits commit on blur, just as their actual Enter does. Escape clears the
 // id first, so the blur cannot save an abandoned name.
-fn inline_name(s: &State, p: &Palette, id: &str, key: String, label: &str) -> El {
+fn inline_name(s: &State, l: &crate::look::controls::Look, id: &str, key: String, label: &str) -> El {
     let on_blur = id.to_owned();
-    name_keys(text_input(&s.rename_draft, type_::BODY)
-        .key(key).label(label.to_owned()).grow(1.0).shrink().min_w(0.0)
-        .single_line().color(p.text).placeholder(label.to_owned(), p.muted)
-        .fill(p.field).on_edit(|s: &mut State| &mut s.rename_draft), id)
+    sidebar_name_field(s,l,id,key,label)
         .on_focus_change_before_next_input(move |s: &mut State, focused, _| { if !focused { save_name(s, &on_blur); } })
+}
+
+/// Sidebar.tsx:1774–1791: the new-name field is the first item in the
+/// conversation list, with the group-name frame; it has no separate Save
+/// button or caption. Enter creates it, Escape or blur abandons it.
+fn new_project_name(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let id=s.rename_id.as_deref().filter(|id|id.starts_with("@new-project:"))?;
+    let on_blur=id.to_owned();
+    Some(row().key("sidebar-new-project-row").w_full().px(l.t.px("space-3"))
+        .pt(l.t.px("space-2")).pb(l.t.px("space-2")-2.0) // the list itself has a 2pt gap
+        .child(sidebar_name_field(s,l,id,"rename-draft".into(),"Name this project").h(26.0)
+            .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
+                if !focused {cancel_name(s,&on_blur);}
+            })))
 }
 
 // Sidebar.tsx:773,1929,1942 and shell.css:383–389: these are the
@@ -1897,7 +1925,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     // `.lc-sidebar__scroll { padding: 0 var(--lc-space-4) }` and `.lc-convlist { padding: … var(--lc-space-3) }`: the
     // list, its rows and its notes stand 14 in from the column's sides; .lc-convlist starts with 4px top
     // padding (shell.css:19900–19904), distinct from the roster padding above it.
-    let mut recent = col().arrow_list().w_full().px(LIST_INSET).pt(4.0).pb(16.0).gap(2.0);
+    let mut recent = col().arrow_list().w_full().px(LIST_INSET).pt(4.0).pb(16.0).gap(2.0)
+        .children(new_project_name(s,&l));
 
     // A source narrowing says which, before the rest of the line or the count (Sidebar.tsx `narrowing`): one sentence
     // for the face and the search together, with the count, and one Clear for both.
@@ -2064,8 +2093,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     // Sidebar.tsx:703–728; shell.css:20751–20757.
                     recent = recent.child(row().key(format!("group-header-{gid}")).w_full().center_y()
                         .py(l.t.px("space-2")).px(l.t.px("space-3"))
-                        .child(inline_name(s, p, &rename_key, format!("group-rename-input-{gid}"), "Project name")
-                            .h(26.0).px(l.t.px("space-3"))));
+                        .child(inline_name(s, &l, &rename_key, format!("group-rename-input-{gid}"), "Project name")
+                            .h(26.0)));
                 } else {
                     let fold_gid = gid.clone();
                     let menu_gid = gid.clone();
@@ -2254,51 +2283,6 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             recent = recent.child(sidebar_meta_note(NO_MATCH.into(), "sidebar-empty-list".into(), false, p, &l));
         }
         recent = notes.child(recent);
-    }
-
-    if let Some(id) = s.rename_id.as_ref().filter(|id| id.starts_with("@new-project:")) {
-        let id = id.clone();
-        recent = recent.child(
-            col()
-                .w_full()
-                .px(12.0)
-                .gap(6.0)
-                .child(
-                    text(if id.starts_with("@new-project:") {
-                        "Name this project"
-                    } else {
-                        "Name this conversation"
-                    })
-                    .font(type_::LABEL)
-                    .color(p.secondary),
-                )
-                .child(
-                    name_keys(text_input(&s.rename_draft, type_::BODY)
-                        .key("rename-draft")
-                        .label(if id.starts_with("@new-project:") { "Name this project" } else { "Name this conversation" })
-                        .w_full()
-                        .single_line()
-                        .color(p.text)
-                        .placeholder(
-                            if id.starts_with("@new-project:") {
-                                "Name this project"
-                            } else {
-                                "Name this conversation"
-                            },
-                            p.muted,
-                        )
-                        .padding(8.0)
-                        .fill(p.field)
-                        .on_edit(|s: &mut State| &mut s.rename_draft), &id),
-                )
-                .child(
-                    text("Save")
-                        .key("rename-save")
-                        .font(type_::LABEL)
-                        .color(p.secondary)
-                        .on_press(move |s: &mut State| save_name(s, &id)),
-                ),
-        );
     }
 
     // `.lc-search` (shell.css:276 at 3f8b2e0b2): 14 in from each side, 32 high, radius 8, the raised fill and a hairline,
