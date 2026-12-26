@@ -1877,6 +1877,14 @@ fn view_post(
         meta_parts.push(clock);
     }
     let caption=meta_parts.join(" · ");
+    // RoomScreen.tsx:1008–1013; shell.css:14074–14076. Only the
+    // addressee (including its separator) has secondary ink.
+    let recipient_end=if post.to.is_empty(){0}else{
+        meta_parts.first().map_or(0,|part|part.len()+if meta_parts.len()>1{" · ".len()}else{0})
+    };
+    let caption_spans=if recipient_end>0 {
+        vec![rune::Span::new(0,recipient_end).color(l.c("text-secondary"))]
+    }else{Vec::new()};
 
     // `.lc-posthead__index` is flex:none (shell.css:4542–4548): reserve
     // the faces' actual seats, not the whole row. Otherwise a truncating
@@ -1939,7 +1947,7 @@ fn view_post(
                 .radius(l.t.px("radius-card")).fill(p.your_bubble)
                 .child(text(post.text.clone()).key(format!("room-post-words-{}",post.post_id)).font(type_::BODY.prose()).color(p.text).wrap().min_w(0.0))
                 .child(text(caption).key(format!("room-post-caption-{}",post.post_id)).font(type_::SIDEBAR_MONO_CAPTION)
-                    .color(l.c("text-muted")).align(rune::Align::End).w_full().wrap().min_w(0.0))
+                    .color(l.c("text-muted")).align(rune::Align::End).w_full().wrap().min_w(0.0).spans(caption_spans))
         ))
         .child(
             // The post's own chrome holds while its answers scroll, not the question.
@@ -3290,6 +3298,15 @@ mod tests {
                             y>=caption.rect[1] && y<=caption.rect[1]+caption.rect[3]
                     }).collect::<Vec<_>>();
                     assert!(!glyphs.is_empty(),"the caption's real glyphs are drawn");
+                    // Actual paint on each end of the caption: names and
+                    // separator secondary, the trailing wall clock muted.
+                    let has_ink=|g:&rune::render::Instance,ink:rune::Color|
+                        [ink.premul(1.0),ink.premul_srgb(1.0)].iter().any(|want|
+                            g.fill.iter().zip(want).all(|(a,b)|(a-b).abs()<0.002));
+                    let left=glyphs.iter().min_by(|a,b|a.rect[0].total_cmp(&b.rect[0])).unwrap();
+                    let right=glyphs.iter().max_by(|a,b|a.rect[0].total_cmp(&b.rect[0])).unwrap();
+                    assert!(has_ink(left,l.c("text-secondary")),"the actual To glyphs are secondary");
+                    assert!(has_ink(right,l.c("text-muted")),"the actual clock glyphs are muted");
                     let first=glyphs.iter().map(|g|g.rect[0]).fold(f32::INFINITY,f32::min);
                     let last=glyphs.iter().map(|g|g.rect[0]+g.rect[2]).fold(f32::NEG_INFINITY,f32::max);
                     assert!(first>caption.rect[0]+12.0,"the short caption must not start at the left: {first}, {:?}",caption.rect);

@@ -593,6 +593,12 @@ fn job231_room_exchange_uses_the_one_measured_gutter_and_continuation_gap() {
     let rt = render(room_state(vec![base_post()], turns, 6, None));
     seat(&rt, "silent_m_wren2", true);
     seat(&rt, "replying_m_gem2", true);
+    // shell.css:10123–10143, RoomScreen.tsx:1178–1185:
+    // the shared live register is the exact same 14px/500 in a room.
+    let drawn=shown(&rt);
+    let live=drawn.iter().find(|e|e.key.as_deref()==Some("room-exchange-live-post_1-replying_m_gem2")).unwrap();
+    let face=live.text_style.expect("the actual live register");
+    assert_eq!((face.size,face.weight),(14.0,500.0));
     let silent = rect_of(&rt, "room-exchange-turn-post_1-silent_m_wren2");
     let replying = rect_of(&rt, "room-exchange-turn-post_1-replying_m_gem2");
     near(replying[1]-silent[1]-silent[3], 12.0, "non-speech rows");
