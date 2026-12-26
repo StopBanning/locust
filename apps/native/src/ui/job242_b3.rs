@@ -117,3 +117,38 @@ fn job242_b3_task19_a_damaged_group_file_is_said_and_the_healthy_thread_is_usabl
         assert!(field(&rt,"composer"));rt.paste("New unsent words");settle(&mut rt);assert_eq!(rt.state.draft.text,"New unsent words");assert_eq!(std::fs::read(&damaged).unwrap(),b"{broken");
     }
 }
+
+// Largest prose and Light are app choices on disk; less motion is a
+// computer preference, not a Locust setting. A fresh host presents it again.
+#[test]
+fn job242_b3_task18_largest_light_and_system_still_read_after_restart_at_minimum_size(){
+    for keyboard in [false,true]{
+        let p=Profile::new();let _hook=native::hooks::install(p.store.clone(),fake("m1-app-server.py","success"));
+        let id=if keyboard{"mission_large_keys"}else{"mission_large_pointer"};
+        let reply="Readable answer.\n\nA long unbroken word: abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz.";
+        write_synthetic_turn(&p.store.ledger_dir().unwrap(),id,None,"Fixture question.",reply,None,"2026-10-02T09:00:00.000Z");locust_core::people::record_owner(&p.store,id,"tm_codec").unwrap();
+        locust_core::workspace_settings::save_theme(&p.store,locust_core::workspace_settings::ThemeChoice::Dark).unwrap();
+        let mut rt=mounted(&p,false,(1120.,720.),false);settings_page(&mut rt,"appearance",keyboard);
+        act(&mut rt,"settings-theme-light",keyboard);assert!(words(&rt,"Light. For a bright room, or a desktop that is light."));
+        act(&mut rt,"settings-reply-size-largest",keyboard);assert!(words(&rt,"Largest. For reading at a distance, or a long reply you want to sit with."));
+        rt.set_system_reduced_motion(true);rt.frame(0.0);assert!(rt.state.reduced_motion.get());
+        crate::settings_panel::finish_io_test(&mut rt.state);drop(rt);
+        assert_eq!(locust_core::workspace_settings::load(&p.store).unwrap().reply_size,"largest");assert_eq!(locust_core::workspace_settings::load_theme(&p.store),locust_core::workspace_settings::ThemeChoice::Light);
+        let mut fresh=mounted(&p,false,(1120.,720.),true);assert!(fresh.state.reduced_motion.get());assert_eq!(fresh.state.appearance,Some(false));
+        fresh.update(|s,_|refresh_recent(s));pump(&mut fresh,"saved reply in sidebar",|s|s.recent.iter().any(|r|r.id==id));
+        act(&mut fresh,&format!("conversation-open-{id}"),keyboard);pump(&mut fresh,"reply restored",|s|s.ledger.as_ref().is_some_and(|p|!p.loading&&p.snapshot.tip==id));settle(&mut fresh);
+        let els=fresh.elements();let text=els.iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Readable answer.")).expect("actual reply in the reopened thread");
+        assert_eq!(text.text_style.unwrap().size,20.0,"decided.css largest prose");
+        let pane=els.iter().find(|e|e.key.as_deref()==Some("messages")).unwrap();
+        for e in els.iter().filter(|e|!e.exiting && e.text.as_ref().is_some_and(|t|t.starts_with("Readable answer.")||t.starts_with("A long unbroken word"))) {
+            assert!(e.rect[0]>=pane.rect[0]-0.5 && e.rect[0]+e.rect[2]<=pane.rect[0]+pane.rect[2]+0.5,"reply cannot leave its own column at minimum width: {:?}",e.rect);
+            let probe=fresh.layout_audit().into_iter().find(|q|q.path==e.path).unwrap();
+            if let Some((line,width))=probe.text_width{assert!(line<=width+0.5,"unbroken text must wrap, not overflow: {line} > {width}");}
+        }
+        for target in ["composer","send","plus"]{
+            let e=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(target)).unwrap();
+            assert!(e.rect[0]>=0. && e.rect[1]>=0. && e.rect[0]+e.rect[2]<=1120.5 && e.rect[1]+e.rect[3]<=720.5,"real control is inside small window: {target} {:?}",e.rect);
+            assert!(e.visible[2]+0.5>=e.rect[2] && e.visible[3]+0.5>=e.rect[3],"no clipping of {target}");
+        }
+    }
+}
