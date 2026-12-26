@@ -2440,6 +2440,8 @@ fn home_team_card(
         .label(format!("{}: look now", mate.name))
         .help(if looking { "Looking…" } else { "Look now" })
         .key("scout-look-now")
+        // HomeTeam.tsx:187–190 and shell.css:7384–7392: a separate keyboard button, not a decorative eye.
+        .focusable(!looking).focus_ring(2.0, 1.0, l.c("lime-border-strong"))
         .child(crate::look::controls::glyph(l, &crate::look::icons::EYE, 13.0, Some(muted)));
     if looking {
         eye = eye.opacity(0.5).disabled(true);
