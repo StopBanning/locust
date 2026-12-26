@@ -890,11 +890,22 @@ fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Opti
     // xterm's theme (TerminalPanel.tsx:15-16): primary ink on the chrome ground, primary selection ink on the selected
     // ground, and a primary cursor whose accent is the ground.
     let (ink, ground) = (l.c("text-primary"), l.c("bg-chrome"));
-    let mut out = col().gap(0.);
-    for y in 0..rows.get() {
+    // xterm 6.0.0 AccessibilityManager.ts:65–73,177–196: expose each
+    // visible buffer row once (including an empty row), not one glyph per
+    // accessibility node. The position is in the retained buffer, not the
+    // viewport; drawing and pointer handling of the individual cells stay.
+    let history = screen.scrollback_len();
+    let first = history.saturating_sub(screen.scrollback());
+    let total = history + usize::from(rows.get());
+    let mut out = col().gap(0.).role("list").key("terminal-output");
+    for (y, spoken) in screen.rows(0, cols.get()).enumerate() {
+        let position = first + y + 1;
+        let y = y as u16;
         let words: Vec<String> = (0..cols.get()).map(|x| screen.cell(y, x).map(|c| c.contents().to_owned()).unwrap_or_default()).collect();
         let links = links_in(&words);
-        let mut line = row().gap(0.).h(cell_h);
+        let mut line = row().gap(0.).h(cell_h).role("listitem")
+            .label(if spoken.is_empty() { "\u{a0}".to_owned() } else { spoken })
+            .position_in_set(position, total);
         for x in 0..cols.get() {
             if let Some(c) = screen.cell(y, x) {
                 if c.is_wide_continuation() {
@@ -929,7 +940,8 @@ fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Opti
                 .color(fg)
                 .fill(bg)
                 .w(if c.is_wide() { cell_w * 2. } else { cell_w })
-                .h(cell_h);
+                .h(cell_h)
+                .a11y_hidden();
                 if !reporting && let Some((_, _, url)) = links.iter().find(|(a, b, _)| (*a..=*b).contains(&(x as usize))) {
                     let url = url.clone();
                     cell = cell.cursor(rune::Cursor::Pointer).on_press_tx(move |s: &mut State, tx: &mut Tx| open_link(s, &url, tx));
@@ -1671,3 +1683,7 @@ mod terminal_toggle_port_tests;
 #[cfg(test)]
 #[path = "own_command_port_tests.rs"]
 mod own_command_port_tests;
+
+#[cfg(test)]
+#[path = "terminal_a11y_tests.rs"]
+mod terminal_a11y_tests;
