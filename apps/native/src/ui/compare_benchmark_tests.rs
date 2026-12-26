@@ -380,3 +380,44 @@ fn job226_a_run_again_press_while_its_start_is_unanswered_says_why_without_super
     assert_eq!(rt.state.compare.rerun_start.take().unwrap().2,Err("Fixture start refused.".into()),
         "a repeat never replaced the first worker's answer");
 }
+
+// CompareBenchmark.tsx:81–82: the already-open controls are disabled while
+// the start is unanswered. A stale press in the previous frame still gets
+// the explanatory refusal covered by job226 above.
+#[test]
+fn job233_pending_benchmark_disables_both_drawn_buttons_until_answer() {
+    let mut rt = Box::new(draw(fixture(false), true));
+    let (entered, seen) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        s.compare.rerun_start.request((), move |()| {
+            entered.send(()).unwrap();
+            held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            ((PathBuf::new(), PathBuf::new()), "cmp_origin".into(), Err("Fixture start refused.".into()))
+        });
+    });
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    for key in ["benchmark-run-1", "benchmark-run-3"] {
+        let control = el(&rt, key);
+        assert!(!control.focusable, "pending {key} may not be activated");
+        let [x,y,w,h] = control.rect;
+        rt.pointer_down(x+w*0.5,y+h*0.5);
+        rt.pointer_up(x+w*0.5,y+h*0.5);
+        rt.frame(0.0);
+        assert!(rt.state.compare.benchmark_problem.is_none(), "no repeat press reaches the start helper");
+    }
+    release.send(()).unwrap();
+    let until = std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.rerun_start.is_pending() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    rt.update(|s, _| {
+        assert_eq!(s.compare.rerun_start.take().unwrap().2, Err("Fixture start refused.".into()));
+    });
+    rt.frame(0.0);
+    for key in ["benchmark-run-1", "benchmark-run-3"] {
+        assert!(el(&rt,key).focusable, "the next deliberate press is offered");
+    }
+}
