@@ -2580,6 +2580,12 @@ fn view_answer_card(
     }
     if let Some(record)=s.rooms.records.get(&ans.mission_id) {
         card=card.child(room_answer_items(s,room,post,ans,record,p));
+        // A failed empty record still owns its old red receipt. If the
+        // record has that note, the shared item renderer says it once.
+        if ans.text.is_empty() && let Some(err)=&ans.note_error &&
+            !record.items.iter().any(|item|matches!(item,Item::Note{text,..} if text==err)){
+            card=card.child(text(err.clone()).font(l.ty.label).color(p.red).wrap());
+        }
     }else if !ans.text.is_empty() {
         // Held records of earlier format still have their whole prose.
         card = card.child(
@@ -2635,6 +2641,9 @@ fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'
                         }else{
                             column=column.child(crate::activity_drawers::activity_item_beside(item,p,s,&scope,&side));
                         }
+                    },
+                    Item::Note{text:words,..} if ans.note_error.as_ref()==Some(words)=>{
+                        column=column.child(crate::messages::thread_note_of(text(words.clone()).font(type_::LABEL).color(p.red).wrap(),p).key(key));
                     },
                     Item::Note{text:words,..}|Item::Limit{text:words,..}=>{
                         column=column.child(crate::messages::thread_note(words,p).key(key));
