@@ -189,6 +189,8 @@ fn job232_d_first_hour_survives_each_discovery_and_the_same_conversation_reopens
     click(&mut rt,"model-search"); rt.paste("Synthetic"); rt.frame(0.016);
     click(&mut rt,"model-codex-synthetic-model");
 
+    // The fake Codex answers a turn in Ask mode alone.
+    rt.update(|s,_| crate::pick_composer_mode(s,"ask".into()));
     // The actual fake Codex records an ordinary answer and a resume.
     type_and_send(&mut rt,"Synthetic prompt");
     pump(&mut rt,"first-hour first answer",answered);

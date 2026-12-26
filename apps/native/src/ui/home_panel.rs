@@ -4662,3 +4662,28 @@ mod home_board_pet_tests;
 #[cfg(test)]
 #[path = "team_templates_parity_tests.rs"]
 mod team_templates_parity_tests;
+
+#[cfg(test)]
+mod away_when_history_lands_tests {
+    use super::*;
+
+    /// Home opens before any history is read, so "since you were away" has nothing to count; the window's own look
+    /// takes it up once the first conversations are in, and only once.
+    #[test]
+    fn the_away_line_is_read_again_when_the_first_history_lands() {
+        let mut s = State::default();
+        crate::home_panel::home_reference_scene(&mut s);
+        s.demo = false;
+        let rows = std::mem::take(&mut s.recent);
+        assert!(!rows.is_empty(), "the scene has conversations");
+        show_home(&mut s);
+        assert!(s.home.away_waits);
+        let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0)));
+        rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+        rt.frame(0.0);
+        assert!(rt.state.home.away_waits, "nothing has landed yet");
+        rt.update(move |s, tx| { s.recent = rows; crate::poll(s, 0.1, tx); });
+        rt.frame(0.016);
+        assert!(!rt.state.home.away_waits, "the window's look takes it up");
+    }
+}

@@ -1691,6 +1691,11 @@ fn finished_turn_meta(
     let duration_descent = rune::text::line_descent(duration);
     let line_descent = body_descent.max(duration_descent);
     let mut line = row().w_full().flex_wrap().gaps(0.0, TRACE_GAP).items_end().key(key.to_owned());
+    // Electron lifts the last part by this much and its line is that much taller (shell.css:12370–12373). The part
+    // is on the line here; the line keeps Electron's height, so nothing above it moves.
+    if segments.len() > 1 && copy.is_none() {
+        line = line.pt(line_descent);
+    }
     let mut segments = segments.into_iter().enumerate().peekable();
     while let Some((i, (segment, shown))) = segments.next() {
         let key = format!("{key}/{}", segment.key);

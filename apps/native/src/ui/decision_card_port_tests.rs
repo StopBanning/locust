@@ -388,6 +388,27 @@ fn the_drawn_decision_header_aligns_title_and_standing_on_the_baseline() {
     }
 }
 
+/// The two share a centre here, yet the row stays as tall as Electron's `align-items: baseline` makes it, or the question
+/// and every choice under it move up.
+#[test]
+fn the_decision_header_is_as_tall_as_a_row_lined_up_on_the_baseline() {
+    let standing = decision_standing(&asked());
+    for dark in [true, false] {
+        let rt = window(asked(), dark);
+        let head = keyed(&rt.elements(), "decision-head").rect;
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+        let mut reference = Runtime::with_text(standing, |standing, _| {
+            let title = TextStyle { weight: 600.0, ..type_::said(px("var(--lc-text-body)")) };
+            let meta = type_::said(px("var(--lc-text-mono-caption)")).mono();
+            col().w_full().child(row().key("head").w_full().items_baseline()
+                .child(text("Wren needs a decision to continue").font(title))
+                .child(text(*standing).font(meta)))
+        }, (800.0, 600.0), Env::new(dark, 1.0), fonts);
+        reference.frame(0.0);
+        close(head[3], keyed(&reference.elements(), "head").rect[3]);
+    }
+}
+
 // case: shell.css:1713–1718 — a question uses pretty breaks instead of leaving a word alone on the last line.
 #[test]
 fn a_long_decision_question_uses_the_referees_pretty_paragraph_rule() {

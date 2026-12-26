@@ -331,10 +331,12 @@ fn the_model_pickers_foot_is_the_effort_control_on_the_models_default_level() {
     assert_eq!(keyed(&rt, "effort-notch-"), 3);
     // No level chosen: the model's default, medium (status.ts defaultEffort).
     assert!(said.iter().any(|t| t == "Medium"), "{said:?}");
-    let track = rect(&rt, "effort-scale");
-    let y = track[1] + 10.0;
-    rt.pointer_down(track[0] + stop_position(2, 3), y);
-    rt.pointer_up(track[0] + stop_position(2, 3), y);
+    // The track is as wide as the picker's foot, so the last stop is where its own dot is drawn.
+    let (track, last) = (rect(&rt, "effort-scale"), rect(&rt, "effort-notch-2"));
+    let (x, y) = (last[0] + last[2] / 2.0, track[1] + 10.0);
+    assert!(track[0] + track[2] - x < 20.0, "the last stop is at the track's end");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
     rt.frame(0.016);
     let pick = rt.state.picks.get(T).expect("a pick for this turn");
     assert_eq!((pick.model.as_str(), pick.effort.as_deref()), ("haiku", Some("high")));

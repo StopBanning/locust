@@ -170,3 +170,27 @@ fn the_models_list_on_home_has_every_agents_models() {
         assert!(rt.find(key).is_some(), "{key} is not on Home's list");
     }
 }
+
+// App.tsx:10018–10078: with nobody picked, New conversation goes to Home. Each box keeps its own words on the way: the
+// boxes are swapped once, or Home's words end up under the conversation just left.
+#[test]
+fn a_new_conversation_with_nobody_picked_keeps_the_words_of_both_boxes() {
+    let mut s = State::default();
+    crate::ledger_live_scene(&mut s);
+    s.demo = false;
+    s.teammates.clear();
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Home);
+    let home_key = conversation_draft_key(&s);
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Conversation);
+    let left_key = conversation_draft_key(&s);
+    assert!(home_key.is_some() && left_key.is_some() && home_key != left_key, "{home_key:?} {left_key:?}");
+    s.draft.replace_text("For Home.");
+    crate::composer_wiring::switch_draft_box(&mut s, home_key.clone(), left_key.clone());
+    s.draft.replace_text("For this conversation.");
+
+    fresh_conversation(&mut s);
+    assert!(crate::pages::is(&s, crate::pages::Page::Home));
+    assert_eq!(s.draft.text, "For Home.");
+    crate::composer_wiring::switch_draft_box(&mut s, home_key, left_key);
+    assert_eq!(s.draft.text, "For this conversation.");
+}

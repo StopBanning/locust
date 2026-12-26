@@ -1583,17 +1583,15 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             }
             words = words.child(abilities);
         }
-        let mut settings_install = None;
+        let mut row_action = None;
         if status.tag == "NOT INSTALLED"
             && let Some(command) = agents::install_command(&f.id)
         {
-            let action = install_action(s, &l, &f, for_home);
-            if for_home {
-                words = words.child(action);
-            } else {
-                settings_install = Some(action);
-            }
-            if for_home || agents::waits_for_npm(&f.id, !npm_missing()) || (s.agents_install.started.is_some() || s.agents_install_job.is_pending())
+            // The last cell of the row on both screens (FirstLaunch.tsx:808–826; shell.css:6345–6349): Home had it under
+            // the name, a second line on every agent a new person could add.
+            row_action = Some(install_action(s, &l, &f, for_home));
+            let failed = for_home && matches!(&s.agents_install.outcome, Some((id, Err(_))) if *id == f.id);
+            if failed || agents::waits_for_npm(&f.id, !npm_missing()) || (s.agents_install.started.is_some() || s.agents_install_job.is_pending())
                 && s.agents_install.id.as_deref() == Some(f.id.as_str()) {
                 words = words.child(install_detail(s, &l, &f, command, for_home));
             }
@@ -1601,10 +1599,9 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             && let Some(agents::RuntimeInstallFacts { install: agents::RuntimeInstall::Vendor(url), .. }) =
                 agents::runtime_install_facts(&f.id)
         {
-            words = words.child(
+            row_action = Some(
                 home_quiet_action(s, &l, format!("agents-get-it-{}", f.id), "Get it ↗", false)
                     .help(format!("Open {url} in your browser"))
-                    .self_start()
                     .on_press(move |s: &mut State| open_vendor(s, url)),
             );
             if let Some((refused, why)) = &s.link_refusal
@@ -1644,13 +1641,13 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             // row. Its short status/action pair must nevertheless share
             // their optical centre. Do not centre either against meters.
             let control_h = if again { type_::BODY.line_px() + 8.0 }
-                else if sign_in || settings_install.is_some() { type_::BODY.line_px() + 10.0 }
+                else if sign_in || row_action.is_some() { type_::BODY.line_px() + 10.0 }
                 else { crate::look::controls::status_tag_style().line_px() };
             tag.mt((control_h - crate::look::controls::status_tag_style().line_px()) / 2.0)
         };
         let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home && !sign_in_on_home && !asking_on_home && !missing_on_home).then_some(tag))
             .children(sign_in.then(|| sign_in_part(s, &l, &f.id, &f.display_name, again, if for_home { SignInSurface::Home } else { SignInSurface::Settings })).flatten())
-            .children(settings_install)
+            .children(row_action)
             .key(format!("agents-row-{}", f.id));
         if for_home {
             // The first pair has no top stroke. Later pairs (and an odd
@@ -1715,7 +1712,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     body.child(
         text("Check again")
             .mt(if for_home { 0.0 } else { l.t.px("space-3") })
-            .font(l.ty.label)
+            .font(type_::BODY)
             .color(l.c("text-secondary"))
             .px(6.0)
             .py(2.0)
