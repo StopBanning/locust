@@ -271,3 +271,26 @@ fn job232_d_pending_and_failed_discovery_are_not_confirmed_absence() {
     placeholder(&rt,"Install an AI agent to start…");
     assert!(rt.state.nothing_installed && rt.state.settings_panel.agents.is_some());
 }
+
+#[test]
+fn job234_home_has_no_global_check_again_but_settings_keeps_it() {
+    let mut s=State::default();
+    s.settings_panel.agents=Some(vec![agent("codex","Codex CLI",Probe::Ready)]);
+    let mut rt=Box::new(Runtime::new(s,|s,_|crate::agents_section::home_section(s,&Palette::new(true)),
+        (1120.0,720.0),Env::new(true,1.0)));
+    settle(&mut rt);
+    assert!(rt.find("agents-row-codex").is_some());
+    assert!(rt.find("agents-check-again").is_none(),"FirstLaunch has no global discovery footer");
+    drop(rt);
+    job234_settings_retains_recheck();
+}
+
+#[inline(never)]
+fn job234_settings_retains_recheck() {
+    let mut s=State::default();
+    s.settings_panel.agents=Some(vec![agent("codex","Codex CLI",Probe::Ready)]);
+    let mut rt=Box::new(Runtime::new(s,|s,_|crate::agents_section::section(s,&Palette::new(true)),
+        (1120.0,720.0),Env::new(true,1.0)));
+    settle(&mut rt);
+    assert!(rt.find("agents-check-again").is_some());
+}
