@@ -97,7 +97,9 @@ fn the_receipt_grid_and_uncertainty_note_match_the_css() {
     let value = words(&items, "1 planned step");
     // shell.css:2826–2849 sets a max-content label column then 16px. Last override :25913–25951
     // puts every heading in UI 12/600, secondary ink.
-    let widest = rune::text::measure("Never started", &[], type_::FACT_LABEL, None).0;
+    // CSS max-content uses the actual glyph advance, not the ceiled
+    // raster bounds. Position the 16-point gap from that fractional edge.
+    let widest = rune::text::advance("Never started", type_::FACT_LABEL);
     near(never.rect[2], widest);
     near(value.rect[0] - never.rect[0], widest + 16.0);
     for label in [finished, cut, never] {
