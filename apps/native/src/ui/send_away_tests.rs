@@ -1960,7 +1960,18 @@ fn job229_stop_before_followup_receipt(away:bool,legacy:bool,ended:bool){
         s.draft.replace_text("Follow up");
     });
     press(&mut rt,"send");
-    assert_eq!(seen.recv_timeout(Duration::from_secs(30)).unwrap(),(Some("m_stop_earlier".into()),"Follow up".into()));
+    // The window may still count the ended turn as running at the press: the words then wait in the queue, and its next
+    // looks send them. So it goes on looking here, as a window does.
+    let (began,mut sent)=(std::time::Instant::now(),None);
+    while sent.is_none() {
+        assert!(began.elapsed()<Duration::from_secs(30),"never sent: box {:?}, queue {:?}, note {:?}, held {:?}",
+            rt.state.draft.text,rt.state.queue_rows,rt.state.composer_note,rt.state.queue_error);
+        let now=began.elapsed().as_secs_f64();
+        rt.update(|s,tx|{poll(s,now,tx);});
+        rt.frame(0.05);
+        sent=seen.recv_timeout(Duration::from_millis(5)).ok();
+    }
+    assert_eq!(sent.unwrap(),(Some("m_stop_earlier".into()),"Follow up".into()));
     press(&mut rt,"send");
     assert!(rt.state.stop_when_named.is_some());
     assert!(rt.state.stopped_by_you.is_empty(),"do not attribute a stop to the earlier mission while the new id is unknown");

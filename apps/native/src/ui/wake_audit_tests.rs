@@ -463,6 +463,7 @@ fn keyboard_modal(rt:&mut Runtime<State>){
     assert!(rt.find("keyboard-sheet").is_some());
 }
 #[test]
+#[cfg_attr(not(debug_assertions),ignore="names the file that asked, which a release build does not keep (rune el/tx.rs audit_wakes)")]
 fn job227_home_cover_asks_no_own_frames_when_the_real_sheet_covers_it_or_window_is_hidden(){
     let _clock=CoverClock::new();
     let mut rt=cover_window(false);
@@ -480,6 +481,7 @@ fn job227_home_cover_asks_no_own_frames_when_the_real_sheet_covers_it_or_window_
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions),ignore="names the file that asked, which a release build does not keep (rune el/tx.rs audit_wakes)")]
 fn job227_visible_scout_receipts_share_one_minute_wake_and_modal_stops_it(){
     let _clock=CoverClock::new();
     let mut rt=cover_window(true);
@@ -499,6 +501,7 @@ fn job227_visible_scout_receipts_share_one_minute_wake_and_modal_stops_it(){
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions),ignore="names the file that asked, which a release build does not keep (rune el/tx.rs audit_wakes)")]
 fn job227_home_cover_stops_its_cadence_when_a_real_scroll_clips_it(){
     let _clock=CoverClock::new();
     let mut rt=cover_window(false);
@@ -526,6 +529,7 @@ fn job227_home_cover_stops_its_cadence_when_a_real_scroll_clips_it(){
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions),ignore="names the file that asked, which a release build does not keep (rune el/tx.rs audit_wakes)")]
 fn job227_working_roster_faces_hold_their_actual_pose_and_ask_no_wake_behind_a_modal(){
     let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
     let mut s=State::default();s.demo=true;s.browser.initialized=true;s.layout_pref="wide".into();
