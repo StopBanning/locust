@@ -289,3 +289,54 @@ fn with_no_npm_an_agent_whose_maker_has_an_installer_installs_all_the_same() {
     }
     set_npm_stand_in(None);
 }
+
+#[test]
+fn job233_install_output_is_bounded_disclosure_while_running_and_after_refusal() {
+    use locust_core::agent_install::{Installer,Run};
+    struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Run for Held {
+        fn run(&self,_:&str,_:&[String],on_line:&mut dyn FnMut(&str))->(Option<i32>,String){
+            for n in 0..503 {on_line(&format!("made-up-line-{n:03}"));}
+            self.0.lock().unwrap().recv().unwrap();
+            (Some(2),"made-up install refused".into())
+        }
+    }
+    let (release,hold)=std::sync::mpsc::channel();
+    let installer=Box::leak(Box::new(Installer::new(std::sync::Arc::new(Held(std::sync::Mutex::new(hold))),Box::new(|_|false),None,"macos")));
+    use_installer(installer);
+    NPM_STAND_IN.with(|c|c.set(Some(true)));
+    let mut s=State::default();
+    s.home.others_open=true;
+    s.settings_panel.agents=Some(vec![Found{id:"opencode".into(),display_name:"OpenCode".into(),installed:false,version:None,auth:Auth::NotApplicable,ready:false,status:Probe::Missing,unsupported_note:None,through_cli:false,checking:false}]);
+    let mut rt=Box::new(rune::Runtime::with_text(s,|s,_|home_section(s,&Palette::new(true)),(1220.0,1400.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    settle(&mut rt);
+    press(&mut rt,"agents-install-opencode");
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.agents_install.shown_log.len()<500 && std::time::Instant::now()<deadline {
+        rt.update(|s,_|{poll(s);});
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert_eq!(rt.state.agents_install.shown_log.len(),500);
+    press(&mut rt,"agents-install-output-toggle-opencode");
+    settle(&mut rt);
+    let drawn=words(&rt);
+    assert!(rt.find("agents-install-output-opencode").is_some(),"{drawn}");
+    assert!(drawn.contains("made-up-line-003")&&drawn.contains("made-up-line-502"));
+    assert!(!drawn.contains("made-up-line-000"));
+    press(&mut rt,"agents-install-output-toggle-opencode");
+    settle(&mut rt);
+    assert!(rt.find("agents-install-output-opencode").is_none());
+    release.send(()).unwrap();
+    while rt.state.agents_install.outcome.is_none() && std::time::Instant::now()<deadline {
+        rt.update(|s,_|{poll(s);});
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert!(rt.state.agents_install.outcome.as_ref().is_some_and(|(_,result)|result.is_err()));
+    press(&mut rt,"agents-install-output-toggle-opencode");
+    settle(&mut rt);
+    assert!(words(&rt).contains("made-up-line-502"));
+    INSTALL_STAND_IN.with(|c|c.set(None));
+    NPM_STAND_IN.with(|c|c.set(None));
+}

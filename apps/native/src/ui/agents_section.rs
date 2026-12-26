@@ -268,6 +268,14 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.agents_install.shown = latest;
         changed = true;
     }
+    {
+        let log=s.agents_install.log.lock().unwrap_or_else(|e|e.into_inner());
+        if log.revision!=s.agents_install.log_revision {
+            s.agents_install.log_revision=log.revision;
+            s.agents_install.shown_log=log.lines.iter().cloned().collect();
+            changed=true;
+        }
+    }
     changed |= poll_updates(s);
     if s.agents_install.clock.take().is_some()
         && let Some(started) = s.agents_install.started
@@ -705,6 +713,11 @@ pub(super) struct Installing {
     pub line: std::sync::Arc<std::sync::Mutex<String>>,
     /// The line as last drawn.
     pub shown: String,
+    // The already-delivered installer lines, never persisted or sent.
+    log: std::sync::Arc<std::sync::Mutex<InstallLog>>,
+    log_revision:u64,
+    shown_log:Vec<String>,
+    output_open:bool,
     started: Option<std::time::Instant>,
     elapsed: u64,
     clock: Latest<()>,
@@ -715,6 +728,32 @@ pub(super) struct Installing {
     sign_in_threads: std::collections::HashMap<String, String>,
     #[cfg(test)]
     sign_in_fixture: Option<SignInFixture>,
+}
+
+/// App.tsx:857,2527: keep the last 500 lines. Also bound the retained
+/// bytes by the existing runtime-installer.ts:120 output ceiling, so a
+/// single unbroken child line cannot turn the window into a terminal.
+#[derive(Default)]
+struct InstallLog {
+    lines:std::collections::VecDeque<String>,
+    bytes:usize,
+    revision:u64,
+}
+impl InstallLog {
+    fn push(&mut self,line:&str){
+        const MAX_LINES:usize=500;
+        const MAX_BYTES:usize=64*1024;
+        let mut from=line.len().saturating_sub(MAX_BYTES-1);
+        while !line.is_char_boundary(from){from+=1;}
+        let line=&line[from..];
+        while self.lines.len()>=MAX_LINES || self.bytes+line.len()+1>MAX_BYTES {
+            let Some(first)=self.lines.pop_front()else{break;};
+            self.bytes-=first.len()+1;
+        }
+        self.lines.push_back(line.to_owned());
+        self.bytes+=line.len()+1;
+        self.revision=self.revision.wrapping_add(1);
+    }
 }
 
 impl Installing {
@@ -769,6 +808,11 @@ fn install(s: &mut State, id: String, name: String) {
     let line = std::sync::Arc::new(std::sync::Mutex::new(first.to_owned()));
     s.agents_install.id = Some(id.clone());
     s.agents_install.line = line.clone();
+    let log=std::sync::Arc::new(std::sync::Mutex::new(InstallLog::default()));
+    s.agents_install.log=log.clone();
+    s.agents_install.log_revision=0;
+    s.agents_install.shown_log.clear();
+    s.agents_install.output_open=false;
     s.agents_install.shown = first.to_owned();
     s.agents_install.started = Some(std::time::Instant::now());
     s.agents_install.elapsed = 0;
@@ -780,7 +824,10 @@ fn install(s: &mut State, id: String, name: String) {
         };
         // A fault is an answer too: without one the row would say Installing for good.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut said = |said: &str| *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned();
+            let mut said = |said: &str| {
+                *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned();
+                log.lock().unwrap_or_else(|e|e.into_inner()).push(said);
+            };
             if by_maker { installer.install_by_maker(&id, &name, &mut said) } else { installer.install(&id, &name, None, &mut said) }
         }))
         .unwrap_or_else(|_| Err(locust_core::agent_install::Failure {
@@ -915,6 +962,19 @@ fn install_action(s: &State, l: &crate::look::controls::Look, f: &Found, for_hom
     button.on_press(move |s: &mut State| install(s, id.clone(), name.clone()))
 }
 
+fn install_output_button(s:&State,l:&crate::look::controls::Look,id:&str)->El {
+    let open=s.agents_install.output_open;
+    let id=id.to_owned();
+    let drawn_log=s.agents_install.log.clone();
+    crate::look::controls::ghost_button(l,if open{"Hide output"}else{"Show output"})
+        .key(format!("agents-install-output-toggle-{id}")).expanded(open).shrink_weight(0.0)
+        .on_press(move|s:&mut State|{
+            if s.agents_install.id.as_deref()==Some(id.as_str()) && std::sync::Arc::ptr_eq(&s.agents_install.log,&drawn_log) && !s.agents_install.shown_log.is_empty(){
+                s.agents_install.output_open=!s.agents_install.output_open;
+            }
+        })
+}
+
 fn install_detail(s: &State, l: &crate::look::controls::Look, f: &Found, command: String, for_home: bool) -> El {
     let mine = s.agents_install.id.as_deref() == Some(f.id.as_str());
     let running = s.agents_install.started.is_some() || s.agents_install_job.is_pending();
@@ -923,8 +983,13 @@ fn install_detail(s: &State, l: &crate::look::controls::Look, f: &Found, command
     if npm_missing {
         part = part.child(text(locust_core::npm_check::NPM_MISSING.to_owned()).font(l.ty.body).color(l.c("amber-text")).wrap().key(format!("agents-install-npm-{}", f.id)));
     }
+    let output=|| install_output_button(s,l,&f.id);
     if mine && running {
-        part = part.child(text(s.agents_install.progress()).font(l.ty.mono).color(l.c("text-muted")).wrap_anywhere().key(format!("agents-install-line-{}", f.id)));
+        let progress=text(s.agents_install.progress()).font(l.ty.mono).color(l.c("text-muted")).wrap_anywhere().key(format!("agents-install-line-{}", f.id));
+        part=part.child(if for_home && !s.agents_install.shown_log.is_empty() {
+            row().w_full().items_baseline().justify_between().gap(l.t.px("space-4"))
+                .child(progress.shrink().min_w(0.0).truncate()).child(output())
+        }else{progress});
     }
     let failed = match &s.agents_install.outcome {
         Some((id, Err(failure))) if for_home && mine && id == &f.id && !running => Some(failure),
@@ -937,6 +1002,15 @@ fn install_detail(s: &State, l: &crate::look::controls::Look, f: &Found, command
         part = part
             .child(text(failure.what.clone()).font(l.ty.body).color(l.c("amber-text")).wrap().key(format!("agents-install-what-{}", f.id)))
             .child(text(failure.next.clone()).font(l.ty.body).color(l.c("text-secondary")).wrap());
+        if !s.agents_install.shown_log.is_empty() {part=part.child(output());}
+    }
+    if for_home && mine && (running || failed.is_some()) && s.agents_install.output_open && !s.agents_install.shown_log.is_empty() {
+        // FirstLaunch.tsx:1150,1219; shell.css:6251–6263.
+        part=part.child(col().key(format!("agents-install-output-{}",f.id)).w_full().max_h(200.0)
+            .scroll(ScrollSpec{stick_bottom:false}).mt(l.t.px("space-3")).padding(l.t.px("space-4"))
+            .radius(l.t.px("radius-card")).fill(l.c("diff-surface"))
+            .child(text(s.agents_install.shown_log.join("\n")).font(type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size*1.55))
+                .color(l.c("text-muted")).w_full().wrap_anywhere().selectable(true)));
     }
     part.children(shown_command.map(|command| copy_line(l, format!("agents-copy-install-{}", f.id), command)))
 }
