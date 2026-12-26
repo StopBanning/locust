@@ -1392,7 +1392,9 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
         body = body.child(text(note).font(l.ty.label).color(l.c("text-muted")).key("agents-head-note"));
     }
     // Screens.tsx:2364–2371: the disclosure precedes the installed rows.
-    body = body.children(more);
+    // The pane's disclosure has its own margin (shell.css:25757–25759).
+    // Leave visible room after the closed summary before the card.
+    body = body.children(more.map(|more| more.mb(l.t.px("space-3"))));
     let defer = for_home && home_should_defer(found, s.agents_install_job.is_pending(), s.home.others_open);
     let (drawn, deferred): (Vec<_>, Vec<_>) = if defer {
         rows.into_iter().partition(|(f, _)| home_kept_when_deferred(f))
@@ -1585,7 +1587,14 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 .border(1.0, l.c("border-card"))
                 .self_start()
         } else {
-            settings_runtime_tag(&l, &f.id, tag_words)
+            let tag = settings_runtime_tag(&l, &f.id, tag_words);
+            // CSS 7693–7702 starts siblings at the top of a tall runtime
+            // row. Its short status/action pair must nevertheless share
+            // their optical centre. Do not centre either against meters.
+            let control_h = if again { type_::BODY.line_px() + 8.0 }
+                else if sign_in || settings_install.is_some() { type_::BODY.line_px() + 10.0 }
+                else { crate::look::controls::status_tag_style().line_px() };
+            tag.mt((control_h - crate::look::controls::status_tag_style().line_px()) / 2.0)
         };
         let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home && !sign_in_on_home && !asking_on_home && !missing_on_home).then_some(tag))
             .children(sign_in.then(|| sign_in_part(s, &l, &f.id, &f.display_name, again, if for_home { SignInSurface::Home } else { SignInSurface::Settings })).flatten())
@@ -1653,6 +1662,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     }
     body.child(
         text("Check again")
+            .mt(if for_home { 0.0 } else { l.t.px("space-3") })
             .font(l.ty.label)
             .color(l.c("text-secondary"))
             .px(6.0)

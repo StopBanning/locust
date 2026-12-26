@@ -116,7 +116,9 @@ fn the_regular_sign_in_action_and_machine_account_follow_electrons_row() {
     let row_gap = px(tokens(css_rule(".lc-runtimerow"), "gap"));
     assert_eq!(main.parent, sign.parent, "Sign in again is a top-right sibling, not a button under the meters");
     assert_eq!(status.parent, sign.parent);
-    assert_eq!(status.rect[1], sign.rect[1], "the status and the sign-in action share the top of the row");
+    // Job232 corrects Electron's top-aligned short siblings, while
+    // preserving their top-right seat above the tall account details.
+    near(status.rect[1] + status.rect[3] / 2.0, sign.rect[1] + sign.rect[3] / 2.0, "the status and action share a centre");
     let bounds = main.rect;
     near(status.rect[0] - end(bounds, 0), row_gap, "gap before the row status");
     near(sign.rect[0] - end(status.rect, 0), row_gap, "status before the action");

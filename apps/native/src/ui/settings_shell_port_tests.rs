@@ -375,7 +375,11 @@ fn job180_ai_agents_title_and_more_lead_the_installed_rows() {
         assert!(lede.text.as_deref().unwrap().ends_with("Claude Code and Codex can also use accounts you add here."));
         let more = first_section_more(&rt, "how-it-works-agents", &heading);
         assert!(lede.target[1] + lede.target[3] <= more.target[1]);
-        assert!(more.target[1] + more.target[3] <= element(&rt, "agents-settings-list").target[1]);
+        let list=element(&rt, "agents-settings-list");
+        let gap=list.target[1]-more.target[1]-more.target[3];
+        assert!(gap>=6.0, "the disclosure is clear of the following card: {gap}");
+        let check=element(&rt,"agents-check-again");
+        assert!(check.target[1]-(list.target[1]+list.target[3])>=6.0, "Check again is clear of the card");
         press(&mut rt, "how-it-works-agents");
         let detail = element(&rt, "how-it-works-agents-text");
         assert!(detail.target[1] + detail.target[3] <= element(&rt, "agents-settings-list").target[1]);
