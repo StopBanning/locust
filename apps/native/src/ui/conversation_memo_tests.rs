@@ -202,7 +202,7 @@ fn job238_finished_file_links_reuse_and_their_receipt_changes_the_words(){
     let mut rt=mount(s);
     for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
     press(&mut rt,"fixture.rs:12");
-    crate::reply_actions::wait_for_file_open_test(&mut rt.state);rt.frame(TICK);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));rt.frame(TICK);
     assert_eq!(rt.state.file_view.as_ref().map(|(f,read)|(f.path.as_str(),read.as_ref().map(String::as_str))),
         Some(("fixture.rs",Ok("made-up first file"))));
     press(&mut rt,"file-reader/close");
@@ -213,7 +213,7 @@ fn job238_finished_file_links_reuse_and_their_receipt_changes_the_words(){
     key(&mut rt,rune::Key::Text("x".into()));
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("revised.rs"))));
     press(&mut rt,"revised.rs:12");
-    crate::reply_actions::wait_for_file_open_test(&mut rt.state);rt.frame(TICK);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));rt.frame(TICK);
     assert_eq!(rt.state.file_view.as_ref().map(|(f,read)|(f.path.as_str(),read.as_ref().map(String::as_str))),
         Some(("revised.rs",Ok("made-up revised file"))));
 }
