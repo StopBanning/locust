@@ -2737,7 +2737,7 @@ fn inspector_opens_on_two_turn_conversation_and_shows_route_provenance_and_recov
 fn a_listed_conversation_takes_a_short_name_while_the_window_runs() {
     let (_dirs, store, mut rt) = window();
     let _hook = native::hooks::install(store.clone(), None);
-    rt.state.auto_names.model = Some(|_| Some("receipt tax rounding".into()));
+    rt.state.auto_names.model = Some(|_, _| Some("receipt tax rounding".into()));
     let ledger = store.ledger_dir().unwrap();
     std::fs::create_dir_all(&ledger).unwrap();
     let first = "The PDF receipt rounds the tax per line instead of once per order, so totals are a cent off. Find it.";
@@ -3238,6 +3238,13 @@ fn a_dropped_free_model_is_said_before_the_send() {
     let composer = elements.iter().find(|e| e.key.as_deref() == Some("composer-box")).unwrap();
     assert_eq!(notice.role, "status", "the real composer announces the dropped model as a status");
     assert_eq!(switch.role, "button", "the single switch is an exposed button");
+    // Composer.tsx:1818: .lc-button, not the compact menu label.
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(switch.rect[3],30.0);
+    assert_eq!(switch.border_width,1.0);
+    assert_eq!(switch.border,l.c("border-control"));
+    assert_eq!(switch.fill,l.c("bg-control"));
+
     assert!(notice.rect[1] < composer.rect[1], "the offer sits before the box");
     assert!(switch.path.starts_with(&format!("{}/", notice.path)));
     let offer = text_in(&rt, "model-dropped-offer").join(" ");

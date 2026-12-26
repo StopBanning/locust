@@ -44,9 +44,11 @@ fn rename_from_sidebar(store: &Store, title: &str) -> State {
         Env::new(true, 1.0),
     );
     rt.frame(0.05);
-    let (x, y) = rt.find("rename-save").expect("Save the conversation title");
+    let (x, y) = rt.find("rename-draft").expect("Sidebar.tsx:890–910 inline conversation editor");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.05);
+    rt.key(rune::Key::Enter.into());
     rt.frame(0.05);
     rt.state
 }

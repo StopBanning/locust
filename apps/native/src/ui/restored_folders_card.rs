@@ -279,13 +279,13 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         if let Some(shown) = chosen.or(m.candidate.as_ref()) {
             let id = m.id.clone();
             let label = format!("Use {shown}{}", if chosen.is_some() { " ✓" } else { "" });
-            let use_it = crate::look::controls::ghost_button(&l, &label).key(format!("restore-folders-use-{index}"));
+            let use_it = crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral,working).key(format!("restore-folders-use-{index}"));
             line = line.child(if working { use_it.disabled(true).cursor(rune::Cursor::Default).hit() } else {
                 use_it.on_press(move |s: &mut State| { if !s.restore_applying { toggle(s, &id); } })
             });
         }
         let id = m.id.clone();
-        let choose = crate::look::controls::ghost_button(&l, "Choose…").key(format!("restore-folders-choose-{index}"));
+        let choose = crate::look::controls::button(&l, "Choose…", crate::look::controls::Tone::Neutral,working).key(format!("restore-folders-choose-{index}"));
         line = line.child(if working { choose.disabled(true).cursor(rune::Cursor::Default).hit() } else {
             choose.on_press_tx(move |s: &mut State, tx: &mut Tx| { if !s.restore_applying { pick(id.clone(), tx); } })
         });
@@ -296,7 +296,7 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let apply = crate::look::controls::button(&l, "Apply folders", crate::look::controls::Tone::Neutral, blocked)
         .key("restore-folders-apply");
     let apply = if blocked { apply.hit() } else { apply.on_press(start_apply) };
-    let later = crate::look::controls::ghost_button(&l, "Later").key("restore-folders-later");
+    let later = crate::look::controls::button(&l, "Later", crate::look::controls::Tone::Neutral,working).key("restore-folders-later");
     let later = if working { later.disabled(true).cursor(rune::Cursor::Default).hit() } else {
         later.on_press(|s: &mut State| { if !s.restore_applying { s.restore_folders = Finding::default(); } })
     };

@@ -225,3 +225,29 @@ fn the_scout_goal_cannot_focus_or_save_after_the_request_becomes_pending() {
     rt.frame(0.0);
     assert_eq!(rt.state.scout.goal_draft.as_ref().unwrap().text, "Keep my edit");
 }
+
+#[test]
+fn job231_d_scout_save_and_cancel_are_the_boxed_and_quiet_controls() {
+    let mut s=state();
+    s.scout.goal_draft=Some(TextEdit::new("Check made-up tests"));
+    s.scout.notes_draft=Some(TextEdit::new("A made-up note"));
+    let mut rt=settings(s);
+    // ScoutSetting.tsx:263–264,278–279; shell.css:9095–9156.
+    let l=Look::new(true);
+    for pair in ["goal","notes"] {
+        let all=rt.elements();
+        let get=|key:&str|all.iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+        let save=get(&format!("scout-{pair}-save"));
+        let cancel=get(&format!("scout-{pair}-cancel"));
+        assert_eq!(save.fill,l.c("bg-control"));
+        assert_eq!(save.border,l.c("border-control"));
+        assert_eq!(save.border_width,1.0);
+        assert_eq!(cancel.border_width,0.0);
+        assert_eq!(cancel.fill,rune::Color::TRANSPARENT);
+        let words=all.iter().find(|e|e.text.as_deref()==Some("Save") && e.path.starts_with(&save.path)).unwrap();
+        assert_eq!(words.text_style.unwrap().size,l.ty.control.size);
+        assert!((words.target[0]-save.target[0]-7.0).abs()<0.5);
+        click_key(&mut rt,&format!("scout-{pair}-cancel"));
+        assert!(rt.find(&format!("scout-{pair}-save")).is_none());
+    }
+}

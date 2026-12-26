@@ -449,7 +449,7 @@ pub(super) fn pages(s: &State, path: &str, p: &Palette) -> Option<El> {
     if let Some(more) = more_said(read.drawn(), read.total) {
         let size = l.t.px("text-description");
         let face = rune::TextStyle { size, ..type_::BODY }.lh(size * type_::LEADING);
-        let measure = NOTE_MEASURE * rune::text::measure("0", &[], face, None).0;
+        let measure = crate::look::controls::ch_width(face,NOTE_MEASURE);
         list = list.child(text(more).key("pdf-pages/more").max_w(measure).font(face).color(l.c("text-muted"))
             .align(rune::Align::Center).wrap());
     }

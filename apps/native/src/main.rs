@@ -1386,6 +1386,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.sending.set_waker(waker.clone());
     named_project_send::set_waker(s,waker.clone());
     s.send_waker = Some(waker.clone());
+    locust_core::antigravity_usage::set_late_usage_waker(waker.clone());
     s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
     s.recents.set_waker(waker.clone());
@@ -2156,14 +2157,20 @@ fn request_native_thread_models(s: &mut State, request: impl FnOnce(&mut State, 
     true
 }
 
+/// The teammate whose own agent the models list starts with. None lists every agent here alike: for nobody, and for a
+/// teammate with no agent yet, which has none of its own to list first.
+fn models_start_with(s: &State, id: &str) -> Option<String> {
+    let unset = s.teammates.iter().any(|t| t.id == id && t.runtime.is_none());
+    (!unset && id != LEDGER_TARGET && id != CARRY_TARGET).then(|| id.to_owned())
+}
+
 fn request_models(s: &mut State, id: String) {
     // On the native engine the list is this computer's own (models.rs), in the door's words, read off the UI thread.
     let native_list = s.engine == Some(Kind::Native);
     runtime_commands_ui::model_retry_superseded(s);
-    // A teammate with no agent yet has no agent of its own to list first: every agent here, as for nobody.
-    let unset = s.teammates.iter().any(|t| t.id == id && t.runtime.is_none());
+    let own = models_start_with(s, &id);
     s.model_job.request(id, move |id| {
-        let teammate = if unset || id == LEDGER_TARGET || id == CARRY_TARGET { None } else { Some(id.as_str()) };
+        let teammate = own.as_deref();
         let result = if native_list {
             // The teammate's own agent first (its saved model and level), then every other agent installed here, as
             // Electron's RoutePicker lists them: a model of another agent moves this reply there.
@@ -2851,6 +2858,11 @@ fn fresh_conversation(s: &mut State) {
 }
 
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // main.tsx:101–103 renders ElsewhereApp in place of App. The covered
+    // computer does not receive the workroom's process-wide shortcuts.
+    if s.elsewhere_cover.covered {
+        return false;
+    }
     if s.window_fallback.failed() {
         return false;
     }
@@ -4418,6 +4430,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.scout.watch_drawn.set(0);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
+    // Electron main.tsx:28–29,58,85,101–103: replace the app, rather than
+    // laying glass over it. There must be no underlying input, button,
+    // accessibility node or on-layout job owned by the covered page.
+    if s.elsewhere_cover.covered {
+        cx.set_titlebar(window_glass::standard_titlebar());
+        return elsewhere_cover::view(s, &Palette::new(s.appearance.unwrap_or_else(|| cx.system_dark())));
+    }
     #[cfg(test)]
     s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
@@ -5311,6 +5330,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("approval-rules-light", approval_rules_scene_light),
     ("routines", routines_panel::scene),
     ("routines-light", routines_panel::light_scene),
+    ("routine-editor", routines_panel::editor_scene),
+    ("routine-editor-light", routines_panel::light_editor_scene),
     ("settings", settings_panel::scene),
     ("settings-reference-general", settings_reference_scenes::general),
     ("settings-reference-agents", settings_reference_scenes::agents),

@@ -1444,7 +1444,7 @@ pub(super) fn field_label_style(l: &crate::look::controls::Look) -> rune::TextSt
 
 /// `.lc-dialog__title` (shell.css:10729-10735): 15 at 600.
 pub(super) fn dialog_title_style(l: &crate::look::controls::Look) -> rune::TextStyle {
-    rune::TextStyle { size: crate::look::type_::PEOPLE_DIALOG_TITLE_PX, weight: 600.0, line_height: 0.0, ..l.ty.body }
+    rune::TextStyle { size: crate::look::type_::PEOPLE_DIALOG_TITLE_PX, weight: 600.0, tracking: -0.15, line_height: 0.0, ..l.ty.body }
 }
 
 /// `.lc-summarycard__label` (shell.css:11241-11245): the mono label size.
@@ -1637,7 +1637,7 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
         .pb(12.0)
         .pl(20.0)
         .child(text(title.to_owned()).key("team-dialog-title").font(dialog_title_style(&l)).color(l.c("text-name")))
-        .child(text("lives on this machine".to_owned()).key("team-dialog-sub").font(l.ty.body).color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0))
+        .child(text("lives on this machine".to_owned()).key("team-dialog-sub").font(l.ty.body).color(l.c("text-muted")).grow(1.0).shrink().min_w(0.0).single_line().truncate())
         .child(close);
     let taken_names: Vec<&str> = panel.team["teammates"].as_array().into_iter().flatten()
         .filter(|t| t["teammateId"] != panel.entry["teammateId"])

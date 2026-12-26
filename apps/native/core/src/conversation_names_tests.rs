@@ -47,12 +47,40 @@ fn an_answer_is_a_name_when_it_is_the_messages_own_words() {
 #[test]
 fn the_files_in_front_of_a_message_are_not_read_as_its_words() {
     let message = "Read this file in the workspace before you answer:\n- notes/moonlight-sonata.md\n\nThe receipt total is a cent off, find out why and fix it";
-    let asked = request(message);
+    let (_, asked) = request(message);
     assert!(asked.starts_with("The receipt total is a cent off") && !asked.contains("moonlight"), "{asked}");
     assert_eq!(tidy("Moonlight sonata", message), None);
     // A page of words is cut to what the model can read; what it is asked for comes last and is whole.
-    let long = request(&"word ".repeat(4_000));
-    assert!(long.chars().count() < 2_800 && long.ends_with("in the same language as the message."));
+    let (_, long) = request(&"word ".repeat(4_000));
+    assert!(long.chars().count() < 2_800 && long.ends_with("on one line, in English."));
+}
+
+/// Measured on this Mac: told by example, the model put English messages into Spanish and named others after the
+/// examples; told plainly, it put Spanish, Portuguese and Italian ones into English.
+#[test]
+fn an_english_message_is_asked_about_without_examples_and_any_other_in_its_own_language() {
+    for message in [RECEIPT, "Fix flicker on window resize, macOS only, twice daily", "Convert this script from Python to Rust and keep the same flags",
+        "explain what \u{201c}por favor\u{201d} means and how you would say it to a waiter", "Rename the caf\u{e9} page and fix the menu"] {
+        let (told, asked) = request(message);
+        assert!(told == IN_ENGLISH && !told.contains("Example") && asked.ends_with("in English."), "{message}");
+    }
+    for message in ["Schreib mir bitte eine kurze Absage f\u{fc}r die Wohnung in der Hauptstra\u{df}e", "Peux-tu v\u{e9}rifier pourquoi les tests \u{e9}chouent sur la branche principale",
+        "el servidor se cae cada noche a las tres, revisa los registros", "Puoi controllare perch\u{e9} la fattura arrotonda male le tasse",
+        "Voc\u{ea} pode corrigir o bot\u{e3}o de login que n\u{e3}o funciona no celular", "\u{8acb}\u{6c42}\u{66f8}\u{306e}CSV\u{66f8}\u{304d}\u{51fa}\u{3057}"] {
+        let (told, asked) = request(message);
+        assert!(told == INSTRUCTIONS && asked.ends_with("in the same language as the message."), "{message}");
+    }
+}
+
+/// A file from before the question changed is asked for again, and written over whole.
+#[test]
+fn names_asked_for_the_old_way_are_asked_for_again() {
+    let (_dir, store) = store();
+    let old = json!({"schemaVersion": 1, "names": [{"missionId": "m_1", "name": "Buscar recibo", "tried": 1}, {"missionId": "m_2", "tried": 3}]});
+    std::fs::write(store.root().join(FILE), old.to_string()).unwrap();
+    assert!(load(&store).is_empty() && names(&store).is_empty());
+    keep(&store, "m_2", &Named { name: Some("Receipt tax rounding".into()), tried: 1 }).unwrap();
+    assert_eq!(names(&store), HashMap::from([("m_2".to_owned(), "Receipt tax rounding".to_owned())]));
 }
 
 #[test]
@@ -71,13 +99,13 @@ fn the_first_message_that_says_enough_is_the_one_asked_about() {
 #[test]
 fn a_name_is_kept_and_one_that_was_not_found_is_kept_as_tried() {
     let (_dir, store) = store();
-    let got = name(&store, "m_1", RECEIPT, 1, &|asked| {
-        assert_eq!(asked, request(RECEIPT));
+    let got = name(&store, "m_1", RECEIPT, 1, &|told, asked| {
+        assert_eq!((told, asked), (IN_ENGLISH, request(RECEIPT).1.as_str()));
         Some("Receipt tax rounding".into())
     });
     assert_eq!(got, Some(Named { name: Some("Receipt tax rounding".into()), tried: 1 }));
-    name(&store, "m_2", RECEIPT, 2, &|_| Some("untitled".into()));
-    assert_eq!(name(&store, "m_3", RECEIPT, 1, &|_| None), None, "a model that could not be asked decides nothing");
+    name(&store, "m_2", RECEIPT, 2, &|_, _| Some("untitled".into()));
+    assert_eq!(name(&store, "m_3", RECEIPT, 1, &|_, _| None), None, "a model that could not be asked decides nothing");
     let held = load(&store);
     assert_eq!(held.len(), 2);
     assert_eq!(held["m_2"], Named { name: None, tried: 2 });

@@ -85,7 +85,7 @@ const COLUMN_MIN: f32 = 300.0;
 const COMPARE_GUTTER: f32 = 10.0;
 const COLUMN_RAIL: f32 = 168.0;
 const COLUMN_HEAD_HEIGHT: f32 = 12.0 + 24.0 + 10.0 + 1.0;
-const COLUMN_GAP: f32 = 10.0;
+const COLUMN_GAP: f32 = 8.0;
 
 pub(super) fn column_stick_at(head: f32, port: f32, body: f32) -> f32 {
     (head + 8.0).min(port - body - 8.0).round()
@@ -5156,10 +5156,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         }
         if blind_setups {
             ask_box = ask_box.child(text("One run of each setup can be luck. Once the judge has scored them, run the three again, and keep the setup whose scores hold up.")
-                .font(l.ty.label).color(p.muted).wrap());
+                .font(type_::LABEL).color(p.muted).wrap());
         }
         if let Some(note) = &judge_check_note {
-            ask_box = ask_box.child(text(note.clone()).key("compare-check-note").font(l.ty.label).color(p.muted).wrap());
+            ask_box = ask_box.child(text(note.clone()).key("compare-check-note").font(type_::LABEL).color(p.muted).wrap());
         }
         scroll_body = scroll_body.child(ask_box);
     }

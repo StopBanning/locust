@@ -961,7 +961,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
             let id_skip = card_id.to_owned();
             btns = btns
                 .child(
-                    controls::button(l, "Apply", Tone::Active, busy)
+                    controls::primary_button(l, "Apply", busy)
                         .role("button")
                         .label("Apply")
                         .key(format!("scout-fix-apply-{card_id}"))
@@ -1442,7 +1442,8 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         } else {
             "Look now"
         };
-        let mut look_btn = controls::button(l, look_label, Tone::Neutral, s.scout.looking)
+        let mut look_btn = controls::ghost_button(l, look_label)
+            .opacity(if s.scout.looking { 0.5 } else { 1.0 }).disabled(s.scout.looking).focusable(!s.scout.looking)
             .role("button")
             .label(look_label)
             .key("scout-watching-look-now");
@@ -1610,7 +1611,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         let d_send = draft.clone();
         let id_send = card.card_id.clone();
         actions.push(
-            controls::primary_button(l, &send_label, false)
+            controls::primary_button_wrapped(l, &send_label, false)
                 .role("button")
                 .label(send_label)
                 .key(format!("board-scout-send-{}", card.card_id))
@@ -1638,7 +1639,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
 
     let id_dismiss = card.card_id.clone();
     actions.push(
-        controls::ghost_button(l, "Dismiss")
+        controls::ghost_button_wrapped(l, "Dismiss")
             .role("button")
             .label("Dismiss")
             .key(format!("board-scout-dismiss-{}", card.card_id))
@@ -1651,70 +1652,54 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
 }
 
 /// Home team grid invite tile ("Meet Scout") with separate Not now button (`HomeTeam.tsx`).
-pub(super) fn invite_team_tile(l: &Look) -> El {
+pub(super) fn invite_team_tile(s: &State, l: &Look) -> El {
+    // HomeTeam.tsx:194–212 and shell.css:7339–7402,7111–7120.
+    // It is the same grid seat as every teammate, with the dismiss sitting over it.
+    let (min_h, pad_y, pad_l) = crate::home_panel::card_box(crate::home_panel::window_short(), s.home.fit.tight);
+    let muted = l.c("text-muted");
+    let raised = l.c("bg-raised");
     let card_btn = row()
-        .grow(1.0)
-        .shrink()
-        .gap(12.0)
-        .padding(12.0)
-        .center_y()
-        .radius(crate::look::shape::SCOUT_CARDS_INVITE_TEAM_TILE_CORNER)
-        .fill(l.c("bg-raised"))
-        .border(1.0, l.c("border-card"))
-        .hover(l.c("hover-surface"))
-        .role("button")
-        .label(SCOUT_INVITE_NAME)
+        .w_full().min_w(0.0).min_h(min_h).gap(12.0)
+        .py(pad_y).pr(10.0).pl(pad_l).center_y()
+        .radius(l.t.px("radius-card"))
+        .border(1.0, l.c("border-card")).border_dash(4.0, 3.0).border_layout()
+        .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_group_focus()
+        .role("button").label(SCOUT_INVITE_NAME).focusable(true)
+        .focus_ring(2.0, 2.0, l.c("lime-border-strong"))
         .key("scout-invite-card")
         .on_press(|s: &mut State| {
             s.scout.invite_open = true;
             s.scout.invite_message = None;
         })
-        .child(controls::glyph(l, &icons::EYE, 18.0, Some(l.c("text-secondary"))))
-        .child(
-            col()
-                .gap(2.0)
-                .grow(1.0)
-                .shrink()
-                .child(
-                    text(SCOUT_INVITE_NAME)
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_NAME_PX, 500.0))
-                        .color(l.c("text-name"))
-                        .truncate(),
-                )
-                .child(
-                    text(SCOUT_INVITE_ROLE)
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_ROLE_PX, 400.0))
-                        .color(l.c("text-secondary"))
-                        .truncate(),
-                )
-                .child(
-                    text(SCOUT_INVITE_ROUTE)
-                        .font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_ROUTE_PX, 400.0))
-                        .color(l.c("text-muted"))
-                        .truncate(),
-                ),
-        );
+        .child(el().size(46.0, 46.0).center().key("scout-invite-tile")
+            .radius(crate::look::shape::SCOUT_CARDS_INVITE_TEAM_TILE_CORNER)
+            .fill(controls::mix_in(raised, muted.alpha(1.0), 0.11))
+            .border(1.0, muted.alpha(0.20)).a11y_hidden()
+            .child(controls::glyph(l, &icons::EYE, 16.0, Some(l.c("text-secondary"))).key("scout-invite-eye")))
+        .child(col().gap(2.0).min_w(0.0).grow(1.0).shrink()
+            .child(text(SCOUT_INVITE_NAME).font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_NAME_PX, 600.0))
+                .color(l.c("text-name")).min_w(0.0).shrink().truncate())
+            .child(text(SCOUT_INVITE_ROLE).font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_ROLE_PX, 400.0))
+                .color(l.c("text-secondary")).min_w(0.0).shrink().truncate())
+            .child(text(SCOUT_INVITE_ROUTE).font(rune::TextStyle::new(crate::look::type_::SCOUT_INVITE_ROUTE_PX, 400.0))
+                .color(muted).min_w(0.0).shrink().truncate()))
+        .child(row().center().key("scout-invite-go").group_opacity(0.0, 1.0).a11y_hidden()
+            .child(controls::glyph(l, &icons::CHEVRON_RIGHT, 13.0, Some(muted))));
 
-    let dismiss_btn = row()
-        .padding(6.0)
+    let dismiss_btn = row().size(22.0, 22.0).center()
+        .pin(None, Some(6.0), Some(6.0), None)
         .radius(crate::look::shape::SCOUT_CARDS_INVITE_TEAM_TILE_DISMISS_BTN)
-        .hover(l.c("hover-surface"))
-        .role("button")
-        .label(SCOUT_NOT_NOW_LABEL)
-        .help("Not now")
+        .hover(l.c("hover-surface")).hover_group()
+        .role("button").label(SCOUT_NOT_NOW_LABEL).help("Not now")
+        .focusable(true).focus_ring(2.0, 1.0, l.c("lime-border-strong"))
         .key("scout-not-now")
         .on_press(|s: &mut State| {
             s.scout.not_now = true;
             s.scout.invite_open = false;
         })
-        .child(controls::glyph(l, &icons::CLOSE, 13.0, Some(l.c("text-muted"))));
+        .child(controls::glyph(l, &icons::CLOSE, 12.0, Some(muted)).group_color(l.c("text-primary")));
 
-    row()
-        .w(246.0)
-        .gap(4.0)
-        .center_y()
-        .child(card_btn)
-        .child(dismiss_btn)
+    col().w_full().min_w(0.0).child(card_btn).child(dismiss_btn)
 }
 
 /// Modal dialog opened from Home's `Meet Scout` tile.
@@ -2052,6 +2037,10 @@ pub(super) mod tests {
         assert_eq!(receipt.text.as_deref(), Some("looked 12 min ago · nothing needs you"));
         assert_eq!(eye.trace_name, Some("eye"));
         assert_eq!(look.label.as_deref(), Some("Look now"));
+        // ScoutCards.tsx:224; the ghost is 32 high, transparent, border-strong.
+        assert_eq!(look.fill, rune::Color::TRANSPARENT);
+        assert_eq!(look.target[3],32.0);
+        assert_eq!(look.border, Look::new(true).c("border-strong"));
         assert_eq!(eye.parent, heading.parent);
         assert_eq!(heading.parent, receipt.parent);
         assert!(eye.rect[0] < heading.rect[0] && heading.rect[0] < receipt.rect[0] && receipt.rect[0] < look.rect[0]);
@@ -2307,6 +2296,8 @@ pub(super) mod tests {
         let s = eligible_invite_state();
         assert!(invite_offer_active(&s));
         let mut home = render_state(s, |s, _| crate::home_panel::home_view(s, &Palette::new(true)));
+        // Read the settled painted card, after its entrance opacity has landed.
+        for _ in 0..30 { home.frame(0.05); }
         let elements = home.elements();
         let card = |key| elements.iter().position(|e| e.key.as_deref() == Some(key)).unwrap();
         assert!(card("home-card-lin") < card("scout-invite-card"));
@@ -2314,6 +2305,23 @@ pub(super) mod tests {
         // HomeTeam.tsx:209: the short title is independent of the spoken description.
         assert_eq!(elements[card("scout-not-now")].help.as_deref(), Some("Not now"));
         assert!(elements.iter().any(|e| e.text.as_deref() == Some("Meet Scout")), "the card's own words");
+        let tile = elements[card("scout-invite-tile")].rect;
+        let eye = elements[card("scout-invite-eye")].rect;
+        let dismiss = elements[card("scout-not-now")].rect;
+        let seat = elements[card("scout-invite-card")].rect;
+        assert_eq!([tile[2],tile[3]], [46.0,46.0]);
+        assert_eq!([eye[2],eye[3]], [16.0,16.0]);
+        assert_eq!([dismiss[2],dismiss[3]], [22.0,22.0]);
+        assert!((seat[0]+seat[2]-dismiss[0]-dismiss[2]-6.0).abs() < 0.6);
+        assert!((dismiss[1]-seat[1]-6.0).abs() < 0.6);
+        assert!(elements[card("scout-invite-go")].opacity < 0.01);
+        // The painter snaps the two edges separately at 1x. Compare the
+        // resulting pixel seat, not a fractional width rounded in isolation.
+        let snapped = [seat[0].round(), seat[1].round(),
+            (seat[0]+seat[2]).round()-seat[0].round(),
+            (seat[1]+seat[3]).round()-seat[1].round()];
+        assert!(home.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
+            i.rect == snapped), "invitation's painted dashed outline: seat {seat:?}; dashed instances {:?}", home.instances.iter().filter(|i|i.params[1]==rune::render::KIND_DASHED).map(|i|i.rect).collect::<Vec<_>>());
 
         click_key(&mut home, "scout-invite-card");
         assert!(home.state.scout.invite_open);
@@ -2951,6 +2959,23 @@ pub(super) mod tests {
             });
         }
         card
+    }
+
+    #[test]
+    fn job231_d_board_scout_long_action_wraps_inside_card() {
+        let mut card=board_wait_card_now(true);
+        card.fact.draft.as_mut().unwrap().name="A rather long made-up teammate name".into();
+        let s=board_test_state(vec![card],false);
+        let mut rt=Runtime::new(s,|s,_| {
+            let card=&s.scout.state.as_ref().unwrap().cards[0];
+            col().w_full().child(board_wait_card(s,card,&Look::new(true)))
+        },
+            (180.0,800.0),Env::new(true,1.0));
+        rt.frame(0.0);
+        let send=scout_element(&rt,"board-scout-send-card_now");
+        let panel=scout_element(&rt,"board-scout-panel-card_now");
+        assert!(send.target[3]>32.0, "{:?}",send.target);
+        assert!(send.target[0]+send.target[2]<=panel.target[0]+panel.target[2]+0.5);
     }
 
     // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:55

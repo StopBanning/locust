@@ -231,7 +231,7 @@ pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
 
 /// `.lc-filerow.is-shell`: the command first, then its verdict in a green, red, amber or quiet badge, then the
 /// quiet words after it ("no output", the time it took). A chevron only when something is behind it (`is-static`).
-fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, badge_help: Option<&str>, command_help: Option<String>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
+fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, badge_help: Option<&str>, command_help: Option<String>, background: Option<&'static str>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let marker = format!(" · {result}");
     let (title, rest) = match label.rfind(&marker) {
@@ -263,6 +263,24 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
     let suffix = if let Some(took) = took.as_deref() {
         rest.strip_suffix(took).unwrap_or(&rest).trim_end_matches(" · ")
     } else { &rest };
+    // BackgroundBadge (ActivityCard.tsx:1312–1327) is a fact,
+    // separate from the verdict; only the exact recorded suffix is a badge.
+    let mut suffix=suffix.to_owned();
+    if let Some(fact)=background {
+        let mut mark=el().key(format!("{key}/background")).radius(l.t.px("radius-control"))
+            .px(l.t.px("space-2")).py(1.0).shrink_weight(0.0)
+            .child(text(fact).font(type_::COMMAND_NOTE.mono().lh(type_::COMMAND_NOTE.size*1.5)).color(l.c("text-muted")));
+        if fact=="when the run ended" {
+            if let Some(help)=badge_help{mark=mark.help(help);}
+        }
+        details=details.child(mark);
+        // The established label may contain a progress sentence before
+        // the fact, and "no output" after it. Remove just the last
+        // exact fact that tool_row_label appended, retaining both.
+        let mut parts:Vec<_>=suffix.split(" · ").collect();
+        if let Some(at)=parts.iter().rposition(|part|*part==fact){parts.remove(at);}
+        suffix=parts.join(" · ");
+    }
     if !suffix.is_empty() {
         details = details.child(text(suffix.to_owned()).font(mono).color(l.c("text-muted")).shrink_weight(0.0));
     }
@@ -307,10 +325,10 @@ fn reach_badge(s: &State, key: &str, d: &ledger::ToolDetail, p: &Palette) -> Opt
     let badge = el()
         .key(badge_key.clone())
         .label(reach.said.clone())
-        .px(6.0)
-        .radius(crate::look::shape::ACTIVITY_DRAWERS_REACH_BADGE_BADGE)
-        .fill(l.c("amber-tint"))
-        .child(text(reach.short.clone()).font(type_::LABEL.mono()).color(l.c("amber-text")));
+        .px(4.0).py(1.0)
+        .radius(l.t.px("radius-control"))
+        .box_shadow(rune::Shadow{spread:1.0,inset:true,color:l.c("amber-tint"),..Default::default()})
+        .child(text(reach.short.clone()).font(type_::COMMAND_NOTE.mono().lh(type_::COMMAND_NOTE.size*1.5)).color(l.c("amber-text")));
     Some(super::hover::tip(s, &l, &badge_key, &reach.said, badge))
 }
 
@@ -1060,12 +1078,13 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 let command = if detail.arguments.trim().is_empty() { summary } else { &detail.arguments };
                 locust_core::shell_words::displayed_command(command)
             });
-            Some((tool_result(*status, detail, finished), shell_badge(*status, detail, finished), badges, command_took(*status, detail), help, command_help))
+            let background=detail.background.then(||if detail.background_ended=="stopped-with-run"{"when the run ended"}else{"in the background"});
+            Some((tool_result(*status, detail, finished), shell_badge(*status, detail, finished), badges, command_took(*status, detail), help, command_help,background))
         }
         _ => None,
     };
-    let heading = if let Some((result, badge, badges, took, help, command_help)) = shell {
-        shell_heading(key.clone(), label, &result, badge, badges, took, help.as_deref(), command_help, in_steps, expandable, open, p)
+    let heading = if let Some((result, badge, badges, took, help, command_help,background)) = shell {
+        shell_heading(key.clone(), label, &result, badge, badges, took, help.as_deref(), command_help, background,in_steps, expandable, open, p)
     } else if expandable {
         disclosure(key.clone(), label, open, p)
     } else {

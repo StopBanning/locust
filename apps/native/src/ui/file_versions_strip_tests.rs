@@ -19,7 +19,8 @@ fn edit(id: &str, diff: &str) -> ledger::Item {
 
 /// The Changes panel on plan.md, in a conversation whose turns made `diffs` (one turn each).
 fn panel(diffs: &[&str]) -> rune::Runtime<State> {
-    let folder = std::env::temp_dir().join(format!("locust-versions-strip-{}-{}", std::process::id(), diffs.len()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!("locust-versions-strip-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("plan.md"), "# Plan\nShip on Tuesday\n").unwrap();
     let mut items = Vec::new();

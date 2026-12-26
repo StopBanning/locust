@@ -262,7 +262,7 @@ fn a_lock_let_go_is_free_while_a_program_being_started_still_holds_the_file() {
 #[test]
 fn every_lock_on_a_file_is_let_go_by_name() {
     // Locks in memory, no file behind them.
-    const MEMORY: [&str; 9] = ["self.serial.", "self.wire.", "self.inner.", "self.look_gate.", "self.fix_actions.",
+    const MEMORY: [&str; 10] = ["side.try_lock", "self.serial.", "self.wire.", "self.inner.", "self.look_gate.", "self.fix_actions.",
         "self.changing.", "self.ticking.", "self.copy_actions.", "COMPARE_WRITES."];
     fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {

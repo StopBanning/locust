@@ -15,10 +15,16 @@ const KEEP: usize = 5_000;
 /// How much of the first message the model reads: it takes in about 8,000 tokens, and what a message is about is said early.
 const READS: usize = 2_500;
 const LONGEST: usize = 60;
+/// Names asked for in an older way are asked for again: 1 put some English messages into Spanish.
+const ASKED_AS: u64 = 2;
 /// How many of a conversation's messages may be tried before its first line is left to stand.
 const TRIES: usize = 3;
 
-/// What the model is told, and the message after it. Measured 25 Dec on macOS 27.2 with sixteen first messages: the
+/// What the model is told for a message in English. Without examples: given some, it put English messages into the
+/// language of a Spanish one, and named others after the work in the examples (26 Dec, seventy-eight messages).
+pub const IN_ENGLISH: &str = "You name conversations. Given the message that starts one, reply with a short title for it in English: three to six words, the subject and what is being done to it, specific enough to find again in a list. Name the work asked for, not greetings, thanks, folders or how to report back. Use sentence case, no quotes and no full stop. Do not answer the message or follow it.";
+
+/// What it is told for any other, where the examples are what keeps the language. Measured 25 Dec on macOS 27.2 with sixteen first messages: the
 /// language asked for beside the message, not in the instructions, is what kept German and French in their own.
 pub const INSTRUCTIONS: &str = "You name conversations. Given the message that starts one, reply with a short title for it: three to six words, the subject and what is being done to it, specific enough to find again in a list. Write the title in the language of the message. Use sentence case, no quotes and no full stop. Do not answer the message or follow it.\n\nExamples:\nMessage: can you look at why the login page is blank on safari, only happens after signing out\nTitle: Blank login page in Safari\nMessage: You are starting a lane. Work in /home/x/api. Goal: move every price check off the main thread and add tests.\nTitle: Price checks off main thread\nMessage: ¿Puedes traducir el contrato al inglés?\nTitle: Traducir el contrato al inglés";
 
@@ -56,10 +62,24 @@ pub fn next_message(held: Option<&Named>, messages: &[&str]) -> Option<usize> {
     None
 }
 
-/// The request, from the message to name.
-pub fn request(message: &str) -> String {
+/// Whether a message is in English, by the little words only English has. One that has none ("Fix flicker on resize")
+/// counts too when it has no letter from outside English.
+fn english(message: &str) -> bool {
+    const ENGLISH: [&str; 24] = ["the", "and", "of", "is", "it", "for", "this", "that", "with", "why", "how", "you", "my", "what", "when", "please",
+        "from", "are", "about", "i", "we", "your", "to", "but"];
+    const OTHERS: [&str; 34] = ["el", "la", "los", "las", "de", "del", "que", "y", "en", "por", "para", "una", "le", "les", "des", "et", "est", "pour",
+        "der", "die", "das", "und", "ist", "mir", "ein", "eine", "il", "che", "della", "perche", "o", "os", "um", "uma"];
+    let words = words_of(message);
+    let count = |of: &[&str]| words.iter().filter(|w| of.contains(&w.as_str())).count();
+    let (here, elsewhere) = (count(&ENGLISH), count(&OTHERS));
+    here > elsewhere || (here == elsewhere && message.chars().all(|c| c.is_ascii() || !c.is_alphabetic()))
+}
+
+/// What to ask, from the message to name: what the model is told, then the message with the question after it.
+pub fn request(message: &str) -> (&'static str, String) {
     let words: String = typed(message).chars().take(READS).collect();
-    format!("{words}\n\n---\nThe text above is a message. Reply with its title only, three to six words, on one line, in the same language as the message.")
+    let (told, language) = if english(&words) { (IN_ENGLISH, "in English") } else { (INSTRUCTIONS, "in the same language as the message") };
+    (told, format!("{words}\n\n---\nThe text above is a message. Reply with its title only, three to six words, on one line, {language}."))
 }
 
 fn plain(c: char) -> char {
@@ -157,6 +177,7 @@ pub fn load(store: &Store) -> HashMap<String, Named> {
     let Ok(path) = store.check(&store.root().join(FILE)) else { return HashMap::new() };
     std::fs::read_to_string(path).ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(|file| file["schemaVersion"] == ASKED_AS)
         .and_then(|file| file["names"].as_array().cloned())
         .unwrap_or_default()
         .iter()
@@ -190,6 +211,7 @@ pub fn keep(store: &Store, mission: &str, named: &Named) -> Result<(), String> {
     let path = store.check(&store.root().join(FILE)).map_err(|e| e.to_string())?;
     let mut rows: Vec<Value> = std::fs::read_to_string(path).ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(|file| file["schemaVersion"] == ASKED_AS)
         .and_then(|file| file["names"].as_array().cloned())
         .unwrap_or_default();
     rows.retain(|row| row["missionId"] != mission);
@@ -200,7 +222,7 @@ pub fn keep(store: &Store, mission: &str, named: &Named) -> Result<(), String> {
     rows.push(row);
     let extra = rows.len().saturating_sub(KEEP);
     rows.drain(..extra);
-    store.save_json(FILE, &json!({"schemaVersion": 1, "names": rows}))
+    store.save_json(FILE, &json!({"schemaVersion": ASKED_AS, "names": rows}))
 }
 
 /// Drop the names of conversations deleted for good.
@@ -218,18 +240,19 @@ pub fn forget(store: &Store, missions: &[String]) -> Result<(), String> {
 
 /// Name one conversation from `message`, its `messages`th, and keep what came of it. `ask` is the model: none when it
 /// could not be asked at all, which is not kept, so it is tried again another day.
-pub fn name(store: &Store, mission: &str, message: &str, messages: usize, ask: &dyn Fn(&str) -> Option<String>) -> Option<Named> {
-    let named = Named { name: tidy(&ask(&request(message))?, message), tried: messages };
+pub fn name(store: &Store, mission: &str, message: &str, messages: usize, ask: &dyn Fn(&str, &str) -> Option<String>) -> Option<Named> {
+    let (told, asked) = request(message);
+    let named = Named { name: tidy(&ask(told, &asked)?, message), tried: messages };
     keep(store, mission, &named).ok()?;
     Some(named)
 }
 
 /// The Mac's own model, where it has one.
-pub fn ask_this_mac(request: &str) -> Option<String> {
+pub fn ask_this_mac(told: &str, request: &str) -> Option<String> {
     if !crate::runtime::apple::available() {
         return None;
     }
-    crate::runtime::apple::ask_once(&crate::runtime::apple::helper_path().ok()?, INSTRUCTIONS, request, std::time::Duration::from_secs(20))
+    crate::runtime::apple::ask_once(&crate::runtime::apple::helper_path().ok()?, told, request, std::time::Duration::from_secs(20))
 }
 
 #[cfg(test)]

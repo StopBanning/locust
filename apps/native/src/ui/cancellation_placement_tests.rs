@@ -218,7 +218,8 @@ fn stopped_receipt_uses_outside_discs_and_mono_list_lines_in_the_mounted_thread(
                 let span = fonts.measure(name, font, 1.0).0;
                 let x = line.rect[0];
                 let glyphs = rt.instances.iter().filter(|g| g.params[1] == rune::render::KIND_GLYPH
-                    && g.rect[0] >= x && g.rect[0] < x + span + 2.0
+                    // A glyph is drawn on a whole pixel; its column begins on a fraction of one.
+                    && g.rect[0] > x - 1.0 && g.rect[0] < x + span + 2.0
                     && g.rect[1] >= line.rect[1] && g.rect[1] < line.rect[1] + line.rect[3])
                     .collect::<Vec<_>>();
                 assert_eq!(glyphs.len(), name.bytes().filter(|b| *b != b' ').count(), "the command's actual monospace glyphs");

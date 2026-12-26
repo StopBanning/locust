@@ -211,12 +211,18 @@ fn a_warning_is_its_sentence_in_amber_with_no_warning_label() {
 
 #[test]
 fn a_failed_turn_ends_on_the_durable_receipt() {
+    // The app's own faces: without them both faces are the same stand-in, and as wide.
+    crate::look::configure_fonts(&Default::default(), false);
     let d = drawn(failed_items(), |_| {});
     let tag = find(&d, "receipt-tag");
     assert_eq!(tag.text.as_deref(), Some("Failed"), "shell.css:26156–26180: not capitals");
     assert_eq!(tag.text_color, Some(crate::look::controls::Look::new(true).c("red-text")));
     assert_eq!(find(&d, "receipt-line").text.as_deref(), Some("claude 2.1.322 / opus \u{b7} no checkpoints \u{b7} record readable"));
-    assert!(words(&d).iter().any(|w| w == "restored from local ledger"));
+    // Thread.tsx:763 .lc-rail__meta: the mono face at 11.5, as the rest of the receipt's rail.
+    let kept = d.iter().find(|e| e.text.as_deref() == Some("restored from local ledger")).unwrap();
+    let wide = |font| rune::text::advance("restored from local ledger", font);
+    let (mono, plain) = (wide(crate::look::type_::COMMAND_NOTE.mono()), wide(crate::look::type_::COMMAND_NOTE));
+    assert!((kept.rect[2] - mono).abs() < 1.0 && (plain - mono).abs() > 2.0, "{} against {mono}, not {plain}", kept.rect[2]);
     assert!(find(&d, "durable-receipt").rect[1] > d.iter().find(|e| e.text.as_deref() == Some("Claude Code could not start: spawn ENOENT")).unwrap().rect[1]);
 }
 
@@ -663,4 +669,44 @@ fn job217_the_failed_admission_uses_the_original_box_and_says_nothing_ran() {
     rt.update(|s,_| s.draft_return_note = Some("Local conversation could not be read.".into()));
     rt.frame(0.0);
     assert!(rt.find("show-ledger-folder").is_none());
+}
+
+#[test]
+fn job231_failed_receipt_keeps_verification_and_unverified_ink_and_opens_its_tip_facts(){
+    let mut rt=window(failed_items(),|snapshot,_|{
+        snapshot.damaged=true;
+        snapshot.turn_metas[0].checkpoint_unsettled.insert(2,2);
+        snapshot.tip_receipt=Some(ledger::TipReceiptFacts{
+            events:17,truncated:true,cost:Some(locust_core::benchmark::RunCost{usd:Some(0.42),..Default::default()})
+        });
+        snapshot.cost=Some(locust_core::benchmark::RunCost{usd:Some(99.0),..Default::default()});
+    });
+    let l=crate::look::controls::Look::new(true);
+    let nodes=rt.elements();
+    let line=find(&nodes,"receipt-line");
+    assert_eq!(line.text_style.unwrap().size,type_::COMMAND_NOTE.size);
+    let amber=l.c("amber-text").premul(1.0);
+    let rect=line.rect;
+    let at=|i:&rune::render::Instance|i.rect[0]>=rect[0]-2.0&&i.rect[1]>=rect[1]-2.0
+        &&i.rect[0]+i.rect[2]<=rect[0]+rect[2]+2.0&&i.rect[1]+i.rect[3]<=rect[1]+rect[3]+2.0
+        &&i.fill.iter().zip(amber).all(|(a,b)|(a-b).abs()<0.002);
+    assert!(rt.instances.iter().filter(|i|at(i)).count()>10,"the actual folded words include both amber facts");
+    let (x,y)=rt.find("receipt-summary").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let nodes=rt.elements();
+    let unverified=find(&nodes,"receipt-value-Unverified");
+    let events=find(&nodes,"receipt-value-Events");
+    let cost=find(&nodes,"receipt-value-Cost");
+    let ledger=find(&nodes,"receipt-value-Ledger");
+    assert_eq!(unverified.text.as_deref(),Some("2 actions started and never reported an outcome"));
+    assert_eq!(events.text.as_deref(),Some("17 recorded · window truncated for display"));
+    assert_eq!(cost.text.as_deref(),Some("$0.42"));
+    assert_eq!(unverified.text_color,Some(l.c("amber-text")));
+    assert_eq!(ledger.text_color,Some(l.c("amber-text")));
+    assert_eq!(cost.text_color,Some(l.c("text-secondary")));
+    assert_eq!(cost.text_style.unwrap().size,type_::BODY.size);
+    assert_eq!(find(&nodes,"receipt-title").text_style.unwrap().size,type_::COMMAND_NOTE.size);
+    for value in [events,cost,unverified,ledger]{
+        assert!(value.rect[2]<=rune::text::advance("0",type_::BODY)*60.0+0.6);
+    }
 }

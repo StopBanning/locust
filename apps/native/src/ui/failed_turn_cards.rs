@@ -5,7 +5,7 @@
 
 use super::*;
 use locust_core::ledger::Item;
-use locust_core::inspector::{checkpoint_label, ledger_verification_label, runtime_display_name, short_mission_id};
+use locust_core::inspector::{checkpoint_label, ledger_verification_label, short_mission_id};
 
 /// The turn an item belongs to: from the person's words before it to the next person's words.
 fn turn_of(items: &[Item], index: usize) -> std::ops::Range<usize> {
@@ -533,8 +533,9 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
     let chevron = if open { &crate::look::icons::CHEVRON_DOWN } else { &crate::look::icons::CHEVRON_RIGHT };
     let summary = receipt_line(&r);
     let mut summary_ink = Vec::new();
-    if r.tone == "muted" {
-        // Thread.tsx:800–805: verification remains coloured when the receipt is folded.
+    {
+        // Thread.tsx:783–795: every folded receipt keeps verification
+        // and the unverified count in their own ink, not only a Stop.
         if let Some(at) = summary.rfind(r.ledger) {
             summary_ink.push(rune::Span::new(at, at + r.ledger.len())
                 .color(l.c(if r.ledger == "record readable" { "green-text" } else { "amber-text" })));
@@ -543,7 +544,6 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
             }
         }
     }
-    let cancelled = r.tone == "muted";
     // The terminal card sits inside its one-pixel edge. The head's own
     // control-size line is taller than either metadata caption in it.
     // shell.css:1898–1905,1934–1937,2817–2823,9461–9465.
@@ -551,9 +551,7 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
     let head_line = l.ty.control.size * type_::LEADING;
     let vertical = l.t.px("space-4");
     let mut head = row().key("receipt-head").w_full().py(vertical).px(l.t.px("space-5")).gap(vertical).center_y();
-    if cancelled {
-        head = head.min_h(head_line + 2.0 * vertical);
-    }
+    head = head.min_h(head_line + 2.0 * vertical);
     let mut card = col()
         .key("durable-receipt")
         .w_full()
@@ -564,10 +562,10 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
                 .child(
                     // Thread.tsx:772: one space between the title and the tag.
                     row().gap(rune::text::advance(" ", l.ty.control)).center_y().grow(1.0)
-                        .child(text("DURABLE RECEIPT").key("receipt-title").font(if cancelled { rail } else { type_::LABEL.mono() }).color(l.c("text-muted")))
+                        .child(text("DURABLE RECEIPT").key("receipt-title").font(rail).color(l.c("text-muted")))
                         .child(status_badge(&l, text(status_word(r.tag)).key("receipt-tag"), tag_ink)),
                 )
-                .child(text("restored from local ledger").font(if cancelled { rail } else { type_::LABEL }).color(l.c("text-muted"))),
+                .child(text("restored from local ledger").font(rail).color(l.c("text-muted"))),
         )
         .child(
             row().key("receipt-summary").role("button").focusable(true).expanded(open).w_full().px(12.0).pb(8.0).gap(10.0).center_y()
@@ -575,19 +573,15 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
                     let now = s.activity_open.get(&toggle).copied().unwrap_or(false);
                     s.activity_open.insert(toggle.clone(), !now);
                 })
-                .child(text(summary).spans(summary_ink).key("receipt-line").font(if cancelled { rail } else { type_::LABEL.mono() }).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
+                .child(text(summary).spans(summary_ink).key("receipt-line").font(rail).color(l.c("text-muted")).grow(1.0).shrink().wrap_anywhere())
                 .child(crate::look::controls::glyph(&l, chevron, 12.0, Some(l.c("text-muted")))),
         );
-    if cancelled {
-        // shell.css:1934–1937: the stopped record sits in the terminal recess.
-        card = l.t.shadows("shadow-terminal").into_iter().fold(card.border_layout().fill(l.c("bg-terminal")), El::box_shadow);
-    }
+    // shell.css:1934–1947: all durable receipts are terminal, with
+    // the later red/blue variants' own tint above the terminal shadow.
+    card=l.t.shadows("shadow-terminal").into_iter().fold(
+        card.border_layout().fill(l.c(match r.tone {"red"=>"red-tint","blue"=>"blue-tint",_=>"bg-terminal"})),
+        El::box_shadow);
     if open {
-        let line = |label: &str, value: String| {
-            row().w_full().px(12.0).gap(10.0)
-                .child(text(label.to_owned()).font(type_::LABEL).color(l.c("text-muted")).w(88.0))
-                .child(text(value).font(type_::LABEL.mono()).color(l.c("text-primary")).grow(1.0).shrink().wrap_anywhere())
-        };
         let ran_on = {
             let platform = match std::env::consts::OS { "macos" => "darwin", "windows" => "win32", other => other };
             let folder = snap.turn_metas.last().and_then(|m| locust_core::ran_on::folder_name(m.cwd.as_deref()));
@@ -598,13 +592,42 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
             (n, Some(epoch)) => format!("{n} written \u{b7} last {}", checkpoint_label(epoch)),
             (n, None) => format!("{n} written"),
         };
-        card = card
-            .child(line("Runtime", format!("{} {} \u{b7} {}", runtime_display_name(&r.runtime), r.cli_version, r.model).replace("  ", " ")))
-            .child(line("Ran on", ran_on))
-            .child(line("Run", r.mission.clone()))
-            .child(line("Checkpoints", checkpoints))
-            .child(line("Ledger", r.ledger.to_owned()))
-            .child(el().h(8.0));
+        let secondary=l.c("text-secondary");
+        let amber=l.c("amber-text");
+        let green=l.c("green-text");
+        let cost=snap.tip_receipt.as_ref().and_then(|r|r.cost.as_ref());
+        let cost_label=if cost.is_some_and(|c|c.usd.is_some()||c.premium_requests.is_some()||c.plan) {"Cost"}else{"Usage"};
+        let cost_line=locust_core::benchmark::cost_line(cost).unwrap_or_else(||"not reported by the runtime".into());
+        let mut facts=vec![
+            ("Runtime",format!("{} {} · {}",r.runtime,r.cli_version,r.model).replace("  "," "),true,secondary),
+            ("Ran on",ran_on,true,secondary),
+            ("Run",r.mission.clone(),true,secondary),
+            ("Checkpoints",checkpoints,false,secondary),
+        ];
+        if r.unsettled>0 {
+            facts.push(("Unverified",if r.unsettled==1{"1 action started and never reported an outcome".into()}
+                else{format!("{} actions started and never reported an outcome",r.unsettled)},false,amber));
+        }
+        if let Some(held)=&snap.tip_receipt {
+            facts.push(("Events",format!("{} recorded{}",held.events,if held.truncated{" · window truncated for display"}else{""}),false,secondary));
+        }
+        facts.push((cost_label,cost_line,true,secondary));
+        facts.push(("Ledger",r.ledger.to_owned(),false,if r.ledger=="record readable"{green}else{amber}));
+        // The same max-content label column and 60ch limit as Approval
+        // (shell.css:2826–2851,25915–25922). No invented number for a
+        // synthetic/old snapshot not carrying a tip's receipt.
+        let label_face=type_::FACT_LABEL.lh(type_::FACT_LABEL.size*type_::LEADING);
+        let cap=crate::look::controls::ch_width(type_::BODY,60.0);
+        let label_width=facts.iter().map(|(label,..)|rune::text::advance(label,label_face)).fold(0.0,f32::max);
+        let mut list=col().key("receipt-facts").w_full().my(type_::BODY.size).px(l.t.px("space-5"))
+            .pb(l.t.px("space-5")).gap(l.t.px("space-3"));
+        for (label,value,mono,ink) in facts {
+            list=list.child(row().w_full().gap(l.t.px("space-6")).key(format!("receipt-fact-{label}"))
+                .child(text(label).font(label_face).color(l.c("text-muted")).w(label_width).pt(2.0).self_start())
+                .child(text(value).key(format!("receipt-value-{label}")).font(if mono{type_::BODY.mono()}else{type_::BODY})
+                    .color(ink).grow(1.0).shrink().max_w(cap).wrap_anywhere()));
+        }
+        card=card.child(list);
     }
     Some(card)
 }

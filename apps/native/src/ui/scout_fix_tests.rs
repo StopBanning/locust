@@ -66,3 +66,15 @@ fn a_card_drops_the_handoff_drafted_for_the_same_check_while_the_fix_is_the_next
     assert!(!card_shows_draft(&card(ScoutFix::Applied { files: vec!["a.ts".into()] })));
     assert!(card_shows_draft(&card(ScoutFix::Unfixed { name: "Wren".into(), why: "It ran past 30 minutes, so Locust stopped it.".into(), mission_id: None })));
 }
+
+#[test]
+fn job231_d_ready_scout_fix_uses_primary_apply() {
+    let fix=ScoutFix::Ready {fix_id:FIX_ID.into(),name:"Wren".into(),files:vec!["made-up.rs".into()],added:Some(1),removed:Some(1),mission_id:"m".into()};
+    let mut rt=Runtime::new(Harness{fix},view,(900.0,300.0),Env::new(true,1.0));
+    rt.frame(0.0);
+    let all=rt.elements();
+    let apply=all.iter().find(|e|e.key.as_deref()==Some("scout-fix-apply-card_1")).unwrap();
+    assert_eq!(apply.fill,Look::new(true).c("primary-bg"));
+    assert_eq!(apply.target[3],32.0);
+    assert_eq!(apply.border_width,1.0);
+}

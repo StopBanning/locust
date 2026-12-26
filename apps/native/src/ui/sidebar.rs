@@ -712,6 +712,12 @@ pub(super) fn conversation_row_title(title:&str)->std::borrow::Cow<'_,str> {
 
 fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
+    if let Some(id) = s.rename_id.as_deref().filter(|id| conversation_keys(item).iter().any(|key| key == id)) {
+        // Sidebar.tsx:878–910; shell.css:20248–20255. The field replaces this row, not the foot of the list.
+        return row().key(format!("recent-{}", item.mission_id)).w_full().h(CONVERSATION_ROW_HEIGHT).center_y()
+            .child(inline_name(s, p, id, "rename-draft".into(), "Name this conversation")
+                .h(28.0).ml(l.t.px("space-3")).mr(32.0).px(l.t.px("space-3")));
+    }
     let compare = undecided_comparison(s, item);
     let blind = compare.is_some_and(|compare| compare.blind);
     let picked = compare.map_or(picked, |compare| s.compare.active_id.as_deref() == Some(&compare.compare_id));
@@ -747,7 +753,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
                     .role("img").label(locust_core::inspector::runtime_display_name(runtime))));
         // `.lc-conv__nobody`: a 16 box, 2 either side, centred in the face's 20.
         title = title.child(mark.unwrap_or_else(|| el().size(16.0, 16.0).mx((OWNER_FACE - 16.0) / 2.0).radius(crate::look::shape::SIDEBAR_MISSION_ROW_CONVERSATION_RUNTIME)
-            .border(1.0, l.c("border-hairline")).a11y_hidden()
+            .border(1.0, l.c("border-hairline")).border_dash(3.0, 2.0).a11y_hidden()
             .key(format!("conversation-nobody-{}", item.mission_id))));
     }
     // A routine's run wears the Routines clock before its title, said to a screen reader; the conversation it was
@@ -1818,6 +1824,17 @@ fn name_keys(input: El, id: &str) -> El {
     })
 }
 
+// Both inline edits commit on blur, just as their actual Enter does. Escape clears the
+// id first, so the blur cannot save an abandoned name.
+fn inline_name(s: &State, p: &Palette, id: &str, key: String, label: &str) -> El {
+    let on_blur = id.to_owned();
+    name_keys(text_input(&s.rename_draft, type_::BODY)
+        .key(key).label(label.to_owned()).grow(1.0).shrink().min_w(0.0)
+        .single_line().color(p.text).placeholder(label.to_owned(), p.muted)
+        .fill(p.field).on_edit(|s: &mut State| &mut s.rename_draft), id)
+        .on_focus_change_before_next_input(move |s: &mut State, focused, _| { if !focused { save_name(s, &on_blur); } })
+}
+
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
     let p = &crate::window_glass::sidebar_palette(s, p.dark);
@@ -1934,20 +1951,15 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if let Some((happened, safe)) = crate::conversation_list::unreadable_sentence(&unreadable) {
         recent = recent
             .child(
-                text(happened)
-                    .font(type_::LABEL)
-                    .color(p.amber)
-                    .w_full()
-                    .px(12.0)
-                    .wrap(),
-            )
-            .child(
-                text(safe)
-                    .font(type_::LABEL)
-                    .color(p.muted)
-                    .w_full()
-                    .px(12.0)
-                    .wrap(),
+                // shell.css:20700–20721: a two-line notice, not a conversation row.
+                col().key("sidebar-unreadable").role("status").w_full().min_w(0.0)
+                    .gap(3.0).mx(l.t.px("space-2")).mt(2.0).mb(l.t.px("space-3"))
+                    .py(2.0).pl(9.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], l.c("amber-border")).border_layout()
+                    .child(text(happened).font(type_::LABEL.lh(type_::LABEL.size * 1.4))
+                        .color(l.c("text-secondary")).w_full().pretty_lines())
+                    .child(text(safe).font(type_::SIDEBAR_CAPTION.mono().lh(type_::SIDEBAR_CAPTION.size * 1.4))
+                        .color(l.c("text-muted")).w_full().pretty_lines()),
             );
     }
 
@@ -1964,30 +1976,26 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     }
     if s.recent_error.is_some() && missions.is_empty() {
         // The words above are all there is to say.
-    } else if missions.is_empty() && s.recent.is_empty() && !groups_shown {
-        recent = recent.child(
-            text(if s.recents.is_pending() {
-                "Loading…"
-            } else if !s.sidebar_query.text.trim().is_empty() {
-                NO_MATCH
-            } else {
-                "No recent conversations."
-            })
-            .font(type_::LABEL)
-            .color(p.muted)
-            .w_full()
-            .px(12.0)
-            .wrap(),
-        );
-    } else if missions.is_empty() {
-        recent = recent.child(
-            text(if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH })
-                .font(type_::LABEL)
-                .color(p.muted)
-                .w_full()
-                .px(12.0)
-                .wrap(),
-        );
+    } else if missions.is_empty() && !groups_shown {
+        // Sidebar.tsx:1928–1963. "Below" means the composer, never a page without it.
+        let words = if s.recents.is_pending() && s.recent.is_empty() {
+            "Loading…".to_owned()
+        } else if !s.sidebar_query.text.trim().is_empty() {
+            NO_MATCH.to_owned()
+        } else if !s.recent.is_empty() {
+            // A face/source filter can hide every held row; its narrowing already says why.
+            "Nothing in here yet.".to_owned()
+        } else if !crate::pages::is(s, crate::pages::Page::Conversation) && !crate::pages::is(s, crate::pages::Page::Home) {
+            "No conversations yet. They are kept here as they happen.".to_owned()
+        } else if s.teammates.is_empty() {
+            "No conversations yet. Write below and it is kept on this machine as it happens.".to_owned()
+        } else if let Some(mate) = s.teammates.get(s.selected) {
+            format!("No conversations yet. Write below and {} picks it up.", mate.name)
+        } else {
+            "No conversations yet. Pick a teammate, or write below and give it to one later.".to_owned()
+        };
+        recent = recent.child(text(words).key("sidebar-empty-list").font(type_::LABEL)
+            .color(p.muted).w_full().px(10.0).pb(l.t.px("space-4")).pretty_lines());
     } else {
         let is_picked = |item: &SidebarMission| {
             let keys = conversation_keys(item);
@@ -2008,7 +2016,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let append_rows = |mut container: El, list: &[SidebarMission]| -> El {
             for (item, nested) in rows_with_children(list, &missions) {
                 if nested {
-                    container = container.child(col().key(format!("nested-{}", item.mission_id)).w_full().pl(16.0).child(mission_row(s, p, item, is_picked(item))));
+                    container = container.child(col().key(format!("nested-{}", item.mission_id)).w_full().ml(14.0).pl(6.0)
+                        .border_sides([0.0, 0.0, 0.0, 1.0], l.c("border-hairline")).border_layout()
+                        .child(mission_row(s, p, item, is_picked(item))));
                     continue;
                 }
                 container = container.child(mission_row(s, p, item, is_picked(item)));
@@ -2035,45 +2045,11 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 let renaming_here = s.rename_id.as_deref() == Some(rename_key.as_str());
                 let folded = s.folded_groups.contains(&gid);
                 if renaming_here {
-                    let save_id = rename_key.clone();
-                    let cancel_id = rename_key.clone();
-                    recent = recent.child(
-                        col()
-                            .w_full()
-                            .px(10.0)
-                            .pt(12.0)
-                            .pb(4.0)
-                            .gap(6.0)
-                            .child(
-                                name_keys(text_input(&s.rename_draft, type_::BODY)
-                                    .key(format!("group-rename-input-{gid}"))
-                                    .label("Project name")
-                                    .w_full()
-                                    .single_line()
-                                    .color(p.text)
-                                    .placeholder("Project name", p.muted)
-                                    .padding(6.0)
-                                    .fill(p.field)
-                                    .on_edit(|s: &mut State| &mut s.rename_draft), &rename_key),
-                            )
-                            .child(
-                                row()
-                                    .gap(8.0)
-                                    .child(
-                                        text("Save")
-                                            .key(format!("group-rename-save-{gid}"))
-                                            .font(type_::LABEL)
-                                            .color(p.secondary)
-                                            .on_press(move |s: &mut State| save_name(s, &save_id)),
-                                    )
-                                    .child(
-                                        text("Cancel")
-                                            .font(type_::LABEL)
-                                            .color(p.muted)
-                                            .on_press(move |s: &mut State| cancel_name(s, &cancel_id)),
-                                    ),
-                            ),
-                    );
+                    // Sidebar.tsx:703–728; shell.css:20751–20757.
+                    recent = recent.child(row().key(format!("group-header-{gid}")).w_full().center_y()
+                        .py(l.t.px("space-2")).px(l.t.px("space-3"))
+                        .child(inline_name(s, p, &rename_key, format!("group-rename-input-{gid}"), "Project name")
+                            .h(26.0).px(l.t.px("space-3"))));
                 } else {
                     let fold_gid = gid.clone();
                     let menu_gid = gid.clone();
@@ -2081,8 +2057,10 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     // (Sidebar.tsx:730-748), muted, text-secondary under the pointer (`.lc-project__head:hover`).
                     recent = recent.child(
                         row()
+                            .key(format!("group-header-{gid}"))
                             .w_full()
                             .center_y()
+                            .hover_group_focus_within()
                             .child(
                                 row()
                                     .key(format!("group-head-{gid}"))
@@ -2107,16 +2085,16 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                         .min_w(0.0).shrink().truncate().key(format!("group-name-{gid}"))),
                             )
                             .child(
-                                text("…")
+                                row().size(24.0, 24.0).center()
                                     .key(format!("group-menu-{gid}"))
                                     .help("Rename or remove this project")
-                                    .font(type_::LABEL)
-                                    .color(p.muted)
-                                    .px(6.0)
-                                    .py(2.0)
-                                    .radius(crate::look::shape::SIDEBAR_GROUP_MENU)
+                                    .label(format!("Actions for {gname}"))
+                                    .radius(l.t.px("radius-control"))
                                     .hover(l.c("hover-surface"))
-                                    .role("button")
+                                    .group_opacity(0.0, 1.0)
+                                    .role("button").focusable(true)
+                                    .focus_ring(2.0, 2.0, l.c("focus-ring"))
+                                    .child(crate::look::controls::glyph(&l, &crate::look::icons::DOTS, 13.0, Some(l.c("text-muted"))).a11y_hidden())
                                     .on_press(move |s: &mut State| {
                                         s.group_remove_confirm = false;
                                         s.group_menu_id =
@@ -2211,8 +2189,9 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                 .font(type_::LABEL)
                                 .color(p.muted)
                                 .w_full()
-                                .px(14.0)
-                                .py(4.0),
+                                .pl(28.0).pr(l.t.px("space-3"))
+                                .pt(l.t.px("space-2")).pb(l.t.px("space-3"))
+                                .key(format!("group-empty-{gid}")).pretty_lines(),
                         );
                     } else {
                         recent = append_rows(recent, &in_group);
@@ -2257,10 +2236,14 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         if not_drawn > 0 {
             recent = recent.child(list_more_button(&l, not_drawn, budget));
         }
+        if missions.is_empty() && !s.sidebar_query.text.trim().is_empty() {
+            recent = recent.child(text(NO_MATCH).key("sidebar-empty-list").font(type_::LABEL).color(p.muted)
+                .w_full().px(10.0).pb(l.t.px("space-4")).pretty_lines());
+        }
         recent = notes.child(recent);
     }
 
-    if let Some(id) = s.rename_id.as_ref().filter(|id| !id.starts_with("@rename-group:")) {
+    if let Some(id) = s.rename_id.as_ref().filter(|id| id.starts_with("@new-project:")) {
         let id = id.clone();
         recent = recent.child(
             col()
@@ -3097,6 +3080,9 @@ mod renderer_model_mark_tests {
     fn keeps_the_empty_place_for_a_model_of_your_own_or_a_runtime_not_yet_known() {
         let rt = draw("mission_own", Some(("opencode", "own-0a1b2c3d/llama-local")));
         assert!(rt.find("conversation-nobody-mission_own").is_some());
+        let nobody = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("conversation-nobody-mission_own")).unwrap();
+        assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_DASHED &&
+            i.rect.iter().zip(nobody.rect).all(|(a,b)| (*a-b).abs()<0.6)));
         assert!(rt.find("conversation-runtime-mission_own").is_none());
         let rt = draw("mission_starting", None);
         assert!(rt.find("conversation-nobody-mission_starting").is_some());

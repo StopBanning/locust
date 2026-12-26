@@ -1192,14 +1192,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .wrap(),
                     )
                     .child(
-                        text(button_label)
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .px(l.t.px("space-3")).h(28.0).shrink_weight(0.0)
-                            .radius(crate::look::shape::THREAD_VIEW_REPLACEMENT_MODEL_BUTTON)
-                            .fill(p.raised)
-                            .border(1.0, p.hairline)
-                            .role("button").focusable(true)
+                        crate::look::controls::button(&l,&button_label,crate::look::controls::Tone::Neutral,false)
+                            .shrink_weight(0.0)
                             .key("model-dropped-switch")
                             .on_press(move |s: &mut State| {
                                 s.dropped_problem = None;
@@ -2446,6 +2440,14 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
             item = item.on_press(move |s: &mut State| choose_mode(s, mode));
         }
         menu = menu.child(item);
+    }
+    // Composer.tsx:2597–2599, shell.css:18148–18154: the current mode's connector
+    // explanation is a ruled footer, not only a hover word on the launcher.
+    let has_connectors = s.connectors.connectors.as_ref().is_some_and(|c| !c.is_empty());
+    if let Some(note) = locust_core::mode_facts::connectors_note(&runtime, current, has_connectors) {
+        menu = menu.child(col().w_full().key("mode-connectors-note").py(l.t.px("space-4")).px(l.t.px("space-5"))
+            .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
+            .child(text(note).font(type_::BODY).color(l.c("text-muted")).wrap()));
     }
     menu
 }

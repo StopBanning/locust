@@ -27,7 +27,6 @@ pub const COMPOSER_CHIP: TextStyle = TextStyle::new(14.0, 400.0);
 pub const COMPOSER_FREE: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 
 /// Elsewhere's h1: shell.css:25113 (20px/600), with body leading (shell.css:29).
-#[cfg(test)]
 pub const ELSEWHERE_COVER_TITLE: TextStyle = TextStyle::new(20.0, 600.0).lh(20.0 * LEADING);
 
 /// The small supporting line: 12 px at weight 400. The toolkit's own is 500, one weight step heavier than the same
@@ -294,7 +293,7 @@ pub const APPROVAL_PATCH_CAPTION_PX: f32 = 11.0;
 /// Approval patch language.
 pub const APPROVAL_PATCH_LANGUAGE_PX: f32 = 10.5;
 /// Board conversation title.
-pub const BOARD_CONVERSATION_TITLE_PX: f32 = 13.0;
+pub const BOARD_CONVERSATION_TITLE_PX: f32 = 13.5;
 /// Centered empty Board title (shell.css:11587–11593).
 pub const BOARD_EMPTY_TITLE: TextStyle = TextStyle::new(15.0, 600.0).lh(15.0 * LEADING).tracking(-0.01 * 15.0);
 /// Board screen meta.
@@ -448,7 +447,7 @@ pub const SCOUT_INVITE_NAME_PX: f32 = 14.0;
 /// Scout invite role.
 pub const SCOUT_INVITE_ROLE_PX: f32 = 12.5;
 /// Scout invite route.
-pub const SCOUT_INVITE_ROUTE_PX: f32 = 11.5;
+pub const SCOUT_INVITE_ROUTE_PX: f32 = 12.0;
 /// Scout invite title.
 pub const SCOUT_INVITE_TITLE_PX: f32 = 16.0;
 /// Scout model note.

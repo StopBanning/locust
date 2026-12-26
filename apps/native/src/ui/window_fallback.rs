@@ -91,7 +91,7 @@ fn failed(dark: bool) -> El {
     let l = crate::look::controls::Look::new(dark);
     let (heading_font, body_font, button_font) = l.window_fallback_type();
     // CSS ch is the advance of "0" in this face, not a fraction of the font size.
-    let measure = 44.0 * rune::text::measure("0", &[], body_font, None).0;
+    let measure = crate::look::controls::ch_width(body_font,44.0);
     const RELOAD: &str = "Reload the window";
     // shell.css:23048–23049. Rune paints the ring inside the box; CSS lays out the border in addition to the padding.
     const RELOAD_BORDER: f32 = 1.0;

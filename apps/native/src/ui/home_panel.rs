@@ -2057,14 +2057,14 @@ pub(super) fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> O
 }
 
 /// `@media (max-height: 860px)` (shell.css:23992): the window is this tall or less. False before it is measured.
-fn window_short() -> bool {
+pub(super) fn window_short() -> bool {
     rune::memo::layout_with("app-window", |r| r[3] <= SHORT_WINDOW_HEIGHT).unwrap_or(false)
 }
 
 /// A team card's minimum height, vertical padding and left padding (shell.css:7339, the tight rule at 23856 and the
 /// short window's at 24007): the tight rule is the more specific, so it keeps its height and padding; the short
 /// window's rule still gives the left padding its 12.
-fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
+pub(super) fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
     let left = if short { 12.0 } else { 14.0 };
     match (tight, short) {
         (true, _) => (66.0, 8.0, left),
@@ -2150,7 +2150,11 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
                 .child(text(s.teammates.len().to_string()).font(type_::HOME_SECTION_HEAD).color(l.c("text-muted")).ml(10.0).key("home-team-count")),
         )
         .child(rune::spacer())
-        .child(chip_button(l, &format!("+  {NEW_TEAMMATE}")).key("home-new-teammate").on_press(|s: &mut State| {
+        .child(chip_surface(l, NEW_TEAMMATE).key("home-new-teammate")
+            .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))
+                .key("home-new-teammate-plus").a11y_hidden())
+            .child(text(NEW_TEAMMATE).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
+            .on_press(|s: &mut State| {
             crate::people_panel::open(s);
             if crate::pages::is(s, crate::pages::Page::Home) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
@@ -2171,7 +2175,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
         one = one.child(home_team_card(s, l, p, mate, &faces));
     }
     if crate::scout_cards::invite_offer_active(s) {
-        one = one.child(crate::scout_cards::invite_team_tile(l));
+        one = one.child(crate::scout_cards::invite_team_tile(s, l));
     }
     section.child(one)
 }
@@ -2179,8 +2183,7 @@ fn home_team(s: &State, l: &crate::look::controls::Look, p: &Palette) -> El {
 /// `.lc-chipbutton` (shell.css:21846-21876): Home's New teammate, the composer's chip outside the composer -- 36 high,
 /// a pill on `--lc-chip-bg` with its inner ring and top highlight, the icon first (`padding: 0 14px 0 11px; gap: 6px`),
 /// `--lc-chip-text` at 12px on a 14px line, `--lc-chip-bg-hover` under the pointer, a 2px lime ring on focus.
-/// The plus is still typed into the words ("+  New teammate"), not Electron's 13px `plus` icon (HomeTeam.tsx:97):
-/// empty_home_team_tests pins those words on the team's head.
+/// The team's head uses its own 13px plus icon (HomeTeam.tsx:97).
 fn chip_button(l: &crate::look::controls::Look, words: &str) -> El {
     chip_surface(l, words)
         .child(text(words.to_owned()).font(type_::CHIP_BUTTON).color(l.c("chip-text")))
@@ -3076,9 +3079,9 @@ fn board_card(
         }
         let (allow_id, deny_id) = (ask.approval_id.clone(), ask.approval_id.clone());
         let busy = s.approval_replies.contains_key(&ask.approval_id);
-        let allow = crate::look::controls::primary_button(l, ALLOW_ONCE, busy).label(format!("Allow {name} to run this once"))
+        let allow = crate::look::controls::primary_button_wrapped(l, ALLOW_ONCE, busy).label(format!("Allow {name} to run this once"))
             .key(format!("board-allow-{mission_id}"));
-        let deny = crate::look::controls::ghost_button(l, DENY).label(format!("Deny {name} this command"))
+        let deny = crate::look::controls::ghost_button_wrapped(l, DENY).label(format!("Deny {name} this command"))
             .key(format!("board-deny-{mission_id}"));
         if busy {
             // Both answers belong to the same in-flight request, not to the
@@ -3271,9 +3274,9 @@ fn changelog_button(s: &State, l: &crate::look::controls::Look, key: &'static st
 
 fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
     let family = type_::WHATS_NEW_NOTE;
-    let one_ch = rune::text::measure("0", &[], family, None).0;
+    let measure = crate::look::controls::ch_width(family,58.0);
     text(note.to_owned()).key("whats-new-note").font(family).color(l.c("text-secondary"))
-        .self_start().w_full().max_w(58.0 * one_ch).pretty_lines()
+        .self_start().w_full().max_w(measure).pretty_lines()
 }
 
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.

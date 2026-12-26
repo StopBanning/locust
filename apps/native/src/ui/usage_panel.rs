@@ -20,6 +20,7 @@ pub(super) struct Panel {
     pub range: UsageRange,
     pub summary: Option<Result<UsageSummary, String>>,
     readings: Vec<(String, String)>,
+    late_usage_revision: u64,
     body_width: f32,
     pub loading: bool,
     saved: [Option<UsageSummary>; 3],
@@ -107,11 +108,23 @@ fn settle(panel: &mut Panel, (range, result): ReadAnswer) {
 
 pub(super) fn poll(s: &mut State) -> bool {
     let panel = &mut s.usage_panel;
-    if let Some(answer) = panel.read_job.take() {
-        settle(panel, answer);
-        return panel.open;
+    let landed = panel.read_job.take().map(|answer| settle(panel, answer)).is_some();
+    let revision = locust_core::antigravity_usage::late_usage_revision();
+    let fresh = panel.late_usage_revision != revision;
+    panel.late_usage_revision = revision;
+    let mut changed = landed && panel.open;
+    if panel.open && (fresh || landed)
+        && let Some(reading) = locust_core::antigravity_usage::cached_usage_text()
+    {
+        if let Some((_, old)) = panel.readings.iter_mut().find(|(key, _)| key == "antigravity") {
+            if *old != reading { *old = reading; changed = true; }
+        } else {
+            panel.readings.push(("antigravity".into(), reading));
+            panel.readings.sort_by(|a,b| a.0.cmp(&b.0));
+            changed = true;
+        }
     }
-    false
+    changed
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
