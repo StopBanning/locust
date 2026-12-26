@@ -118,7 +118,8 @@ fn a_face_at_rest_asks_for_nothing_and_a_new_activity_still_rebuilds() {
 #[test]
 fn a_moving_face_frames_the_window_once_a_step_however_often_something_else_draws() {
     // The window's host: a frame at each wake the window asks for, and every quarter second one more frame between
-    // them, as a hover or a landing reply draws one. Two seconds of a face stepping 30 times a second.
+    // them, as a hover or a landing reply draws one. Two seconds of a face beside a name, which is drawn on half the
+    // window's beat, 15 times a second (frameBeat.ts:43-51, TeammateBot.tsx:498-499).
     let _engine = locust_core::native::hooks::no_saved_rules();
     let mut rt = window(true);
     let mut clock = 0.0;
@@ -126,7 +127,7 @@ fn a_moving_face_frames_the_window_once_a_step_however_often_something_else_draw
         rt.frame(1.0 / 60.0);
         clock += 1.0 / 60.0;
     }
-    let (start, mut frames) = (clock, 0u32);
+    let (start, mut frames, mut poses, mut last) = (clock, 0u32, 0u32, drawn());
     let mut next_extra = start + 0.25;
     while clock < start + 2.0 {
         let wake = rt.wake_deadline().expect("a moving face asks for its next step");
@@ -135,10 +136,16 @@ fn a_moving_face_frames_the_window_once_a_step_however_often_something_else_draw
         clock += dt;
         rt.frame(dt);
         frames += 1;
+        let pose = drawn();
+        if pose != last {
+            poses += 1;
+            last = pose;
+        }
     }
-    // 60 steps and 8 extra frames, with room; a wake asked from every poll kept each extra frame's chain going.
-    assert!(frames <= 80, "{frames} frames in two seconds");
-    assert!(frames >= 50, "the face still steps: {frames} frames");
+    // 30 steps and 8 extra frames, with room for one of each; a wake asked from every poll kept each extra frame's
+    // chain going, and drew the same pose again.
+    assert!(frames <= 40, "{frames} frames in two seconds");
+    assert!(poses >= 28, "the face still steps: {poses} new poses in {frames} frames");
 }
 
 /// A measure, run by hand (speed-2 notes): the real window, focused, one face moving, framed only when it asks (as a
