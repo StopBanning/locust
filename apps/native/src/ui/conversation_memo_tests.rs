@@ -442,10 +442,12 @@ fn job237_empty_command_and_mention_boundaries_do_not_reuse_the_column(){
     for _ in 0..4{key(&mut rt,rune::Key::Text("x".into()));}
     assert!(rt.state.view_memo.column_hits.get()>0);
     rt.update(|s,_|s.draft.replace_text("x"));rt.frame(TICK);
-    let hits=rt.state.view_memo.column_hits.get();
     key(&mut rt,rune::Key::Backspace);
     assert!(rt.state.draft.text.is_empty());
-    assert_eq!(rt.state.view_memo.column_hits.get(),hits,"empty changes the composer controls; no hit");
+    // Job238 now asks whether the empty transition can reuse the transcript.
+    // The mounted test below compares the real Send, tree and paint across
+    // both directions. Command and mention still must never be reused.
+    let hits=rt.state.view_memo.column_hits.get();
     for ch in ["/","a","b"]{key(&mut rt,rune::Key::Text(ch.into()));}
     // The popup itself may cause an unrelated invalidation. Continue a
     // genuinely unmatched command after its menu has left, to exercise
@@ -459,6 +461,33 @@ fn job237_empty_command_and_mention_boundaries_do_not_reuse_the_column(){
     let hits=rt.state.view_memo.column_hits.get();
     for ch in ["@","a","b"]{key(&mut rt,rune::Key::Text(ch.into()));}
     assert_eq!(rt.state.view_memo.column_hits.get(),hits,"mention draft remains cold");
+}
+
+#[test]
+fn job238_the_first_and_last_letter_rebuild_send_but_keep_the_static_transcript(){
+    #[inline(never)]
+    fn run(cold:bool)->(Vec<Scene>,usize) {
+        let mut s=state(1,cold,"ordinary",true);
+        s.demo=false;s.engine=Some(Kind::Native);
+        s.selected_ready=true;s.route_can_run=true;s.nothing_installed=false;
+        s.browser.initialized=true;s.draft.replace_text("x");
+        let mut rt=mount(s);
+        let send=|rt:&rune::Runtime<State>|rt.elements().into_iter()
+            .find(|e|e.key.as_deref()==Some("send")&&!e.exiting).expect("actual Send");
+        assert!(send(&rt).focusable,"the one letter enables the actual Send");
+        let mut scenes=Vec::new();
+        for n in 0..20 {
+            let empty=n%2==0;
+            key(&mut rt,if empty{rune::Key::Backspace}else{rune::Key::Text("x".into())});
+            assert_eq!(rt.state.draft.text.is_empty(),empty);
+            assert_eq!(send(&rt).focusable,!empty,"real Send follows the first/last letter");
+            scenes.push(scene(&rt));
+        }
+        (scenes,rt.state.view_memo.column_hits.get())
+    }
+    let (cold,_)=run(true);let (kept,hits)=run(false);
+    assert!(kept==cold,"the same whole tree, paint, pages and live registers");
+    assert!(hits>0,"the column can actually be reused across the empty boundary");
 }
 
 #[test]

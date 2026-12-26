@@ -397,7 +397,9 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         || s.edit.editing.is_some() || s.own_commands.ask.is_some()
         || s.cloud_computer.switch || pane.snapshot.turn_metas.iter().any(|m|m.cloud_computer)
         || !s.draft.focused || s.draft.preedit.is_some()
-        || s.draft.text.trim().is_empty() || s.draft.text.trim_start().starts_with(['!','/'])
+        // The actual Send/hint/placeholder are siblings built in thread_view,
+        // not part of this column. Its ordinary edit may cross empty.
+        || s.draft.text.trim_start().starts_with(['!','/'])
         || s.scene_popup!=ComposerScenePopup::None
         || s.draft.text.contains('@')
         || !pane.snapshot.peer_links.is_empty() || !s.workroom_messages.is_empty()
