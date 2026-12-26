@@ -307,3 +307,53 @@ fn job217_tune_run_holds_the_reviewed_route_checks_off_window_and_refuses_a_chan
         else {assert_eq!(card.problem.as_deref(),Some("That teammate’s model changed. Cancel and open /tune again to review it. Nothing was started."));}
     }
 }
+
+// TuneTeammate.tsx:62–64; shell.css:10732–10783. The header uses the
+// common title and muted, one-line name, with a real text × in the close seat.
+#[test]
+fn job233_f_tune_header_uses_dialog_words_and_ink() {
+    let mut card=sample_card("claude");
+    card.teammate_name="A made-up teammate name ".repeat(24);
+    let rt=window(card,None);
+    let l=crate::look::controls::Look::new(true);
+    let title=item(&rt,"tune-title"); let sub=item(&rt,"tune-subtitle");
+    let font=title.text_style.unwrap();
+    assert_eq!((font.size,font.weight,font.tracking),(15.0,600.0,-0.15));
+    assert_eq!(title.text_color,Some(l.c("text-name")));
+    assert_eq!(sub.text_color,Some(l.c("text-muted")));
+    assert!(sub.target[3]<22.0 && sub.target[0]+sub.target[2]<=item(&rt,"tune-close").target[0]);
+    let mark=item(&rt,"tune-close-mark");
+    assert!(mark.text_style.is_some(),"Tune’s close is a text glyph, not the SVG");
+    assert_eq!(mark.text_color,Some(l.c("text-muted")));
+}
+
+// TuneTeammate.tsx:83–103; shell.css:10838–10844,25051–25061,4031–4036.
+#[test]
+fn job233_f_tune_skill_form_uses_input_chrome_and_two_point_label_gaps() {
+    let mut card=sample_card("claude"); card.know_skill_mode=true;
+    card.skill_name.replace_text("sample-skill"); card.skill_desc.replace_text("When checking a sample.");
+    card.skill_body.replace_text("Check the sample.");
+    let mut rt=window(card,None);
+    let l=crate::look::controls::Look::new(true);
+    for key in ["tune-skill-name","tune-skill-desc","tune-skill-body"] {
+        let field=item(&rt,key);let label=item(&rt,&format!("{key}-label"));
+        assert!((field.target[1]-label.target[1]-label.target[3]-2.0).abs()<0.1,"{key} belongs to its own label");
+        assert_eq!(label.text_color,Some(l.c("text-secondary")));
+        let style=label.text_style.unwrap(); assert_eq!(style.family,l.ty.body.family); assert_eq!(style.size,13.0);
+        assert_eq!((field.border,field.fill,field.radius),(l.c("border-card"),l.c("bg-raised"),8.0));
+    }
+    assert_eq!(item(&rt,"tune-skill-name").target[3],34.0);
+    assert_eq!(item(&rt,"tune-skill-desc").target[3],34.0);
+    assert_eq!(item(&rt,"tune-skill-body").target[3],120.0);
+    let text=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("Use instructions instead")).unwrap();
+    assert_eq!(text.text_color,Some(l.c("lime")));
+    rt.update(|s,_|s.tune_card.as_mut().unwrap().skill_desc.replace_text(&"A longer sentence about checking this sample. ".repeat(30)));
+    settle(&mut rt);
+    let grown=item(&rt,"tune-skill-desc").target[3];
+    assert!(grown>34.0 && grown<=88.0,"the description grows to no more than four lines, got {grown}");
+    // No trial is launched. Press the actual switch back to instructions.
+    rt.update(|_,tx|tx.scroll_into_view_in("tune-body","tune-skill-toggle")); settle(&mut rt);
+    press(&mut rt,"tune-skill-toggle");
+    assert!(rt.find("tune-know-input").is_some());
+    assert!(rt.state.compare.active_id.is_none());
+}
