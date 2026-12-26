@@ -332,9 +332,15 @@ fn the_model_pickers_foot_is_the_effort_control_on_the_models_default_level() {
     // No level chosen: the model's default, medium (status.ts defaultEffort).
     assert!(said.iter().any(|t| t == "Medium"), "{said:?}");
     let track = rect(&rt, "effort-scale");
-    let y = track[1] + 10.0;
-    rt.pointer_down(track[0] + stop_position(2, 3), y);
-    rt.pointer_up(track[0] + stop_position(2, 3), y);
+    // The picker fills its slot (RoutePicker.tsx:740–744,
+    // shell.css:14311–14329). The high stop is not on the standalone
+    // panel's 216px track; press the real painted notch in this picker.
+    let high = rect(&rt, "effort-notch-2");
+    let (x, y) = (high[0] + high[2] / 2.0, high[1] + high[3] / 2.0);
+    assert!(x > track[0] + track[2] / 2.0 && x < track[0] + track[2]);
+    assert!(y > track[1] && y < track[1] + track[3]);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
     rt.frame(0.016);
     let pick = rt.state.picks.get(T).expect("a pick for this turn");
     assert_eq!((pick.model.as_str(), pick.effort.as_deref()), ("haiku", Some("high")));
