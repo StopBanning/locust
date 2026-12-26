@@ -565,7 +565,7 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
                         .child(text("DURABLE RECEIPT").key("receipt-title").font(rail).color(l.c("text-muted")))
                         .child(status_badge(&l, text(status_word(r.tag)).key("receipt-tag"), tag_ink)),
                 )
-                .child(text("restored from local ledger").font(type_::COMMAND_NOTE).color(l.c("text-muted"))),
+                .child(text("restored from local ledger").font(rail).color(l.c("text-muted"))),
         )
         .child(
             row().key("receipt-summary").role("button").focusable(true).expanded(open).w_full().px(12.0).pb(8.0).gap(10.0).center_y()

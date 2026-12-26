@@ -216,7 +216,10 @@ fn a_failed_turn_ends_on_the_durable_receipt() {
     assert_eq!(tag.text.as_deref(), Some("Failed"), "shell.css:26156–26180: not capitals");
     assert_eq!(tag.text_color, Some(crate::look::controls::Look::new(true).c("red-text")));
     assert_eq!(find(&d, "receipt-line").text.as_deref(), Some("claude 2.1.322 / opus \u{b7} no checkpoints \u{b7} record readable"));
-    assert!(words(&d).iter().any(|w| w == "restored from local ledger"));
+    // Thread.tsx:763 .lc-rail__meta: 179.41 wide in Electron, the mono face at 11.5.
+    let kept = d.iter().find(|e| e.text.as_deref() == Some("restored from local ledger")).unwrap();
+    let mono = rune::text::advance("restored from local ledger", crate::look::type_::COMMAND_NOTE.mono());
+    assert!((kept.rect[2] - mono).abs() < 1.0 && (mono - 179.41).abs() < 1.0, "{} against {mono}", kept.rect[2]);
     assert!(find(&d, "durable-receipt").rect[1] > d.iter().find(|e| e.text.as_deref() == Some("Claude Code could not start: spawn ENOENT")).unwrap().rect[1]);
 }
 

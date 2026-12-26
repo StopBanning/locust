@@ -140,3 +140,16 @@ fn the_named_home_scene_draws_the_saved_new_chat_model() {
     assert_eq!(crate::group_settings_dialog::current_composer_route(&rt.state)
         .expect("the visible route is usable").model, "gpt-6.1-sol");
 }
+
+#[test]
+fn the_models_list_starts_with_a_teammates_own_agent_only_when_it_has_one() {
+    let mut s = State::default();
+    let mate = |id: &str, runtime: Option<&str>| Teammate {
+        id: id.into(), name: "Wren".into(), role: "Custom".into(), runtime: runtime.map(str::to_owned), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None,
+    };
+    s.teammates = vec![mate("tm_new", None), mate("tm_wren", Some("codex"))];
+    assert_eq!(models_start_with(&s, "tm_wren").as_deref(), Some("tm_wren"));
+    assert_eq!(models_start_with(&s, "tm_new"), None, "it has no agent of its own to ask first");
+    assert_eq!(models_start_with(&s, LEDGER_TARGET), None);
+    assert_eq!(models_start_with(&s, CARRY_TARGET), None);
+}

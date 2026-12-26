@@ -2157,14 +2157,20 @@ fn request_native_thread_models(s: &mut State, request: impl FnOnce(&mut State, 
     true
 }
 
+/// The teammate whose own agent the models list starts with. None lists every agent here alike: for nobody, and for a
+/// teammate with no agent yet, which has none of its own to list first.
+fn models_start_with(s: &State, id: &str) -> Option<String> {
+    let unset = s.teammates.iter().any(|t| t.id == id && t.runtime.is_none());
+    (!unset && id != LEDGER_TARGET && id != CARRY_TARGET).then(|| id.to_owned())
+}
+
 fn request_models(s: &mut State, id: String) {
     // On the native engine the list is this computer's own (models.rs), in the door's words, read off the UI thread.
     let native_list = s.engine == Some(Kind::Native);
     runtime_commands_ui::model_retry_superseded(s);
-    // A teammate with no agent yet has no agent of its own to list first: every agent here, as for nobody.
-    let unset = s.teammates.iter().any(|t| t.id == id && t.runtime.is_none());
+    let own = models_start_with(s, &id);
     s.model_job.request(id, move |id| {
-        let teammate = if unset || id == LEDGER_TARGET || id == CARRY_TARGET { None } else { Some(id.as_str()) };
+        let teammate = own.as_deref();
         let result = if native_list {
             // The teammate's own agent first (its saved model and level), then every other agent installed here, as
             // Electron's RoutePicker lists them: a model of another agent moves this reply there.

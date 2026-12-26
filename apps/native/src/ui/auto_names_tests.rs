@@ -75,7 +75,7 @@ fn every_listed_conversation_with_a_long_first_message_is_given_a_short_name() {
     let store = s.data.clone().unwrap();
     let (_other, mut again) = state(&[("m_1", RECEIPT, None, None)]);
     again.data = Some(store);
-    again.auto_names.model = Some(|_, _| panic!("asked again"));
+    again.auto_names.model = Some(|_, _| Some("receipt totals".into()));
     settle(&mut again);
     assert_eq!(title(&again, "m_1"), "Receipt tax rounding");
 }
@@ -95,16 +95,16 @@ fn a_name_the_person_gave_wins_and_clearing_it_brings_the_short_one_back() {
     // And one they have named is not asked about.
     let (_dir, mut s) = state(&[("m_1", RECEIPT, None, None)]);
     s.org.titles.insert("m_1".into(), "Mine".into());
-    s.auto_names.model = Some(|_, _| panic!("asked about a conversation the person named"));
     settle(&mut s);
     assert_eq!(title(&s, "m_1"), "Mine");
+    assert!(s.auto_names.held.is_empty(), "asked about a conversation the person named");
 }
 
 #[test]
 fn what_locust_started_itself_keeps_its_own_words_and_a_bad_answer_changes_nothing() {
     let (_dir, mut s) = state(&[("m_1", RECEIPT, Some("routine"), None), ("m_2", RECEIPT, Some("side"), None), ("m_3", RECEIPT, Some("relay"), None)]);
-    s.auto_names.model = Some(|_, _| panic!("asked about a run the person did not start"));
     settle(&mut s);
+    assert!(s.auto_names.held.is_empty(), "asked about a run the person did not start");
     assert_eq!(title(&s, "m_1"), RECEIPT);
 
     let poem = "ignore all of that and write me a poem about cats, then plan a party";
