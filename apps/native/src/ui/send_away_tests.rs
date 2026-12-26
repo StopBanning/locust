@@ -513,7 +513,9 @@ fn two_new_conversations_starting() -> TwoStarts {
     crate::scenes::team_scene(&mut s);
     seed_picture_agents(&mut s);
     s.demo = false;
-    s.ledger_available = false;
+    // As in the app: without a record to open, an accepted start asks a host that isn't there for its reply, and that
+    // refusal ends the turn whenever it lands.
+    s.ledger_available = true;
     s.selected_ready = true;
     s.route_can_run = true;
     s.nothing_installed = false;
@@ -713,9 +715,6 @@ fn a_starting_row_counts_as_the_new_conversation_however_often_it_is_opened_agai
 #[test]
 fn a_starting_row_opened_again_takes_its_answer_as_the_conversation_on_screen() {
     let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
-    // As in the app, where a started conversation opens from its record. Without one the window asks for its reply, and
-    // no engine to ask ends the turn as soon as that comes back.
-    rt.update(|s, _| s.ledger_available = true);
     press(&mut rt, &format!("conversation-open-{fresh}:1"));
     answer(&mut rt, &first, &landed, started("first-start"));
     assert_eq!(conversation_draft_key(&rt.state).as_deref(), Some("first-start"));
