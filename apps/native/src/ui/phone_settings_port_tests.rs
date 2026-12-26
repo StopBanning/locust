@@ -84,7 +84,8 @@ fn the_phone_ways_share_one_track_and_the_qr_matches_the_css_square() {
     assert_eq!(qr.radius, radius);
     let shown = words(&rt);
     assert!(shown.contains("On. Scan the code with your phone’s camera"));
-    assert!(shown.contains("The first time, Windows may ask whether Locust can use your network."));
+    assert_eq!(shown.contains("The first time, Windows may ask whether Locust can use your network."), cfg!(target_os = "windows"));
+    assert!(shown.contains("Anyone who scans this code"), "the safety notice remains on every platform");
     assert!(!shown.contains("http://192.168.1.10:47740/#PairPhone123"), "Electron renders the code, not a URL row");
 }
 

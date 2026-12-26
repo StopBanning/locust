@@ -70,4 +70,7 @@ fn job231_empty_project_keeps_its_own_heading_even_without_conversations() {
     rt.update(|s,_| s.sidebar_query.replace_text("not in this project"));
     rt.frame(0.016);
     assert!(rt.elements().iter().any(|e| e.text.as_deref()==Some(NO_MATCH)));
+    let nodes = rt.elements();
+    assert!(nodes.iter().any(|e| !e.exiting && e.key.as_deref()==Some("group-empty-g_test") && e.text.as_deref()==Some(NO_MATCH)));
+    assert!(!nodes.iter().any(|e| !e.exiting && e.text.as_deref()==Some("Nothing in here yet.")));
 }

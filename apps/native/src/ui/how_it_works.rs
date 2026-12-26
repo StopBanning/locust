@@ -84,8 +84,8 @@ pub(crate) const FOLDS: &[(&str, &str, &[&str])] = &[
         "Between teammates",
         &[
             "When a teammate writes to another, the other can answer on their own: Locust starts a run for them with the message as its brief, and their answer starts the sender’s next turn, so it lands in the thread that asked. They keep going while a reply helps finish the work, and stop when one has nothing more to say, or when the budget below is spent.",
-            "Each teammate answers on their own route — their runtime, model and mode, not the sender’s -- which is how two models end up on one piece of work. Switch replies off to make messages wait for you instead.",
-            "A teammate does one thing at a time, so a message that arrives while they are working waits until that run ends. A sender can mark a message urgent when waiting would make it useless -- “stop, I am editing that file” is the case it exists for. Letting that stop the recipient part-way throws away whatever they had in flight, so it is off until you turn it on; their unfinished work stays in their own conversation either way.",
+            "Each teammate answers on their own route — their runtime, model and mode, not the sender’s — which is how two models end up on one piece of work. Switch replies off to make messages wait for you instead.",
+            "A teammate does one thing at a time, so a message that arrives while they are working waits until that run ends. A sender can mark a message urgent when waiting would make it useless — “stop, I am editing that file” is the case it exists for. Letting that stop the recipient part-way throws away whatever they had in flight, so it is off until you turn it on; their unfinished work stays in their own conversation either way.",
         ],
     ),
     (
@@ -214,7 +214,7 @@ pub(crate) const FOLDS: &[(&str, &str, &[&str])] = &[
         "chat-apps",
         "Chat apps",
         &[
-            "Each app is your own: a bot you make in Discord or Telegram, or an app you make in Slack, and its token stays encrypted on this computer. While Locust is open, it keeps one connection out to that app -- Discord’s gateway, Slack’s Socket Mode, or Telegram’s long requests -- so nothing on this computer listens for it. Only the account that paired, by the code or the link, is answered; anyone else who finds the bot is ignored. A message there is your next message to that teammate, on its own model and mode, as if you typed it here, and you see it here too. A card from a turn started there comes to the chat with Allow once and Deny. A message that arrives while Locust is closed starts nothing when it opens: the chat says so, and you send it again.",
+            "Each app is your own: a bot you make in Discord or Telegram, or an app you make in Slack, and its token stays encrypted on this computer. While Locust is open, it keeps one connection out to that app — Discord’s gateway, Slack’s Socket Mode, or Telegram’s long requests — so nothing on this computer listens for it. Only the account that paired, by the code or the link, is answered; anyone else who finds the bot is ignored. A message there is your next message to that teammate, on its own model and mode, as if you typed it here, and you see it here too. A card from a turn started there comes to the chat with Allow once and Deny. A message that arrives while Locust is closed starts nothing when it opens: the chat says so, and you send it again.",
         ],
     ),
     (

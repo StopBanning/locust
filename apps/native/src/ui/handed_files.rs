@@ -635,7 +635,7 @@ fn view_at(s:&State,files:&[HandedFile],refused:&[RefusedFileLine],scope:&str,p:
             "these are not"
         };
         let msg = format!(
-            "Not shown as a file: {} -- a file is handed over by its path on this computer, and {word}.",
+            "Not shown as a file: {} — a file is handed over by its path on this computer, and {word}.",
             paths.join(", ")
         );
         container = container.child(

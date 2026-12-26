@@ -64,6 +64,7 @@ const NIGHT_APPROVALS_LEDE: &str = "Let approvals and questions buzz in quiet ho
 const NIGHT_APPROVALS_LABEL: &str = "Let approvals buzz in quiet hours";
 /// One square of the code, in points.
 const SQUARE: f32 = 4.0;
+#[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_ASKS: &str =
     "The first time, Windows may ask whether Locust can use your network. Choose Allow, on private networks only.";
 
@@ -2449,9 +2450,11 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
     }
 
     if on && mode == PhoneMode::Wifi && let Some(url) = &phone.url {
-        let side = col().grow(1.0).min_w(0.0).gap(8.0)
-            .child(note(&l, WINDOWS_ASKS))
-            .child(note(&l, ANYONE))
+        let side = col().grow(1.0).min_w(0.0).gap(8.0);
+        // PhoneSettings.tsx:217 is specifically a Windows firewall prompt.
+        #[cfg(target_os = "windows")]
+        let side = side.child(note(&l, WINDOWS_ASKS));
+        let side = side.child(note(&l, ANYONE))
             .child(row().child(phone_boxed(&l, "New code", busy)
                 .key("phone-new-code").on_press(new_code)));
         let mut code_row = row().key("phone-pairing").w_full().gap(16.0).pt(12.0).flex_wrap().items_start();

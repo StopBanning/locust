@@ -1808,8 +1808,10 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
     let provisional = || {
         let label = send_away::phase_id(s).and_then(|id| send_away::shown_start_label(s, id));
+        let at = send_away::started_at(s).map(Cow::Borrowed)
+            .unwrap_or_else(|| Cow::Owned(chrono::Utc::now().to_rfc3339()));
         locust_core::thread_view::live_line_starting(
-            &[], true, &chrono::Utc::now().to_rfc3339(), false, label.as_deref(),
+            &[], true, &at, false, label.as_deref(),
         ).map(Cow::Owned)
     };
     // App.tsx:5827–5843 (3f8b2e0b2): a follow-up gets a provisional line

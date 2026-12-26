@@ -1847,7 +1847,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if cloud_count > 0 {
         places = places.child(
             pinned_place(&l, &crate::look::icons::CLOUD, "Cloud tasks",
-                "Cloud tasks -- what Codex Cloud is doing, or did, for this folder", cloud_count, "cloud-tasks",
+                "Cloud tasks — what Codex Cloud is doing, or did, for this folder", cloud_count, "cloud-tasks",
                 crate::cloud_tasks::open_from_sidebar),
         );
     }
@@ -1856,7 +1856,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let live = crate::background_runs::live_count(&s.background_runs.runs);
         places = places.child(
             pinned_place(&l, &crate::look::icons::CLOCK, "In the background",
-                "In the background -- Claude turns that keep going if you close Locust", live, "background",
+                "In the background — Claude turns that keep going if you close Locust", live, "background",
                 open_background),
         );
     }
@@ -1865,7 +1865,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     if benchmarks > 0 {
         places = places.child(
             pinned_place(&l, &crate::look::icons::TARGET, "Benchmarks",
-                "Benchmarks -- every comparison you ran again, and which model leads it", benchmarks, "benchmarks",
+                "Benchmarks — every comparison you ran again, and which model leads it", benchmarks, "benchmarks",
                 crate::benchmarks_panel::open),
         );
     }
@@ -2188,7 +2188,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 if !folded {
                     if in_group.is_empty() {
                         recent = recent.child(
-                            text("Nothing in here yet.")
+                            text(if s.sidebar_query.text.trim().is_empty() { "Nothing in here yet." } else { NO_MATCH })
                                 .font(type_::LABEL)
                                 .color(p.muted)
                                 .w_full()

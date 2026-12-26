@@ -2429,6 +2429,9 @@ fn composer_status(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let working = locust_core::thread_view::sweep_text("working");
+    // The engine's ordinary Green progress can be prefixed with the teammate's name.
+    // The live row already speaks for that run. Preserve every error/refusal.
+    if s.status_tone == StatusTone::Green && words == working { return None; }
     let said = (!s.status.trim().is_empty() && s.status != LOADING_CONVERSATION && s.status != "Ready" && s.status != working)
         .then_some(s.status.as_str())?;
     Some(status_line(said, p.status(s.status_tone)))

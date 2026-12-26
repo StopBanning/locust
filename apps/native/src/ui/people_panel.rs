@@ -815,8 +815,13 @@ fn model_row(s: &State, p: &Palette) -> El {
     let label = route.as_ref().map(|r| {
         let name = catalog.into_iter().flatten().filter(|a| a.runtime == r.runtime)
             .flat_map(|a| &a.models).find(|m| m.id == r.model).map(|m|m.name.clone())
-            .unwrap_or_else(|| model_fallback_name(&r.model));
-        format!("{} / {}", engine::runtime_name(&r.runtime), name)
+            .unwrap_or_else(|| if r.model == "account-default" { "Account default".to_owned() } else { model_fallback_name(&r.model) });
+        // routeName.ts:216–226 spells the account-default sentinel as the runtime alone.
+        if r.model == "account-default" {
+            locust_core::teammate_tooltip::route_chrome(&r.runtime, &r.model, "Account default", " / ")
+        } else {
+            format!("{} / {}", engine::runtime_name(&r.runtime), name)
+        }
     }).unwrap_or_else(|| "The chat box’s, when they start".into());
     // The account first, when the route names one (`accountName(shownRoute.account) · `).
     let account = route.as_ref().and_then(|r| r.account.as_deref()).map(|id| {
