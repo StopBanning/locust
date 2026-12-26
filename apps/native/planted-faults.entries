@@ -1,0 +1,32 @@
+src/main.rs|||    if goes_home { pages::show_without_draft(s, pages::Page::Home); } ==>     if goes_home { home_panel::show_home(s); }
+src/composer/queue_store.rs|||fn key_from_file(key: &str) -> String { key.replace(NOBODY.1, NOBODY.0) } ==> fn key_from_file(key: &str) -> String { key.to_owned() }
+src/main.rs|||        if pick.model != locust_core::models::ACCOUNT_DEFAULT { header.model = Some(pick.model.clone()); } ==> 
+src/ui/terminal_panel.rs|||        if s.terminal.tabs.get(s.terminal.active).is_some_and(|t|std::sync::Arc::ptr_eq(&screen,&t.screen)){ ==>         if s.terminal.tabs.get(s.terminal.active).is_some(){let _=&screen;
+../../vendor/rune/crates/rune/src/runtime/input/focus.rs|||                && !self.focused_index().is_some_and(|i| self.nodes[i].focus.selection_action) ==> 
+../../vendor/rune/crates/rune/src/runtime/input/focus.rs|||            if !ev.mods.shift ==>             if true
+src/main.rs|||            pages::Page::Home => nobody(), ==>             pages::Page::Home => s.teammates.first().unwrap_or_else(|| nobody()),
+src/main.rs|||                let teammate = if teammate.id == LEDGER_TARGET { ==>                 let teammate = if false {
+src/main.rs|||        if teammate_id == LEDGER_TARGET { ==>         if false {
+src/main.rs|||id == LEDGER_TARGET && s.ledger.is_none() && pages::is(s, pages::Page::Conversation) ==> false
+src/main.rs|||    home_panel::history_landed(s); ==>     
+src/main.rs|||    let unset = s.teammates.iter().any(|t| t.id == id && t.runtime.is_none()); ==>     let unset = false;
+src/main.rs|||    let runtime = teammate.runtime.as_deref().unwrap_or_else(|| default_composer_runtime(s)); ==>     let runtime = teammate.runtime.as_deref()?;
+src/ui/thread_view.rs|||        || composer_target(s).is_some_and(|target| target.ledger.is_none()); ==>         || false;
+src/ui/home_panel.rs|||    s.home.away_waits = s.recent.is_empty(); ==>     s.home.away_waits = false;
+src/ui/auto_names.rs|||None | Some("mcp")) ==> None)
+src/ui/auto_names.rs|||            s.auto_names.passed.insert(root); ==>             let _ = root;
+src/ui/auto_names.rs|||        if held_for(mission, &s.org.titles).is_some() || s.auto_names.passed.contains(root) { ==>         if s.auto_names.passed.contains(root) {
+src/ui/sidebar.rs|||        .chain(crate::auto_names::first_line(s, item)) ==> 
+src/main.rs|||        auto_names::look(s); ==> 
+src/ui/agents_section.rs|||    } else if !npm && !running && let Some(line) = agents::install_line(&f.id, npm) { ==>     } else if false && !npm && !running && let Some(line) = agents::install_line(&f.id, npm) {
+src/ui/agents_section.rs|||filter(|(f, status)| status.tag == "NOT INSTALLED" && agents::waits_for_npm(&f.id, npm)) ==> filter(|(f, status)| status.tag == "NOT INSTALLED" && !npm)
+src/ui/agents_section.rs|||    let npm_missing = agents::waits_for_npm(&f.id, npm); ==>     let npm_missing = !npm;
+src/ui/reply_page_ui.rs|||                    stage = stage.max_h(high * 0.7); ==>                     let _ = high;
+core/src/route_at_start.rs|||    "apple", ==> 
+src/ui/messages.rs|||items.iter().rposition(|item| matches!(item, ledger::Item::Note { text, .. } if text == said)) ==> items.iter().position(|item| matches!(item, ledger::Item::Note { text, .. } if text == said))
+src/ui/free_offer.rs|||if pane.snapshot.busy_note.is_some() && next.is_some() { ==> if false && next.is_some() {
+core/src/ledger.rs|||reader.transcript.events.values().rev().find_map(|event| { ==> reader.transcript.events.values().find_map(|event| {
+core/src/ledger.rs|||code.ends_with(".provider_busy.runtime_error")) { ==> code.ends_with(".runtime_error")) {
+core/src/native.rs|||.filter(|receipt|receipt["data"]["runtime"]==expected_runtime) ==> .filter(|_receipt|{let _=&expected_runtime;true})
+src/ui/reply_actions.rs|||card.pr(right + width + gap) ==> card.pr(gap)
+core/src/checkpoint_retention.rs|||            if let Some(id)=hold.mission.as_ref(){protected_turns.insert(id.clone());} ==> 
