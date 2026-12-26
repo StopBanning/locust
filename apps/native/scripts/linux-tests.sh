@@ -35,13 +35,45 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$list"
 echo "linux-tests: $list names ${#names[@]} tests, which are not run"
 
+# GitHub ends a job at its own limit, and when the machine has stopped answering it keeps no log, so nobody learns which
+# test it was (26 Dec). End it here first, while its name can still be written: at LINUX_TESTS_MINUTES after this script
+# began, or when the machine is nearly out of memory. Every five minutes the memory and disk left go in the log.
+watch_the_machine() {
+  # A failed look (a program that ended meanwhile, a pipe closed early) must not end the watch.
+  set +e +u +o pipefail
+  local limit=$(( ${LINUX_TESTS_MINUTES:-50} * 60 )) low=${LINUX_TESTS_LOW_MB:-700} said=0 free why biggest
+  while sleep 10; do
+    free=$(awk '/^MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+    why=""
+    [ "$SECONDS" -ge "$limit" ] && why="$((SECONDS / 60)) minutes have passed"
+    [ "$free" -lt "$low" ] && why="only $free MB of memory is left"
+    if [ -n "$why" ]; then
+      echo "linux-tests: STOPPED: $why. The largest programs (KB, id, age, command):"
+      ps -eo rss,pid,etime,args --sort=-rss | head -12 | cut -c1-200
+      # The test program itself: what it had printed names the tests still running ("running for over 60 seconds").
+      biggest=$(ps -eo rss=,pid=,args= --sort=-rss | awk '$3 ~ /\/(out|deps)\/locust_(core|native)-/ { print $2; exit }')
+      if [ -n "$biggest" ]; then
+        for task in /proc/"$biggest"/task/*; do echo "  thread: $(cat "$task/comm" 2> /dev/null) $(cat "$task/wchan" 2> /dev/null)"; done | sort | uniq -c
+        kill -KILL "$biggest"
+      fi
+      sleep 30
+    elif [ $((SECONDS / 300)) -gt "$said" ]; then
+      said=$((SECONDS / 300))
+      echo "linux-tests: $((SECONDS / 60)) minutes, $free MB of memory and $(df -m --output=avail . | tail -1 | tr -d ' ') MB of disk left"
+    fi
+  done
+}
+watch_the_machine &
+watcher=$!
+trap 'kill "$watcher" 2> /dev/null || true' EXIT
+
 # Tests build the window with its test tooling (the `tooling` feature, round 32).
 features=(--features locust-native/tooling)
 cargo test --workspace "${features[@]}" --no-run
 
 # Every name on the list must still be a test.
 all="$(mktemp)"
-trap 'rm -f "$all"' EXIT
+trap 'rm -f "$all"; kill "$watcher" 2> /dev/null || true' EXIT
 cargo test --workspace "${features[@]}" -q -- --list --format terse 2> /dev/null | sed -n 's/: test$//p' | sort -u > "$all"
 if [ ! -s "$all" ]; then
   echo "linux-tests: cargo test -- --list listed no tests"
@@ -67,6 +99,7 @@ set +e
 cargo test --workspace "${features[@]}" --no-fail-fast -- --exact "${skips[@]}"
 status=$?
 set -e
+kill "$watcher" 2> /dev/null || true
 if [ "$status" -ne 0 ]; then
   echo "linux-tests: FAILED: a test not on $list failed (cargo test exit $status); its name is under failures: above"
   exit "$status"
