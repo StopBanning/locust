@@ -104,7 +104,7 @@ fn attachment(keyboard: bool) {
     activate(&mut rt, "plus-attach", keyboard);
     let (kind, options) = rt.file_dialog().expect("actual picker request");
     assert_eq!(kind, rune::FileDialogKind::Open);
-    assert_eq!(options.directory.unwrap().canonicalize().unwrap(), dirs.0.join("work").canonicalize().unwrap());
+    assert_eq!(options.directory.as_ref().unwrap().canonicalize().unwrap(), dirs.0.join("work").canonicalize().unwrap());
     rt.resolve_file_dialog(Some(picked.clone())).unwrap();
     rt.frame(0.0);
     pump(&mut rt, "the copied attachment", |s| !s.attaching);
