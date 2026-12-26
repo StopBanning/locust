@@ -320,6 +320,23 @@ fn job235_room_steps_and_file_press_use_only_the_answer_owner() {
     rt.frame(0.016);
     assert!(rt.state.file_view.is_none(),"Electron RoomScreen has no OpenFile callback");
     assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("made up reveal refusal")&&e.path.starts_with(&own.path)),"the actual refused Show says why within its own answer");
+    let clipboard=rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let copy=rt.elements().into_iter().find(|e|e.role=="button"&&e.label.as_deref()==Some("Copy shared.txt")&&e.path.starts_with(&format!("{}/",own.path))).expect("the same answer's Copy");
+    let [x,y,w,h]=copy.rect;
+    rt.pointer_down(x+w/2.0,y+h/2.0);rt.pointer_up(x+w/2.0,y+h/2.0);rt.frame(0.016);
+    rt.update(|s,tx|crate::handed_files::wait_for_file_actions_test(s,tx));
+    let (send,answer)=std::sync::mpsc::channel();
+    rt.update(|_,tx|tx.read_clipboard(move |_:&mut State,content,_|{send.send(content.text().to_owned()).unwrap();}));
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    let copied=loop{
+        rt.frame(0.016);
+        if let Ok(words)=answer.try_recv(){break words;}
+        assert!(std::time::Instant::now()<until,"the ordered clipboard answer never landed");
+        std::thread::yield_now();
+    };
+    assert_eq!(copied,"Only answer 0 owns this file.");
+    assert!(received.try_recv().is_err(),"Copy never also calls Show");
 }
 
 #[test]
