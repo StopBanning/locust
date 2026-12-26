@@ -703,6 +703,7 @@ fn job235_home_work_sample(rt: &mut Runtime<State>) -> [HomeWorkWakes; 3] {
         if next > finish { break; }
         let duration = next - rt.clock;
         let loop_due = rt.wake_audit_deadlines()[2].is_some_and(|at| at <= next + 1e-8);
+        let band_wake = rt.state.band_wake;
         let (_, requests) = frame(rt, duration);
         let after = phase(rt);
         // 46%–100% is the exact stationary interval (shell.css:5495–5500).
@@ -720,8 +721,12 @@ fn job235_home_work_sample(rt: &mut Runtime<State>) -> [HomeWorkWakes; 3] {
         previous = signature;
         c.stage += source_count(&requests, "bot_stage.rs");
         // The real band request comes from poll_visual_tail in main.rs.
-        c.shimmer += requests.iter().filter(|(source,_,paint,delay)|
-            source.ends_with("main.rs") && *paint && delay.as_secs_f64() <= 0.050001).count();
+        if rt.state.band_wake.is_some() && rt.state.band_wake != band_wake {
+            assert!(requests.iter().any(|(source,_,paint,delay)|
+                source.ends_with("main.rs") && *paint && delay.as_secs_f64() <= 0.050001),
+                "the band's new stepped deadline must actually be asked");
+            c.shimmer += 1;
+        }
         c.loop_deadlines += usize::from(loop_due);
         c.span += duration;
         before = after;
