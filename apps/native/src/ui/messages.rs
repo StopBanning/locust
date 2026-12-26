@@ -117,15 +117,19 @@ pub(crate) fn thread_note_of(said: El, p: &Palette) -> El {
 }
 fn thread_note_rule(said:El,p:&Palette,dashed:bool)->El{
     let l=crate::look::controls::Look::of(p);
-    // Rune's dashed border is a whole ring, not a per-side rule. Give
-    // the dashed note the identical transparent two-point layout edge;
-    // paint the dashed rule only in its two-point strip, never around
-    // the note's other three sides.
+    // Rune's dashed border is a whole ring, not a per-side rule. A
+    // pinned child starts inside a layout border, so for the dashed
+    // note reserve that same two-point edge in the padding instead.
+    // The two-point strip then starts at the actual left edge.
     let rule=dashed.then(||el().key("group-leave-dashed-rule").w(2.0).pin(Some(0.0),Some(0.0),None,Some(0.0))
         .border(2.0,l.c("border-button")).border_dash(6.0,4.0).a11y_hidden());
-    row().max_w(640.0).py(2.0).pl(10.0)
-        .border_sides([0.0,0.0,0.0,2.0],if dashed{Color::TRANSPARENT}else{l.c("border-button")})
-        .border_layout().role("note").children(rule).child(said.shrink())
+    let note=row().max_w(640.0).py(2.0);
+    let note=if dashed {
+        note.pl(12.0)
+    } else {
+        note.pl(10.0).border_sides([0.0,0.0,0.0,2.0],l.c("border-button")).border_layout()
+    };
+    note.role("note").children(rule).child(said.shrink())
 }
 
 /// First turn's origin, displayed with the shown run's own mode. Electron
@@ -2785,7 +2789,7 @@ mod tests {
         assert!(join.rect[2]<=640.5&&leave.rect[2]<=640.5);
         assert!((said.rect[0]-join.rect[0]-12.0).abs()<0.6&& (said.rect[1]-join.rect[1]-2.0).abs()<0.6);
         assert_eq!(said.text_style.unwrap().size,type_::BODY.size);
-        assert!((rule.rect[0]-leave.rect[0]).abs()<0.6&& (rule.rect[2]-2.0).abs()<0.6);
+        assert!((rule.rect[0]-leave.rect[0]).abs()<0.6&& (rule.rect[2]-2.0).abs()<0.6, "left strip {:?}, note {:?}", rule.rect, leave.rect);
         assert!(rt.instances.iter().any(|i|i.params[1]==rune::render::KIND_DASHED&&i.rect.iter().zip(rule.rect).all(|(a,b)|(a-b).abs()<0.6)));
         let (x,y)=rt.find("group-join-toggle-0").unwrap();
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);rt.settle_all();rt.frame(0.016);

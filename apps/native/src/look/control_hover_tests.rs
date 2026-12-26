@@ -351,13 +351,16 @@ fn job231_the_primary_has_the_transparent_layout_edge_and_point_38_disabled_ink(
 fn job231_board_controls_grow_only_when_their_own_words_need_to_wrap(){
     let mut rt=Runtime::new((),|_,_|{
         let l=Look::new(true);
-        col().w(125.0).gap(5.0)
+        // Rune fills the root with the window; measure the actual narrow
+        // card nested inside it, not a nominal width applied to the root.
+        row().child(col().key("board-card").w(125.0).gap(5.0)
             .child(primary_button_wrapped(&l,"A very long unbrokenlabelwhichmustwrap",false).key("board-primary"))
             .child(ghost_button_wrapped(&l,"A very long unbrokenlabelwhichmustwrap").key("board-ghost"))
-            .child(primary_button_wrapped(&l,"OK",false).key("board-short"))
+            .child(primary_button_wrapped(&l,"OK",false).key("board-short")))
     },(300.0,500.0),Env::new(true,1.0));
     rt.frame(0.016);rt.settle_all();rt.frame(0.016);
     let find=|key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    assert_eq!(find("board-card").rect[2],125.0);
     for key in ["board-primary","board-ghost"] {
         let b=find(key);
         assert!(b.rect[2]<=125.5&&b.rect[3]>32.5,"{key} {:?}",b.rect);
