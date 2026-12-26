@@ -708,7 +708,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // shell.css:8624–8625 and tokens.css:577–578: keep the clear 12px above the
         // composer as well as the 16px under the chip row.
-        let mut composer_stack = col().key("composer-column").w_full().gap(8.0).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
+        let mut composer_stack = col().key("composer-column").w_full().gap(COMPOSER_ROW_GAP).px(COMPOSER_GUTTER).pt(12.0).pb(16.0);
 
         composer_stack = composer_stack.children(crate::voice_panel::call_notices(s, p));
         composer_stack = composer_stack.children(crate::home_panel::workspace_notice_view(s,p));
@@ -1152,7 +1152,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         if !s.tagged.is_empty() { composer_stack = apart(|| {
             // Composer.tsx:2144–2165; shell.css:13789–13814.
-            let mut tags = row().w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0)
+            let mut tags = row().w_full().gap(l.t.px("space-2")).px(12.0).pt(8.0).mb(-COMPOSER_ROW_GAP)
                 .flex_wrap().center_y().role("group").label("Tagged");
             for id in &s.tagged {
                 let name = s
@@ -1194,7 +1194,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // anywhere in the tile's last 24 points, as tall as the tile, and lights up alone.
         if !s.attached.is_empty() { composer_stack = apart(|| {
             let mut chips = row().gap(l.t.px("space-2")).flex_wrap().w_full()
-                .px(l.t.px("space-2")).pb(l.t.px("space-2")).key("composer-attachments").role("group")
+                .px(l.t.px("space-2")).mb(l.t.px("space-2") - COMPOSER_ROW_GAP).key("composer-attachments").role("group")
                 .label(format!("{} attached", composer::attachment_label(s.attached.len())));
             for (at, path) in s.attached.iter().enumerate() {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
@@ -2591,6 +2591,10 @@ fn status_line(said: &str, color: Color) -> El {
         .child(text(said.to_owned()).font(type_::LABEL).color(color)
             .grow(1.0).min_w(0.0).shrink().wrap_anywhere().selectable(true))
 }
+
+/// The room between two rows over the message box. Electron's rows each bring their own margin instead
+/// (shell.css:13789-13821), so a row with a smaller one gives the rest back.
+const COMPOSER_ROW_GAP: f32 = 8.0;
 
 // Composer.tsx:1822–1829 and shell.css:8624–8651 (c29efbfd1): the notice
 // and message box share one centered, bounded composer column.
