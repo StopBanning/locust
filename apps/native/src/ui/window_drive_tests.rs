@@ -8262,3 +8262,6 @@ mod window_drive_first_hour_232_tests;
 
 #[path = "job241_c1_walk_tests.rs"]
 mod job241_c1_walk_tests;
+
+#[path = "job241_c2_tasks.rs"]
+mod job241_c2_tasks;
