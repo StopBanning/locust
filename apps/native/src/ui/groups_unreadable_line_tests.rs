@@ -5,7 +5,9 @@ use super::*;
 
 /// A profile with one conversation in it; `files` are written into this profile's own folder before it is read.
 fn sidebar_from(files: &[(&str, &str)]) -> (String, State) {
-    let temp = std::env::temp_dir().join(format!("locust-sb-unreadable-line-{}-{}", std::process::id(), files.len() + files.iter().map(|(n, b)| n.len() + b.len()).sum::<usize>()));
+    // A folder for each call: two tests with the same files run at once in one program.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let temp = std::env::temp_dir().join(format!("locust-sb-unreadable-line-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&temp);
     let (electron, native) = (temp.join("electron"), temp.join("native"));
     std::fs::create_dir_all(&electron).unwrap();
