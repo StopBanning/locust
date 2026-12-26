@@ -1516,9 +1516,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if !rs.is_empty() {
             tail = tail.child(list);
         }
-        // The note is a direct child of the screen in Electron, unlike the card with its
-        // space-7 side margins (AutomationsScreen.tsx:481–490, shell.css:11605–11612,17474–17478).
-        body = body.child(tail.child(login_note(s, p).mx(-shelf_inset)));
+        // Electron's screen note has no side margin (shell.css:11605–11612),
+        // unlike the list (17474–17478). Job232 seats it on the same inset
+        // instead of against the sidebar; the vertical gap is unchanged.
+        body = body.child(tail.child(login_note(s, p)));
     }
     col()
         .key("routines-shelf")
@@ -1635,6 +1636,7 @@ fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder]
     let mut name_col = col()
         .key(format!("routine-name-{id}"))
         .gap(2.0)
+        .mt((32.0-control.line_px())/2.0)
         .grow(1.0)
         .min_w(0.0)
         .child(text(name.clone()).key(format!("routine-title-{id}")).help(steps).font(control).color(l.c("text-name")).truncate())
@@ -1661,6 +1663,7 @@ fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder]
     let when = crate::routines::schedule::summary(r, chrono::Local::now()).unwrap_or_else(|| "no schedule".to_owned());
     let chip = row()
         .key(format!("routine-sched-{id}"))
+        .mt((32.0-description.mono().line_px()-6.0)/2.0)
         .center_y()
         .px(l.t.px("space-2"))
         .py(2.0)
@@ -1758,7 +1761,9 @@ fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder]
     }
     let mut line = row().key(format!("routine-line-{id}")).w_full().gap(gap).items_start();
     if owner.is_some() {
-        line = line.child(face.mt(1.0));
+        // First line, not the centre of the whole (possibly multi-line)
+        // name column. Centre all the first-line seats against Run's 32.
+        line = line.child(face.mt((32.0-22.0)/2.0));
     }
     line = line.child(name_col).child(chip).child(run_button).child(actions);
     let mut card = col()
