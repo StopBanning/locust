@@ -167,7 +167,7 @@ mod live {
 fn tail_rule_is_a_laid_out_box_without_a_text_or_accessibility_byte() {
     use crate::{Color, Env, Runtime, render::KIND_RECT, text};
     let mut rt = Runtime::new((), |_,_| text("words")
-        .inline_tail_rule(7.0,2.0,1.5,Color::rgb(0.1,0.9,0.2))
+        .inline_tail_rule(7.0,2.0,1.5,Color{r:0.1,g:0.9,b:0.2,a:1.0})
         .w_full(), (200.0,100.0),Env::new(true,1.0));
     rt.frame(0.0);
     let mark:Vec<_>=rt.instances.iter().filter(|i| i.params[1]==KIND_RECT && (i.rect[2]-7.0).abs()<0.1 && (i.rect[3]-1.5).abs()<0.1).collect();
