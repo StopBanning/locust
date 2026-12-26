@@ -3223,6 +3223,86 @@ mod tests {
         rt
     }
 
+    // RoomScreen.tsx:1003–1015,1235–1292; shell.css:4270–4293,
+    // 4465–4470 and 4651–4694. Both themes and both window widths;
+    // actual seats, text ink, grouping and a real Reply press.
+    #[test]
+    fn job234_room_post_bubble_and_answers_are_conversation_geometry() {
+        let near=|a:f32,b:f32,what:&str|assert!((a-b).abs()<1.0,"{what}: {a} versus {b}");
+        for dark in [true,false] {
+            for size in [(1120.0,720.0),(1440.0,900.0)] {
+                for columns in [false,true] {
+                    let mut s=State::default();
+                    s.teammates=vec![tm("tm_wren","Wren"),tm("tm_pip","Pip")];
+                    crate::pages::show(&mut s,crate::pages::Page::Rooms);
+                    s.rooms.active=RoomView::Room("r".into());
+                    s.rooms.rooms=vec![PublicRoom{
+                        room_id:"r".into(),name:"Room".into(),teammate_ids:vec!["tm_wren".into(),"tm_pip".into()],
+                        created_at:"2026-09-27T05:00:00.000Z".into(),tasks:vec![],
+                        posts:vec![RoomPost{post_id:"post".into(),
+                            text:"A sufficiently long question about the comparison, with a second sentence to show the wrapping width. ".repeat(3),
+                            at:"2026-09-27T05:01:00.000Z".into(),missions:BTreeMap::from([("tm_wren".into(),"m1".into()),("tm_pip".into(),"m2".into())]),
+                            queued:vec![],starting:vec![],refused:BTreeMap::new(),to:vec!["tm_wren".into(),"tm_pip".into()]}],
+                    }];
+                    let mut earlier=tr("Pip answered first.","completed");
+                    earlier.started_at="2026-09-27T05:01:01.000Z".into();
+                    let mut later=tr("Wren answered second.","completed");
+                    later.started_at="2026-09-27T05:01:02.000Z".into();
+                    s.rooms.transcripts=HashMap::from([("m1".into(),later),("m2".into(),earlier)]);
+                    s.rooms.side_by_side=columns;
+                    let mut rt=Box::new(Runtime::new(s,move |s,_|view(s,&Palette::new(dark)),size,Env::new(dark,1.0)));
+                    rt.frame(0.0);rt.frame(0.016);
+                    let l=Look::new(dark);
+                    let post=job107_item(&rt,"room-post-post");
+                    let bubble=job107_item(&rt,"room-post-you-post");
+                    let words=job107_item(&rt,"room-post-words-post");
+                    let caption=job107_item(&rt,"room-post-caption-post");
+                    let counts=job107_item(&rt,"room-post-time-post");
+                    assert_eq!(post.fill,rune::Color::TRANSPARENT);
+                    assert_eq!(post.border_width,0.0);
+                    near(bubble.rect[2],post.rect[2]*0.70,"70% cap");
+                    near(bubble.rect[0]+bubble.rect[2],post.rect[0]+post.rect[2],"at right");
+                    near(words.rect[0]-bubble.rect[0],8.0,"horizontal bubble pad");
+                    near(words.rect[1]-bubble.rect[1],6.0,"top bubble pad");
+                    near(bubble.rect[1]+bubble.rect[3]-caption.rect[1]-caption.rect[3],6.0,"bottom bubble pad");
+                    near(caption.rect[1]-words.rect[1]-words.rect[3],2.0,"caption gap");
+                    near(bubble.radius,10.0,"radius card");
+                    assert_eq!(bubble.fill,Palette::new(dark).your_bubble);
+                    assert_eq!(caption.text_style.unwrap().size,11.5);
+                    assert_eq!(caption.text_color,Some(l.c("text-muted")));
+                    assert!(caption.text.as_deref().unwrap().starts_with("To Wren and Pip · "));
+                    near(caption.rect[0]+caption.rect[2],bubble.rect[0]+bubble.rect[2]-8.0,"caption at trailing edge");
+                    assert_eq!(counts.text.as_deref(),Some("2 asked · all answered"));
+                    let pip=job107_item(&rt,"room-answer-post-tm_pip");
+                    let wren=job107_item(&rt,"room-answer-post-tm_wren");
+                    assert_eq!(pip.fill,rune::Color::TRANSPARENT);
+                    assert_eq!(pip.border,l.c("border-hairline"));
+                    let face=job107_item(&rt,"room-answer-face-post-tm_pip");
+                    let route=job107_item(&rt,"room-answer-route-post-tm_pip");
+                    let acts=job107_item(&rt,"room-answer-actions-post-tm_pip");
+                    near(face.rect[2],30.0,"answer face");
+                    near(face.rect[3],30.0,"answer face height");
+                    near(face.rect[0]-pip.rect[0],7.0,"one rule and 6px inset");
+                    assert_eq!(route.text_style.unwrap().size,11.5);
+                    assert_eq!(route.text_color,Some(l.c("text-muted")));
+                    assert!(route.rect[0]>=face.rect[0]+face.rect[2]);
+                    assert!(acts.rect[0]+acts.rect[2]<=pip.rect[0]+pip.rect[2]+1.0,"actions stay in answer");
+                    if columns {
+                        near(wren.rect[0]-pip.rect[0]-pip.rect[2],16.0,"column gap");
+                        near(wren.rect[1],pip.rect[1],"parallel answers");
+                        assert!(pip.rect[2]>=320.0);
+                        assert!(acts.rect[1]>=face.rect[1]+face.rect[3]);
+                    }else {
+                        near(wren.rect[1]-pip.rect[1]-pip.rect[3],16.0,"stack gap");
+                    }
+                    // Real press must retain the same addressed composer road.
+                    job107_press(&mut rt,"room-answer-reply-post-tm_pip");
+                    assert_eq!(rt.state.rooms.ask_to,vec!["tm_pip".to_owned()]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn job222_room_draws_uncertain_member_as_held_not_waiting(){
         let room=PublicRoom{
