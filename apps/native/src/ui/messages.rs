@@ -427,13 +427,19 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
 /// The recorded bodies of code, diagrams and tables are as settled as
 /// plain prose. Pictures, live pages and math still have other owners.
 fn static_reply_words(words:&str)->bool {
-    if words.contains("![") || !locust_core::reply_pictures::reply_picture_links(words).is_empty() {
+    if !locust_core::reply_pictures::reply_picture_links(words).is_empty() {
+        return false;
+    }
+    // The local image hook scans literal inline image syntax even in code
+    // (step_pictures::reply_pictures). Do not retain a reply if that reader
+    // could run. Rust's vec![...] alone, however, is not a picture source.
+    if locust_core::invariants::regex(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?").is_match(words) {
         return false;
     }
     // A code block may contain Rust generics, HTML fragments or shell
     // variables without being a live page or a rendered equation.
     let mut fenced=crate::markdown_prep::Fenced::default();
-    if words.lines().any(|line| !fenced.holds(line) && (line.contains('$') || line.contains('<'))) {
+    if words.lines().any(|line| !fenced.holds(line) && (line.contains("![") || line.contains('$') || line.contains('<'))) {
         return false;
     }
     if words.contains('<') {

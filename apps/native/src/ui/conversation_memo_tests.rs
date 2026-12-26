@@ -135,10 +135,23 @@ fn job238_finished_command_reuses_and_its_fold_remains_live(){
     assert!(compare_frames(1,"command",false)>=10);
     let mut rt=window(1,false,"command",true);
     for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
-    let fold=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|k.starts_with("fold/")&&k.contains("/group/"))).unwrap().key.unwrap();
-    press(&mut rt,&fold);
-    let command=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|k.ends_with("/command-0"))).unwrap().key.unwrap();
-    press(&mut rt,&command);
+    let fold=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="button"
+        && e.key.as_deref().is_some_and(|k|k.starts_with("fold/")&&k.contains("/group/"))).unwrap().key.unwrap();
+    rt.update(|_,tx|tx.scroll_into_view_in("messages",fold.clone()));for _ in 0..8{rt.frame(0.033);}
+    press(&mut rt,&fold);for _ in 0..8{rt.frame(0.033);}
+    let title=rt.elements().into_iter().find(|e|!e.exiting
+        && e.key.as_deref().is_some_and(|k|k.ends_with("/command-0/command"))).expect("the real command heading");
+    let command=title.key.unwrap().strip_suffix("/command").unwrap().to_owned();
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.role=="button"&&e.key.as_deref()==Some(&command)&&e.expanded==Some(false)),
+        "the command's own closed disclosure, not its surrounding group");
+    rt.update(|_,tx|tx.scroll_into_view_in("messages",command.clone()));for _ in 0..8{rt.frame(0.033);}
+    let control=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(&command)).unwrap();
+    assert!(control.visible[2]>0.&&control.visible[3]>0.,"the command is reachable before the press");
+    let [x,y,w,h]=control.visible;
+    rt.pointer_down(x+w/2.,y+h/2.);rt.pointer_up(x+w/2.,y+h/2.);
+    for _ in 0..8{rt.frame(0.033);}
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some(&command)&&e.expanded==Some(true)),
+        "the real command expanded");
     assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("made-up printed words")),"opened shell output");
     press(&mut rt,"composer");key(&mut rt,rune::Key::Text("x".into()));
     assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("made-up printed words")),"the expanded recorded output remains drawn");
