@@ -160,3 +160,22 @@ fn job236_rounded_layout_border_clips_only_descendants_at_each_device_scale() {
         }
     }
 }
+
+#[test]
+fn job236_layout_border_cannot_replace_an_ancestor_round_clip_when_its_own_corners_are_clear() {
+    // The larger bordered box's outer corners are outside the ancestor's
+    // central strip, so the ordinary painter can discard that outer mask.
+    // Its inner clip must not discard the ancestor's still-live round corners.
+    let mut rt=rune::Runtime::new((),|_,_|el().size(120.0,90.0)
+        .child(el().absolute(20.0,15.0).size(60.0,50.0).clip_rounded(15.0)
+            .child(el().absolute(-20.0,-10.0).size(100.0,70.0)
+                .radius(4.0).clip_rounded(4.0).border(1.0,Color::BLACK).border_layout()
+                .child(el().absolute(-5.0,-5.0).size(110.0,80.0).fill(Color::WHITE)))),
+        (120.0,90.0),rune::Env::new(true,1.0));
+    rt.frame(0.0);
+    let (at,_)=rt.instances.iter().enumerate().find(|(_,i)|i.params[1]==rune::render::KIND_RECT
+        && i.fill==[1.0;4]).expect("the overflow child actually paints");
+    assert!(rt.instances[..at].iter().any(|i|i.params[1]==rune::render::KIND_LAYER
+        && i.clip==[20.0,15.0,80.0,65.0] && rune::render::unpack_clip_radii(i.fade[3])==[15.0;4]),
+        "the ancestor's original rounded mask still bounds the descendant");
+}

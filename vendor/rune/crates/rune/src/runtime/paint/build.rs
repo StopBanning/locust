@@ -651,6 +651,7 @@ impl<S: 'static> Runtime<S> {
             // any layer that groups its border and descendants. The tighter
             // padding-box mask is handed down only after this node is painted,
             // even if the outer mask was consumed by an isolation layer.
+            let outer_round = own_round;
             let child_round = own_round.and_then(|m| border_paint::rounded_child_clip(m, &n.vis, s, sc));
             let mut hit_clip = intersect(pinh.clip, clip);
             if let Some((rect, _)) = own_round { hit_clip = intersect(hit_clip, rect); }
@@ -1195,16 +1196,30 @@ impl<S: 'static> Runtime<S> {
             if let Some(at) = faded_slot {
                 for instance in &mut self.instances[at..at + 2] { instance.fade = [0; 4]; }
             }
-            if self.track_marks {
-                self.marks.resize(self.instances.len(), mark);
-            }
             if let Some((mask, radii)) = child_round {
-                // The packed rectangle/radii travel together. If an ancestor
-                // cuts through the new mask, the child's normal scope logic
-                // composites both masks without moving the corner centres.
+                // The outer clip can have missed all its own corners while
+                // an inherited rounded clip is still active. Do not replace
+                // that ancestor with the inner clip: their corner centres
+                // are distinct. Composite descendants through both, just as
+                // the ordinary nested-mask path does for the owner's paint.
+                if !skip_paint && rounded != outer_round && let Some((above, above_radii)) = rounded {
+                    let mut marker = Instance::begin_layer([r[0], r[1], w, h], above, Default::default());
+                    marker.fade = crate::render::pack_fade(fade, fade_origin, above);
+                    marker.round_clip_corners(above_radii);
+                    layers.push((i, self.instances.len(), self.surfaces.len()));
+                    self.instances.push(marker);
+                    if clip == above { clip = NO_CLIP; }
+                    fade = [0.0; 4];
+                    fade_origin = NO_CLIP;
+                }
+                // The packed rectangle/radii travel together. Any remaining
+                // rectangular cut is composed by the child's normal scope.
                 clip = intersect(clip, mask);
                 hit_clip = intersect(hit_clip, mask);
                 rounded = Some((mask, radii));
+            }
+            if self.track_marks {
+                self.marks.resize(self.instances.len(), mark);
             }
             // A scroll viewport clips its content with a hard edge unless it sets soft ones.
             if let Some(f) = n.vis.clip.or(n.scroll.map(|_| [0.0; 4])) {
