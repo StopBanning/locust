@@ -268,6 +268,7 @@ fn job233_scout_settings_controls_use_compact_control_seats() {
         assert_eq!(e.fill,l.c("bg-control"));
         assert_eq!(e.border,l.c("border-control"));
     }
+    assert!((change.target[0]-look.target[0]-look.target[2]-6.0).abs()<0.6);
     click_key(&mut rt,"scout-saw-open");
     let hide=control(&rt,"scout-saw-hide"); let refresh=control(&rt,"scout-saw-refresh");
     assert_eq!(hide.fill,l.c("bg-control"));

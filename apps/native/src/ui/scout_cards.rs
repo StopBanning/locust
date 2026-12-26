@@ -1079,7 +1079,7 @@ fn render_card(
             text(card.fact.said.clone())
                 .font(rune::TextStyle::new(summary_size, 400.0).lh(summary_size * type_::LEADING).prose())
                 .color(l.c("text-primary"))
-                .pretty_lines(),
+                .pretty_lines().wrap_anywhere(),
         );
     if let Some(shadow) = shadow {
         for layer in l.t.shadows(shadow) { box_el = box_el.box_shadow(layer); }
@@ -1426,7 +1426,7 @@ fn render_card(
 fn scout_heading_eye(l: &Look) -> El {
     let glyph = &icons::EYE;
     controls::glyph(l, glyph, l.t.px("text-description"), Some(l.c("text-muted")))
-        .key("scout-heading-eye").trace_name(glyph.name)
+        .key("scout-heading-eye").trace_name(glyph.name).mr(-2.0)
 }
 
 /// Home Scout cards section, or watching fallback when Scout is off the team and clear.
@@ -2083,6 +2083,10 @@ pub(super) mod tests {
         let eye = scout_element(&rt, "scout-heading-eye");
         assert_eq!((eye.role, eye.trace_name), ("icon", Some("eye")));
         assert_eq!(eye.parent, heading.parent, "the eye and count belong to the same header");
+        assert!((heading.target[0]-eye.target[0]-eye.target[2]-4.0).abs()<0.6);
+        assert_eq!(heading.text_color,Some(Look::new(true).c("text-secondary")));
+        let all=rt.elements();
+        assert!(all[heading.parent.unwrap()].target[3]>=24.0);
         let tree = rt.accessibility_tree();
         let (_, named_region) = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("scout-cards"))
             .expect("the named region reaches accessibility");
@@ -3496,6 +3500,16 @@ pub(super) mod tests {
         assert!(words.contains("Change it first"));
         assert!(words.contains("Dismiss"));
         assert!(!words.contains("Send to "));
+        let post=scout_element(&rt,"scout-post-box-c_post_1");
+        let l=Look::new(true);
+        assert_eq!(post.fill,l.c("bg-terminal"));
+        assert_eq!(post.radius,l.t.px("radius-button"));
+        let body=rt.elements().into_iter().find(|e|e.text.as_deref()==Some("Found the race in session reload.\n\nWritten by Ada, a Locust teammate.")).unwrap();
+        assert_eq!(body.text_color,Some(l.c("text-secondary")));
+        assert!((body.target[0]-post.target[0]-9.0).abs()<0.6);
+        assert!((body.target[1]-post.target[1]-7.0).abs()<0.6);
+        let edit=scout_element(&rt,"scout-post-edit-c_post_1");
+        assert!((edit.target[3]-l.ty.control.line_px()-10.0).abs()<0.6);
 
         click_key(&mut rt, "scout-post-edit-c_post_1");
         assert!(rt.find("scout-post-input-c_post_1").is_some());

@@ -489,7 +489,7 @@ pub(super) fn section_at(
         _ => SCOUT_OFF_LEDE.to_owned(),
     };
 
-    let mut header_keys = row().gap(8.0).center_y();
+    let mut header_keys = row().gap(l.t.px("space-3")).center_y();
     if on {
         let look_label = "Look now";
         let mut look_btn = controls::quiet_control(l_ref(&l), look_label, true, s.scout.looking || busy)
