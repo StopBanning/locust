@@ -35,6 +35,7 @@ fn job234_stream_caret_is_the_actual_last_line_endpoint_not_a_timer() {
     assert!(a[1]>=last.rect[1] && a[1]+a[3]<=last.rect[1]+last.rect[3]+1.0);
     assert!(a[1]>prev.rect[1]+prev.rect[3],"last line only");
     for _ in 0..4 { rt.frame(1.0); assert_eq!(rules(&rt),first,"no blink"); }
+    assert_eq!(rt.wake_deadline(),None,"still caret schedules no wake once the reply has settled");
     rt.update(|s,_|s.reduced_motion.set(true));rt.frame(0.0);
     assert_eq!(rules(&rt),first,"reduced motion keeps the still marker");
     rt.update(|s,_|s.draft.text.push_str(" arriving now"));rt.frame(0.0);
