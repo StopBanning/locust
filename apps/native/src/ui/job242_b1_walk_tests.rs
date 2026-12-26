@@ -336,3 +336,54 @@ fn model_effort(keyboard: bool) {
 fn job242_b1_model_effort_pointer() { if !in_child("job242_b1_model_effort_pointer") { model_effort(false); } }
 #[test]
 fn job242_b1_model_effort_keyboard() { if !in_child("job242_b1_model_effort_keyboard") { model_effort(true); } }
+
+// Real Team edit form, saved avatar, and the same look shown by the Team,
+// the persistent sidebar strip, and a Home visit. The initial record is a
+// fully named teammate, so this is an edit rather than a creation.
+fn change_look(keyboard: bool) {
+    let (dirs, store, _hook, mut rt) = fixture("ask", "success");
+    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{
+        "teammateId":"tm_codec","name":"Codec","hue":"lime","role":"Code & Migrations","createdAt":"2026-01-02T00:00:00.000Z",
+        "route":{"runtime":"codex","model":"synthetic-model","mode":"ask"},"folder":dirs.0.join("work").to_string_lossy(),
+        "avatar":{"bot":{"shape":"circle","face":"eyes","screen":false}}
+    }],"missionOwners":{},"settings":{}})).unwrap();
+    rt.update(|s,_| {
+        s.reduced_motion.set(true);
+        apply_team(s,vec![teammate(&dirs.0,"ask")]);
+    });
+    activate(&mut rt,"rail-place-teammates-memory",keyboard);
+    pump(&mut rt,"team page loaded",|s|s.people_panel.team["teammates"].as_array().is_some_and(|v|v.len()==1));
+    settle(&mut rt);
+    let drawn = |key:&str| format!("{:?}",crate::look::faces::drawn_shape(key).unwrap());
+    let old_team = drawn("team-face-tm_codec");
+    let old_roster = drawn("roster-tm_codec");
+    activate(&mut rt,"team-edit-tm_codec",keyboard);
+    settle(&mut rt);
+    assert!(rt.find("team-form").is_some());
+    activate(&mut rt,"team-look-shape-ghost",keyboard);
+    assert_eq!(crate::look_picker::look_picker_tests::checked_in(&rt,"team-look-grid"),["Ghost"]);
+    activate(&mut rt,"team-look-face-mouth",keyboard);
+    assert_eq!(crate::look_picker::look_picker_tests::checked_in(&rt,"team-look-face"),["Mouth"]);
+    activate(&mut rt,"team-hue-rose",keyboard);
+    assert_eq!(crate::look_picker::look_picker_tests::checked_in(&rt,"team-hues"),["Rose"]);
+    activate(&mut rt,"team-save",keyboard);
+    pump(&mut rt,"saved edit",|s|!s.people_panel.form_open && s.looks.get("tm_codec").is_some_and(|l|l.hue=="rose"));
+    settle(&mut rt);
+    let saved=locust_core::people::team(&store).unwrap()["teammates"][0].clone();
+    assert_eq!(saved["teammateId"],json!("tm_codec"));
+    assert_eq!(saved["hue"],json!("rose"));
+    assert_eq!(saved["avatar"]["bot"],json!({"shape":"ghost","face":"mouth","screen":false}));
+    assert_ne!(drawn("team-face-tm_codec"),old_team);
+    assert_ne!(drawn("roster-tm_codec"),old_roster);
+    assert!(rt.find("bot-team-face-tm_codec").is_some() && rt.find("bot-roster-tm_codec").is_some());
+    activate(&mut rt,"rail-home-button",keyboard);
+    settle(&mut rt);
+    assert!(rt.find("home-card-tm_codec").is_some());
+    assert!(crate::look::faces::drawn_still_body("tm_codec").is_some() || crate::look::faces::drawn_shape("home-card-face-tm_codec").is_some());
+    assert_eq!(locust_core::people::team(&store).unwrap()["teammates"][0],saved);
+    assert!(!store.ledger_dir().unwrap().exists() || first_records(&store).is_empty());
+}
+#[test]
+fn job242_b1_look_pointer() { if !in_child("job242_b1_look_pointer") { change_look(false); } }
+#[test]
+fn job242_b1_look_keyboard() { if !in_child("job242_b1_look_keyboard") { change_look(true); } }
