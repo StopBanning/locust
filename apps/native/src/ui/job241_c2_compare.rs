@@ -79,6 +79,12 @@ fn job242_b2_task12_compare_two_made_pages_and_keep_one(){
     assert_eq!(std::fs::read_to_string(project.join("index.html")).unwrap(),want_a);
     assert!(!copies.join(format!("{id}-b")).exists());
     pump(&mut rt,"only the kept page remains",|s|bodies(s)==[want_a.clone()]);
-    let said=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("compare-bar-said")).and_then(|e|e.text).expect("kept sentence in the comparison's top bar");
-    assert!(said.starts_with("You kept model-alpha; the conversation carries on with it"),"{said}");
+    // App.tsx:5205–5208,5237 opens the kept mission and closes Compare.
+    // A real pair of runs is already in history, so the final view is the
+    // chosen thread, not either of Compare's two captions.
+    let newest=saved.slots.iter().find(|s|s.slot==CompareSlotId::A).unwrap().mission_ids.last().unwrap();
+    pump(&mut rt,"the kept conversation opens",|s|crate::pages::is(s,crate::pages::Page::Conversation)&&s.ledger.as_ref().is_some_and(|p|!p.loading&&p.snapshot.tip==newest.as_str()));
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("I made a sample page in index.html.")));
+    assert!(rt.find("compare-keep-a").is_none()&&rt.find("compare-keep-b").is_none());
 }

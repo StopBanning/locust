@@ -169,10 +169,10 @@ fn job242_b2_task14_routine_failure_reason_then_deliberate_retry(){
     pump(&mut rt,"first routine failure held for review",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id&&r["execution"]["status"]=="held")));
     settle(&mut rt);
     let held=routine_now(&store,&id);
-    assert_eq!(held["execution"]["reason"],"that run failed");
+    assert_eq!(held["execution"]["reason"],"Review required: that run failed. Nothing will be replayed.");
     assert_eq!(held["execution"]["canContinue"],false);
     let words=drawn_words(&rt,&format!("routine-recovery-{id}"));
-    assert!(words.contains("that run failed")&&words.contains("Waiting for your review"),"{words}");
+    assert!(words.contains("That run failed. Nothing will be replayed.")&&words.contains("Waiting for your review"),"{words}");
     assert_eq!(routine_turns(&store).len(),1);
     // RoutineRecovery requires reading and explicitly acknowledging the
     // held attempt. Clear it by keeping the routine, not by silently retrying.
