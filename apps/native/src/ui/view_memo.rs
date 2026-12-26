@@ -250,3 +250,7 @@ thread_local! {
 #[cfg(test)]
 #[path = "view_memo_tests.rs"]
 mod view_memo_tests;
+
+#[cfg(test)]
+#[path="conversation_memo_tests.rs"]
+mod conversation_memo_tests;
