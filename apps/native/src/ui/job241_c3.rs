@@ -269,7 +269,11 @@ fn task18_a_recorded_limit_can_be_carried_on_by_the_offered_other_agent(){
     for keyboard in [false,true]{
         let p=Profile::new();save_team(&p);
         let _host=native::hooks::install(p.1.clone(),Some((PathBuf::from("python3"),vec![format!("{}/scripts/fixtures/m1-app-server.py",env!("CARGO_MANIFEST_DIR")),"cards-carry-default".into()])));
-        let id="mission_job241_spent";seed_turn(&p,id,"claude","native",true);
+        // The engine's once-carried receipts live by globally unique mission
+        // id, not the test profile directory. Each synthetic conversation
+        // must therefore have its own id too (native.rs CARRIED).
+        let id=if keyboard{"mission_job241_spent_keys"}else{"mission_job241_spent_pointer"};
+        seed_turn(&p,id,"claude","native",true);
         let mut rt=engine_window(&p,0);rt.update(|s,_|s.settings_panel.agents=Some(vec![ready_codex()]));settled(&mut rt);
         open_record(&mut rt,id,keyboard);
         pump(&mut rt,"offered carry card",|rt|rt.find("carry-on-button").is_some());
