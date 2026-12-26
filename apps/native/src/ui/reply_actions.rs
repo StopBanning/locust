@@ -859,9 +859,19 @@ fn reply_with_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool,
             if start < offset {
                 out = out.child(reply_markdown_at(s, &body[start..offset], live, false, can_draft, pictures, p, &mut code_offset, true, side));
             }
-            out = out.child(text(format!("{bytes} bytes the runtime did not keep"))
-                .key(format!("runtime-gap-{offset}"))
-                .role("note").font(type_::LABEL).color(p.muted).w_full().wrap());
+            // ThreadItems.tsx:577–578 and shell.css:10429–10436 at 3f8b2e0b2.
+            // The surrounding reply stack already supplies the eight-point gap.
+            let l = crate::look::controls::Look::of(p);
+            let px = l.t.px("text-mono-label");
+            let font = rune::TextStyle { weight: 400.0, ..l.ty.label }
+                .lh(px * type_::LEADING).tracking(0.02 * px);
+            out = out.child(col().key(format!("runtime-gap-{offset}")).w_full()
+                .child(el().key(format!("runtime-gap-rule-{offset}"))
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(2.0).fill(l.c("border-control")).a11y_hidden())
+                .pl(10.0).pr(8.0).py(6.0)
+                .child(text(format!("{bytes} bytes the runtime did not keep"))
+                    .role("note").font(font).color(l.c("text-muted")).w_full().wrap()));
             start = offset + line.len();
         }
         offset += line.len();
