@@ -206,11 +206,14 @@ fn the_plan_keeps_its_border_head_and_each_steps_own_marker_box() {
         } else {
             ".lc-plan__marker"
         });
-        near(marker[2], px(decl(css(".lc-plan__marker"), "width")), "all markers use the same column");
+        near(marker[2], px(decl(marker_css, "width")), "each marker has its own width");
         near(marker[3], px(decl(marker_css, "height")), "marker height");
         near(marker[1] - row[1], px(decl(marker_css, "margin-top")), "marker top offset");
         near(words[0] - (marker[0] + marker[2]), token("space-4"), "word gap");
-        near(words[0], first_words_x, "all step words share their left edge");
+        // The running square is four points wider than the other markers;
+        // flex gap stays the same, so its words begin four points later.
+        near(words[0], first_words_x + marker[2] - px(decl(css(".lc-plan__marker"), "width")),
+            "the running row reserves the larger marker before the words");
         near(words[3], token("text-description") * leading, "inherited line-height");
     }
 }

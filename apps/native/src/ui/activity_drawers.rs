@@ -638,10 +638,10 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
             }
             dot
         });
-        // Keep one column for the words. The 20px running orb overhangs its
-        // 16px slot by two points on either side.
-        let height = if is_running { 20.0 } else { 16.0 };
-        let mut marker = row().key(format!("{id}/plan-marker/{index}")).size(16.0, height)
+        // shell.css:21718–21723: the running marker is a 20px square,
+        // including when the orb is absent and its fallback dot is shown.
+        let side = if is_running { 20.0 } else { 16.0 };
+        let mut marker = row().key(format!("{id}/plan-marker/{index}")).size(side, side)
             .shrink_weight(0.0).center().child(mark.shrink_weight(0.0));
         if !is_running {
             marker = marker.mt(2.0)
