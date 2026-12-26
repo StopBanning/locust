@@ -191,7 +191,9 @@ fn job241_c2_task13_remember_find_remove_and_restore_by_real_controls(){
     settle(&mut rt);
     assert_eq!(drawn_words(&rt,&format!("memory-words-{id}")),"Build the sample with make.");
     tab_to(&mut rt,&format!("memory-remove-{id}"));
-    key(&mut rt,Key::Enter);
+    // Ordinary native buttons activate with Space; Electron's HTML button
+    // also supports it. This does not invent a per-screen Return binding.
+    key(&mut rt,Key::Text(" ".into()));
     let removed=people::memories(&store).unwrap();
     assert!(removed["memories"].as_array().unwrap().is_empty());
     assert_eq!(removed["forgotten"][0]["memory"]["memoryId"],id);
