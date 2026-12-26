@@ -411,6 +411,9 @@ fn a_memorys_answers_sit_at_its_right_and_the_yes_is_filled() {
     assert!(near(row.rect[0] + row.rect[2] - (forget.rect[0] + forget.rect[2]), bw + pad), "at the row's right");
     // Job232 corrects Electron's squeezed space-1 gap (:3770–3774).
     assert!(near(forget.rect[0] - (keep.rect[0] + keep.rect[2]), l.t.px("space-2")));
+    assert_eq!(keep.rect[3],forget.rect[3],"the pair has one height");
+    let first=info(&rt,"memory-words-mem_1").rect;
+    assert!(near(first[1]+first[3]/2.0,keep.rect[1]+keep.rect[3]/2.0));
     assert!(same(keep.fill, l.c("lime-tint")), "the yes is the active button");
     assert!(same(forget.border, l.c("border-strong")), "the other a ghost button");
 }

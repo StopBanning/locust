@@ -3693,7 +3693,9 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
     body = body.child(memory_meta(s, memory, &id, l));
     // `.lc-memory__actions` (shell.css:3770-3774): at the row's right, space-1 apart; the yes is `lc-button is-active`,
     // the rest `lc-ghostbutton` (MemoryScreen.tsx:295-325).
-    let mut actions = row().key(format!("memory-actions-{id}")).gap(l.t.px("space-2")).center_y();
+    let mut actions = row().key(format!("memory-actions-{id}"))
+        .gap(l.t.px(if is_proposed {"space-2"}else{"space-1"}));
+    if is_proposed { actions=actions.center_y(); }
     if is_proposed {
         let (keep_label, drop_label) = if memory.get("merges").is_some_and(|v| !v.is_null()) {
             ("Merge them", "Keep them apart")
@@ -3712,7 +3714,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
         let empty = panel.memory_edit.text.trim().is_empty();
         let (id_save, id_cancel) = (id.clone(), id.clone());
         actions = actions
-            .child(crate::look::controls::button(l, "Save", crate::look::controls::Tone::Active, empty).h(32.0).key(format!("memory-save-{id}")).on_press(move |s: &mut State| save_memory_edit(s, &id_save)))
+            .child(crate::look::controls::button(l, "Save", crate::look::controls::Tone::Active, empty).key(format!("memory-save-{id}")).on_press(move |s: &mut State| save_memory_edit(s, &id_save)))
             .child(crate::look::controls::ghost_button(l, "Cancel").key(format!("memory-cancel-{id}")).on_press(move |s: &mut State| cancel_memory_edit(s, &id_cancel)));
     } else {
         let (id_edit, id_remove, words_now) = (id.clone(), id.clone(), body_text.clone());
@@ -3727,7 +3729,7 @@ fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::l
     // Electron aligns the row at the top (shell.css:3694–3698) and
     // gives actions 2px apart (:3770–3774). Job232 corrects its optical
     // mismatch: the first written line aligns to the 32px action seat.
-    let body=if editing {body} else {body.mt((32.0-memory_text(l).line_px())/2.0)};
+    let body=if is_proposed {body.mt((32.0-memory_text(l).line_px())/2.0)} else {body};
     memory_card(l, memory_edge_dashed(memory)).key(format!("memory-{id}")).child(lead).child(body).child(actions)
 }
 
