@@ -1181,12 +1181,37 @@ fn status_help(url: &str, can_draft: bool) -> Option<String> {
     Some(format!("Change the status of {item}"))
 }
 
+#[derive(Clone)]
+pub(super) struct ReplyLinkRefusal {
+    scope: Option<String>,
+    reply: u64,
+    url: String,
+    why: String,
+}
+
+fn reply_link_scope(s: &State, side: Option<&crate::beside::BesideFiles>) -> Option<String> {
+    side.map(|side| side.key_prefix()).or_else(|| crate::conversation_draft_key(s))
+}
+
 fn handle_scoped_reply_link(s:&mut State,url:&str,can_draft:bool,chip_reply:u64,tx:&mut Tx,side:Option<&crate::beside::BesideFiles>){
     if let Some(side)=side {
         if !side.active(s){return;}
-        if let Some(target)=file_target(url){side.open(s,target);}
-        else if locust_core::published_links::is_web_link(url){crate::published_cards::open_web_link(s,url);}
-    }else{handle_reply_link(s,url,can_draft,chip_reply,tx);}
+        if let Some(target)=file_target(url){side.open(s,target);return;}
+    }
+    if crate::markdown_prep::status_of_link(url).is_none() && !crate::markdown_prep::is_own_mark(url) && file_target(url).is_none() {
+        let scope = reply_link_scope(s, side);
+        crate::published_cards::open_web_link(s,url);
+        // ThreadItems.tsx:71–99: the web call's refusal belongs beside the link
+        // that was pressed, not to PublishedCards or the next reply.
+        if s.reply_link_refusal.as_ref().is_some_and(|old| old.scope==scope && old.reply==chip_reply && old.url==url) {
+            s.reply_link_refusal=None;
+        }
+        if let Some((address,why))=&s.link_refusal {
+            if address==url {
+                s.reply_link_refusal=Some(ReplyLinkRefusal{scope,reply:chip_reply,url:address.clone(),why:why.clone()});
+            }
+        }
+    } else if side.is_none() {handle_reply_link(s,url,can_draft,chip_reply,tx);}
 }
 
 fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64, tx: &mut Tx) {
@@ -1723,7 +1748,19 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let secondary = p.secondary;
 
     let file_menu_owner = if side.is_some(){None}else{inline_file_menu::owner(s)};
-    let link_status=crate::pull_request_chip::reply_statuses(s,body,p);
+    let standings=crate::pull_request_chip::reply_statuses(s,body,p);
+    let refusal=s.reply_link_refusal.as_ref().filter(|held| held.scope==reply_link_scope(s,side) && held.reply==chip_reply).cloned();
+    let amber=crate::look::controls::Look::of(p).c("amber-text");
+    let link_status:rune_kit::markdown::LinkStatus=std::rc::Rc::new(move |url,base| {
+        if let Some(held)=refusal.as_ref().filter(|r|r.url==url) {
+            // A plain annotation, not a standing badge. shell.css:16403–16406.
+            return Some((format!(" {}",held.why),held.why.clone(),rune::InlineStatusStyle{
+                margin_before:base*0.86*0.4,padding:0.0,height:0.0,rise:0.0,
+                bg:Color::TRANSPARENT,fg:amber,dot:None,
+            }));
+        }
+        standings(url,base)
+    });
     let side_page_controls = side.is_none();
     // A whole page in a teammate's reply runs in it (ThreadItems.tsx:438-441).
     let stages = std::rc::Rc::new(std::cell::RefCell::new(if side.is_none() && pictures_linked { crate::reply_page_ui::stages(s, &prepared, p) } else { Default::default() }));

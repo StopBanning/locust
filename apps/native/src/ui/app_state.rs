@@ -314,6 +314,7 @@ pub(super) struct State {
     pub(super) agent_accounts: crate::agent_accounts_card::Card,
     /// The reply link last refused, and why (said beside it).
     pub(super) link_refusal: Option<(String, String)>,
+    pub(super) reply_link_refusal: Option<crate::reply_actions::ReplyLinkRefusal>,
     /// Web links a test pressed, kept instead of opened.
     pub(super) opened_links: Vec<String>,
     /// Side answers belong to the side turn and card, not even to another card with the same question id.
@@ -921,6 +922,7 @@ impl Default for State {
             remote_mcp_read: Default::default(),
             agent_accounts: Default::default(),
             link_refusal: None,
+            reply_link_refusal: None,
             opened_links: Vec::new(),
             side_question_answers: Default::default(),
             #[cfg(test)]

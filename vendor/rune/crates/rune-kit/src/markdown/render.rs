@@ -246,7 +246,10 @@ impl Renderer {
                 Style::Em if prose => sp = s.emphasis_span_drawn(a, b),
                 Style::Em => sp.italic = true,
                 Style::LinkNote => sp = s.link_note_drawn(a, b, base),
-                Style::LinkStatus => sp = sp.size(base * 0.82).weight(500.0),
+                Style::LinkStatus => {
+                    let plain = inl.links.iter().find(|l| l.1==a).and_then(|l| self.link_status.as_ref()?.as_ref()(&l.2,base)).is_some_and(|(_,_,style)|style.height==0.0);
+                    sp = if plain { sp.size(base*0.86).weight(400.0) } else { sp.size(base*0.82).weight(500.0) };
+                },
                 Style::Strike | Style::Link => unreachable!(),
             }
             out.push(sp);
