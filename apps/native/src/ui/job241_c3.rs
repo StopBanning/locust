@@ -262,7 +262,7 @@ fn task18_a_recorded_limit_can_be_carried_on_by_the_offered_other_agent(){
     }
 }
 
-// codex-mission.ts:1797 refuses the recorded folder, never silently runs
+// codex-mission.ts:1733 refuses the recorded folder, never silently runs
 // in the current project. Composer.tsx:2700–2702 keeps folder chip grey.
 #[test]
 fn task19_missing_recorded_folder_refuses_the_send_and_keeps_words(){
