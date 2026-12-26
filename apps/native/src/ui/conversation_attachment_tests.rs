@@ -377,10 +377,13 @@ fn the_tiles_last_24_points_take_the_file_off_and_open_nothing() {
 fn only_the_part_under_the_pointer_lights_up() {
     // A group's colour is put on as its words are painted: the glyphs carry it, the element keeps its resting one.
     let lit = |rt: &rune::Runtime<State>, key: &str, bright: rune::Color| {
-        let ([x, y, w, h], bright) = (node(rt, key).rect, bright.premul(1.0));
-        rt.instances.iter().filter(|i| i.rect[2] > 0.0 && i.rect[0] >= x && i.rect[0] + i.rect[2] <= x + w
-            && i.rect[1] >= y && i.rect[1] + i.rect[3] <= y + h)
-            .any(|i| (0..4).all(|k| (i.fill[k] - bright[k]).abs() < 0.01))
+        let [x, y, w, h] = node(rt, key).rect;
+        rt.instances.iter().filter(|i| i.params[1] == rune::render::KIND_GLYPH)
+            .filter(|i| {
+                let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
+                (x..x + w).contains(&cx) && (y..y + h).contains(&cy)
+            })
+            .any(|i| [bright.premul(1.0), bright.premul_srgb(1.0)].iter().any(|b| (0..4).all(|k| (i.fill[k] - b[k]).abs() < 0.01)))
     };
     for dark in [true, false] {
         let s = window(Some(CA), "", &["notes.md"]).state;
