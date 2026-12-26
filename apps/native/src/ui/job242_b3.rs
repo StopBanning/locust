@@ -56,6 +56,14 @@ fn job242_b3_task15_look_now_then_use_the_generated_scout_card(){
     for keyboard in [false,true]{
         let p=Profile::new();let _host=native::hooks::install(p.store.clone(),fake("m1-app-server.py","cards-scout-fix"));
         let folder=p.dirs.0.join("work");std::fs::write(folder.join("answer.txt"),"41\n").unwrap();
+        // Scout checks use a Git change mark, so an uninitialised folder
+        // cannot produce a check fact. Match the real watched-repo entry.
+        use locust_core::scout::fix::default_fix_git as git;
+        git(&["init","-q"],&folder).unwrap();
+        git(&["config","user.email","scout-test"],&folder).unwrap();
+        git(&["config","user.name","Fixture"],&folder).unwrap();
+        git(&["add","-A"],&folder).unwrap();
+        git(&["commit","-m","init"],&folder).unwrap();
         let roster=json!({"schemaVersion":1,"teammates":[
             {"teammateId":"tm_scout","name":"Scout","hue":"teal","role":"Custom","roleTitle":"Keeps watch","createdAt":"2026-10-01T00:00:00Z","folder":folder,"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}},
             {"teammateId":"tm_wren","name":"Wren","hue":"lime","role":"Code & Migrations","createdAt":"2026-10-01T00:00:00Z","folder":folder,"route":{"runtime":"codex","model":"synthetic-model","mode":"accept-edits"}}],"missionOwners":{},"settings":{}});
