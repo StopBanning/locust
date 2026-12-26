@@ -249,9 +249,15 @@ fn job237_home_float_plateaus_are_exact_and_the_authored_loop_has_a_deadline() {
     assert!((rt.wake_deadline().unwrap() - next).abs() < 1e-6);
     rt.frame(next * 0.5 + 1e-7);
     let phase = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("home-float")).unwrap().loop_phase.unwrap();
-    let want = first - 80.0 * rune::Easing::Piecewise(points).eval(phase as f32);
-    assert!((rt.presented("home-float").unwrap().0[1] - want).abs() < 1e-5,
-        "actual position follows the same sampled curve");
+    let raw = first - 80.0 * rune::Easing::Piecewise(points).eval(phase as f32);
+    // presented() returns the retained r_exact rectangle, not the raw
+    // phase offset. paint/build.rs snap_px applies the 1/64-device-pixel
+    // grid from rune-motion/snap.rs::grid before recording that rectangle.
+    // At this fixture's scale 1 the first actual step is subpixel.
+    let want = (raw * 64.0).round() / 64.0;
+    let drawn = rt.presented("home-float").unwrap().0[1];
+    assert_ne!(drawn, first, "the first authored jump actually moves the mounted box");
+    assert_eq!(drawn, want, "actual position follows the same sampled curve on Rune's exact drawing grid");
 }
 
 #[test]
