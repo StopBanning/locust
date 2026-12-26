@@ -71,7 +71,7 @@ fn held_start_with(t: &Temp, paused: Paused) -> (String, crate::shared_write::Lo
         // gate notifies on contention. No seconds-based timing assertion.
         crate::shared_write::on_contention_for_test(|| panic!("start waited for the owner's file gate"));
     }));
-    let result = send(job(t,None,"Fixture question")).unwrap();
+    let result = send(job(t,None,"Synthetic prompt")).unwrap();
     paused.waiting();
     let id = result.turn.unwrap_or(result.conversation_id);
     let gate = slot.lock().unwrap().take().unwrap();
@@ -93,7 +93,8 @@ fn job241_named_start_does_not_wait_for_the_held_owner_gate_and_lands_once() {
     assert_eq!(crate::people::team(&t.store()).unwrap()["teammates"][0]["route"]["runtime"], "codex");
     finished(&id);
     assert_eq!(ledgers(&t).len(),1);
-    assert!(kinds(&path_of(&t,&id)).iter().any(|k|k=="run.completed"));
+    let terminal = kinds(&path_of(&t,&id));
+    assert!(terminal.iter().any(|k|k=="run.completed"), "the actual fake run must complete: {terminal:?}");
 }
 
 #[test]
