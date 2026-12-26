@@ -109,12 +109,15 @@ fn attachment(keyboard: bool) {
     pump(&mut rt, "the copied attachment", |s| !s.attaching && s.attached == [PATH]);
     settle(&mut rt);
     seen(&rt, "notes.txt");
-    assert!(focused(&rt, "composer"), "the attachment returns the keyboard to the draft");
+    // The system picker answer attaches paths but, unlike external attachIn,
+    // does not explicitly refocus (Composer.tsx:1378–1382,1741–1773).
+    assert!(rt.find("plus-menu").is_none() && !focused(&rt, "plus-attach"));
     assert_eq!(std::fs::read_to_string(dirs.0.join("work").join(PATH)).unwrap(), CONTENT);
     assert_eq!(std::fs::read_to_string(&picked).unwrap(), CONTENT);
     assert!(first_records(&store).is_empty(), "attachment selection is not a send");
     enter_message(&mut rt, "Summarize it.", keyboard);
-    pump(&mut rt, "the reply to the file", |s| idle(s, 1) && has_answer(s, CONTENT.trim()));
+    pump(&mut rt, "the file turn ended", |s| idle(s, 1));
+    assert!(has_answer(&rt.state, CONTENT.trim()));
     settle(&mut rt);
     seen(&rt, "Summarize it.");
     seen(&rt, CONTENT.trim());
@@ -163,7 +166,8 @@ fn question_through_to_answer(keyboard: bool) {
     rt.paste("Keep the migration names.");
     rt.frame(0.016);
     activate(&mut rt, "send-answers", keyboard);
-    pump(&mut rt, "answer read by Codex", |s| idle(s, 1) && has_answer(s, "Using SQLite, keeping the migration names."));
+    pump(&mut rt, "the answer turn ended", |s| idle(s, 1));
+    assert!(has_answer(&rt.state, "Using SQLite, keeping the migration names."));
     settle(&mut rt);
     seen(&rt, "Using SQLite, keeping the migration names.");
     assert!(rt.find("send-answers").is_none());
@@ -196,7 +200,8 @@ fn stop_and_continue(keyboard: bool) {
     assert!(kinds(&store, &first).iter().any(|k| k == "run.cancelled"));
     let _hook = scenario(&store, hook, "resume");
     enter_message(&mut rt, "Synthetic follow-up", keyboard);
-    pump(&mut rt, "the same conversation continued", |s| idle(s, 2) && has_answer(s, "Hello world"));
+    pump(&mut rt, "the same conversation continued", |s| idle(s, 2));
+    assert!(has_answer(&rt.state, "Hello world"));
     settle(&mut rt);
     seen(&rt, "Synthetic follow-up"); seen(&rt, "Hello world");
     let pane = rt.state.ledger.as_ref().unwrap();
@@ -224,6 +229,10 @@ fn edit_permission(allow: bool, keyboard: bool) {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
     assert!(!receipt(&store, &card.mission_id).iter().any(|v| v["recordType"] == "mission.approval"));
     if allow {
+        // The deliberate fresh-card click guard measures wall time. Wait
+        // until this real card has passed it, not merely a synthetic frame.
+        pump(&mut rt, "the card can now be approved", |s|
+            s.approval_forms.get(&card.approval_id).is_some_and(|f| f.shown.elapsed().as_millis() >= 500));
         activate(&mut rt, "approve-once", keyboard);
     } else {
         activate(&mut rt, "deny", keyboard);
@@ -234,7 +243,8 @@ fn edit_permission(allow: bool, keyboard: bool) {
         activate(&mut rt, "approval-confirm-denial", keyboard);
     }
     let expected = if allow { "Edited the fixture." } else { "Left the fixture unchanged." };
-    pump(&mut rt, "the fake received the decision and ended", |s| idle(s, 1) && has_answer(s, expected));
+    pump(&mut rt, "the fake received the decision and ended", |s| idle(s, 1));
+    assert!(has_answer(&rt.state, expected));
     settle(&mut rt);
     seen(&rt, expected);
     assert!(rt.find("approve-once").is_none() && rt.find("approval-confirm-denial").is_none());
@@ -285,7 +295,11 @@ fn queue_edit_discard(keyboard: bool) {
     activate(&mut rt, "queued-edit", keyboard);
     pump(&mut rt, "Edit returns the original queue", |s| s.queue_rows.is_empty() && !s.queue_io.blocked() && s.draft.text == "First queued words.");
     settle(&mut rt);
-    assert!(focused(&rt, "composer"), "Edit hands the keyboard back");
+    // Edit's promise only restores the draft; it removes the pressed Edit
+    // button and doesn't call focus (Composer.tsx:1964–1969).
+    assert!(!focused(&rt, "queued-edit"), "a removed action cannot hold focus");
+    if keyboard { tab_to(&mut rt, "composer"); } else { click(&mut rt, "composer"); }
+    assert!(focused(&rt, "composer"));
     assert_eq!(rt.state.attached, ["queue-note.txt"]);
     assert!(composer::read_queue(&store).unwrap().is_empty());
     assert!(rt.find("queued-edit").is_none());
