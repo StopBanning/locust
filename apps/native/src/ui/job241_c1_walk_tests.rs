@@ -225,3 +225,69 @@ fn job241_c1_file_edit_refuse_pointer() { edit_permission(false, false); }
 fn job241_c1_file_edit_allow_keyboard() { edit_permission(true, true); }
 #[test]
 fn job241_c1_file_edit_refuse_keyboard() { edit_permission(false, true); }
+
+// Composer.tsx:1078 allows one queued follow-up per conversation. Walk two
+// distinct queue entries serially, including Edit handing one back and
+// Discard taking the other out. A file cannot become a live steer.
+fn queue_edit_discard(keyboard: bool) {
+    let (dirs, store, _hook, mut rt) = fixture("ask", "interrupt");
+    rt.update(|s, _| crate::composer_wiring::begin_queue_for_test(s));
+    pump(&mut rt, "queue initially read", |s| !s.queue_io.reading());
+    enter_message(&mut rt, "Synthetic prompt", keyboard);
+    pump(&mut rt, "the named run is live", |s| can_stop(s) && s.ledger.as_ref().is_some_and(|p|
+        kinds(&store, &p.snapshot.tip).iter().any(|k| k == "run.started")));
+    let first = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+    let file = dirs.0.join("work/queue-note.txt");
+    std::fs::write(&file, "Only the made-up queued message reads this.").unwrap();
+    activate(&mut rt, "plus", keyboard);
+    activate(&mut rt, "plus-attach", keyboard);
+    assert_eq!(rt.file_dialog().unwrap().0, rune::FileDialogKind::Open);
+    rt.resolve_file_dialog(Some(file)).unwrap();
+    pump(&mut rt, "the attached queue file", |s| !s.attaching && !s.attached.is_empty());
+    enter_message(&mut rt, "First queued words.", keyboard);
+    pump(&mut rt, "first queued receipt", |s| s.queue_rows.len() == 1 && !s.queue_io.blocked());
+    settle(&mut rt);
+    seen(&rt, "First queued words."); seen(&rt, "Sends when Codec finishes");
+    let one = composer::read_queue(&store).unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].text, "First queued words.");
+    assert_eq!(one[0].attachments, ["queue-note.txt"]);
+    assert_eq!(first_records(&store).len(), 1, "queued is not admitted");
+    let old_id = one[0].id.clone();
+    activate(&mut rt, "queued-edit", keyboard);
+    pump(&mut rt, "Edit returns the original queue", |s| s.queue_rows.is_empty() && !s.queue_io.blocked() && s.draft.text == "First queued words.");
+    settle(&mut rt);
+    assert!(focused(&rt, "composer"), "Edit hands the keyboard back");
+    assert_eq!(rt.state.attached, ["queue-note.txt"]);
+    assert!(composer::read_queue(&store).unwrap().is_empty());
+    assert!(rt.find("queued-edit").is_none());
+    // Actual Select All in the draft, not direct replacement.
+    rt.key(KeyEvent { key: Key::Text("a".into()), mods: rune::Mods { ctrl: true, ..Default::default() } });
+    rt.frame(0.016);
+    rt.paste("Second queued words.");
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "Second queued words.");
+    key(&mut rt, Key::Enter);
+    pump(&mut rt, "second queued receipt", |s| s.queue_rows.len() == 1 && !s.queue_io.blocked());
+    settle(&mut rt);
+    seen(&rt, "Second queued words.");
+    let two = composer::read_queue(&store).unwrap();
+    assert_eq!(two.len(), 1);
+    assert_eq!(two[0].text, "Second queued words.");
+    assert_ne!(two[0].id, old_id);
+    activate(&mut rt, "queued-discard", keyboard);
+    pump(&mut rt, "discard writes back", |s| s.queue_rows.is_empty() && !s.queue_io.blocked());
+    settle(&mut rt);
+    assert!(rt.find("queued-edit").is_none());
+    assert!(composer::read_queue(&store).unwrap().is_empty());
+    assert_eq!(first_records(&store).len(), 1);
+    assert!(can_stop(&rt.state), "none of the queue operations stopped the running turn");
+    activate(&mut rt, "send", keyboard);
+    pump(&mut rt, "the original run stopped", |s| idle(s, 1));
+    assert!(kinds(&store, &first).iter().any(|k| k == "run.cancelled"));
+}
+
+#[test]
+fn job241_c1_queue_edit_discard_pointer() { queue_edit_discard(false); }
+#[test]
+fn job241_c1_queue_edit_discard_keyboard() { queue_edit_discard(true); }
