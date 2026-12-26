@@ -1,0 +1,182 @@
+//! Job241 C1: whole tasks in the mounted native window. The fake app-server
+//! checks the actual protocol; no callback is invoked as a substitute for
+//! a press and never a real provider, account or network.
+use super::*;
+
+#[inline(never)]
+fn fixture(mode: &str, scenario: &str) -> (Dirs, Store, native::hooks::Guard, Box<Runtime<State>>) {
+    let root = std::env::temp_dir().join(format!("locust-walk-c1-{}-{}",
+        std::process::id(), TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_codec","name":"Codec"}],"missionOwners":{},"settings":{}})).unwrap();
+    native::set_open_folder(&store, &root.join("work")).unwrap();
+    let hook = native::hooks::install(store.clone(), fake("m1-app-server.py", scenario));
+    let mut s = State::default();
+    s.engine = Some(Kind::Native);
+    s.data = Some(store.clone());
+    s.browser.initialized = true;
+    s.layout_pref = "wide".into();
+    s.home.folder_path = Some(root.join("work").to_string_lossy().into_owned());
+    apply_team(&mut s, vec![teammate(&root, mode)]);
+    let mut rt = Box::new(Runtime::new(s, view, (1215.0, 1300.0), Env::new(true, 1.0)));
+    rt.on_key = Some(crate::on_key);
+    rt.set_tab_visits_controls(true);
+    settle(&mut rt);
+    (Dirs(root), store, hook, rt)
+}
+
+fn seen(rt: &Runtime<State>, words: &str) {
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|v| v.contains(words))), "not drawn: {words}");
+}
+fn focused(rt: &Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.focused && e.key.as_deref() == Some(key))
+}
+fn key(rt: &mut Runtime<State>, k: Key) {
+    rt.key(k.into());
+    rt.frame(0.016);
+}
+fn tab_to(rt: &mut Runtime<State>, name: &str) {
+    for _ in 0..140 {
+        if focused(rt, name) { return; }
+        key(rt, Key::Tab);
+    }
+    panic!("Tab never reached {name}; last {:?}", rt.elements().iter().find(|e| e.focused && !e.exiting).map(|e| e.path.clone()));
+}
+fn activate(rt: &mut Runtime<State>, name: &str, keyboard: bool) {
+    if keyboard {
+        tab_to(rt, name);
+        assert!(focused(rt, name), "the real control holds the keys");
+        key(rt, Key::Text(" ".into()));
+        settle(rt);
+    } else {
+        click(rt, name);
+    }
+}
+fn enter_message(rt: &mut Runtime<State>, text: &str, keyboard: bool) {
+    if keyboard { tab_to(rt, "composer"); } else { click(rt, "composer"); }
+    assert!(focused(rt, "composer"));
+    rt.paste(text);
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, text);
+    key(rt, Key::Enter);
+}
+fn receipt(store: &Store, mission: &str) -> Vec<Value> {
+    std::fs::read_to_string(store.ledger_dir().unwrap().join(format!("{mission}.jsonl"))).unwrap()
+        .lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+fn idle(s: &State, turns: usize) -> bool {
+    s.flight.is_none() && s.ledger.as_ref().is_some_and(|p| !p.loading && !p.snapshot.running
+        && p.snapshot.turn_metas.len() == turns)
+}
+fn has_answer(s: &State, text: &str) -> bool {
+    s.ledger.as_ref().is_some_and(|p| p.items.iter().any(|i| matches!(i, ledger::Item::Assistant { text: t, .. } if t == text)))
+}
+
+// Composer.tsx:1403, 2240; PlusMenu.tsx:186–195; Thread.tsx:1495.
+// First use the actual picker (with only its OS response substituted), then
+// verify the fake opens the *copied* file, and the ledger/text keep the fact.
+fn attachment(keyboard: bool) {
+    const CONTENT: &str = "Herons gather by the lock.\n";
+    const PATH: &str = ".locust/attachments/notes.txt";
+    let (dirs, store, _hook, mut rt) = fixture("ask", "cards-text-attachment");
+    let picked = dirs.0.join("notes.txt");
+    std::fs::write(&picked, CONTENT).unwrap();
+    activate(&mut rt, "plus", keyboard);
+    assert!(rt.find("plus-menu").is_some());
+    activate(&mut rt, "plus-attach", keyboard);
+    let (kind, options) = rt.file_dialog().expect("actual picker request");
+    assert_eq!(kind, rune::FileDialogKind::Open);
+    assert_eq!(options.directory.unwrap().canonicalize().unwrap(), dirs.0.join("work").canonicalize().unwrap());
+    rt.resolve_file_dialog(Some(picked.clone())).unwrap();
+    pump(&mut rt, "the copied attachment", |s| !s.attaching && s.attached == [PATH]);
+    settle(&mut rt);
+    seen(&rt, "notes.txt");
+    assert!(focused(&rt, "composer"), "the attachment returns the keyboard to the draft");
+    assert_eq!(std::fs::read_to_string(dirs.0.join("work").join(PATH)).unwrap(), CONTENT);
+    assert_eq!(std::fs::read_to_string(&picked).unwrap(), CONTENT);
+    assert!(first_records(&store).is_empty(), "attachment selection is not a send");
+    enter_message(&mut rt, "Summarize it.", keyboard);
+    pump(&mut rt, "the reply to the file", |s| idle(s, 1) && has_answer(s, CONTENT.trim()));
+    settle(&mut rt);
+    seen(&rt, "Summarize it.");
+    seen(&rt, CONTENT.trim());
+    seen(&rt, PATH);
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("Read this file in the workspace"))));
+    let records = first_records(&store);
+    assert_eq!(records.len(), 1);
+    let prompt = records[0]["metadata"]["prompt"].as_str().unwrap();
+    assert!(prompt.contains(PATH) && prompt.ends_with("Summarize it.") && !prompt.contains(CONTENT));
+    let sent = std::fs::read_to_string(dirs.0.join("work/sent.txt")).unwrap();
+    assert!(sent.contains(PATH) && !sent.contains(CONTENT));
+    assert!(rt.state.draft.text.is_empty() && rt.state.attached.is_empty());
+}
+
+#[test]
+fn job241_c1_message_with_file_pointer() { attachment(false); }
+#[test]
+fn job241_c1_message_with_file_keyboard() { attachment(true); }
+
+// ApprovalCard.tsx:61–95 and its question form. The fake verifies IDs and
+// exact answer strings; inspect the real focus seat after numeric selection.
+#[test]
+fn job241_c1_question_keyboard_through_to_durable_answer() {
+    let (_dirs, store, _hook, mut rt) = fixture("ask", "cards-question");
+    enter_message(&mut rt, "Set up the fixture", true);
+    pump(&mut rt, "the question card", |s| s.pending_approvals.first().is_some_and(|c| c.questions.len() == 2));
+    settle(&mut rt);
+    seen(&rt, "Which database should the fixture use?");
+    seen(&rt, "SQLite");
+    seen(&rt, "Anything to keep?");
+    let id = rt.state.pending_approvals[0].approval_id.clone();
+    let mission = rt.state.pending_approvals[0].mission_id.clone();
+    assert!(!receipt(&store, &mission).iter().any(|v| v["recordType"] == "mission.approval"));
+    assert!(rt.find("approve-once").is_none());
+    tab_to(&mut rt, "question-database-option-0");
+    key(&mut rt, Key::Text("1".into()));
+    // ApprovalCard.tsx:86–91 advances to another unanswered option, else
+    // Send (which remains disabled until the free answer). Tab to that
+    // free field rather than inventing a focus destination.
+    assert_eq!(rt.state.approval_forms[&id].answers.chosen.get("database").map(String::as_str), Some("SQLite"));
+    tab_to(&mut rt, "question-notes-free");
+    rt.paste("Keep the migration names.");
+    rt.frame(0.016);
+    tab_to(&mut rt, "send-answers");
+    key(&mut rt, Key::Text(" ".into()));
+    pump(&mut rt, "answer read by Codex", |s| idle(s, 1) && has_answer(s, "Using SQLite, keeping the migration names."));
+    settle(&mut rt);
+    seen(&rt, "Using SQLite, keeping the migration names.");
+    assert!(rt.find("send-answers").is_none());
+    let got: Vec<_> = receipt(&store, &mission).into_iter().filter(|r| r["recordType"] == "mission.approval").collect();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["approval"]["approvalId"], id);
+    assert_eq!(got[0]["approval"]["answer"], "answered");
+    assert_eq!(got[0]["approval"]["words"], "SQLite; Keep the migration names.");
+}
+
+// Thread.tsx:1738–1771,1963; carry-on.ts:111–116 says cancelled is not
+// a failed-run Carry on offer. A person's ordinary next message resumes.
+#[test]
+fn job241_c1_stop_and_continue_by_keyboard() {
+    let (_dirs, store, hook, mut rt) = fixture("ask", "interrupt");
+    enter_message(&mut rt, "Synthetic prompt", true);
+    pump(&mut rt, "the run is live", can_stop);
+    let first = rt.state.ledger.as_ref().unwrap().snapshot.tip.clone();
+    assert!(receipt(&store, &first).iter().any(|r| r["event"]["type"] == "run.started"));
+    activate(&mut rt, "send", true);
+    pump(&mut rt, "the turn ended", |s| idle(s, 1));
+    settle(&mut rt);
+    seen(&rt, "You stopped this run at ");
+    assert!(rt.find("carry-on-button").is_none(), "cancelled is not a failed provider run");
+    assert!(kinds(&store, &first).iter().any(|k| k == "run.cancelled"));
+    let _hook = scenario(&store, hook, "resume");
+    enter_message(&mut rt, "Synthetic follow-up", true);
+    pump(&mut rt, "the same conversation continued", |s| idle(s, 2) && has_answer(s, "Hello world"));
+    settle(&mut rt);
+    seen(&rt, "Synthetic follow-up"); seen(&rt, "Hello world");
+    let pane = rt.state.ledger.as_ref().unwrap();
+    assert_eq!(pane.snapshot.turn_metas[0].mission_id, first);
+    assert_eq!(first_records(&store).len(), 2);
+    assert!(kinds(&store, &pane.snapshot.tip).iter().any(|k| k == "run.completed"));
+}
