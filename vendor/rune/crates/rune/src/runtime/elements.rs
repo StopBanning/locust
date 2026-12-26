@@ -511,6 +511,7 @@ impl<S: 'static> Runtime<S> {
         for read in std::mem::take(&mut tx.pick_reads) {
             let picked = self.element_at_within(read.within.as_deref(), read.x, read.y, read.pick);
             if let Some(f) = read.take() {
+                crate::runtime::cx::non_text_edit();
                 f(states!(self), picked, tx);
                 self.dirty = true;
             }

@@ -378,7 +378,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             }
             empty.children(crate::failed_turn_cards::persistence_card(s, p)).children(crate::approval_card::cards(s, p))
         }) } else {
-            let column = apart(|| message_column(items, &teammate.name, p, s).max_w(width + 48.0));
+            let column = apart(|| crate::messages::message_column_mounted(items, &teammate.name, p, s, width));
             apart(|| rune_kit::ScrollBar::scroll_bar_styled(
                 col()
                     .key("messages")
@@ -472,9 +472,20 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .w_full()
             // One line is as tall as the send circle (Electron: a 16-point line and 12 above and below, the send's 40).
             .py(12.0)
-            .on_edit(|s: &mut State| &mut s.draft)
+            .on_edit_field(|s: &mut State| &mut s.draft)
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
-            .on_input_key(composer_input_key)
+            .on_input_key(|s: &mut State, event, tx| {
+                let text_key = event.mods == rune::Mods::default()
+                    && (matches!(&event.key, Key::Text(words) if !words.is_empty() && !words.chars().any(char::is_control))
+                        || matches!(event.key, Key::Backspace | Key::Delete));
+                let handled = composer_input_key(s, event, tx);
+                if text_key && !handled {
+                    // The declined ordinary key only notes typing for the
+                    // listening face. The column memo excludes living faces.
+                    tx.allow_ordinary_text_edit();
+                }
+                handled
+            })
             .on_input_paste(|s: &mut State, content, _| {
                 // Composer.tsx:1431–1437 leaves a paste alone while this
                 // turn runs. Return false so the field still receives text

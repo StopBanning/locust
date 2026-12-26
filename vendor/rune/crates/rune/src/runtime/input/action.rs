@@ -191,6 +191,7 @@ fn stall_path(action: &Action) -> Option<&str> {
 }
 
 pub(super) fn merge(tx: &mut Tx, one: Tx) {
+    tx.ordinary_edits += one.ordinary_edits;
     if one.menu_scroll_source.is_some() { tx.menu_scroll_source = one.menu_scroll_source; }
     tx.pick_reads.extend(one.pick_reads);
     tx.paste |= one.paste;
@@ -285,7 +286,16 @@ impl<S: 'static> Runtime<S> {
             | Action::Link(path, _) | Action::A11y(path, _) => self.live_index(path),
             _ => None,
         }.map(|i| self.menu_scroll_source(i));
+        let edits = tx.ordinary_edits;
+        let key_release = matches!(&action, Action::KeyUp(_) |
+            Action::Physical(crate::PhysicalInput::Key { pressed: false, .. }, _));
         let ran = self.dispatch_action(action, tx);
+        // Even a declined handler may write. A release with no handler
+        // is the exception; the release/physical roads count all callbacks
+        // themselves, including those returning false.
+        if tx.ordinary_edits == edits && (!key_release || ran) {
+            crate::runtime::cx::non_text_edit();
+        }
         if ran && let Some(source) = source { tx.menu_scroll_source = Some(source); }
         if ran && let Some((note, started)) = timed { self.interaction_ran(note, started); }
         #[cfg(debug_assertions)]

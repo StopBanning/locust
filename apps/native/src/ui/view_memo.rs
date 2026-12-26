@@ -36,6 +36,15 @@ pub(crate) struct ViewMemo {
     /// The teammates file as last read, with the size and time it had on disk then. Kept across builds: a build whose
     /// file has not changed since takes it from here, so a window at work reads the file only when someone changes it.
     team_file: RefCell<Option<(TeamStamp, Rc<serde_json::Value>)>>,
+    // If an apparently ordinary column registered live/page work, keep
+    // it cold instead of skipping that per-build registration.
+    column_unreusable: Cell<Option<(u64,u64)>>,
+    #[cfg(test)]
+    pub(super) column_cold: Cell<bool>,
+    #[cfg(test)]
+    pub(super) column_builds: Cell<usize>,
+    #[cfg(test)]
+    pub(super) column_hits: Cell<usize>,
 }
 
 type CloudTurns = Option<Rc<std::collections::BTreeMap<String, locust_core::cloud_turns::PublicCloudTurn>>>;
@@ -66,6 +75,37 @@ impl ViewMemo {
         self.pages.borrow_mut().clear();
         self.reply_pages.borrow_mut().clear();
         Open(self)
+    }
+
+    /// Only the main static column calls this. Rune preserves the original
+    /// unkeyed identity and retained handlers. Dynamic registration is
+    /// checked on the real build; a registering column is never reused.
+    pub(super) fn static_column(&self, version:(u64,u64), build: impl FnOnce() -> rune::El) -> rune::El {
+        if !self.open.get() || self.column_unreusable.get()==Some(version) {
+            return build();
+        }
+        #[cfg(test)]
+        if self.column_cold.get() { return build(); }
+        let built=Cell::new(false);
+        let pages=self.pages.borrow().len();
+        let occurrences=self.reply_pages.borrow().values().sum::<usize>();
+        let register=self.live_register.get();
+        let el=rune::memo::cached(version, || {
+            built.set(true);
+            #[cfg(test)]
+            self.column_builds.set(self.column_builds.get()+1);
+            let el=build();
+            // This is also a fail-closed backstop if a new kind registers a
+            // page or live line without the static-kind predicate knowing it.
+            if self.pages.borrow().len()!=pages
+                || self.reply_pages.borrow().values().sum::<usize>()!=occurrences
+                || self.live_register.get()!=register
+            { self.column_unreusable.set(Some(version)); }
+            el
+        });
+        #[cfg(test)]
+        if !built.get() { self.column_hits.set(self.column_hits.get()+1); }
+        el
     }
 
     /// The value kept for this build, made by `make` the first time it is asked for. Outside a build, `make` every time.

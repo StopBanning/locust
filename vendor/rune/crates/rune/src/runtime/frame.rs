@@ -51,6 +51,7 @@ impl<S: 'static> Runtime<S> {
         // Every focus gain, even one a hide without blur left unreported.
         if focused { self.keys_lost = false; }
         if self.window_focused != Some(focused) {
+            crate::runtime::cx::non_text_edit();
             // Refocused, the pointer where it was hovers again; blurred, it waits for a move.
             if focused && self.window_focused == Some(false) { self.hover_paused = false; }
             self.window_focused = Some(focused);
@@ -115,6 +116,7 @@ impl<S: 'static> Runtime<S> {
 
     /// Marks app state changed outside a handler (the next frame re-runs the view).
     pub fn invalidate(&mut self) {
+        crate::runtime::cx::non_text_edit();
         self.dirty = true;
     }
 
@@ -136,6 +138,7 @@ impl<S: 'static> Runtime<S> {
     /// Returning false after changing state the view reads leaves the screen stale until the
     /// next change.
     pub fn update_if(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool) -> bool {
+        crate::runtime::cx::non_text_edit();
         let mut one = self.transaction();
         let changed = crate::tooling::perf_warn::timed("an `update` closure", || f(&mut self.state, &mut one));
         let stale = changed || one.frame_work() || one.window_frame.is_some() || one.srgb_blend.is_some_and(|b| b != self.srgb_blend) || one.font_smoothing.is_some_and(|m| m != self.text.smoothing)

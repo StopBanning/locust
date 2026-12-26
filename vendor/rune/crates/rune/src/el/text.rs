@@ -592,6 +592,21 @@ impl El {
     /// a closure in [`edit_access`] so its returned borrow is tied to the state.
     pub fn on_edit<S: 'static>(mut self, f: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static) -> Self {
         if let Some(i) = &mut self.input {
+            i.access = Some(Rc::new(edit_fn(move |s| {
+                // Accessors can initialize or mutate unrelated app state,
+                // including during focus synchronization after a view build.
+                crate::runtime::non_text_edit();
+                f(downcast::<S>(s))
+            })));
+        }
+        self
+    }
+
+    /// As on_edit, but this accessor is strictly a borrow of an already
+    /// present field, with no other writes. Only the borrow is exempt from
+    /// the mutation counter; actual field edits/focus still invalidate.
+    pub fn on_edit_field<S: 'static>(mut self, f: fn(&mut S) -> &mut TextEdit) -> Self {
+        if let Some(i) = &mut self.input {
             i.access = Some(Rc::new(edit_fn(move |s| f(downcast::<S>(s)))));
         }
         self

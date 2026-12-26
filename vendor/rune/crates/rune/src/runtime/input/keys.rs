@@ -45,10 +45,12 @@ impl<S: 'static> Runtime<S> {
         if self.focused_input().is_some() {
             self.input_click.clear_last();
         }
-        if let Some(f) = self.focused_input().and_then(|input| input.key.clone())
-            && Tx::took(f(states!(self), ev, one), one)
-        {
-            return true;
+        if let Some(f) = self.focused_input().and_then(|input| input.key.clone()) {
+            if Tx::took(f(states!(self), ev, one), one) {
+                crate::runtime::cx::non_text_edit();
+                return true;
+            }
+            if !one.ordinary_edit_allowed { crate::runtime::cx::non_text_edit(); }
         }
         one.physical_key = None;
         // Inside a list item or code block, Tab (and Shift+Tab in lists) edits the document by default.
@@ -82,6 +84,14 @@ impl<S: 'static> Runtime<S> {
             _ => !ev.is_command_chord() || ev.control_binding().is_some(),
         };
         if input_handles {
+            // Only actual unmodified text insertion or deletion, with no
+            // playground, IME, submit or custom change handler, may use a
+            // declining input hook's explicit proof.
+            one.ordinary_edit_allowed &= self.playground.is_none()
+                && ev.mods == crate::Mods::default()
+                && (matches!(&ev.key, crate::Key::Text(t) if !t.is_empty() && !t.chars().any(char::is_control))
+                    || matches!(ev.key, crate::Key::Backspace | crate::Key::Delete))
+                && !self.composing();
             let layout = self.focused_layout();
             // A rich field copies its selection's formatting too, read before a cut removes it.
             let mut html = None;
@@ -202,8 +212,12 @@ impl<S: 'static> Runtime<S> {
             if secure && !edit.is_secure() { edit.set_secure(true); }
             if let Some(rev) = revealed_override { edit.set_revealed(rev); }
         }
-        let before = change.as_ref().map(|_| zeroize::Zeroizing::new(access(states!(self)).text.clone()));
+        let certified = std::mem::take(&mut tx.ordinary_edit_allowed) && change.is_none();
+        let before = (change.is_some() || certified).then(|| zeroize::Zeroizing::new(access(states!(self)).text.clone()));
         let mut out = f(states!(self), &access, tx);
+        if certified && !out.submit && !out.blur && out.copy.is_none()
+            && before.as_ref().map(|s| s.as_str()) != Some(access(states!(self)).text.as_str())
+        { tx.ordinary_edits += 1; }
         // Submit and Escape's blur act once per press; held keys still type, move and delete.
         if tx.key_repeat { out.submit = false; out.blur = false; }
         // Typing is the user's own hand: no animation.

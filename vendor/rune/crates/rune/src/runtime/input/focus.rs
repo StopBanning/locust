@@ -303,6 +303,7 @@ impl<S: 'static> Runtime<S> {
             .unwrap_or(crate::el::Outline { width: 3.0, offset: 0.0, color: self.system_accent.focus(self.env.system_dark) })
     }
     pub(super) fn set_focus(&mut self, path: Option<String>, keyboard: bool) -> bool {
+        if self.focused != path || self.keyboard_focus != keyboard { crate::runtime::cx::non_text_edit(); }
         self.input_click.on_focus_change(path.as_deref());
         if self.focused != path { self.ime_area = None; self.ime_reset = true; self.blur_links(); self.hover_focus = false; }
         // Tabbing away or into a field takes the selection's keyboard; a hovered row doesn't.

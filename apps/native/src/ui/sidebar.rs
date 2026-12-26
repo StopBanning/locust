@@ -2331,7 +2331,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     .grow(1.0)
                     .color(l.c("text-primary"))
                     .placeholder("Search conversations", l.c("text-muted"))
-                    .on_edit(|s: &mut State| &mut s.sidebar_query)
+                    .on_edit_field(|s: &mut State| &mut s.sidebar_query)
                     // Sidebar.tsx:1120–1126: the focused field has first
                     // refusal; when empty it lets Escape reach the window.
                     .on_input_key(|s: &mut State, event, tx| {

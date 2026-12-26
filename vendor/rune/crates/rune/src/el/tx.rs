@@ -35,6 +35,10 @@ pub(crate) enum FocusRequest {
 /// What a handler may say about the commit it causes.
 #[derive(Clone, Debug, Default)]
 pub struct Tx {
+    // Set only by a focused input's decline handler, then consumed by
+    // the actual ordinary key edit. Never by a submit/paste/IME callback.
+    pub(crate) ordinary_edit_allowed: bool,
+    pub(crate) ordinary_edits: u64,
     pub(crate) menu_scroll_source: Option<(rune_motion::NodeId, Vec<(rune_motion::NodeId, [f64; 2])>)>,
     pub(crate) shortcut_activation_token: Option<String>,
     pub(crate) key_repeat: bool,
@@ -156,6 +160,13 @@ pub enum Shell {
 }
 
 impl Tx {
+    /// A focused text input's declining key hook certifies that the
+    /// potential plain key edit writes only its own documented state.
+    /// The runtime accepts this only after a successful ordinary text edit;
+    /// it does not exempt any other callback or commit.
+    pub fn allow_ordinary_text_edit(&mut self) { self.ordinary_edit_allowed = true; }
+
+
     /// Whether any of the window is on screen as this runs: false while it is hidden, minimised or wholly covered by
     /// other windows (or its displays sleep). A window behind another app's that still shows counts as shown, focused
     /// or not. A poll that steps its own motion with `wake_after` asks for those frames only while this holds.
