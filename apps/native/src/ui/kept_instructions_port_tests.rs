@@ -1185,6 +1185,7 @@ fn job233_an_unkept_column_opens_its_own_comparison_from_the_real_banner() {
     settle(&mut rt);
     assert_eq!(keyed(&rt,"thread-kept-tune-said").text.as_deref(),Some("This answer is one column of a comparison you have not kept an answer from yet."));
     assert!(rt.find("thread-kept-instructions").is_none());
+    assert_eq!(rt.elements().iter().filter(|e|e.key.as_deref()==Some("open-thread-comparison")&&!e.exiting).count(),1);
     click(&mut rt,"open-thread-comparison");
     assert_eq!(crate::page_shown(&rt.state),crate::pages::Page::Compare);
     assert_eq!(rt.state.compare.active_id.as_deref(),Some("cmp_tune"));

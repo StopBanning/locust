@@ -5902,7 +5902,14 @@ fn render_benchmark_section(s: &State, origin: &Compare, p: &Palette, l: &crate:
 // ---- Kept tune strip (KeptInstructions.tsx) -------------------------------------------------------------------------
 
 /// App.tsx:10560–10569: name the kept setup rather than listing rival models.
-pub(super) fn kept_tune_banner(cmp: &Compare) -> Option<String> {
+// The existing thread-column caller asks whether the outer recap owns
+// this comparison before drawing its old standalone Open button. The
+// outer recap now covers every comparison, including an unkept one.
+pub(super) fn kept_tune_banner(cmp:&Compare)->Option<String>{
+    Some(conversation_comparison_words(cmp))
+}
+
+fn tune_banner_words(cmp: &Compare) -> Option<String> {
     let kept = cmp.kept.as_ref()?;
     let slot = cmp.slots.iter().find(|s| s.slot == kept.slot)?;
     let setup = locust_core::compare::named_setup(&slot.route)?;
@@ -6358,7 +6365,7 @@ fn conversation_comparison_words(cmp:&Compare)->String {
     let Some(kept)=cmp.kept.as_ref() else {
         return "This answer is one column of a comparison you have not kept an answer from yet.".into();
     };
-    let mut words=kept_tune_banner(cmp).unwrap_or_else(|| {
+    let mut words=tune_banner_words(cmp).unwrap_or_else(|| {
         let others=cmp.slots.iter().filter(|column|column.slot!=kept.slot).map(|column|compare_route_name(&column.route)).collect::<Vec<_>>();
         format!("Compared with {}.",others.join(" and "))
     });
