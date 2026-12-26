@@ -2656,7 +2656,8 @@ fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'
     }
     // An admitted live answer may have a pending human card. This is a
     // read-only projection; it cannot decide for the room member.
-    for card in s.pending_approvals.iter().filter(|card|record.running && card.mission_id==ans.mission_id){
+    for card in s.engine_presentation.as_ref().into_iter().flat_map(|p|p.waiting.iter())
+        .filter(|card|record.running && card.mission_id==ans.mission_id){
         column=column.child(crate::messages::thread_note(&card.summary,p));
         if !card.detail.is_empty()&&card.detail!=card.summary{
             column=column.child(crate::messages::thread_note(&card.detail,p));
@@ -2665,8 +2666,9 @@ fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'
             column=column.child(crate::question_card::read_only_questions(card,p));
         }
     }
-    if record.running && let Some(live)=s.rooms.transcripts.get(&ans.mission_id).and_then(|t|t.live.as_ref()){
-        column=column.child(crate::working_shimmer::live_word(&live_turn_words(Some(live)),s.frame_clock,p.muted,
+    if record.running {
+        let live=s.rooms.transcripts.get(&ans.mission_id).and_then(|t|t.live.as_ref());
+        column=column.child(crate::working_shimmer::live_word(&live_turn_words(live),s.frame_clock,p.muted,
             crate::look::controls::Look::of(p).c("text-name"),s.reduced_motion.get(),&s.peaks)
             .key(format!("{scope}/live")).shrink().truncate());
     }

@@ -243,6 +243,18 @@ fn room_work_window(store:&Store,id:&str,roster:&[Teammate],snapshot:&RoomsSnaps
     s.rooms.active=RoomView::Room(id.to_owned());
     s.rooms.side_by_side=columns;
     s.home.folder_path=Some(store.root().to_string_lossy().into_owned()); // NOT the answer folder
+    let question=locust_core::approval::Request{
+        approval_id:"q_room".into(),mission_id:"m_room_5".into(),runtime:"codex".into(),
+        kind:locust_core::approval::Kind::Question,summary:"One room question".into(),detail:String::new(),
+        cwd:None,requested_at:String::new(),always_covers:None,always_key:None,data_sent_says:None,
+        reversible_says:None,patch:None,claude_input:None,skippable:false,answer_in:None,
+        questions:vec![locust_core::approval::Question{id:"room_q".into(),question:"Which design should this member use?".into(),
+            options:vec![locust_core::approval::QuestionOption{label:"Design A".into(),description:None}],..Default::default()}],
+    };
+    let mut other=question.clone();other.mission_id="foreign_mission".into();other.summary="An unrelated question".into();
+    let mut presentation=locust_core::engine_api::PresentationReads::default();
+    presentation.waiting=vec![question,other];s.engine_presentation=Some(std::sync::Arc::new(presentation));
+
     apply_snapshot(&mut s,snapshot.clone());
     let mut rt=Box::new(Runtime::with_text(s,|s,cx|view(s,&Palette::new(cx.system_dark())),size,Env::new(dark,1.0),
         rune::text::TextSystem::new(crate::look::BASE_FONTS,crate::look::FAMILIES)));
@@ -272,6 +284,11 @@ fn job235_room_six_long_answers_draw_shared_work_in_record_order() {
                     assert!(inside.iter().any(|e|e.text.as_deref()==Some(format!("Review plan {i}").as_str())),"actual plan steps are not discarded");
                     assert!(last.rect[3]>first.rect[3],"long prose is not clamped");
                     assert!(last.rect[0]>=body.rect[0]-1.0&&last.rect[0]+last.rect[2]<=body.rect[0]+body.rect[2]+1.0,"the whole reply respects its own answer's width");
+                    let actual_question=inside.iter().any(|e|e.text.as_deref()==Some("Which design should this member use?"));
+                    assert_eq!(actual_question,i==5,"the waiting question belongs only to its living answer");
+                    assert!(!inside.iter().any(|e|e.text.as_deref()==Some("An unrelated question")||e.role=="radio"),"no other question or answer action");
+                    assert_eq!(inside.iter().any(|e|e.key.as_deref().is_some_and(|key|key.ends_with("/live"))),i==5,"only the running turn has a live line");
+
                 }
             }
         }
@@ -311,4 +328,29 @@ fn job235_room_file_link_with_unknown_receipt_never_falls_back_to_current_folder
     crate::reply_actions::wait_for_file_open_test(&mut rt.state);
     assert!(rt.state.file_view.is_none());
     assert_eq!(rt.state.rooms.notice.as_deref(),Some("This conversation has no folder."));
+}
+
+#[test]
+fn job235_room_file_read_that_returns_after_leaving_does_not_land(){
+    use std::time::Duration;
+    let (_temp,store,id,post,roster,snapshot,_)=room_work_fixture();
+    let mut rt=room_work_window(&store,&id,&roster,&snapshot,true,(1440.0,900.0),false);
+    let (entered,wait_entered)=std::sync::mpsc::channel();
+    let (release,wait_release)=std::sync::mpsc::channel();
+    rt.update(|s,_|s.file_open_hold=Some(Box::new(move || {
+        entered.send(()).unwrap();
+        wait_release.recv_timeout(Duration::from_secs(30)).unwrap();
+    })));
+    rt.frame(0.0);
+    let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
+    let link=rt.elements().into_iter().find(|e|e.role=="link"&&e.key.as_deref()==Some("shared.txt")&&e.path.starts_with(&format!("{}/",own.path))).unwrap();
+    let [x,y,w,h]=link.rect;
+    rt.pointer_down(x+w/2.0,y+h/2.0);rt.pointer_up(x+w/2.0,y+h/2.0);rt.frame(0.016);
+    wait_entered.recv_timeout(Duration::from_secs(30)).expect("the real room file reader is held");
+    // The room list is still present, but this answer is no longer the active room.
+    rt.update(|s,_|s.rooms.active=RoomView::List);
+    rt.frame(0.016);
+    release.send(()).unwrap();
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    assert!(rt.state.file_view.is_none(),"a read of the old room never opens on the new surface");
 }
