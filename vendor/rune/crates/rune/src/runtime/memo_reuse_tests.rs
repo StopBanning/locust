@@ -850,3 +850,163 @@ fn move_path_preserves_allocations_and_matches_fresh_across_exits_focus_selectio
     }
     step_both(&mut rt_m, &mut rt_f, 1.0 / 60.0, "system-dark-again", |rt| rt.set_system_dark(true));
 }
+
+#[derive(Clone,Default)]
+struct PrefixFixture{
+    keep:bool,
+    show:bool,
+    nest:bool,
+    inert:bool,
+    duplicate:bool,
+    tick:u32,
+    revision:u32,
+    anchor:f32,
+    draft:TextEdit,
+    clicks:u32,
+}
+
+fn prefix_fixture(s:&PrefixFixture,cx:&mut Cx<PrefixFixture>)->El{
+    let make=||{
+        let width=cx.window_layout("anchor").map_or(0,|r|r[2].round() as i32);
+        col().key("column").gap(6.0).w_full()
+            .child(row().key("earlier").role("button").label("Earlier action").focusable(true)
+                .w_full().h(32.0).hover(Color::WHITE.alpha(0.15))
+                .on_press(|s:&mut PrefixFixture|s.clicks+=1)
+                .child(text("Earlier action")))
+            // Deliberately unkeyed: its sibling index cannot move when
+            // the new suffix is appended. Wrap it at the live aperture.
+            .child(text(format!("Earlier text {} at {width}: a long line to wrap with the window.",s.revision))
+                .w_full().wrap().selectable(true))
+            .child(row().key("later-earlier").role("button").label("Another earlier action").focusable(true)
+                .w_full().h(32.0).on_press(|s:&mut PrefixFixture|s.clicks+=10)
+                .child(text("Another earlier action")))
+    };
+    let root=if !s.show{col().key("column").gap(6.0).w_full()}
+        else if s.keep{crate::memo::cached_prefix(crate::memo::digest(&s.revision),make)}
+        else{make()};
+    // The live tail has an unrelated entry whose changing id retires
+    // on every update. Prefix child ids must survive that eviction.
+    let live=||text(format!("Live tail {}",s.tick)).key(if s.duplicate{"earlier"}else{"tail"});
+    let live=if s.keep{crate::memo::cached(crate::memo::digest(&("live",s.tick,s.duplicate)),live)}else{live()};
+    let content=root
+        .child(live)
+        .child(text_input(&s.draft,TextStyle::new(14.0,400.0)).key("draft")
+            .on_edit_field(|s:&mut PrefixFixture|&mut s.draft));
+    let content=if s.inert{content.inert()}else{content};
+    let content=if s.nest{col().key("new-parent").w_full().child(content)}else{content};
+    col().w_full().gap(4.0)
+        .child(el().key("anchor").w(s.anchor).h(2.0))
+        .child(content)
+}
+
+#[test]
+fn job240_retained_prefix_moves_existing_nodes_without_changing_the_live_suffix(){
+    let state=PrefixFixture{show:true,anchor:200.0,..Default::default()};
+    let mut fast=Runtime::new(PrefixFixture{keep:true,..state.clone()},prefix_fixture,(520.,420.),Env::new(true,1.));
+    let mut cold=Runtime::new(state,prefix_fixture,(520.,420.),Env::new(true,1.));
+    let dt=1.0/60.0;
+    let same=|a:&Runtime<PrefixFixture>,b:&Runtime<PrefixFixture>,step:&str|{
+        assert_same_state(a,b,step);
+        assert_eq!(a.accessibility_json(),b.accessibility_json(),"{step}: exact accessibility");
+        assert_eq!(a.keyboard_audit(),b.keyboard_audit(),"{step}: actual keyboard order");
+    };
+    for _ in 0..12{fast.frame(dt);cold.frame(dt);}
+    same(&fast,&cold,"initial");
+    crate::memo::take_prefix_reuse_stats();
+    step_both(&mut fast,&mut cold,dt,"live sibling change",|rt|rt.update(|s,_|s.tick+=1));
+    same(&fast,&cold,"live sibling change");
+    let actual=crate::memo::take_prefix_reuse_stats();
+    assert!(actual.moved_prefix_nodes>0,"the real flattened prefix moved, not rebuilt: {actual:?}");
+    assert!(actual.skipped_release_nodes>=actual.moved_prefix_nodes,"moved empty layout slots need no release: {actual:?}");
+    for _ in 0..3{
+        step_both(&mut fast,&mut cold,dt,"unrelated memo retires",|rt|rt.update(|s,_|s.tick+=1));
+        same(&fast,&cold,"unrelated memo retires");
+        assert!(crate::memo::take_prefix_reuse_stats().moved_prefix_nodes>0,
+            "retiring a different memo must not lose the retained child ids");
+    }
+    let (x,y)=fast.find("earlier").unwrap();
+    step_both(&mut fast,&mut cold,dt,"press earlier",|rt|{rt.pointer_down(x,y);rt.pointer_up(x,y);});
+    assert_eq!((fast.state.clicks,cold.state.clicks),(1,1));
+    same(&fast,&cold,"earlier press");
+    step_both(&mut fast,&mut cold,dt,"tab",|rt|rt.key(Key::Tab.into()));
+    same(&fast,&cold,"keyboard focus");
+    let (x,y)=fast.find("draft").unwrap();
+    step_both(&mut fast,&mut cold,dt,"focus suffix",|rt|{rt.pointer_down(x,y);rt.pointer_up(x,y);});
+    step_both(&mut fast,&mut cold,dt,"type suffix",|rt|rt.key(Key::Text("x".into()).into()));
+    assert_eq!(fast.state.draft.text,"x");
+    assert_eq!(cold.state.draft.text,"x");
+    same(&fast,&cold,"typed suffix");
+    // Keep the version fixed as the parent width and then its path move.
+    // The library's own tracked reads and inherited flatten state decide.
+    step_both(&mut fast,&mut cold,dt,"parent width",|rt|rt.set_viewport((270.,420.),1.0));
+    same(&fast,&cold,"parent width");
+    step_both(&mut fast,&mut cold,dt,"tracked layout read",|rt|rt.update(|s,_|s.anchor=130.0));
+    for _ in 0..12{fast.frame(dt);cold.frame(dt);}
+    assert!(fast.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("at 130:"))));
+    same(&fast,&cold,"tracked layout read");
+    step_both(&mut fast,&mut cold,dt,"parent path move",|rt|rt.update(|s,_|s.nest=true));
+    same(&fast,&cold,"parent path move");
+    step_both(&mut fast,&mut cold,dt,"inherited inert",|rt|rt.update(|s,_|s.inert=true));
+    assert!(fast.elements().iter().find(|e|e.key.as_deref()==Some("earlier")).unwrap().inert);
+    same(&fast,&cold,"inherited inert");
+    step_both(&mut fast,&mut cold,dt,"inherited active",|rt|rt.update(|s,_|s.inert=false));
+    same(&fast,&cold,"inherited active");
+    step_both(&mut fast,&mut cold,dt,"duplicate suffix",|rt|rt.update(|s,_|s.duplicate=true));
+    assert!(fast.elements().iter().any(|e|e.key.as_deref()==Some("earlier#dup1")));
+    same(&fast,&cold,"duplicate suffix");
+    step_both(&mut fast,&mut cold,dt,"theme",|rt|rt.set_system_dark(false));
+    same(&fast,&cold,"theme");
+    step_both(&mut fast,&mut cold,dt,"retire prefix",|rt|rt.update(|s,_|{s.show=false;s.duplicate=false;}));
+    for _ in 0..12{fast.frame(dt);cold.frame(dt);}
+    assert!(!fast.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some("earlier")));
+    same(&fast,&cold,"removed");
+    step_both(&mut fast,&mut cold,dt,"return prefix",|rt|rt.update(|s,_|{s.show=true;s.duplicate=false;s.revision+=1;}));
+    assert!(fast.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("Earlier text 1"))));
+    same(&fast,&cold,"return");
+}
+
+#[derive(Clone)]
+struct PrefixColdFixture{kind:u8,keep:bool,tick:u32}
+
+fn prefix_cold_fixture(s:&PrefixColdFixture,_:&mut Cx<PrefixColdFixture>)->El{
+    let base=||col().key("prefix-cold").w_full().gap(4.);
+    let static_row=||text("ordinary static sibling").key("static").w_full();
+    let build=||match s.kind{
+        // An already shared root with a fresh ordinary child.
+        0=>maybe_memo(s.keep,"prefix-cold",0,||base().child(text("already shared").key("inner")))
+            .child(static_row()),
+        // A virtual descendant beside an ordinary row; the actual scroll seat
+        // and its growth stack are unchanged by this test.
+        1=>base().child(static_row()).child(
+            col().w_full().h(100.).scroll(ScrollSpec{stick_bottom:false}).child(
+                col().key("virtual").w_full().growth(GrowthSpec::default()).virtualize(28.)
+                    .children((0..8).map(|i|text(format!("virtual row {i}")).key(format!("v-{i}")).h(28.))))),
+        // A collision in the original prefix, not in the new suffix.
+        2=>base().child(static_row())
+            .children([text("first").key("duplicate"),text("second").key("duplicate")]),
+        // An already retained child belongs to its original memo.
+        3=>base().child(maybe_memo(s.keep,"static",0,static_row)),
+        _=>unreachable!(),
+    };
+    let prefix=if s.keep{crate::memo::cached_prefix(crate::memo::digest(&s.kind),build)}else{build()};
+    prefix.child(text(format!("Fresh suffix {}",s.tick)).key("fresh"))
+}
+
+#[test]
+fn job240_prefix_respects_existing_owners_virtual_rows_and_key_repair(){
+    for kind in 0..4{
+        let mut fast=Runtime::new(PrefixColdFixture{kind,keep:true,tick:0},prefix_cold_fixture,(400.,420.),Env::new(true,1.));
+        let mut cold=Runtime::new(PrefixColdFixture{kind,keep:false,tick:0},prefix_cold_fixture,(400.,420.),Env::new(true,1.));
+        let dt=1./60.;
+        for _ in 0..12{fast.frame(dt);cold.frame(dt);}
+        assert_same_state(&fast,&cold,"cold retained-prefix kind");
+        crate::memo::take_prefix_reuse_stats();
+        for _ in 0..3{
+            step_both(&mut fast,&mut cold,dt,"new live sibling beside excluded prefix",|rt|rt.update(|s,_|s.tick+=1));
+            assert_eq!(fast.accessibility_json(),cold.accessibility_json());
+            assert_eq!(fast.keyboard_audit(),cold.keyboard_audit());
+            let stats=crate::memo::take_prefix_reuse_stats();
+            assert_eq!(stats.moved_prefix_nodes,0,"cold kind {kind} has no additional prefix owner");
+        }
+    }
+}

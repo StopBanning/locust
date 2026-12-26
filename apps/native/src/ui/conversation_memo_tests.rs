@@ -87,7 +87,7 @@ fn press(rt:&mut rune::Runtime<State>,key:&str){
 fn key(rt:&mut rune::Runtime<State>,key:rune::Key){rt.key(key.into());rt.frame(TICK);}
 
 #[derive(Debug,PartialEq,Eq)]
-struct Scene {tree:String,paint:String,pages:String,register:(bool,bool)}
+struct Scene {tree:String,paint:String,pages:String,register:(bool,bool),accessibility:serde_json::Value,keyboard:Vec<serde_json::Value>}
 /// Every instance as it is, except where a picture sits in the shared picture sheets: that depends on which picture was
 /// decoded first, not on what is drawn. Each place counts as the order its picture is first drawn in, so one picture
 /// standing in for another still shows. A place is a sheet and a corner: a large picture has a sheet of its own.
@@ -118,7 +118,8 @@ fn a_picture_counts_the_same_wherever_the_sheets_put_it(){
 }
 fn scene(rt:&rune::Runtime<State>)->Scene{
     Scene{tree:format!("{:?}",rt.elements()),paint:format!("{:?}",drawn_instances(rt)),
-        pages:format!("{:?}",rt.state.view_memo.drawn_pages()),register:rt.state.view_memo.live_register()}
+        pages:format!("{:?}",rt.state.view_memo.drawn_pages()),register:rt.state.view_memo.live_register(),
+        accessibility:rt.accessibility_json(),keyboard:rt.keyboard_audit()}
 }
 fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
     let mut cold=window(turns,true,kind,dark);
@@ -141,6 +142,8 @@ fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
         assert!(now.tree==was.tree,"{kind} {turns} {dark} key {n}: tree differs");
         assert!(now.paint==was.paint,"{kind} {turns} {dark} key {n}: paint differs");
         assert_eq!(now.pages,was.pages);
+        assert_eq!(now.accessibility,was.accessibility,"{kind} {turns} {dark} key {n}: accessibility");
+        assert_eq!(now.keyboard,was.keyboard,"{kind} {turns} {dark} key {n}: protected focus order");
         assert_eq!(now.register,was.register);
     }
     assert_eq!(rt.state.draft.text,"seed");
@@ -527,6 +530,8 @@ fn compare_named_scene(name:&str,make:fn(&mut State))->bool {
         assert!(now.paint==was.paint,"{name} key {n}: exact paint instances: {}",first_difference(&now.paint,&was.paint));
         assert_eq!(now.register,was.register,"{name} key {n}: live register");
         assert_eq!(now.pages,was.pages,"{name} key {n}: drawn pages");
+        assert_eq!(now.accessibility,was.accessibility,"{name} key {n}: accessibility");
+        assert_eq!(now.keyboard,was.keyboard,"{name} key {n}: protected focus order");
     }
     if rt.state.ledger.as_ref().is_some_and(|p|p.snapshot.running)
         || rt.state.flight.is_some() || rt.state.view_memo.live_register().0
@@ -866,4 +871,252 @@ fn job239_queue_and_stop_stay_live_after_the_earlier_rows_were_reused(){
     }
     assert_eq!(*fake.calls.lock().unwrap(),vec![mission]);
     release.send(()).unwrap();
+}
+
+// Mount the real column against the same admitted running ledger as 239,
+// without its surrounding input resetting the very gate under examination.
+// The real memo is opened for the view and the real rows must appear.
+// Counting actual finished_prefix entry (not an inferred flag) establishes
+// that each guard denies even the *attempt* to retain earlier children.
+#[inline(never)]
+fn job240_prefix_probe(s:Box<State>)->Box<rune::Runtime<State>>{
+    let mut rt=Box::new(rune::Runtime::with_text(*s,|s,_|{
+        let _opened=s.view_memo.open();
+        let pane=s.ledger.as_ref().unwrap();
+        crate::messages::message_column_mounted(&pane.items,&pane.header.name,&Palette::new(true),s,720.0)
+    },(800.0,860.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(TICK);rt.frame(TICK);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Question 0.")),
+        "the actual earlier question was mounted");
+    rt
+}
+#[inline(never)]
+fn job240_prefix_guard_case(label:&str,alter:fn(&mut State)){
+    let mut s=running_work(false,3);
+    s.draft.focused=true;
+    alter(&mut s);
+    let rt=job240_prefix_probe(s);
+    assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"{label}: the real column must not enter the retained-prefix memo");
+}
+#[test]
+fn job240_running_prefix_requires_every_admission_receipt_part(){
+    let mut ready=running_work(false,3);ready.draft.focused=true;
+    let rt=job240_prefix_probe(ready);
+    assert!(rt.state.view_memo.prefix_attempts.get()>0,"control: eligible real prefix enters the memo");
+    drop(rt);
+    let cases:[(&str,fn(&mut State));9]=[
+        ("running",|s|s.ledger.as_mut().unwrap().snapshot.running=false),
+        ("live",|s|s.ledger.as_mut().unwrap().snapshot.live=None),
+        ("tip",|s|s.ledger.as_mut().unwrap().snapshot.tip.clear()),
+        ("pane after-tip",|s|s.ledger.as_mut().unwrap().after_tip=Some("old-tip".into())),
+        ("opening",|s|s.opening_teammate=Some("other-teammate".into())),
+        ("flight owner",|s|s.flight.as_mut().unwrap().teammate_id="other-teammate".into()),
+        ("flight conversation",|s|s.flight.as_mut().unwrap().conversation_id=Some("other-conversation".into())),
+        ("flight unsent words",|s|s.flight.as_mut().unwrap().message=Some("Not admitted yet".into())),
+        ("flight after-tip",|s|s.flight.as_mut().unwrap().after_tip=Some("old-tip".into())),
+    ];
+    for (label,alter) in cases{job240_prefix_guard_case(label,alter);}
+}
+#[test]
+fn job240_running_prefix_does_not_hold_a_stop_or_send_in_flight(){
+    job240_prefix_guard_case("stop receipt",|s|s.stopping_receipt_pending=true);
+    for stopping in [true,false] {
+        let mut s=running_work(false,3);s.draft.focused=true;
+        let (release,wait)=std::sync::mpsc::channel::<()>();
+        if stopping {
+            s.stopping.request((),move |_|{
+                let _=wait.recv_timeout(Duration::from_secs(30));
+                ("synthetic-mission".into(),Ok("Stopped".into()))
+            });
+            assert!(s.stopping.is_pending());
+        }else{
+            s.sending.request((),move |_|{
+                let _=wait.recv_timeout(Duration::from_secs(30));
+                Err("synthetic refusal".into())
+            });
+            assert!(s.sending.is_pending());
+        }
+        let rt=job240_prefix_probe(s);
+        let count=rt.state.view_memo.prefix_attempts.get();
+        release.send(()).unwrap();
+        assert_eq!(count,0,"held worker stopping={stopping}");
+    }
+}
+#[test]
+fn job240_prefix_boundary_needs_a_real_user_and_previous_foot(){
+    job240_prefix_guard_case("missing previous Trace",|s|{
+        let pane=s.ledger.as_mut().unwrap();
+        let start=pane.items.iter().rposition(|i|matches!(i,ledger::Item::User(_))).unwrap();
+        assert!(matches!(pane.items[start-1],ledger::Item::Trace(_)));
+        pane.items.remove(start-1);
+        pane.snapshot.items=pane.items.clone();
+    });
+    job240_prefix_guard_case("check-fix is not a user's turn",|s|{
+        let pane=s.ledger.as_mut().unwrap();
+        let item=pane.items.iter_mut().rev().find(|i|matches!(i,ledger::Item::User(_))).unwrap();
+        *item=ledger::Item::CheckFix{command:"synthetic check".into(),fix:1,of:2,prompt:"Fix it.".into()};
+        pane.snapshot.items=pane.items.clone();
+    });
+    job240_prefix_guard_case("previous plan belongs to live presentation",|s|{
+        let pane=s.ledger.as_mut().unwrap();
+        let at=pane.items.iter().rposition(|i|matches!(i,ledger::Item::Plan{..})).unwrap();
+        // Without a plan in the current turn, the live presentation
+        // attaches to the last older full plan.
+        pane.items.remove(at);
+        pane.snapshot.items=pane.items.clone();
+        pane.snapshot.live.as_mut().unwrap().plan=Some(vec![locust_core::thread_view::PlanStepView{
+            text:"Synthetic live step".into(),state:"running"}]);
+    });
+    job240_prefix_guard_case("dynamic earlier item",|s|{
+        let pane=s.ledger.as_mut().unwrap();
+        pane.items.insert(1,ledger::Item::Note{level:"info".into(),text:"Synthetic later receipt.".into()});
+        pane.snapshot.items=pane.items.clone();
+    });
+}
+#[test]
+fn job240_prefix_eligibility_is_not_inherited_after_the_version_changes(){
+    let mut s=running_work(false,3);s.draft.focused=true;
+    let mut rt=job240_prefix_probe(s);
+    let before=rt.state.view_memo.prefix_attempts.get();
+    assert!(before>0);
+    rt.update(|s,_|{
+        let pane=s.ledger.as_mut().unwrap();
+        // In-place row substitution: pointer/length can remain the same.
+        pane.items[1]=ledger::Item::Note{level:"info".into(),text:"A later visible receipt.".into()};
+        pane.snapshot.items=pane.items.clone();
+    });
+    rt.frame(TICK);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("A later visible receipt.")));
+    assert_eq!(rt.state.view_memo.prefix_attempts.get(),before,"old eligible version must not authorize a changed prefix");
+}
+
+#[test]
+fn job240_real_running_prefix_respects_the_shared_cold_gates(){
+    // Each case starts from the same positive admitted-prefix fixture,
+    // toggles only the named input, and mounts the actual transcript.
+    let cases:&[(&str,fn(&mut State))]=&[
+        ("loading",|s|s.ledger.as_mut().unwrap().loading=true),
+        ("approval",|s|{
+            let mission=s.ledger.as_ref().unwrap().snapshot.tip.clone();
+            s.pending_approvals=vec![approval::Request{approval_id:"synthetic-approval".into(),mission_id:mission,runtime:"codex".into(),
+                kind:approval::Kind::Command,summary:"Run a synthetic command".into(),detail:"echo fixture".into(),cwd:None,
+                requested_at:"2026-12-01T12:00:00Z".into(),always_covers:None,always_key:None,data_sent_says:None,
+                reversible_says:None,patch:None,skippable:false,answer_in:None,claude_input:None,questions:Vec::new()}];
+        }),
+        ("reply copy receipt",|s|s.copy_feedback=Some(crate::reply_actions::settle_copy_feedback("synthetic words",true,std::time::Instant::now()))),
+        ("shell copy receipt",crate::activity_drawers::job240_hold_shell_copy_for_guard),
+        ("plan peek",crate::messages::job240_hold_plan_peek_for_guard),
+        ("status change",|s|s.status_change=Some(crate::reply_actions::StatusChange{reply:0,tone:"waiting".into(),item:"synthetic-item".into()})),
+        ("selection Ask",|s|s.selection_ask=Some(crate::side_chat::SelectionAskState{scope:"synthetic-scope".into(),text:"Selected words".into()})),
+        ("Find",|s|s.find_open=true),
+        ("model menu",|s|s.model_menu=Some("synthetic-menu".into())),
+        ("mode menu",|s|s.mode_menu=true),
+        ("plus menu",|s|s.plus_menu=true),
+        ("references menu",|s|s.reference_menu=true),
+        ("row menu",|s|s.row_menu=Some(crate::context_menu::MenuState::default())),
+        ("palette",|s|s.palette_open=true),
+        ("handoff menu without model menu",|s|{
+            s.engine=Some(Kind::Native);
+            s.ledger.as_mut().unwrap().snapshot.turn_metas.last_mut().unwrap().run_id=Some("synthetic-run".into());
+            let crate::live_handoff::Availability::Available(source)=crate::live_handoff::availability(s)
+                else{panic!("actual live handoff source")};
+            s.handoff_menu=Some(source);
+            assert!(s.model_menu.is_none(),"independent from ordinary model menu");
+        }),
+        ("earlier edit",|s|{
+            let pane=s.ledger.as_ref().unwrap();
+            s.edit.editing=Some(crate::edit_message::Editing{conversation:pane.conversation.conversation_id.clone().unwrap(),
+                tip:pane.snapshot.tip.clone(),turn:"fixture-turn-0".into(),before:None,set_aside:Vec::new(),folder:None,offer:None,put_back:false});
+        }),
+        ("own command ask",|s|s.own_commands.ask=Some(crate::own_commands_ui::Ask{
+            name:"synthetic-command".into(),source:locust_core::own_commands::Source::Project,args:String::new(),
+            lines:vec!["echo fixture".into()],target:None,context:None})),
+        ("cloud enabled",|s|s.cloud_computer.switch=true),
+        ("historical cloud meta",|s|s.ledger.as_mut().unwrap().snapshot.turn_metas[0].cloud_computer=true),
+        ("draft unfocused",|s|s.draft.focused=false),
+        ("IME preedit",|s|s.draft.preedit=Some(("synthetic composition".into(),None))),
+        ("slash draft",|s|s.draft.replace_text("  /fixture")),
+        ("shell draft",|s|s.draft.replace_text("  !fixture")),
+        ("scene popup",|s|s.scene_popup=ComposerScenePopup::Blocked),
+        ("mention draft",|s|s.draft.replace_text("Hello @fixture")),
+        ("peer link",|s|s.ledger.as_mut().unwrap().snapshot.peer_links.push(("synthetic-turn".into(),ledger::PeerLink{
+            direction:"out".into(),message_id:"synthetic-message".into(),peer_teammate_id:"synthetic-peer".into(),
+            occurred_at:"2026-12-01T12:00:00Z".into()}))),
+        ("workroom messages",|s|{
+            let message=locust_core::workroom::Message{message_id:"synthetic-message".into(),sequence:1,
+                from:locust_core::workroom::Party{teammate_id:"synthetic-peer".into(),name:"Peer".into()},
+                from_mission:"synthetic-turn".into(),to:locust_core::workroom::Party{teammate_id:"synthetic-target".into(),name:"Target".into()},
+                text:"A made-up exchange".into(),posted_at:"2026-12-01T12:00:00Z".into(),observed:None};
+            s.workroom_messages.insert(message.message_id.clone(),message);
+        }),
+        ("pet rig",|s|{
+            s.looks.insert("synthetic-peer".into(),locust_core::native::FaceLook{
+                pet:Some(locust_core::bot_spec::PetRef{source:locust_core::bot_spec::PetSource::Bundled,id:"synthetic-pet".into(),screen:None}),
+                ..Default::default()});
+        }),
+        ("call pieces",|s|{
+            s.calls.saved.push(serde_json::json!({"callId":"synthetic-call","teammateId":"synthetic-peer","name":"Peer",
+                 "startedAt":1000,"endedAt":2000,"afterMissionId":"fixture-turn-0",
+                 "lines":[{"role":"you","text":"Synthetic call words","at":1100}],"turns":[]}));
+            assert!(!crate::call_words::pieces(s).is_empty());
+        }),
+    ];
+    for &(label,alter) in cases {job240_prefix_guard_case(label,alter);}
+}
+#[test]
+fn job240_running_prefix_respects_the_old_cloud_sidecar_without_the_switch(){
+    // No account or service: a historical sidecar on a temporary local
+    // profile is sufficient evidence that the old row is dynamic.
+    let (_temp,root)=crate::messages::a_page_runs_tests::temp("prefix-cloud-receipt");
+    let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+    std::fs::create_dir_all(store.electron()).unwrap();
+    std::fs::write(store.electron().join("cloud-turns.json"),serde_json::json!({
+        "tasks":{"t_synthetic":{"taskId":"t_synthetic","codespace":"made-up-space","repo":"example/fixture","branch":"main"}},
+        "turns":{"fixture-turn-0":{"missionId":"fixture-turn-0","taskId":"t_synthetic","state":"none"}}
+    }).to_string()).unwrap();
+    let mut s=running_work(false,3);s.draft.focused=true;s.data=Some(store);
+    assert!(!s.cloud_computer.switch);
+    assert!(s.ledger.as_ref().unwrap().snapshot.turn_metas.iter().all(|m|!m.cloud_computer));
+    let rt=job240_prefix_probe(s);
+    assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"old sidecar alone denies reuse");
+}
+
+// A native layout observation can change between view passes, even though
+// the input was a certified local edit. Drive the actual width and compact
+// inputs to message_column_mounted independently. This is a defensive
+// version-seat fixture, not a replacement for the real resize witness.
+#[inline(never)]
+fn job240_prefix_aperture_case(marker:&str){
+    let mut s=running_work(false,3);s.draft.focused=true;
+    let mut rt=Box::new(rune::Runtime::with_text(*s,|s,_|{
+        let _opened=s.view_memo.open();
+        let width=if s.draft.text.contains('w'){540.0}else{700.0};
+        s.layout_compact.set(s.draft.text.contains('c'));
+        let pane=s.ledger.as_ref().unwrap();
+        col().w_full()
+            .child(rune::text_input(&s.draft,crate::look::type_::BODY).key("proof-draft")
+                .on_edit_field(|s:&mut State|&mut s.draft)
+                .on_input_key(|_:&mut State,_,tx|{tx.allow_ordinary_text_edit();false}))
+            .child(el().key("proof-aperture").w(width).h(1.0))
+            .child(crate::messages::message_column_mounted(&pane.items,&pane.header.name,&Palette::new(true),s,width))
+    },(800.0,860.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(TICK);press(&mut rt,"proof-draft");
+    for _ in 0..4{key(&mut rt,rune::Key::Text("z".into()));}
+    assert!(rt.state.view_memo.prefix_hits.get()>0,"ordinary key actually reused prefix before change");
+    let drawn_width=|rt:&rune::Runtime<State>|rt.elements().into_iter().find(|e|e.key.as_deref()==Some("proof-aperture")).unwrap().rect[2];
+    let before_width=drawn_width(&rt);
+    let before=rt.state.view_memo.prefix_rows.get();
+    let generation=rune::non_text_edit_generation();
+    key(&mut rt,rune::Key::Text(marker.into()));
+    assert_eq!(rune::non_text_edit_generation(),generation,"only the actual certified field key ran");
+    assert_eq!(drawn_width(&rt)<before_width,marker=="w","actual aperture geometry");
+    assert_eq!(rt.state.layout_compact.get(),marker=="c");
+    assert!(rt.state.view_memo.prefix_rows.get()>before,"{marker}: changed version seat rebuilds the real prefix");
+}
+#[test]
+fn job240_prefix_aperture_and_compact_seats_cannot_share_version(){
+    job240_prefix_aperture_case("w");
+    job240_prefix_aperture_case("c");
 }

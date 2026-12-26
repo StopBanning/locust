@@ -599,6 +599,8 @@ pub(super) fn try_reuse_memo(
     let root_taffy = old_slice[0].taffy;
 
     if moved {
+        #[cfg(any(test,feature="frame-profile"))]
+        if built.prefix_child {crate::memo::note_prefix_move(flat.len);}
         for k in 0..flat.len {
             let new_idx = new_start + k;
             let slot = &mut ctx.old_nodes[flat.start + k];

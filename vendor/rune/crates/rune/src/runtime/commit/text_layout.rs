@@ -276,25 +276,34 @@ pub(super) fn release_kept_layouts(
     text: &mut TextSystem,
     reused: &[memo_reuse::ReusedSpan],
 ) {
-    let mut sorted_buf: Vec<(usize, usize)> = Vec::new();
+    let mut sorted_buf: Vec<(usize, usize,bool)> = Vec::new();
     let ordered = reused.windows(2).all(|w| w[0].old_start <= w[1].old_start);
     if !ordered {
-        sorted_buf.extend(reused.iter().map(|s| (s.old_start, s.len)));
+        sorted_buf.extend(reused.iter().map(|s| (s.old_start, s.len,s.moved)));
         sorted_buf.sort_unstable_by_key(|s| s.0);
     }
     let span_len = if ordered { reused.len() } else { sorted_buf.len() };
-    let span_at = |k: usize| if ordered { (reused[k].old_start, reused[k].len) } else { sorted_buf[k] };
+    let span_at = |k: usize| if ordered { (reused[k].old_start, reused[k].len,reused[k].moved) } else { sorted_buf[k] };
     let mut ri = 0usize;
     let mut oi = 0usize;
     while oi < old.len() {
-        while ri < span_len && { let (s, l) = span_at(ri); s + l <= oi } {
+        while ri < span_len && { let (s,l,_) = span_at(ri); s + l <= oi } {
             ri += 1;
         }
-        if ri < span_len && { let (s, l) = span_at(ri); oi >= s && oi < s + l } {
-            let (start, len) = span_at(ri);
+        if ri < span_len && { let (s,l,_) = span_at(ri); oi >= s && oi < s + l } {
+            let (start,len,moved) = span_at(ri);
             let end = (start + len).min(old.len());
-            for o in &mut old[oi..end] {
-                o.text_layout = None;
+            if moved {
+                // try_reuse_memo installed Node::moved_stub in every
+                // old slot. Its text_layout is already None; the real
+                // node's old layout was released on the move.
+                #[cfg(any(test,feature="frame-profile"))]
+                crate::memo::note_release_skip(end-oi);
+            } else {
+                // A rebased/copy reuse still owns its old layouts.
+                for o in &mut old[oi..end] {
+                    o.text_layout = None;
+                }
             }
             oi = end;
             continue;
