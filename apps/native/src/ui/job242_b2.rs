@@ -196,7 +196,7 @@ fn job242_b2_task10_reply_file_link_opens_beside_and_closes_its_page(){
     pump(&mut rt,"the file link's viewer answered",|s|s.file_view.is_some());
     settle(&mut rt);
     assert!(rt.find("file-reader/frame").is_some(),"real file viewer runs its HTML page");
-    let host=rt.state.file_view_page.host.as_ref().expect("isolated page host").clone();
+    let host=crate::file_view_page::test_host(&rt.state).expect("isolated page host").clone();
     let (tab,address)={
         let host=crate::invariants::lock(&host);
         let t=host.tabs.first().expect("one local tab");
@@ -242,7 +242,7 @@ fn job242_b2_task13_find_and_answer_the_other_conversations_waiting_approval(){
         assert!(std::time::Instant::now()<deadline,"fixture approval did not arrive");
         std::thread::sleep(Duration::from_millis(5));
     };
-    poll_for(&mut rt,Duration::from_millis(100));
+    pump(&mut rt,"engine presentation includes the other request",|s|s.engine_presentation.as_ref().is_some_and(|p|p.waiting.iter().any(|r|r.approval_id==card.approval_id)));
     settle(&mut rt);
     assert_eq!(rt.state.ledger.as_ref().unwrap().snapshot.tip,here);
     assert!(rt.find(&format!("approval-{}",card.approval_id)).is_none(),"not drawn in the wrong thread");
