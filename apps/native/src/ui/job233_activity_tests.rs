@@ -7,10 +7,13 @@ fn tool(id: &str, name: &str, summary: &str, status: ledger::Status, mut detail:
     ledger::Item::Tool { name: name.into(), summary: summary.into(), status, detail: Box::new(detail) }
 }
 
+thread_local! { static FIXTURE_ITEMS: std::cell::RefCell<Vec<ledger::Item>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
 fn mount(items: Vec<ledger::Item>) -> Box<rune::Runtime<State>> {
+    FIXTURE_ITEMS.with(|held| *held.borrow_mut() = items);
     let s = State::default();
-    let mut rt = Box::new(rune::Runtime::new(s, move |s, _| {
-        col().w_full().child(activity_group(&items, &Palette::new(true), s, "steps"))
+    let mut rt = Box::new(rune::Runtime::new(s, |s, _| {
+        FIXTURE_ITEMS.with(|held| col().w_full().child(activity_group(&held.borrow(), &Palette::new(true), s, "steps")))
     }, (820.0, 640.0), rune::Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
