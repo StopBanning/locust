@@ -189,6 +189,25 @@ fn job238_finished_file_links_reuse_and_their_receipt_changes_the_words(){
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("revised.rs"))));
 }
 #[test]
+fn job238_a_late_unknown_activity_never_inherits_the_old_eligibility(){
+    let mut rt=window(1,false,"changed-file",true);
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    assert!(rt.state.view_memo.column_hits.get()>0);
+    rt.update(|s,_|{
+        // Same conversation now has a late path-only/observed edit instead
+        // of the counted patch. Its content must not be called immutable.
+        let item=s.ledger.as_mut().unwrap().items.iter_mut().find(|i|
+            matches!(i,ledger::Item::Tool{detail,..} if detail.patch.is_some())).unwrap();
+        if let ledger::Item::Tool{detail,..}=item {
+            detail.patch=None;detail.observed_edit=true;detail.runtime_status="observed on disk".into();
+        }
+    });
+    let hits=rt.state.view_memo.column_hits.get();
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    assert_eq!(rt.state.view_memo.column_hits.get(),hits,"unknown late activity isn't a counted immutable row");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.contains("changed in the folder"))),"the changed receipt is on screen");
+}
+#[test]
 fn job238_drawn_diagram_reuses_and_its_tab_press_is_not_stale(){
     assert!(compare_frames(1,"diagram",true)>=10);
     assert!(compare_frames(1,"diagram",false)>=10);

@@ -469,8 +469,10 @@ fn static_column_item(item:&ledger::Item)->bool {
 /// unreported/observed path instead may check a file on disk during a draw.
 fn static_recorded_tool(item:&ledger::Item,name:&str,status:ledger::Status,summary:&str,detail:&ledger::ToolDetail)->bool {
     use locust_core::{activity_entries as entries,changes, image_files::is_image_path};
-    if status==ledger::Status::Running || !detail.children.is_empty() || detail.helper
+    if status!=ledger::Status::Done || !detail.children.is_empty() || detail.helper
         || detail.background || detail.observed_edit
+        || detail.runtime_status.contains("on disk") || detail.runtime_status.contains("from disk")
+        || !locust_core::activity_summary::unreported_paths(item).is_empty()
         || is_image_path(summary) || is_image_path(&detail.arguments) {
         return false;
     }
