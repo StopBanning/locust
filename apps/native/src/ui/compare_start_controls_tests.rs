@@ -1027,5 +1027,12 @@ fn job235_d_compared_effort_menu_keeps_244_point_card_and_visible_overflow() {
     let menu=one(&rt,"compare-effort-menu");let fast=one(&rt,"effort-fast");
     assert!(fast.visible[3]>=fast.rect[3]-0.1);
     assert!(near(menu.target[1]+menu.target[3]-fast.target[1]-fast.target[3],13.0));
+    let natural_height=menu.target[3];
+    // 220 × .6 = 132: the generic right menu's cap would now be
+    // shorter than this panel. The standalone later rule expressly omits it.
+    assert!(natural_height>132.0,"the fixture must exercise the generic height cap: {natural_height}");
+    rt.set_viewport((1100.0,220.0),1.0);settle(&mut rt);
+    let short=one(&rt,"compare-effort-menu");
+    assert!(near(short.target[3],natural_height),"the standalone menu retains its natural height on a short window: {:?}",short.target);
     assert!(rt.state.compare.active_id.is_none(),"a menu read starts nothing");
 }
