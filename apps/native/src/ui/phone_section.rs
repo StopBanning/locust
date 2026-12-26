@@ -2637,15 +2637,34 @@ mod tests {
     // six vertical points rather than their eight-point horizontal gap.
     #[test]
     fn job233_f_phone_device_wrapped_actions_have_six_point_row_gap() {
-        let mut s=State::default(); s.settings_panel.phone=Some(off_wifi());
-        s.phone_anywhere=Some(PhoneAnywhereSettings {enabled:true,connected:true,
-            devices:vec![PairedDeviceView{id:"fixture".into(),name:"Sample phone".into(),added:"2026-01-01T00:00:00.000Z".into(),seen:None,online:true,alerts:false,desk:None,github:false}],..off_anywhere()});
-        let mut rt=Box::new(rune::Runtime::new(s,|s,_|section(s,&Palette::new(true)),(188.0,1200.0),rune::Env::new(true,1.0)));
-        rt.frame(0.0);rt.settle_all();rt.frame(0.0);
-        let els=rt.elements();
-        let desk=by_key(&els,"phone-desk-action-fixture").unwrap().target;
-        let remove=by_key(&els,"phone-remove-fixture").unwrap().target;
-        assert!((remove[1]-desk[1]-desk[3]-6.0).abs()<0.2,"full-window and Remove wrap six points apart");
+        let mut wrapped = false;
+        for width in [188.0, 136.0] {
+            let mut s=State::default(); s.settings_panel.phone=Some(off_wifi());
+            s.phone_anywhere=Some(PhoneAnywhereSettings {enabled:true,connected:true,
+                devices:vec![PairedDeviceView{id:"fixture".into(),name:"Sample phone".into(),added:"2026-01-01T00:00:00.000Z".into(),seen:None,online:true,alerts:false,desk:None,github:false}],..off_anywhere()});
+            let mut rt=Box::new(rune::Runtime::new(s,|s,_|section(s,&Palette::new(true)),(width,1200.0),rune::Env::new(true,1.0)));
+            rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+            let els=rt.elements();
+            let device=els.iter().position(|e|e.key.as_deref()==Some("phone-device-fixture")).unwrap();
+            let mut children:Vec<_>=els.iter().filter(|e|e.parent==Some(device)&&!e.exiting).map(|e|e.target).collect();
+            assert_eq!(children.len(),3,"the device has its name, desk switch, and Remove");
+            children.sort_by(|a,b|a[1].total_cmp(&b[1]));
+            // Flex lines align their children centrally; the name and status
+            // may be taller than a desk switch sharing that line. Measure the
+            // union of every direct child in each line, not the shorter switch.
+            let mut lines:Vec<(f32,f32)>=Vec::new();
+            for [_,y,_,h] in children {
+                if let Some(row)=lines.last_mut().filter(|row|y<row.1-0.1) { row.1=row.1.max(y+h); }
+                else { lines.push((y,y+h)); }
+            }
+            if lines.len()>1 {
+                wrapped=true;
+                for pair in lines.windows(2) {
+                    assert!((pair[1].0-pair[0].1-6.0).abs()<0.2,"wrapped lines must be six points apart: {lines:?}");
+                }
+            }
+        }
+        assert!(wrapped,"the narrow device fixture must actually wrap a line");
     }
 
     #[test]
