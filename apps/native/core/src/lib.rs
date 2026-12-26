@@ -485,6 +485,7 @@ mod reply_session_tests;
 #[cfg(test)]
 mod turn_words_tests;
 
+pub mod recent_cache;
 pub mod recent_edits;
 pub mod recent_routes;
 pub mod start_timing;
