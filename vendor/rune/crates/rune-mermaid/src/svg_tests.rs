@@ -17,6 +17,7 @@ const EXAMPLES:&[(&str,&str)]=&[
     ("sankey","sankey-beta\n Alpha,Beta,5"),
     ("block","block-beta\n columns 2\n Alpha Beta"),
     ("packet","packet-beta\n0-7: \"Header\"\n+24: \"Data\""),
+    ("treeView","treeView-beta\nsrc/\n  app.rs"),
     ("requirement","requirementDiagram\n requirement test {\n id: 1\n text: Hello\n risk: low\n verifymethod: test\n }"),
     ("c4","C4Context\n Person(user, \"User\")\n System(app, \"App\")\n Rel(user, app, \"Uses\")"),
 ];

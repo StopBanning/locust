@@ -75,6 +75,9 @@
 //! `space[:n]`, nested `block[:id[:n]] … end` groups, block arrows `id<["label"]>(right|left|up|down|x|y)`,
 //! edges with labels, and `style`/`classDef`/`class`. Blocks fill rows left to right and wrap.
 //!
+//! **Tree views** (`treeView-beta`): file and directory names (trailing slash for a directory),
+//! indentation or Unicode branch marks, aligned descriptions and highlight; default icon-free config only.
+//!
 //! **Packet diagrams** (`packet`, `packet-beta`): contiguous bit ranges or lengths, quoted labels,
 //! row splitting with the label repeated, title below. Default layout only; explicit diagram config is refused.
 //!
@@ -140,6 +143,7 @@ mod steady;
 mod svg;
 pub use svg::{Picture,picture,MAX_SVG_CHARS};
 mod timeline;
+mod tree_view;
 mod xychart;
 
 use std::collections::HashMap;
@@ -334,6 +338,7 @@ pub(crate) enum Diagram {
     Sankey(sankey::Sankey),
     Block(block::BlockDiagram),
     Packet(packet::Packet),
+    TreeView(tree_view::Tree),
     Requirement(requirement::Requirements),
     C4(c4::C4),
 }
@@ -361,7 +366,7 @@ pub fn may_draw(src: &str) -> bool {
 const KINDS: &[&str] = &[
     "graph", "flowchart", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "classDiagram", "classDiagram-v2", "erDiagram", "gantt", "pie",
     "mindmap", "timeline", "journey", "gitGraph", "gitGraph:", "quadrantChart", "xychart-beta", "xychart", "sankey-beta",
-    "sankey", "block-beta", "block", "packet", "packet-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
+    "sankey", "block-beta", "block", "packet", "packet-beta", "treeView-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
     "C4Deployment",
 ];
 
@@ -448,6 +453,7 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
         "sankey-beta" | "sankey" => sankey::parse(&body).map(|s| (None, Diagram::Sankey(s)))?,
         "block-beta" | "block" => block::parse(&body).map(|b| (None, Diagram::Block(b)))?,
         "packet" | "packet-beta" => packet::parse(src, rest, &body, fm_title.take(), rejected).map(|p| (None, Diagram::Packet(p)))?,
+        "treeView-beta" => {let _ = fm_title.take(); tree_view::parse(src, rest, &body, &indents, rejected).map(|t| (None, Diagram::TreeView(t)))?},
         "requirementDiagram" => requirement::parse(&body).map(|r| (None, Diagram::Requirement(r)))?,
         "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => c4::parse(kind, &body).map(|c| (c.title.clone(), Diagram::C4(c)))?,
         _ => return None,
@@ -474,6 +480,7 @@ pub(crate) fn scene(src: &str, paint: &DiagramStyle, hover: Option<(Hover, Color
         Diagram::Sankey(s) => sankey::draw(s, paint),
         Diagram::Block(b) => block::draw(b, paint),
         Diagram::Packet(p) => packet::draw(p, paint),
+        Diagram::TreeView(t) => tree_view::draw(t, paint),
         Diagram::Requirement(r) => requirement::draw(r, paint, hover),
         Diagram::C4(c) => c4::draw(c, paint, hover),
     }?;
