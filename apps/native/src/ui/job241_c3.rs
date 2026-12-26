@@ -133,11 +133,27 @@ fn settings_state(store:&store::Store)->State{
 fn settings_window(store:&store::Store)->Box<Runtime<State>>{
     let mut rt=Box::new(Runtime::new(settings_state(store),crate::view,(1400.,900.),Env::new(true,1.)));rt.on_key=Some(crate::on_key);rt
 }
+// Settings navigation/pane are independently scrollable. The element
+// dump includes below-fold rows; a pointer press must land on the row,
+// not whichever other page occupies the same clipped coordinates.
+fn press_in_pane(rt:&mut Runtime<State>,target:&str,pane:&str){
+    for _ in 0..40 {
+        settled(rt);
+        let (x,y)=rt.find(target).unwrap_or_else(||panic!("no {target} drawn"));
+        if rt.element_at(x,y).is_some_and(|hit|hit.key()==Some(target)||hit.path().contains(&format!("/{target}"))){
+            rt.pointer_down(x,y);rt.pointer_up(x,y);settled(rt);return;
+        }
+        let (px,py)=rt.find(pane).unwrap_or_else(||panic!("no scroll pane {pane}"));
+        rt.wheel(px,py,if y>py {120.}else{-120.});rt.frame(0.3);
+    }
+    panic!("{target} never came into view in {pane}");
+}
 fn appearance(rt:&mut Runtime<State>,keyboard:bool){
     if keyboard{command(rt,'3')}else{press(rt,"sidebar-footer-settings")}
     assert!(words(rt,"General"));
-    activate(rt,"settings-nav-appearance",keyboard);
-    assert!(words(rt,"Theme"));
+    if keyboard {activate(rt,"settings-nav-appearance",true)}else{press_in_pane(rt,"settings-nav-appearance","settings-nav")}
+    assert_eq!(rt.state.settings_panel.page,Some(crate::settings_pages::SettingsPageId::Appearance),"the actual Appearance navigation activated (keyboard {keyboard})");
+    assert!(words(rt,"Theme"),"Appearance's theme row is drawn after navigation (keyboard {keyboard})");
 }
 // Screens.tsx:1943, Main app's Ctrl+3/Settings, appearance choice; persist
 // then create a completely fresh window using the production startup reader.
@@ -147,7 +163,7 @@ fn task17_settings_theme_survives_a_fresh_window_from_disk(){
         let p=Profile::new();crate::workspace_settings::save_theme(&p.1,crate::workspace_settings::ThemeChoice::Dark).unwrap();
         let mut rt=settings_window(&p.1);settled(&mut rt);appearance(&mut rt,keyboard);
         assert!(words(&rt,"Dark. Locust as it was first drawn."));
-        activate(&mut rt,"settings-theme-light",keyboard);
+        if keyboard{activate(&mut rt,"settings-theme-light",true)}else{press_in_pane(&mut rt,"settings-theme-light","settings-pane")}
         assert!(words(&rt,"Light. For a bright room, or a desktop that is light."));
         crate::settings_panel::finish_io_test(&mut rt.state);drop(rt);
         assert_eq!(crate::workspace_settings::load_theme(&p.1),crate::workspace_settings::ThemeChoice::Light);
