@@ -174,3 +174,95 @@ fn job242_b2_task14_routine_failure_reason_then_deliberate_retry(){
     assert!(rt.find(&format!("routine-failed-{id}")).is_none());
     assert_eq!(routine_turns(&store).len(),2);
 }
+
+// ThreadItems.tsx:71–99, App.tsx:2296–2348, FileViewer.tsx:319–335.
+// A local HTML link opens its own running page beside the current thread,
+// not an external browser; test the real confined host, not WebKit pixels.
+#[test]
+fn job242_b2_task10_reply_file_link_opens_beside_and_closes_its_page(){
+    let (dirs,store,_hook,mut rt)=task_window();
+    let work=dirs.0.join("work").canonicalize().unwrap();
+    let html="<!doctype html>\n<h1>Sample receipt</h1>\n";
+    std::fs::write(work.join("sample.html"),html).unwrap();
+    let id="m_job242_page_link";
+    put_turn(&store,id,&work,"Show the receipt",&[
+        ("message.delta",json!({"itemId":"answer","operation":"append","text":"See [the sample receipt](sample.html).","final":true})),
+        ("run.completed",json!({})),
+    ]);
+    rt.frame(0.0);
+    open_saved(&mut rt,id);
+    assert!(rt.find("file-reader").is_none());
+    click_into_view(&mut rt,"sample.html");
+    pump(&mut rt,"the file link's viewer answered",|s|s.file_view.is_some());
+    settle(&mut rt);
+    assert!(rt.find("file-reader/frame").is_some(),"real file viewer runs its HTML page");
+    let host=rt.state.file_view_page.host.as_ref().expect("isolated page host").clone();
+    let (tab,address)={
+        let host=crate::invariants::lock(&host);
+        let t=host.tabs.first().expect("one local tab");
+        let address=t.commands.iter().find_map(|c|if let crate::browser::Command::Load(url)=c{Some(url.clone())}else{None}).expect("the host's load");
+        assert!(address.starts_with("locust-page://")&&address.ends_with("/sample.html"));
+        assert_eq!(host.read_preview(t.id,&address,&address).body,html.as_bytes());
+        (t.id,address)
+    };
+    assert!(rt.find("browser-viewport").is_none(),"no unrelated browser tab");
+    click(&mut rt,"file-reader/close");
+    assert!(rt.find("file-reader").is_none());
+    assert_eq!(crate::invariants::lock(&host).read_preview(tab,&address,&address).status,404,"closing revokes its page");
+    assert!(all_words(&rt).contains("Show the receipt"));
+}
+
+// App.tsx answerNeedsYou: choose another conversation from the title-bar
+// list, then answer the exact request on its thread.
+#[test]
+fn job242_b2_task13_find_and_answer_the_other_conversations_waiting_approval(){
+    use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+    struct Stop(Arc<AtomicBool>);
+    impl Drop for Stop{fn drop(&mut self){self.0.store(true,Ordering::SeqCst);}}
+    let (dirs,store,_hook,mut rt)=task_window();
+    let work=dirs.0.join("work").canonicalize().unwrap();
+    let suffix=TEMP_ID.fetch_add(1,Ordering::Relaxed);
+    let here=format!("m_job242_here_{suffix}");
+    let there=format!("m_job242_there_{suffix}");
+    put_turn(&store,&here,&work,"Here is the conversation I was reading",&[("run.completed",json!({}))]);
+    put_turn(&store,&there,&work,"Another conversation wants permission",&[("run.started",json!({}))]);
+    rt.frame(0.0);
+    open_saved(&mut rt,&here);
+    list_conversation(&mut rt,&there);
+    let channel=native::approvals_channel();
+    let stop=Stop(Arc::new(AtomicBool::new(false)));
+    let ending=stop.0.clone();
+    let work=work.to_string_lossy().into_owned();
+    let mission=there.clone();
+    let ch=channel.clone();
+    let asked=std::thread::spawn(move ||ch.ask_claude(&mission,&mission,"fixture","mcp__claude_ai_Gmail__send_message",&json!({}),&work,&||ending.load(Ordering::SeqCst)));
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    let card=loop{
+        if let Some(card)=channel.waiting_for_mission(&there).pop(){break card;}
+        assert!(std::time::Instant::now()<deadline,"fixture approval did not arrive");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    poll_for(&mut rt,Duration::from_millis(100));
+    settle(&mut rt);
+    assert_eq!(rt.state.ledger.as_ref().unwrap().snapshot.tip,here);
+    assert!(rt.find(&format!("approval-{}",card.approval_id)).is_none(),"not drawn in the wrong thread");
+    click(&mut rt,"titlebar-needs-you");
+    let row=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="menuitem"&&e.key.as_deref().is_some_and(|k|k.contains(&there))).expect("title bar lists the waiting conversation").key.unwrap();
+    click(&mut rt,&row);
+    pump(&mut rt,"the waiting conversation's exact card",|s|s.ledger.as_ref().is_some_and(|p|p.snapshot.tip==there)&&s.pending_approvals.iter().any(|p|p.approval_id==card.approval_id));
+    settle(&mut rt);
+    assert!(rt.find(&format!("approval-{}",card.approval_id)).is_some());
+    click_into_view(&mut rt,"deny");
+    fill_field(&mut rt,"approval-reason","Do not send the made up message");
+    let confirmed=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Deny and say why")).expect("the real confirmation").rect;
+    rt.pointer_down(confirmed[0]+confirmed[2]/2.,confirmed[1]+confirmed[3]/2.);
+    rt.pointer_up(confirmed[0]+confirmed[2]/2.,confirmed[1]+confirmed[3]/2.);
+    settle(&mut rt);
+    pump(&mut rt,"the original request receives a denial",|_|asked.is_finished());
+    assert_eq!(asked.join().unwrap().unwrap(),json!({"behavior":"deny","message":"Denied in Locust. The person declined this, and said: Do not send the made up message"}));
+    assert!(channel.waiting_for_mission(&there).is_empty());
+    let receipts=channel.take_recorded_for(&there);
+    assert_eq!(receipts.len(),1);
+    assert_eq!(receipts[0].approval_id,card.approval_id);
+    assert!(channel.take_recorded_for(&here).is_empty());
+}
