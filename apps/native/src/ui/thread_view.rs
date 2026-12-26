@@ -1066,16 +1066,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             let next_model = next_id;
             composer_stack = apart(|| composer_stack.child(
                 row()
-                    // Composer.tsx:1825–1830, shell.css:8640–8651,8662–8681.
+                    // Composer.tsx:1815–1819, shell.css:8640–8651,8662–8681.
+                    // The composer stack already supplies the notice's eight-point
+                    // bottom margin; keep the visible card itself a CSS border box.
                     .key("model-dropped-offer").role("status").live_region(rune::LiveRegion::Polite)
                     .w_full().flex_wrap()
                     .gap(l.t.px("space-4"))
                     .px(l.t.px("space-5")).py(l.t.px("space-4"))
-                    .radius(l.t.px("radius-button")).border(1.0, l.c("border-card"))
+                    .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
                     .center_y()
-                    .child(crate::look::controls::glyph(&l, &crate::look::icons::ROUTE, 13.0, Some(l.c("text-muted"))))
+                    .child(crate::look::controls::glyph(&l, &crate::look::icons::ROUTE, 13.0, Some(l.c("text-muted"))).key("model-dropped-mark"))
                     .child(
-                        text(banner_text)
+                        text(banner_text).key("model-dropped-words")
                             .font(type_::BODY)
                             .color(l.c("text-muted"))
                             .grow(1.0).flex_basis(type_::BODY.size * 16.0).min_w(0.0)
@@ -1083,7 +1085,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     )
                     .child(
                         crate::look::controls::button(&l,&button_label,crate::look::controls::Tone::Neutral,false)
-                            .shrink_weight(0.0)
+                            .h(28.0).shrink_weight(0.0)
                             .key("model-dropped-switch")
                             .on_press(move |s: &mut State| {
                                 s.dropped_problem = None;
