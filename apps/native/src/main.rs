@@ -4932,7 +4932,14 @@ fn run_bench(args: &[String], process_start: std::time::Instant) {
         .args(Vec::<String>::new())
         .accessory()
         .open_inactive()
-        .macos_window(rune::MacWindowOptions::default().level(-1))
+        // Behind every other window, where WebKit paints nothing: a picture of a web page needs it in sight.
+        .macos_window(rune::MacWindowOptions::default().level(if std::env::var_os("LOCUST_BENCH_IN_SIGHT").is_some() { 0 } else { -1 }))
+        .on_window(move |window| {
+            #[cfg(target_os = "macos")]
+            if real { browser_mac::attach(window); }
+            #[cfg(not(target_os = "macos"))]
+            let _ = window;
+        })
         .window_options(rune::WindowOptions {
             click_through: true,
             ..if real { window_glass::window_options(std::env::consts::OS) } else { Default::default() }
