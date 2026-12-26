@@ -188,6 +188,7 @@ pub struct Markdown {
     keep_prose_blanks: bool,
     reveal: f32,
     streaming: bool,
+    tail_rule: Option<(f32,f32,f32,Color)>,
     on_link: Option<LinkWire>,
     on_link_secondary: Option<SecondaryWire>,
     link_look: Option<LinkLook>,
@@ -218,7 +219,7 @@ thread_local! {
 
 impl Markdown {
     pub fn new(src: impl Into<String>) -> Markdown {
-        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, keep_lines: false, keep_prose_blanks: false, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, link_look: None, passive_link: None, link_help: None, link_note: None, link_status: None, link_ring: None,
+        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, keep_lines: false, keep_prose_blanks: false, reveal: -1.0, streaming: false, tail_rule:None, on_link: None, on_link_secondary: None, link_look: None, passive_link: None, link_help: None, link_note: None, link_status: None, link_ring: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
             diagram_frame: None, code_frame: None, link_favicon: None, images: None, omit_unavailable_images: false, on_image: None }
@@ -294,6 +295,13 @@ impl Markdown {
         self.reveal = word_fade.max(0.0);
         self
     }
+    /// Optional static inline rule at the end of the last arriving prose or code block.
+    /// It is shaped with the text but is not a byte of the source. No animation or timer.
+    pub fn streaming_tail_rule(mut self, rule: Option<(f32,f32,f32,Color)>) -> Self {
+        self.tail_rule=rule;
+        self
+    }
+
     /// The source is still arriving: a table's last row, with no newline after it yet, is left
     /// out of the column widths until it ends, and a diagram brings in each node and edge as
     /// its line arrives. The tail draws as what it's about to become: an emphasis, strike or
@@ -416,6 +424,7 @@ impl Markdown {
     /// Builds with `style`, for apps without a [`Kit`] (see [`MarkdownStyle::neutral`]).
     pub fn render(self, style: &MarkdownStyle) -> El {
         let can_cache = !self.streaming
+            && self.tail_rule.is_none()
             && self.on_link.is_none()
             && self.on_link_secondary.is_none()
             && self.link_look.is_none()
@@ -488,7 +497,7 @@ impl Markdown {
         } else {
             Vec::new()
         };
-        let r = Renderer { s: style.clone(), prose_blanks, highlights: self.highlights, reveal: self.reveal, streaming: self.streaming, on_link: self.on_link, on_link_secondary: self.on_link_secondary, link_look: self.link_look, passive_link: self.passive_link, link_help: self.link_help, link_status: self.link_status, link_ring: self.link_ring,
+        let r = Renderer { s: style.clone(), prose_blanks, highlights: self.highlights, reveal: self.reveal, streaming: self.streaming, tail_rule:self.tail_rule.filter(|_|self.streaming), tail_active:Cell::new(false), on_link: self.on_link, on_link_secondary: self.on_link_secondary, link_look: self.link_look, passive_link: self.passive_link, link_help: self.link_help, link_status: self.link_status, link_ring: self.link_ring,
             on_task: self.on_task, tasks_read_only: self.tasks_read_only, selectable: self.selectable, scroll_wide: self.scroll_wide,
             highlighter: self.highlighter, sources, next_source: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),

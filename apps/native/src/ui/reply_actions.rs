@@ -859,9 +859,19 @@ fn reply_with_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool,
             if start < offset {
                 out = out.child(reply_markdown_at(s, &body[start..offset], live, false, can_draft, pictures, p, &mut code_offset, true, side));
             }
-            out = out.child(text(format!("{bytes} bytes the runtime did not keep"))
-                .key(format!("runtime-gap-{offset}"))
-                .role("note").font(type_::LABEL).color(p.muted).w_full().wrap());
+            // ThreadItems.tsx:577–578 and shell.css:10429–10436 at 3f8b2e0b2.
+            // The surrounding reply stack already supplies the eight-point gap.
+            let l = crate::look::controls::Look::of(p);
+            let px = l.t.px("text-mono-label");
+            let font = rune::TextStyle { weight: 400.0, ..l.ty.label }
+                .lh(px * type_::LEADING).tracking(0.02 * px);
+            out = out.child(col().key(format!("runtime-gap-{offset}")).w_full()
+                .child(el().key(format!("runtime-gap-rule-{offset}"))
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(2.0).fill(l.c("border-control")).a11y_hidden())
+                .child(col().w_full().pl(10.0).pr(8.0).py(6.0)
+                    .child(text(format!("{bytes} bytes the runtime did not keep"))
+                        .role("note").font(font).color(l.c("text-muted")).w_full().wrap())));
             start = offset + line.len();
         }
         offset += line.len();
@@ -1767,7 +1777,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let side_page_controls = side.is_none();
     // A whole page in a teammate's reply runs in it (ThreadItems.tsx:438-441).
     let stages = std::rc::Rc::new(std::cell::RefCell::new(if side.is_none() && pictures_linked { crate::reply_page_ui::stages(s, &prepared, p) } else { Default::default() }));
-    let render_md_chunk = |chunk: String, chunk_base: usize| -> El {
+    let render_md_chunk = |chunk: String, chunk_base: usize, last_chunk: bool| -> El {
         let frame_palette = page;
         let picture_palette = page;
         let feedback = feedback.clone();
@@ -1784,6 +1794,10 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             .prose_lines()
             .prose_paragraph_gaps()
             .streaming(live)
+            // ThreadItems.tsx:450,592,601,607; shell.css:1883–1889. The
+            // mark is a single laid-out inline rule, not a blinking timer or text.
+            .streaming_tail_rule((live && last_chunk && !more_reply).then(||
+                (7.0, 2.0, 1.5, crate::look::controls::Look::of(p).c("lime"))))
             .selectable(true)
             .on_inline_code_secondary(inline_file_menu::span_id, move |s: &mut State, id, at, _| {
                 file_label_menu(s, file_menu_owner.as_ref(), id, at);
@@ -1939,21 +1953,22 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let body_el = if segments.len() == 1
         && matches!(segments.first(), Some(ReplySegment::Markdown(_)))
     {
-        render_md_chunk(prepared, 0)
+        render_md_chunk(prepared, 0, true)
     } else {
         let mut stack = col().w_full();
         let prose_font = type_::prose(&s.settings_panel.settings.reply_size);
         let blank = |line: &&str| line.trim_matches([' ', '\t']).is_empty();
         let mut previous = None;
         let mut chunk_base = 0;
-        for seg in segments {
+        let total=segments.len();
+        for (at, seg) in segments.into_iter().enumerate() {
             let (starts_prose, ends_prose, leading, trailing, shown) = match seg {
                 ReplySegment::Markdown(md) => {
                     let (first, last) = rune_kit::markdown::prose_edges(&md, live);
                     let leading = md.lines().take_while(blank).count();
                     let trailing = md.lines().rev().take_while(blank).count();
                     let count = crate::diagram::count_framed_blocks(&md);
-                    let shown = render_md_chunk(md, chunk_base);
+                    let shown = render_md_chunk(md, chunk_base, at+1==total);
                     chunk_base += count;
                     (first, last, leading, trailing, shown)
                 }
@@ -2383,3 +2398,7 @@ mod file_view_history_tests;
 #[cfg(test)]
 #[path = "file_view_chrome_tests.rs"]
 mod file_view_chrome_tests;
+
+#[cfg(test)]
+#[path = "job234_stream_caret_tests.rs"]
+mod job234_stream_caret_tests;

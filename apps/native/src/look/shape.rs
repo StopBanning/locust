@@ -16,7 +16,6 @@ pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARK: f32 = 3.0;
 // Existing Electron reference: shell.css:21718-21723.
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARKER: f32 = 8.0;
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_SURFACE: f32 = 10.0;
-pub(crate) const ACTIVITY_DRAWERS_SANDBOX_BADGE_BADGE: f32 = 5.0;
 pub(crate) const ADD_CONNECTOR_SECTION_CORNER: f32 = 7.0;
 pub(crate) const AGENTS_SECTION_COPY_LINE_CORNER: f32 = 4.0;
 /// `.lc-code__lang` border-radius, shell.css:16291: the file viewer's language chip.
@@ -79,7 +78,7 @@ pub(crate) const CHANGES_PANEL_VIEWER_ACTION_CORNER: f32 = 7.0;
 pub(crate) const CHAT_APPS_SECTION_PAIRING_CODE_CHAT_APP_DIGITS: f32 = 8.0;
 // Existing Electron reference: shell.css:24637–24640.
 pub(crate) const CHAT_APPS_SECTION_TELEGRAM_QR_PHONE_CODE: f32 = 10.0;
-pub(crate) const CHIP_MARK_EL_CHIP_MARK: f32 = 3.5;
+pub(crate) const CHIP_MARK_EL_CHIP_MARK: f32 = 3.0;
 pub(crate) const CLAUDE_CLOUD_PANEL_TASK_STATE_CLOUD_TASK_PENDING_DOT: f32 = 3.5;
 pub(crate) const COMMAND_PALETTE_ON_COMMAND_PALETTE: f32 = 14.0;
 pub(crate) const COMMIT_PANEL_CARD: f32 = 11.0;
@@ -255,18 +254,11 @@ pub(crate) const ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS: f32 = 6.0;
 pub(crate) const RUNTIME_COMMANDS_UI_AUTO_COMPACT_SECTION_AUTO_COMPACT_RECOMMENDED: f32 = 999.0;
 // Existing Electron reference: shell.css:18270–18275.
 pub(crate) const RUNTIME_COMMANDS_UI_MENU_CONTEXT_RING_MENU: f32 = 11.0;
-pub(crate) const SCOUT_CARDS_HOME_SECTION_MODEL_NOTICE: f32 = 8.0;
-pub(crate) const SCOUT_CARDS_HOME_SECTION_WATCHING_RECEIPT: f32 = 8.0;
-pub(crate) const SCOUT_CARDS_INVITE_DIALOG_CORNER: f32 = 12.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_CORNER: f32 = 10.0;
 pub(crate) const SCOUT_CARDS_INVITE_TEAM_TILE_DISMISS_BTN: f32 = 6.0;
 /// Scout cards emit ordinary .lc-status pills (shell.css:8235–8242 at 3f8b2e0b2).
 pub(crate) const SCOUT_CARDS_RENDER_CARD_ACTION_CHIP: f32 = 999.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_CORNER: f32 = 8.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_POST_BOX: f32 = 8.0;
-pub(crate) const SCOUT_CARDS_RENDER_CARD_QUOTATION: f32 = 6.0;
 pub(crate) const SCOUT_CARDS_RENDER_CARD_SCOUT_POST_INPUT: f32 = 6.0;
-pub(crate) const SCOUT_CARDS_RENDER_FIX_LINE_BOX_EL: f32 = 6.0;
 pub(crate) const SEGMENTED_CONTROL_CHOICE: f32 = 7.0;
 // Existing Electron reference: shell.css:3608–3618.
 pub(crate) const SEGMENTED_CONTROL_TRACK: f32 = 9.0;

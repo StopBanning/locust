@@ -251,3 +251,42 @@ fn job231_d_scout_save_and_cancel_are_the_boxed_and_quiet_controls() {
         assert!(rt.find(&format!("scout-{pair}-save")).is_none());
     }
 }
+
+// ScoutSetting.tsx:92,97,101,133–149,244–247; shell.css:25095,9095–9131.
+#[test]
+fn job233_scout_settings_controls_use_compact_control_seats() {
+    let l = crate::look::controls::Look::new(true);
+    let mut s=state();
+    s.scout.state.as_mut().unwrap().settings.teammate_id=Some("fixture".into());
+    let mut rt=rune::Runtime::with_text(s,|s,_|crate::settings_panel::view(s,&Palette::new(true)),
+        (1240.0,2800.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES));
+    rt.frame(0.0);
+    let control = |rt:&rune::Runtime<State>,key:&str| rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)).unwrap();
+    let look=control(&rt,"scout-setting-look-now");
+    let change=control(&rt,"scout-setting-change-model");
+    let expected=l.ty.control.line_px()+10.0;
+    for e in [&look,&change] {
+        assert!((e.target[3]-expected).abs()<0.6,"{:?}",e.target);
+        assert_eq!(e.fill,l.c("bg-control"));
+        assert_eq!(e.border,l.c("border-control"));
+        let words=rt.elements().into_iter().find(|words|words.path.starts_with(&format!("{}/",e.path)) && words.text.as_deref()==e.label.as_deref()).unwrap();
+        assert!((e.target[2]-words.target[2]-14.0).abs()<0.6,"{:?} around {:?}",e.target,words.target);
+        assert_eq!(words.text_style,Some(l.ty.control));
+        // Compare the actual painted box, not merely the declared control type.
+        let painted=rt.instances.iter().find(|i| i.params[1]!=rune::render::KIND_GLYPH
+            && i.rect.iter().zip(e.rect).all(|(a,b)| (a-b).abs()<0.75)
+            && i.border.iter().zip(l.c("border-control").premul(1.0)).all(|(a,b)| (a-b).abs()<0.001))
+            .expect("compact boxed control paints its own edge");
+        assert_eq!(painted.params[0],1.0);
+        assert!((painted.rect[2]-words.rect[2]-14.0).abs()<0.6,"painted {:?} around {:?}",painted.rect,words.rect);
+
+    }
+    assert!((change.target[0]-look.target[0]-look.target[2]-6.0).abs()<0.6);
+    click_key(&mut rt,"scout-saw-open");
+    let hide=control(&rt,"scout-saw-hide"); let refresh=control(&rt,"scout-saw-refresh");
+    assert_eq!(hide.fill,l.c("bg-control"));
+    assert_eq!(refresh.fill,rune::Color::TRANSPARENT);
+    assert!((refresh.target[0]-hide.target[0]-hide.target[2]-4.0).abs()<0.6);
+    assert!((hide.target[3]-expected).abs()<0.6);
+}

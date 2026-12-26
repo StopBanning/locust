@@ -613,13 +613,10 @@ fn copy_button(s: &State, l: &crate::look::controls::Look, app: ChatAppId, link:
         })
 }
 
-// .lc-control and .lc-control--boxed, shell.css:9095–9129. Not a taller .lc-button.
+// ChatAppsSettings.tsx:79,145 and TelegramSettings.tsx:61 use the
+// same boxed control as PhoneSettings.tsx (shell.css:9095–9156).
 fn boxed(l: &crate::look::controls::Look, label: &str) -> El {
-    row().center_y().px(l.t.px("space-3") + 1.0).py(l.t.px("space-2") + 1.0).radius(l.t.px("radius-control"))
-        .fill(l.c("bg-control")).border(1.0, l.c("border-control"))
-        .hover(l.c("hover-surface")).hover_border(l.c("border-hover"))
-        .role("button").label(label).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(text(label.to_owned()).font(l.ty.control.lh(l.ty.control.size * 1.55)).color(l.c("text-secondary")))
+    crate::phone_section::phone_boxed(l,label,false)
 }
 
 /// Public account identity only; no credential or pairing code is captured by a control.
@@ -674,7 +671,7 @@ fn pairing_action(s: &State, l: &crate::look::controls::Look, app: ChatAppId, wo
     let disabled = !editable(s, app);
     let control = if boxed_style {
         // ChatAppsSettings.tsx:76,134 and TelegramSettings.tsx make unpaired renewal a boxed control.
-        boxed(l, word).disabled(disabled).focusable(!disabled).opacity(if disabled { 0.5 } else { 1.0 })
+        crate::phone_section::phone_boxed(l, word, disabled)
     } else {
         btn(l, word, disabled)
     };
@@ -1074,6 +1071,28 @@ pub(super) fn scene(s: &mut State) {
 mod tests {
     use super::*;
     use locust_core::chat_apps::{ChatAppBot, ChatAppChat, ChatAppCode, ChatAppLink};
+
+    // ChatAppsSettings.tsx:79,145 and TelegramSettings.tsx:61, common
+    // boxed disabled paint per shell.css:9149–9156. No connector calls.
+    #[test]
+    fn job233_f_chat_pair_actions_share_boxed_disabled_paint() {
+        for busy in [false,true] {
+            let mut s=State::default();
+            let settings=ChatAppSettings {connected:true,bot:Some(ChatAppBot { username:"sample".into(),name:"Sample".into(),invite:None,team:None,open:None }), ..Default::default()};
+            s.chat_apps.discord=settings.clone();s.chat_apps.slack=settings.clone();s.chat_apps.telegram=settings;
+            s.chat_apps.discord_open=true;s.chat_apps.slack_open=true;s.chat_apps.telegram_open=true;s.chat_apps.busy=busy;
+            let mut rt=Box::new(rune::Runtime::new(s,|s,_|section(s,&Palette::new(true)),(1000.0,2400.0),rune::Env::new(true,1.0)));
+            rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+            let els=rt.elements();let l=crate::look::controls::Look::new(true);
+            for app in ["discord","slack","telegram"] {
+                let key=format!("chat-app-pair-{app}"); let b=els.iter().find(|e|e.key.as_deref()==Some(&key)).unwrap();
+                let words=els.iter().find(|e|e.path.starts_with(&b.path)&&e.text.as_deref().is_some_and(|t|t.starts_with("Make a pairing"))).unwrap();
+                assert_eq!(b.focusable,!busy);assert_eq!(b.opacity,1.0);
+                assert_eq!(b.border,l.c(if busy {"border-hairline"}else{"border-control"}));
+                assert_eq!(words.text_color,Some(l.c(if busy {"text-muted"}else{"text-secondary"})));
+            }
+        }
+    }
 
     #[test]
     fn chat_status_matches_electron_words() {

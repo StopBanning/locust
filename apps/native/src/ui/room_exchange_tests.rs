@@ -479,7 +479,7 @@ fn shows_its_time_because_otherwise_it_reads_as_inserted_into_the_past() {
     let first_clock = expected(&first.at);
     let late_clock = expected(turns[2].at);
     let rt = render(room_state(vec![first, later], turns, 6, None));
-    assert!(text_of(&rt, "room-post-time-post_1").unwrap().contains(&first_clock));
+    assert!(text_of(&rt, "room-post-caption-post_1").unwrap().contains(&first_clock));
     assert!(rt.presented("room-exchange-time-post_1-m_wren1").is_none());
     assert!(rt.presented("room-exchange-time-post_1-m_gem1").is_none());
     assert_eq!(text_of(&rt, "room-exchange-time-post_1-m_wren2").as_deref(), Some(late_clock.as_str()));
@@ -593,6 +593,12 @@ fn job231_room_exchange_uses_the_one_measured_gutter_and_continuation_gap() {
     let rt = render(room_state(vec![base_post()], turns, 6, None));
     seat(&rt, "silent_m_wren2", true);
     seat(&rt, "replying_m_gem2", true);
+    // shell.css:10123–10143, RoomScreen.tsx:1178–1185:
+    // the shared live register is the exact same 14px/500 in a room.
+    let drawn=shown(&rt);
+    let live=drawn.iter().find(|e|e.key.as_deref()==Some("room-exchange-live-post_1-replying_m_gem2")).unwrap();
+    let face=live.text_style.expect("the actual live register");
+    assert_eq!((face.size,face.weight),(14.0,500.0));
     let silent = rect_of(&rt, "room-exchange-turn-post_1-silent_m_wren2");
     let replying = rect_of(&rt, "room-exchange-turn-post_1-replying_m_gem2");
     near(replying[1]-silent[1]-silent[3], 12.0, "non-speech rows");

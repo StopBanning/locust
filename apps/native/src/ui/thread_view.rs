@@ -1225,20 +1225,35 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let opening=path.clone();
                 let open_target=drawn_target.clone();
                 let open_workspace=drawn_workspace.clone();
+                // Composer.tsx:2191–2217; shell.css:13844–13866.
+                // A completed copy receipt, not the path's spelling, owns the fact.
+                let copied=drawn_target.as_deref().zip(drawn_workspace.as_deref())
+                    .is_some_and(|(key,folder)|s.drafts.copied_in(key,folder,path));
+                let why=if copied {format!("{path} — copied into {} so your teammate can read it.",locust_core::attachments::ATTACHMENT_DIR)}
+                    else {path.clone()};
+                let fact=copied.then(||row().key(format!("attachment-copied-{path}")).center_y().gap(4.0)
+                    .ml(2.0).pl(l.t.px("space-2")).shrink_weight(0.0)
+                    .border_sides([0.0,0.0,0.0,1.0],l.c("border-control")).border_layout()
+                    .child(crate::look::controls::glyph(&l,&crate::look::icons::COPY,10.0,Some(l.c("text-muted"))))
+                    .child(text("copied in").font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).single_line()));
                 let open=row().key(format!("open-attachment-{path}")).shrink().min_w(0.0).center_y()
-                    .role("button").label(format!("Open {path}")).help(path.clone()).focusable(true)
-                    .child(face).on_press(move |s:&mut State| {
+                    .gap(l.t.px("space-2"))
+                    .role("button").label(format!("Open {path}")).help(why.clone()).focusable(true)
+                    .child(face).children(fact).on_press(move |s:&mut State| {
                         if conversation_draft_key(s)==open_target && s.attached.contains(&opening)
                             && crate::composer_wiring::attachment_workspace(s)==open_workspace {
                             crate::reply_actions::open_file_in(s,crate::reply_actions::FileTarget{path:opening.clone(),start:0,end:0},open_workspace.as_deref());
                         }
                     });
                 let remove=row().key(format!("remove-attachment-{path}")).center().size(16.0,16.0).shrink_weight(0.0)
-                    .role("button").focusable(true).label(format!("Remove {path}")).help(format!("{path} — click to remove"))
+                    .role("button").focusable(true)
+                    .label(if copied {format!("Remove {path}, copied into the workspace")}else{format!("Remove {path}")})
+                    .help(if copied {format!("{why} Click to remove.")}else{format!("{path} — click to remove")})
                     .child(crate::look::controls::glyph(&l,&crate::look::icons::CLOSE,11.0,Some(l.c("text-muted"))))
                     .on_press(move |s:&mut State| {
                         if conversation_draft_key(s)==drawn_target {
                             s.attached.retain(|held|held!=&picked);
+                            if let Some(key)=&drawn_target{s.drafts.forget_copy(key,&picked);}
                         }
                     });
                 chips=chips.child(row().key(format!("attachment-tile-{path}")).max_w(260.0).min_w(0.0).shrink()

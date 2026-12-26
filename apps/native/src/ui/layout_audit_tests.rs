@@ -447,6 +447,10 @@ fn job226_long_room_post_counts_are_ellipsized_before_the_face_buttons(){
             t.id.clone()
         }).collect();
         s.rooms.rooms[0].posts[0].to=ids;
+        // RoomScreen.tsx:1023–1049: the header counts run states, not the
+        // addressed recipients (which live inside the person's own bubble).
+        // Make a genuinely long live summary instead of a long To caption.
+        for transcript in s.rooms.transcripts.values_mut(){transcript.phase="running".into();}
     });settle(&mut rt);
     let els=rt.elements();
     let counts=els.iter().find(|e|e.key.as_deref()==Some("room-post-time-audit-room-post")).unwrap();
@@ -464,14 +468,20 @@ fn job226_room_answer_long_model_wraps_with_its_own_column(){
     let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
     let rt=room_window_for_fit(true,true);let elements=rt.elements();
     let card=elements.iter().find(|e|e.key.as_deref()==Some("room-answer-audit-room-post-codec")).expect("answer card");
-    let route=elements.iter().find(|e|e.path.starts_with(&format!("{}/",card.path))&&e.text.as_deref()==Some(format!("codex/{LONG_MODEL}").as_str())).expect("full recorded model label");
+    // RoomScreen.tsx:1236–1258: the face owns the name; routeChrome supplies
+    // the full recorded model label, not a raw runtime/model string.
+    let expected=locust_core::teammate_tooltip::route_chrome("codex",LONG_MODEL,
+        &locust_core::teammate_tooltip::model_display_name("codex",LONG_MODEL)," / ");
+    let route=elements.iter().find(|e|e.key.as_deref()==Some("room-answer-route-audit-room-post-codec")&&e.text.as_deref()==Some(expected.as_str())).expect("full recorded model label");
     let proof=rt.layout_audit().into_iter().find(|p|p.path==route.path).unwrap();
     let (words,space)=proof.text_width.expect("the recorded route has laid-out words");
     assert!(inside(route.rect,card.rect,true),"the whole model label stays in its own card: {:?} in {:?}",route.rect,card.rect);
     assert!(words<=space+1.0,"the label's actual lines fit its available text: {words} > {space}");
-    let owner=elements.iter().find(|e|e.path.starts_with(&format!("{}/",card.path))&&e.text.as_deref()==Some("Codec")).expect("owner name");
-    assert!(route.rect[1]>=owner.rect[1]+owner.rect[3]-0.5,
-        "the long route is on its own row, not squeezed beside the name: {:?} vs {:?}",route.rect,owner.rect);
+    let owner=elements.iter().find(|e|e.key.as_deref()==Some("room-answer-face-audit-room-post-codec")).expect("owner face");
+    assert!(!elements.iter().any(|e|e.path.starts_with(&format!("{}/",card.path))&&e.text.as_deref()==Some("Codec")),
+        "RoomScreen.tsx:1247 no second name next to a known face");
+    assert!(route.rect[1]>=owner.rect[1]+owner.rect[3]-0.5 || route.rect[0]>=owner.rect[0]+owner.rect[2]-0.5,
+        "the long route never overlaps the face, whether it wraps below or alongside: {:?} vs {:?}",route.rect,owner.rect);
     let open=elements.iter().find(|e|e.key.as_deref()==Some("room-answer-open-audit-room-post-codec")).expect("answer Open");
     assert!(inside(open.rect,card.rect,true),"answer action remains in its own column");
     assert!(rt.layout_audit().iter().find(|p|p.path==open.path).unwrap().centre_hits,"the actual centre reaches this answer");

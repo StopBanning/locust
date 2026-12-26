@@ -668,6 +668,23 @@ fn with_no_agent_able_to_start_the_chip_and_its_tooltip_say_so() {
     assert_eq!(chip_tip(&mut rt), "No AI agent on this machine can start yet.");
 }
 
+// Composer.tsx:2986–2989 and shell.css:470–476,19006–19008,19031–19033.
+#[test]
+fn job233_the_composer_dot_keeps_the_makers_absence_and_readiness() {
+    let mut rt = Box::new(chip_runtime("opencode", "own-a1b2c3d0/acme-70b", "Acme Chat", None));
+    let dot = |rt: &Runtime<State>| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("chip-dot")).expect("route chip dot");
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(dot(&rt).rect[2..4], [6.0,6.0]);
+    assert_eq!(dot(&rt).fill, l.c("lime-text"));
+    rt.update(|s,_| s.settings_panel.agents.as_mut().unwrap()[0].ready = false);
+    rt.frame(0.016);
+    rt.frame(1.0);
+    assert_eq!(text_in(&rt,"model-chip").join(" "), "No AI agent");
+    assert_eq!(dot(&rt).rect[2..4], [6.0,6.0]);
+    assert_eq!(dot(&rt).fill, l.c("text-muted"));
+}
+
 // case: offers nothing when no mission is running
 // Electron: apps/desktop/src/renderer/src/status.test.ts:359–363.
 #[test]

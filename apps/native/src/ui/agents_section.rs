@@ -1783,9 +1783,12 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     if let Some(keep) = keep_current(s, &l, for_home) {
         body = body.child(keep);
     }
+    // FirstLaunch.tsx:790–804,845–865 has a Check again only on
+    // a stuck row. Settings' general discovery control still belongs there.
+    if for_home { return body; }
     body.child(
         text("Check again")
-            .mt(if for_home { 0.0 } else { l.t.px("space-3") })
+            .mt(l.t.px("space-3"))
             .font(type_::BODY)
             .color(l.c("text-secondary"))
             .px(6.0)
