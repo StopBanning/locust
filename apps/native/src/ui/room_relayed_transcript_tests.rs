@@ -220,7 +220,7 @@ fn room_work_fixture() -> (TempDir,Store,String,String,Vec<Teammate>,RoomsSnapsh
         let mut writer=LedgerWriter::create_runtime_with(&store,&mid,"Compare the designs.","gpt","fixture","codex",&[],None,
             &json!({"cwd":folder.to_string_lossy()})).unwrap();
         writer.append("run.started",json!({"runtimeThreadId":mid}),Some(&mid)).unwrap();
-        writer.append("message.delta",json!({"itemId":"first","text":format!("Answer {i} begins. [Read the receipt](shared.txt)"),"operation":"replace","final":true}),Some(&mid)).unwrap();
+        writer.append("message.delta",json!({"itemId":"first","text":format!("Answer {i} begins. [Read the receipt](shared.txt)\n\n<locust-file>\nshared.txt :: receipt\n</locust-file>"),"operation":"replace","final":true}),Some(&mid)).unwrap();
         writer.append("tool.started",json!({"itemId":"read","toolKind":"shell","name":"Bash","command":"printf fixture","phase":"started","arguments":{"command":"printf fixture"}}),Some(&mid)).unwrap();
         writer.append("tool.completed",json!({"itemId":"read","toolKind":"shell","name":"Bash","command":"printf fixture","phase":"completed","output":"fixture output","exitCode":0}),Some(&mid)).unwrap();
         writer.append("plan.updated",json!({"itemId":"plan","plan":[{"content":format!("Review plan {i}"),"status":"completed"},{"content":"One more step","status":"pending"}]}),Some(&mid)).unwrap();
@@ -301,18 +301,25 @@ fn job235_room_steps_and_file_press_use_only_the_answer_owner() {
     let mut rt=room_work_window(&store,&id,&roster,&snapshot,true,(1440.0,900.0),false);
     let scope=format!("room/{id}/{post}/tm_0/m_room_0");
     let group=format!("fold/{scope}/group/read");
+    let (sent,received)=std::sync::mpsc::channel();
+    let _standin=crate::handed_files::test_file_action(None,std::sync::Arc::new(move |path| {
+        sent.send(path.to_owned()).unwrap();
+        Err("made up reveal refusal".into())
+    }));
     let (x,y)=rt.find(&group).expect("the real shared fold");
     rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
     assert!(rt.state.activity_open.get(&format!("{scope}/group/read")).copied().unwrap_or(false));
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|w|w.contains("printf fixture"))),"the actual opened tool appears");
     assert!(!rt.state.activity_open.keys().any(|key|key.contains("/tm_1/")),"the other answer's own disclosure stays closed");
     let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
-    let link=rt.elements().into_iter().find(|e|e.role=="link"&&e.key.as_deref()==Some("shared.txt")&&e.path.starts_with(&format!("{}/",own.path))).expect("actual checked file link");
-    let [x,y,w,h]=link.rect;
+    let show=rt.elements().into_iter().find(|e|e.role=="button"&&e.label.as_deref()==Some("Show shared.txt in the file manager")&&e.path.starts_with(&format!("{}/",own.path))).expect("actual checked Show, no viewer");
+    let [x,y,w,h]=show.rect;
     rt.pointer_down(x+w/2.0,y+h/2.0);rt.pointer_up(x+w/2.0,y+h/2.0);rt.frame(0.016);
-    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
-    assert_eq!(rt.state.file_view_folder.as_ref(),Some(&first));
-    assert_eq!(rt.state.file_view.as_ref().map(|(_,v)|v.as_ref().map(String::as_str)),Some(Ok("Only answer 0 owns this file.")));
+    assert_eq!(received.recv_timeout(std::time::Duration::from_secs(30)).unwrap(),first.join("shared.txt"));
+    rt.update(|s,tx|crate::handed_files::wait_for_file_actions_test(s,tx));
+    rt.frame(0.016);
+    assert!(rt.state.file_view.is_none(),"Electron RoomScreen has no OpenFile callback");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("made up reveal refusal")&&e.path.starts_with(&own.path)),"the actual refused Show says why within its own answer");
 }
 
 #[test]
@@ -322,12 +329,14 @@ fn job235_room_file_link_with_unknown_receipt_never_falls_back_to_current_folder
     std::fs::write(store.root().join("shared.txt"),"unrelated current file").unwrap();
     let mut rt=room_work_window(&store,&id,&roster,&snapshot,true,(1440.0,900.0),false);
     let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
+    let pill=rt.elements().into_iter().find(|e|e.key.as_deref().is_some_and(|k|k.starts_with("handed-file-room/") && !k.contains("-copy-")&&!k.contains("-save-"))&&e.path.starts_with(&format!("{}/",own.path))).expect("named handed file stays visible");
+    assert_ne!(pill.role,"button","an unknown folder grants no Show");
+    assert!(!rt.elements().iter().any(|e|e.path.starts_with(&format!("{}/",own.path))&&e.label.as_deref().is_some_and(|l|l.starts_with("Show shared.txt")||l.starts_with("Save a copy of shared.txt")||l.starts_with("Copy shared.txt"))));
     let link=rt.elements().into_iter().find(|e|e.role=="link"&&e.key.as_deref()==Some("shared.txt")&&e.path.starts_with(&format!("{}/",own.path))).unwrap();
     let [x,y,w,h]=link.rect;
     rt.pointer_down(x+w/2.0,y+h/2.0);rt.pointer_up(x+w/2.0,y+h/2.0);rt.frame(0.016);
-    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
-    assert!(rt.state.file_view.is_none());
-    assert_eq!(rt.state.rooms.notice.as_deref(),Some("This conversation has no folder."));
+    assert!(rt.state.file_view.is_none(),"no viewer for a room's file link");
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|w|w.contains(locust_core::published_links::NOT_OPENED))),"the visible inline refusal uses Electron's words");
 }
 
 #[test]
@@ -337,20 +346,20 @@ fn job235_room_file_read_that_returns_after_leaving_does_not_land(){
     let mut rt=room_work_window(&store,&id,&roster,&snapshot,true,(1440.0,900.0),false);
     let (entered,wait_entered)=std::sync::mpsc::channel();
     let (release,wait_release)=std::sync::mpsc::channel();
-    rt.update(|s,_|s.file_open_hold=Some(Box::new(move || {
+    let release=std::sync::Mutex::new(wait_release);
+    let _standin=crate::handed_files::test_file_action(Some(std::sync::Arc::new(move || {
         entered.send(()).unwrap();
-        wait_release.recv_timeout(Duration::from_secs(30)).unwrap();
-    })));
-    rt.frame(0.0);
+        release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    })),std::sync::Arc::new(|_|Err("made up late reveal refusal".into())));
     let own=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(format!("room-answer-items-{post}-tm_0").as_str())).unwrap();
-    let link=rt.elements().into_iter().find(|e|e.role=="link"&&e.key.as_deref()==Some("shared.txt")&&e.path.starts_with(&format!("{}/",own.path))).unwrap();
-    let [x,y,w,h]=link.rect;
+    let show=rt.elements().into_iter().find(|e|e.role=="button"&&e.label.as_deref()==Some("Show shared.txt in the file manager")&&e.path.starts_with(&format!("{}/",own.path))).unwrap();
+    let [x,y,w,h]=show.rect;
     rt.pointer_down(x+w/2.0,y+h/2.0);rt.pointer_up(x+w/2.0,y+h/2.0);rt.frame(0.016);
-    wait_entered.recv_timeout(Duration::from_secs(30)).expect("the real room file reader is held");
-    // The room list is still present, but this answer is no longer the active room.
+    wait_entered.recv_timeout(Duration::from_secs(30)).expect("the real room Show worker is held");
+    // The room list is still present, but this answer is no longer active.
     rt.update(|s,_|s.rooms.active=RoomView::List);
     rt.frame(0.016);
     release.send(()).unwrap();
-    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
-    assert!(rt.state.file_view.is_none(),"a read of the old room never opens on the new surface");
+    rt.update(|s,tx|crate::handed_files::wait_for_file_actions_test(s,tx));
+    assert!(rt.state.handed_file_refusal.is_none(),"a refusal from the old room never lands on the new surface");
 }
