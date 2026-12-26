@@ -96,7 +96,7 @@
 //! **Leniency.** A statement that doesn't read is skipped and the rest still draws; a shape opener
 //! without its closer (`B[/items split view]`) is a plain rectangle holding the text as written;
 //! blocks left open close at the end. [`render`] returns `None`, so callers can show the source,
-//! only for a diagram type it doesn't know (kanban, architecture, …), when nothing reads,
+//! only for a diagram type it doesn't know (architecture, treemap, …), when nothing reads,
 //! or past the size bounds (400 items, nesting 8 deep).
 //!
 //! **Streaming.** Each node, edge, participant, message and frame is its own element, keyed by
@@ -120,6 +120,7 @@ mod er;
 mod flowchart;
 mod flow_label;
 mod gantt;
+mod kanban;
 mod git;
 mod hover;
 mod ink;
@@ -328,6 +329,7 @@ pub(crate) enum Diagram {
     Class(class::ClassDiagram),
     Er(er::ErDiagram),
     Gantt(gantt::Gantt),
+    Kanban(kanban::Board),
     Pie(pie::Pie),
     Mindmap(mindmap::Mindmap),
     Timeline(timeline::Timeline),
@@ -368,6 +370,7 @@ const KINDS: &[&str] = &[
     "mindmap", "timeline", "journey", "gitGraph", "gitGraph:", "quadrantChart", "xychart-beta", "xychart", "sankey-beta",
     "sankey", "block-beta", "block", "packet", "packet-beta", "treeView-beta", "requirementDiagram", "C4Context", "C4Container", "C4Component", "C4Dynamic",
     "C4Deployment",
+    "kanban",
 ];
 
 /// `src`'s front-matter title, and its lines with their indents, without comments, directives
@@ -443,6 +446,7 @@ fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Opt
         "classDiagram" | "classDiagram-v2" => class::parse(rest, &body).map(|c| (c.title.clone(), Diagram::Class(c)))?,
         "erDiagram" => er::parse(rest, &body).map(|e| (e.title.clone(), Diagram::Er(e)))?,
         "gantt" => gantt::parse(rest, &body).map(|g| (g.title.clone(), Diagram::Gantt(g)))?,
+        "kanban" => kanban::parse(src, rest, &body, &indents, rejected).map(|k| (None, Diagram::Kanban(k)))?,
         "pie" => pie::parse(rest, &body).map(|p| (p.title.clone(), Diagram::Pie(p)))?,
         "mindmap" => mindmap::parse(&body, &indents).map(|m| (None, Diagram::Mindmap(m)))?,
         "timeline" => timeline::parse(rest, &body).map(|t| (t.title.clone(), Diagram::Timeline(t)))?,
@@ -470,6 +474,7 @@ pub(crate) fn scene(src: &str, paint: &DiagramStyle, hover: Option<(Hover, Color
         Diagram::Class(c) => class::draw(c, paint, hover),
         Diagram::Er(e) => er::draw(e, paint, hover),
         Diagram::Gantt(g) => gantt::draw(g, paint),
+        Diagram::Kanban(k) => kanban::draw(k, paint),
         Diagram::Pie(p) => pie::draw(p, paint),
         Diagram::Mindmap(m) => mindmap::draw(m, paint),
         Diagram::Timeline(t) => timeline::draw(t, paint),
