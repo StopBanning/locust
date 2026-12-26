@@ -638,3 +638,22 @@ fn job218_a_copy_answer_from_an_older_visit_cannot_copy_after_reopening_the_same
 fn job218_a_copy_answer_from_an_older_folder_cannot_copy_into_the_same_conversation() {
     a_copy_cannot_cross_its_scope_change(ChangedCopyScope::SelectedFolder);
 }
+
+#[test]
+fn job233_cloud_handed_file_is_named_but_never_a_local_action_without_receipt() {
+    let mut s=State::default();
+    crate::scenes::ledger_scene(&mut s,false,false);
+    crate::pages::show(&mut s,crate::pages::Page::Conversation);
+    let pane=s.ledger.as_mut().unwrap();
+    pane.items=vec![ledger::Item::User("bring a file".into()),ledger::Item::Assistant{item_id:"cloud-file".into(),text:"<locust-file>\n/remote/work/report.md :: made up report\n</locust-file>".into(),r#final:true}];
+    pane.snapshot.items=pane.items.clone();
+    pane.snapshot.turn_metas=vec![ledger::Metadata{mission_id:"cloud-file-run".into(),cloud_computer:true,..Default::default()}];
+    let mut rt=Box::new(rune::Runtime::new(s,crate::view,(1219.,800.),rune::Env::new(true,1.0)));
+    rt.frame(0.016);rt.frame(0.016);
+    let elements=rt.elements();
+    assert!(elements.iter().any(|e|e.text.as_deref()==Some("/remote/work/report.md")),"full path, not a local basename");
+    let file=elements.iter().find(|e|e.key.as_deref().is_some_and(|k|k.starts_with("handed-file-")&&!k.contains("-save-")&&!k.contains("-copy-"))).unwrap();
+    assert_ne!(file.role,"button");
+    assert!(file.help.as_deref().is_some_and(|w|w.contains("On your cloud computer, not in this folder yet")));
+    assert!(!elements.iter().any(|e|e.key.as_deref().is_some_and(|k|k.starts_with("handed-file-copy-")||k.starts_with("handed-file-save-"))));
+}
