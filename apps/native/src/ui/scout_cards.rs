@@ -3558,10 +3558,12 @@ pub(super) mod tests {
         assert!(!w1.contains("Change it first"));
         assert!(rt1.find("scout-post-open-c_posted").is_some());
         assert!(rt1.find("scout-post-send-c_posted").is_none());
-        // At its own width, not across the card (shell.css:7099): its words and 12 on each side.
+        // At its own width, not across the card (shell.css:7099). ScoutCards.tsx:140 uses
+        // lc-control--boxed, so CSS9095–9131 gives 6px padding and the 1px edge per side,
+        // not the 12px button padding the previous assertion pinned.
         let open = scout_element(&rt1, "scout-post-open-c_posted").rect;
         let words = rt1.elements().into_iter().find(|e| e.text.as_deref() == Some("Open the comment")).unwrap().rect;
-        assert!((open[2] - words[2] - 24.0).abs() < 1.0, "{open:?} around {words:?}");
+        assert!((open[2] - words[2] - 14.0).abs() < 1.0, "{open:?} around {words:?}");
 
         let mut failed = make_card("c_failed", ScoutUrgency::Now, "Ada answered your ask on #212");
         failed.fact.post = Some(locust_core::scout::types::ScoutPost {
