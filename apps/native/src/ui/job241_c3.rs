@@ -268,7 +268,7 @@ fn carried_metas(p:&Profile,from:&str)->Vec<serde_json::Value>{
 fn task18_a_recorded_limit_can_be_carried_on_by_the_offered_other_agent(){
     for keyboard in [false,true]{
         let p=Profile::new();save_team(&p);
-        let _host=native::hooks::install(p.1.clone(),Some((PathBuf::from("python3"),vec![format!("{}/scripts/fixtures/m1-app-server.py",env!("CARGO_MANIFEST_DIR")),"cards-review-notes".into()])));
+        let _host=native::hooks::install(p.1.clone(),Some((PathBuf::from("python3"),vec![format!("{}/scripts/fixtures/m1-app-server.py",env!("CARGO_MANIFEST_DIR")),"cards-carry-default".into()])));
         let id="mission_job241_spent";seed_turn(&p,id,"claude","native",true);
         let mut rt=engine_window(&p,0);rt.update(|s,_|s.settings_panel.agents=Some(vec![ready_codex()]));settled(&mut rt);
         open_record(&mut rt,id,keyboard);
@@ -280,6 +280,7 @@ fn task18_a_recorded_limit_can_be_carried_on_by_the_offered_other_agent(){
         pump(&mut rt,"other agent's answer",|rt|words(rt,"Hello world") && carried_metas(&p,id).len()==1);
         let metas=carried_metas(&p,id);assert_eq!(metas.len(),1);assert_eq!(metas[0]["runtime"],"codex");assert_eq!(metas[0]["startedBy"]["kind"],"carry-on");
         assert_eq!(metas[0]["mode"],"accept-edits");
+        assert_eq!(metas[0]["model"],"account-default","the default offer did not invent a model");
         assert!(record(&p,id).contains("quota-exhausted"),"the previous limit remains recorded");
     }
 }

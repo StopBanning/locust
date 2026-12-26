@@ -34,11 +34,11 @@ rewinding = scenario == 'rewind'
 cold = scenario == 'cold'
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
-no_model = scenario == 'no-model'
+no_model = scenario in ('no-model', 'cards-carry-default')
 first_hour = scenario in ('first-hour', 'resume-first-hour')
 if approving or scenario == 'resume-undone' or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
     base = 'success'
-SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached')) else 'read-only'
+SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached', 'cards-carry-default')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
 if scenario == 'auto':
     SANDBOX = 'danger-full-access'
@@ -272,6 +272,13 @@ for line in sys.stdin:
                     with open('answer.txt', 'w') as f:
                         f.write('42\n')
                     reply = 'Fixed answer.txt to 42.'
+            elif scenario == 'cards-carry-default':
+                # A carried quota failure's offered other agent may use its own
+                # account default. Assert the real reason and no explicit model
+                # (no_model above); keep the original fixture guards untouched.
+                assert not is_resumed_turn, 'the new agent needs a new session'
+                assert "Claude Code ran out of its plan's usage before it finished." in words, words
+                reply = 'Hello world'
             elif scenario == 'cards-review-notes':
                 if is_resumed_turn:
                     assert 'Notes on your changes (1):' in words, words
