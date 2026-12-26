@@ -242,7 +242,12 @@ fn comparison_pages(two_turns: bool, live_last: bool, viewport: (f32, f32)) -> (
                 writes.insert(0, ("build.ts", SCRIPT));
                 writes.insert(0, ("old.htm", changed.as_str()));
             }
-            let items = turn(&writes);
+            let mut items = turn(&writes);
+            // Older non-stage Preview would also see tool arguments; the
+            // pinned stage still must use the recorded ADDED patch.
+            for item in &mut items {
+                if let ledger::Item::Tool { detail, .. } = item { detail.arguments = json!({"file_path": "index.html"}).to_string(); }
+            }
             s.compare.snapshots.insert(mission.clone(), ledger::Snapshot {
                 tip: mission.clone(), items,
                 running: live_last && slot == CompareSlotId::C,
@@ -330,6 +335,8 @@ fn comparison_pages_are_clipped_to_their_own_scroll_and_running_turns_wait() {
     assert_eq!(rt.state.view_memo.drawn_pages().len(), 4, "one for each completed cell, none for running C");
     let viewport = crate::compare_view::page_viewport(&rt.state);
     assert!(viewport[2] > 0.0 && viewport[3] > 0.0);
+    let scroll = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-scroll")).unwrap().rect;
+    assert!((viewport[1] - scroll[1] - 47.0).abs() < 1.0, "the pinned headers occupy the first 47pt of the actual scroller");
     for (_, _, place) in actual_pages(&rt.state) {
         if let Some(cut) = place.and_then(|place| place.cut().map(|(cut, _)| cut)) {
             assert!(cut[0] >= viewport[0] && cut[0] + cut[2] <= viewport[0] + viewport[2] + 0.01);
@@ -384,6 +391,7 @@ fn comparison_page_cannot_use_an_unrecorded_copy_or_outside_path() {
     settle_comparison(&mut rt);
     let pages = actual_pages(&rt.state);
     assert_eq!(pages.len(), 1, "the other column's authority cannot be widened");
+    assert_eq!(rt.state.view_memo.drawn_pages().len(), 2, "a different admitted cwd cannot register a page at all");
     assert_eq!(pages[0].1, b"<h1>Page a</h1>");
     assert!(texts(&rt).contains("The page's folder could not be checked."));
 }
@@ -446,6 +454,7 @@ fn comparison_keep_withdraws_the_losing_page_and_only_uses_the_stamped_project()
     });
     settle_comparison(&mut rt);
     assert!(actual_pages(&rt.state).is_empty(), "a new active project is not page authority");
+    assert!(rt.state.view_memo.drawn_pages().is_empty(), "a different project cannot even register the kept stage");
 }
 
 // case: leaves a changed page and any other new file folded, as before
