@@ -231,8 +231,13 @@ impl<S: 'static> Runtime<S> {
                             let radius = (radius.max(0.0) * self.inh_scratch[p].scale * s).min(w.min(h) * 0.5);
                             if ancestor.vis.continuous_corners { -radius } else { radius }
                         });
+                        // A raised descendant is still inside the ancestor's layout border.
+                        let outer = ([x, y, x + w, y + h], radii);
+                        let (mask, radii) = border_paint::rounded_child_clip(outer, &ancestor.vis, s, self.inh_scratch[p].scale)
+                            .unwrap_or(outer);
                         let start = self.instances.len();
-                        let mut marker = Instance::begin_layer([x, y, w, h], [x, y, x + w, y + h], Default::default());
+                        let mut marker = Instance::begin_layer(
+                            [mask[0], mask[1], mask[2] - mask[0], mask[3] - mask[1]], mask, Default::default());
                         marker.round_clip_corners(radii);
                         self.instances.push(marker);
                         layers.push((p, start, self.surfaces.len()));
@@ -642,6 +647,11 @@ impl<S: 'static> Runtime<S> {
                 });
                 (r, radii)
             });
+            // Keep the outer rounded mask for the node's own paint and for
+            // any layer that groups its border and descendants. The tighter
+            // padding-box mask is handed down only after this node is painted,
+            // even if the outer mask was consumed by an isolation layer.
+            let child_round = own_round.and_then(|m| border_paint::rounded_child_clip(m, &n.vis, s, sc));
             let mut hit_clip = intersect(pinh.clip, clip);
             if let Some((rect, _)) = own_round { hit_clip = intersect(hit_clip, rect); }
             let (mut hit_fade, mut hit_origin) = (pinh.fade, pinh.fade_origin);
@@ -1187,6 +1197,14 @@ impl<S: 'static> Runtime<S> {
             }
             if self.track_marks {
                 self.marks.resize(self.instances.len(), mark);
+            }
+            if let Some((mask, radii)) = child_round {
+                // The packed rectangle/radii travel together. If an ancestor
+                // cuts through the new mask, the child's normal scope logic
+                // composites both masks without moving the corner centres.
+                clip = intersect(clip, mask);
+                hit_clip = intersect(hit_clip, mask);
+                rounded = Some((mask, radii));
             }
             // A scroll viewport clips its content with a hard edge unless it sets soft ones.
             if let Some(f) = n.vis.clip.or(n.scroll.map(|_| [0.0; 4])) {
