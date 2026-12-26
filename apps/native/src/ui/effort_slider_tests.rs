@@ -447,14 +447,15 @@ fn the_mounted_thumb_stretches_after_a_press_without_a_second_cap_or_tail() {
         return;
     }
     let review = std::env::var_os("LOCUST_KEEP_LIQUID_REVIEW").map(std::path::PathBuf::from);
-    let dir = review.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("locust-liquid-thumb-{}", std::process::id())));
+    let dir = review.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("locust-liquid-thumb-{}-{}", std::process::id(), locust_core::invariants::unique_nanos())));
     std::fs::create_dir_all(&dir).unwrap();
     for theme in ["dark", "light"] {
         let run = |phase: &str| {
             let result = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", NAME])
                 .env("LOCUST_LIQUID_SLIDER_DIR", &dir).env("LOCUST_LIQUID_SLIDER_THEME", theme)
                 .env("LOCUST_LIQUID_SLIDER_PHASE", phase).output().unwrap();
-            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            assert!(result.status.success(), "{theme}/{phase}: headless renderer exited {}\nstdout: {}\nstderr: {}",
+                result.status, String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
             let img = Image::read_png(&dir.join(format!("{theme}-{phase}.png"))).unwrap();
             let tree: Value = serde_json::from_slice(&std::fs::read(dir.join(format!("{theme}-{phase}.json"))).unwrap()).unwrap();
             (img, tree)
