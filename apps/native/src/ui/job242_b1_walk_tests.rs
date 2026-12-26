@@ -24,21 +24,40 @@ fn fixture(mode: &str, scenario: &str) -> (Dirs, Store, native::hooks::Guard, Bo
     std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
     std::fs::create_dir_all(root.join("work")).unwrap();
     let store = Store::new(root.join("native"), root.join("electron")).unwrap();
-    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_codec","name":"Codec"}],"missionOwners":{},"settings":{}})).unwrap();
+    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{
+        "teammateId":"tm_codec","name":"Codec","hue":"lime","role":"Code & Migrations",
+        "createdAt":"2026-01-02T00:00:00.000Z",
+        "route":{"runtime":"codex","model":"synthetic-model","mode":mode},
+        "folder":root.join("work").to_string_lossy(),
+        "avatar":{"bot":{"shape":"circle","face":"eyes","screen":false}}
+    }],"missionOwners":{},"settings":{}})).unwrap();
     native::set_open_folder(&store, &root.join("work")).unwrap();
     let hook = native::hooks::install(store.clone(), fake("m1-app-server.py", scenario));
+    let mut rt = mount(&root, &store, mode);
+    settle(&mut rt);
+    (Dirs(root), store, hook, rt)
+}
+
+// Do not keep a large local State alive in the same stack frame as the first
+// draw: the CI window test threads have deliberately small stacks.
+#[inline(never)]
+fn initial_state(root: &Path, store: &Store, mode: &str) -> State {
     let mut s = State::default();
     s.engine = Some(Kind::Native);
     s.data = Some(store.clone());
     s.browser.initialized = true;
     s.layout_pref = "wide".into();
     s.home.folder_path = Some(root.join("work").to_string_lossy().into_owned());
-    apply_team(&mut s, vec![teammate(&root, mode)]);
-    let mut rt = Box::new(Runtime::new(s, view, (1215.0, 1300.0), Env::new(true, 1.0)));
+    apply_team(&mut s, vec![teammate(root, mode)]);
+    s
+}
+
+#[inline(never)]
+fn mount(root: &Path, store: &Store, mode: &str) -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::new(initial_state(root, store, mode), view, (1215.0, 1300.0), Env::new(true, 1.0)));
     rt.on_key = Some(crate::on_key);
     rt.set_tab_visits_controls(true);
-    settle(&mut rt);
-    (Dirs(root), store, hook, rt)
+    rt
 }
 
 fn seen(rt: &Runtime<State>, words: &str) {
@@ -341,16 +360,8 @@ fn job242_b1_model_effort_keyboard() { if !in_child("job242_b1_model_effort_keyb
 // the persistent sidebar strip, and a Home visit. The initial record is a
 // fully named teammate, so this is an edit rather than a creation.
 fn change_look(keyboard: bool) {
-    let (dirs, store, _hook, mut rt) = fixture("ask", "success");
-    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[{
-        "teammateId":"tm_codec","name":"Codec","hue":"lime","role":"Code & Migrations","createdAt":"2026-01-02T00:00:00.000Z",
-        "route":{"runtime":"codex","model":"synthetic-model","mode":"ask"},"folder":dirs.0.join("work").to_string_lossy(),
-        "avatar":{"bot":{"shape":"circle","face":"eyes","screen":false}}
-    }],"missionOwners":{},"settings":{}})).unwrap();
-    rt.update(|s,_| {
-        s.reduced_motion.set(true);
-        apply_team(s,vec![teammate(&dirs.0,"ask")]);
-    });
+    let (_dirs, store, _hook, mut rt) = fixture("ask", "success");
+    rt.update(|s,_| s.reduced_motion.set(true));
     activate(&mut rt,"rail-place-teammates-memory",keyboard);
     pump(&mut rt,"team page loaded",|s|s.people_panel.team["teammates"].as_array().is_some_and(|v|v.len()==1));
     settle(&mut rt);
