@@ -161,6 +161,12 @@ fn job232_d_first_hour_survives_each_discovery_and_the_same_conversation_reopens
     click_into_view(&mut rt,&format!("home-card-{mate}"));
     assert!(rt.find("home-cover").is_some() && rt.find("idle-name").is_none());
     placeholder(&rt,"Install an AI agent to start…");
+    // The derived Home still owns the New teammate modal, even though the
+    // selected recipient and its draft remain the conversation's own.
+    click_into_view(&mut rt,"home-new-teammate");
+    assert!(rt.find("team-form").is_some());
+    assert_eq!(rt.state.teammates[rt.state.selected].id,mate);
+    click(&mut rt,"team-cancel");
 
     *found.lock().unwrap()=vec![agent("opencode","OpenCode",Probe::Missing),agent("codex","Codex CLI",Probe::AuthRequired)];
     ask(&mut rt,service);
