@@ -1,0 +1,31 @@
+; Local report configuration
+[report]
+name = Weekly report
+enabled = true
+version = 2
+ratio = 0.25
+
+[paths]
+input = ./notes.txt
+output = ./report.json
+cache = ./cache
+
+[limits]
+max = 256
+retry = 3
+offset = -12
+timeout = 1.5
+
+[task.7]
+title = Café
+done = false
+tags = review, local
+
+[task.8]
+title = Review
+done = true
+tags =
+
+# Keep the original settings.
+[display]
+theme = default

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Task inventory</title>
+  <style>
+    .summary { font-weight: 600; }
+  </style>
+</head>
+<body>
+  <!-- A local example. -->
+  <main id="tasks">
+    <h1>Today's tasks</h1>
+    <p class="summary">Review &amp; publish</p>
+    <form action="/save" method="post">
+      <label for="title">Title</label>
+      <input id="title" name="title" required />
+      <button type="submit">Save</button>
+    </form>
+    <ul>
+      <li data-id="7">Café</li>
+      <li data-id="8">Review</li>
+    </ul>
+  </main>
+  <script>
+    const title = document.querySelector("#title");
+    title?.focus();
+  </script>
+</body>
+</html>

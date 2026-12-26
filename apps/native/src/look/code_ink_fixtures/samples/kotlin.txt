@@ -1,0 +1,31 @@
+import java.nio.file.Files
+import java.nio.file.Path
+
+data class Task(
+    val id: Int,
+    val name: String,
+    val done: Boolean = false
+) {
+    fun label(): String = "$id: $name"
+}
+
+// Save unfinished work.
+fun save(path: Path, rows: List<Task>) {
+    val lines = rows.filterNot { it.done }
+        .map { it.label() }
+    Files.write(path, lines)
+}
+
+fun main(args: Array<String>) {
+    val rows = listOf(
+        Task(7, "Café"),
+        Task(8, "Review", true)
+    )
+    val path = Path.of(args.firstOrNull() ?: "./report.txt")
+    try {
+        save(path, rows)
+        println("Saved ${rows.count { !it.done }} rows")
+    } catch (error: Exception) {
+        println(error.message ?: "Save failed")
+    }
+}

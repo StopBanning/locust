@@ -1,0 +1,33 @@
+{
+  // Local configuration, not a credential.
+  "schema": 2,
+  "name": "Weekly report",
+  "enabled": true,
+  "fallback": null,
+  "ratio": 0.25,
+  "offset": -12,
+  "duration": 1.2e3,
+  "items": [
+    {
+      "id": 7,
+      "title": "Café",
+      "tags": ["review", "local"],
+      "done": false
+    },
+    {
+      "id": 8,
+      "title": "Line\nbreak",
+      "tags": [],
+      "done": true
+    }
+  ],
+  "limits": { /* work limits */
+    "max": 256,
+    "retry": 3
+  },
+  "paths": {
+    "input": "./notes.txt",
+    "output": "./report.json"
+  },
+  "escaped": "\"quoted\""
+}
