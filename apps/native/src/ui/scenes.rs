@@ -984,13 +984,25 @@ pub(super) fn live_event(kind: &str, payload: serde_json::Value) -> serde_json::
     serde_json::json!({ "type": kind, "occurredAt": "2026-11-26T12:00:00.000Z", "payload": payload })
 }
 
+/// Scene constructors and their live clocks use the very same virtual
+/// wall time when a mounted test explicitly pins it. The ordinary picture
+/// tool still uses the real wall clock.
+#[cfg(any(test, feature = "tooling"))]
+fn scene_wall_now() -> chrono::DateTime<chrono::Utc> {
+    #[cfg(test)]
+    if let Some(ms)=crate::messages::TEST_NOW_MS.get() {
+        return chrono::DateTime::from_timestamp_millis(ms).expect("fixture wall time");
+    }
+    chrono::Utc::now()
+}
+
 #[cfg(any(test, feature = "tooling"))]
 /// The live line a running turn shows, read from the runtime's own events by the same projection the real reader
 /// uses (`thread_view::live_line_in`, ledger.rs), the turn started `ago` seconds back so its clock reads as a turn's
 /// does. A scene that set `running` without this draws no live line, so no orb: the gap Big Brother's audit found in
 /// `ledger-live` and `native-live` (REVIEW-visual-live-rust-2026-11-26.md, finding 3).
 pub(super) fn live_from(s: &mut State, events: &[serde_json::Value], ago: i64) {
-    let started = (chrono::Utc::now() - chrono::Duration::seconds(ago)).to_rfc3339();
+    let started = (scene_wall_now() - chrono::Duration::seconds(ago)).to_rfc3339();
     if let Some(pane) = s.ledger.as_mut() {
         pane.snapshot.live = locust_core::thread_view::live_line_in(events, true, &started, false, None, false);
     }
@@ -1451,7 +1463,7 @@ pub(super) fn missions_scene(s: &mut State) {
     if crate::pages::is(s, crate::pages::Page::Home) {
         crate::pages::show(s, crate::pages::Page::Conversation);
     }
-    let at = |minutes: i64| (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let at = |minutes: i64| (scene_wall_now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let turns: [(&str, Option<&str>, &str, &str, &str, &str, &str, i64, i64); 7] = [
         ("m_ship", Some("m_signup"), "Good, ship it", "codec", "codex", "account-default", "completed", 41, 40),
         ("m_live", None, "Review the native preview", "argon", "antigravity", "Gemini 3.8 Flash", "running", 9, 2),
@@ -2417,7 +2429,7 @@ pub(super) fn thread_failed_scene(s: &mut State) {
 /// That core gap is outside this lane; the scene shows what the window draws once core has the step.
 pub(super) fn thread_plan_scene(s: &mut State) {
     thread_rich_scene(s);
-    let began = (chrono::Utc::now() - chrono::Duration::seconds(3)).to_rfc3339();
+    let began = (scene_wall_now() - chrono::Duration::seconds(3)).to_rfc3339();
     let events = [
         serde_json::json!({"type": "run.started", "occurredAt": began, "payload": {}}),
         serde_json::json!({"type": "plan.updated", "occurredAt": began, "payload": {"itemId": "plan", "plan": {"plan": [
@@ -2451,7 +2463,7 @@ pub(super) fn thread_command_scene(s: &mut State) {
     // renderer settle (:1129,1150–1153). The paired review frame took its
     // elapsed label at 8m 4s (ThreadItems.tsx:1022–1042). Pin that age here
     // without changing the event order or the 3s/6s offsets in the fixture.
-    let now = chrono::Utc::now();
+    let now = scene_wall_now();
     s.scene_live_now_ms = Some(now.timestamp_millis());
     let ago = |seconds: i64| (now - chrono::Duration::seconds(seconds + 4)).to_rfc3339();
     let began = ago(480);

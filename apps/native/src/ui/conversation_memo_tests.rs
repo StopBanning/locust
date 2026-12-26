@@ -247,7 +247,7 @@ fn job237_an_unknown_hover_handler_before_typing_invalidates_a_retained_view(){
 fn named_window(make:fn(&mut State),cold:bool)->Box<rune::Runtime<State>>{
     let mut s=Box::new(State::default());
     make(&mut s);
-    s.scene_live_now_ms=Some(1_800_000_000_000);
+    s.scene_live_now_ms.get_or_insert(1_800_000_000_000);
     s.view_memo.column_cold.set(cold);
     let dark=s.appearance.unwrap_or(true);
     let mut rt=Box::new(rune::Runtime::with_text(*s,crate::view,(1240.0,860.0),
