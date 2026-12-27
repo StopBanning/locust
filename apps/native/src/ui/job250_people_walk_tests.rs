@@ -305,6 +305,16 @@ fn job250_monthly_limit_formats_on_real_blur_only_when_numeric(){
     key(&mut rt,Key::Tab);settle(&mut rt);
     assert!(!focused(&rt,"team-monthly-limit"),"Tab actually leaves the limit");
     assert_eq!(shown(&rt),"12.50","a numeric amount receives its decimal places when the focus leaves");
+    // Already formatted text must not be replaced just because focus
+    // moved: such a replacement discards the actual field's undo history.
+    fill(&mut rt,"team-monthly-limit","4.25",false);
+    key(&mut rt,Key::Tab);settle(&mut rt);
+    assert_eq!(shown(&rt),"4.25");
+    click_into_view(&mut rt,"team-monthly-limit");
+    assert!(focused(&rt,"team-monthly-limit"));
+    rt.key(KeyEvent{key:Key::Command('z'),mods:rune::Mods{cmd:true,..Default::default()}});
+    settle(&mut rt);
+    assert_eq!(shown(&rt),"12.50","leaving an unchanged spelling kept the field's own Undo");
     fill(&mut rt,"team-monthly-limit","bad",false);
     assert_eq!(shown(&rt),"bad");
     key(&mut rt,Key::Tab);settle(&mut rt);
