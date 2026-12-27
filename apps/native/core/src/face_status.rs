@@ -3,10 +3,10 @@
 //!
 //! One teammate, one state, in this order: blocked (nothing can run), waiting on you, whatever their live run is
 //! doing, a hop for a run that just finished, a glance at a message that just arrived, then idle. The live run's part
-//! is read off its own events (`live_activity_of`), the same events the thread's working line reads.
+//! is read off its own events (`LiveLedger`), the same events the thread's working line reads.
 
 use crate::agents::Probe;
-use crate::bot_rig::{face_label, live_activity_of, teammate_activity, FaceActivity, LiveActivity, LiveRuntimeEvent};
+use crate::bot_rig::{face_label, teammate_activity, FaceActivity, LiveActivity, LiveRun, LiveRuntimeEvent};
 use serde_json::Value;
 use std::path::Path;
 
@@ -34,15 +34,68 @@ pub fn live_event_of(event: &Value) -> LiveRuntimeEvent {
     }
 }
 
-/// What a live run is doing, from its ledger file's events. None when the file cannot be read.
-pub fn live_activity_in_ledger(path: &Path) -> Option<LiveActivity> {
-    let body = std::fs::read_to_string(path).ok()?;
-    let events: Vec<LiveRuntimeEvent> = body
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|record| record.get("event").map(live_event_of))
-        .collect();
-    Some(live_activity_of(&events, true))
+/// A live run's ledger as the faces follow it: what it is doing, and when it last did something. Each look reads only
+/// what was written since the one before. A window looks twice a second for as long as anything runs, and a long run's
+/// ledger is many megabytes: read whole each time, it cost more than drawing the window did.
+#[derive(Debug, Default)]
+pub struct LiveLedger {
+    path: std::path::PathBuf,
+    /// Which file it was: another under the same name is read from its start.
+    file: Option<FileId>,
+    /// How far the whole lines taken in reach.
+    read: u64,
+    run: LiveRun,
+    last_at: Option<String>,
+}
+
+type FileId = (Option<std::time::SystemTime>, u64);
+
+fn file_id(meta: &std::fs::Metadata) -> FileId {
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    (meta.created().ok(), inode)
+}
+
+impl LiveLedger {
+    /// Its activity now, and its newest event's `occurredAt`. None when the file cannot be read.
+    pub fn look(&mut self, path: &Path) -> Option<(LiveActivity, Option<String>)> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        let id = file_id(&meta);
+        if self.path != path || self.file != Some(id) || meta.len() < self.read {
+            *self = LiveLedger { path: path.to_owned(), file: Some(id), ..Default::default() };
+        }
+        let mut new = Vec::new();
+        if meta.len() > self.read {
+            file.seek(SeekFrom::Start(self.read)).ok()?;
+            file.read_to_end(&mut new).ok()?;
+        }
+        let whole = new.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+        for line in new[..whole].split(|byte| *byte == b'\n') {
+            take(line, &mut self.run, &mut self.last_at);
+        }
+        self.read += whole as u64;
+        // A last line with no end yet counts when it is whole, and is read again next time: it may be half written.
+        let rest = &new[whole..];
+        if rest.is_empty() {
+            return Some((self.run.activity(), self.last_at.clone()));
+        }
+        let (mut run, mut last_at) = (self.run.clone(), self.last_at.clone());
+        take(rest, &mut run, &mut last_at);
+        Some((run.activity(), last_at))
+    }
+}
+
+fn take(line: &[u8], run: &mut LiveRun, last_at: &mut Option<String>) {
+    let Ok(record) = serde_json::from_slice::<Value>(line) else { return };
+    let Some(event) = record.get("event") else { return };
+    run.add(&live_event_of(event));
+    if let Some(at) = event["occurredAt"].as_str() {
+        *last_at = Some(at.to_owned());
+    }
 }
 
 /// `conversationList.ts` `liveRunLastAt` (0.755): when a live run last did something -- its newest event,
@@ -53,22 +106,6 @@ pub fn live_run_last_at<'a>(
     restored_last_updated_at: Option<&'a str>,
 ) -> Option<&'a str> {
     event_times.last().copied().or(started_at_iso).or(restored_last_updated_at)
-}
-
-/// When a live run in `path` last did something, from its ledger events' `occurredAt` timestamps.
-pub fn live_last_at_in_ledger(
-    path: &Path,
-    started_at_iso: Option<&str>,
-    restored_last_updated_at: Option<&str>,
-) -> Option<String> {
-    let body = std::fs::read_to_string(path).ok().unwrap_or_default();
-    let owned: Vec<String> = body
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|record| record["event"]["occurredAt"].as_str().map(str::to_owned))
-        .collect();
-    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-    live_run_last_at(&refs, started_at_iso, restored_last_updated_at).map(str::to_owned)
 }
 
 /// One agent as discovery found it, for the face (the part of PublicRuntimeStatus these rules read).

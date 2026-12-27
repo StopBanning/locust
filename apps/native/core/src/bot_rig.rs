@@ -1177,68 +1177,78 @@ pub fn live_activity_of(events: &[LiveRuntimeEvent], running: bool) -> LiveActiv
     if !running {
         return LiveActivity::Idle;
     }
-    let mut streaming = false;
-    let mut reasoning = false;
-    let mut open_tools = HashSet::<&str>::new();
-    let mut open_subagents = HashSet::<&str>::new();
-    let mut turn_open = false;
+    let mut run = LiveRun::default();
+    for event in events {
+        run.add(event);
+    }
+    run.activity()
+}
 
-    for ev in events {
-        match ev {
-            LiveRuntimeEvent::MessageDelta { final_chunk } => streaming = !final_chunk,
+/// A live run's events so far, held as the little of them its activity asks for: a reader adds what is new.
+#[derive(Debug, Clone, Default)]
+pub struct LiveRun {
+    streaming: bool,
+    reasoning: bool,
+    open_tools: HashSet<String>,
+    open_subagents: HashSet<String>,
+    turn_open: bool,
+}
+
+impl LiveRun {
+    pub fn add(&mut self, event: &LiveRuntimeEvent) {
+        match event {
+            LiveRuntimeEvent::MessageDelta { final_chunk } => self.streaming = !final_chunk,
             LiveRuntimeEvent::StepStarted { step_kind } => {
                 if step_kind == "reasoning" {
-                    reasoning = true;
+                    self.reasoning = true;
                 } else if step_kind == "turn" {
-                    turn_open = true;
+                    self.turn_open = true;
                 }
             }
             LiveRuntimeEvent::StepCompleted { step_kind } | LiveRuntimeEvent::StepFailed { step_kind } => {
                 if step_kind == "reasoning" {
-                    reasoning = false;
+                    self.reasoning = false;
                 } else if step_kind == "turn" {
-                    turn_open = false;
+                    self.turn_open = false;
                 }
             }
-            LiveRuntimeEvent::ToolStarted {
-                item_id,
-                name,
-                by_helper,
-            } => {
+            LiveRuntimeEvent::ToolStarted { item_id, name, by_helper } => {
                 if *by_helper {
-                    continue;
+                    return;
                 }
-                open_tools.insert(item_id.as_str());
+                self.open_tools.insert(item_id.clone());
                 if is_subagent_tool(name) {
-                    open_subagents.insert(item_id.as_str());
+                    self.open_subagents.insert(item_id.clone());
                 }
-                reasoning = false;
+                self.reasoning = false;
             }
             LiveRuntimeEvent::ToolCompleted { item_id } | LiveRuntimeEvent::ToolFailed { item_id } => {
-                open_tools.remove(item_id.as_str());
-                open_subagents.remove(item_id.as_str());
-                streaming = false;
+                self.open_tools.remove(item_id);
+                self.open_subagents.remove(item_id);
+                self.streaming = false;
             }
             LiveRuntimeEvent::Other => {}
         }
     }
 
-    if streaming && open_tools.is_empty() {
-        return LiveActivity::Responding;
+    pub fn activity(&self) -> LiveActivity {
+        if self.streaming && self.open_tools.is_empty() {
+            return LiveActivity::Responding;
+        }
+        if self.reasoning {
+            return LiveActivity::Thinking;
+        }
+        if !self.open_subagents.is_empty() {
+            return LiveActivity::Delegating;
+        }
+        if !self.open_tools.is_empty() {
+            return LiveActivity::Working;
+        }
+        if self.turn_open {
+            return LiveActivity::Working;
+        }
+        LiveActivity::Thinking
     }
-    if reasoning {
-        return LiveActivity::Thinking;
-    }
-    if !open_subagents.is_empty() {
-        return LiveActivity::Delegating;
-    }
-    if !open_tools.is_empty() {
-        return LiveActivity::Working;
-    }
-    if turn_open {
-        return LiveActivity::Working;
-    }
-    LiveActivity::Thinking
 }
 
 pub fn teammate_activity(
