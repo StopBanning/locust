@@ -255,3 +255,47 @@ fn job249_room_rename_blur_commits_the_changed_name(){
         "leaving the edited name should start the ordinary rename write or already have recorded it");
     read_after(&mut rt,&store,RENAMED);
 }
+
+// RoomScreen.tsx:886–898: Return ends the actual editing visit BEFORE
+// its host saves; blur from the retiring field must not remain a second
+// route to a pending write. Hold the real profile's room-file gate.
+#[test]
+fn job249_room_enter_retires_the_editor_before_the_held_save_answers(){
+    let (dirs,store,_hook)=room_setup();
+    let mut rt=mounted(&store,&dirs.0);
+    create(&mut rt,&store);opened_rename(&mut rt);
+    replace_focused(&mut rt,"room-rename-input",RENAMED);
+    rt.set_system_reduced_motion(true);
+    let gate=std::fs::OpenOptions::new().read(true).write(true)
+        .open(store.root().join("rooms.json.lock")).unwrap();
+    gate.lock().unwrap();
+    rt.key(Key::Enter.into());rt.frame(0.016);
+    assert!(rt.state.rooms.change_job.is_pending(),"the actual name writer is held");
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some("room-rename-input")),
+        "Return retires the real editor even while the file gate is held");
+    assert_eq!(room_read(&store).name,NAME);
+    assert!(has_in(&rt,"room-header",NAME));
+    // Focus another control while that same write is still pending.
+    let (x,y)=rt.find("room-composer").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(node(&rt,"room-composer").focused);
+    drop(gate);
+    read_after(&mut rt,&store,RENAMED);
+}
+
+#[test]
+fn job249_room_enter_on_blank_or_unchanged_name_closes_without_a_write(){
+    let (dirs,store,_hook)=room_setup();
+    let mut rt=mounted(&store,&dirs.0);
+    create(&mut rt,&store);
+    for name in ["   ",NAME] {
+        opened_rename(&mut rt);
+        replace_focused(&mut rt,"room-rename-input",name);
+        type_key(&mut rt,Key::Enter);
+        assert!(rt.find("room-rename-input").is_none());
+        assert!(!rt.state.rooms.change_job.is_pending());
+        assert_eq!(room_read(&store).name,NAME);
+        assert!(has_in(&rt,"room-header",NAME));
+        assert!(rt.find("room-error").is_none(),"blank or unchanged name is an abandoned edit, not a refusal");
+    }
+}
