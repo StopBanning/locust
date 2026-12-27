@@ -2342,9 +2342,11 @@ mod tests {
 
     #[test]
     fn saved_deny_and_guard_precede_session_always() {
+        let project=if cfg!(windows) {"C:/project"} else {"/project"};
+        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "channel-test-{}",
-            std::process::id()
+            "channel-test-{}-{}",
+            std::process::id(), NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&root);
         let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
@@ -2373,7 +2375,7 @@ mod tests {
                 "a",
                 "Bash",
                 &json!({"command":"npm test"}),
-                "/project",
+                project,
                 &|| Instant::now() >= rule_deadline,
             )
             .unwrap();
@@ -2402,7 +2404,7 @@ mod tests {
                 "b",
                 "Bash",
                 &json!({"command":"taskkill /IM chrome.exe"}),
-                "/project",
+                project,
                 &|| false,
             )
             .unwrap();
@@ -2419,7 +2421,7 @@ mod tests {
                 "c",
                 "Bash",
                 &json!({"command":"printf hi"}),
-                "/project",
+                project,
                 &|| false,
             )
         });
@@ -2434,7 +2436,7 @@ mod tests {
         let rules = crate::approval_rule_store::list(&store).unwrap();
         let saved = rules.iter().find(|r| r.pattern == "printf hi").unwrap();
         assert_eq!(saved.teammate_id.as_deref(), Some("tm_one"));
-        assert_eq!(saved.folder.as_deref(), Some("/project"));
+        assert_eq!(saved.folder.as_deref(), Some(project));
         ch.release("m");
         assert_eq!(handle.join().unwrap().unwrap()["behavior"], "deny");
         assert!(save_pending_rule(&ch, &card, crate::approval_rules::RuleEffect::Allow).is_err());
@@ -2456,7 +2458,7 @@ mod tests {
                 "d",
                 "Bash",
                 &json!({"command":"printf hi"}),
-                "/project",
+                project,
                 &|| false,
             )
         });
