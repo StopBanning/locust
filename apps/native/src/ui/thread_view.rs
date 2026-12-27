@@ -431,6 +431,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // mounts the workroom actions (even after it settles); history or a run
         // owned by another conversation does not. Terminal and Browser are
         // title-bar controls instead while no run is held (App.tsx:9379–9380).
+        let stacked_header = cx.is_some_and(|cx| cx.view_zoom()>1.0
+            && cx.layout_with("thread-header", |r| r[2]<380.0).unwrap_or(false));
         let actions = (crate::pages::is(s, crate::pages::Page::Conversation)
             && terminal_panel::has_shown_run(s)).then(|| {
             // App.tsx:10341–10454; shell.css:15847–15862: gaps only between
@@ -1229,13 +1231,16 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let mut under = row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0);
         // Cmd and + in a small window leave a box where the two groups do not fit side by side. The second one then goes
         // under the first, still at the right (as shell.css:9014-9037 has it for the buttons in the box), and never over it.
+        let stack_footer = tight && !comparing_slots && cx.is_some_and(|cx|cx.view_zoom()>1.0);
         if tight && !comparing_slots {
             under = under.flex_wrap();
-            right = right.grow_from_content(1.0).justify_end();
+            right = if stack_footer {right.w_full().justify_end()} else {right.grow_from_content(1.0).justify_end()};
         }
         // shell.css:25125–25140: the under-box row has 8px side insets and two groups with 2px between controls.
+        let left = row().center_y().min_w(0.0).shrink().gap(2.0);
+        let left = if stack_footer { left.w_full().flex_wrap() } else { left };
         under
-            .child(row().center_y().min_w(0.0).shrink().gap(2.0)
+            .child(left
                 .child(crate::compare_view::composer_mode_chip(s, &l))
                 .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
                 .child(
@@ -1490,8 +1495,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children((!start_screen_shown(s)).then(|| {
                 let owner = shown_header_owner(s, teammate);
                 // Workroom header box: Electron shell.css:569–579; --lc-space-5 is 12px (tokens.css:577).
-                row()
-                    .key("thread-header")
+                let identity = row()
                     .w_full()
                     .h(60.0)
                     .px(20.0)
@@ -1525,13 +1529,24 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-plain-face")
                     })
-                    .child(conversation_header_identity(s, teammate, owner, &l, cx))
-                    .children(actions)
+                    .child(conversation_header_identity(s, teammate, owner, &l, cx));
+                if stacked_header && actions.is_some() {
+                    col().key("thread-header").w_full()
+                        .child(identity)
+                        .children(actions.map(|a|a.w_full().scroll_x().px(20.0)))
+                } else {
+                    identity.key("thread-header").children(actions)
+                }
             }))
             .children(crate::exchange_strip::view_in(s, p, cx))
             .children(compare_view::kept_in_conversation(s, p))
             .child(transcript_box)
-            .child(terminal_panel::commands(s, p))
+            .child(if let Some(cap)=cx.filter(|cx|cx.view_zoom()>1.0)
+                .and_then(|cx|Some((cx.layout_with("app-panes",|r|r[3])?
+                    -cx.layout_with("thread-header",|r|r[3]).unwrap_or(0.0)
+                    -cx.layout_with("composer-column",|r|r[3])?-40.0).max(24.0))) {
+                terminal_panel::commands_with_cap(s,p,Some(cap))
+            } else {terminal_panel::commands(s,p)})
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .children(crate::row_notices::view(s, p))
             .children(keychain_note())

@@ -1138,3 +1138,118 @@ mod job225_storage_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod job247_backup_walk_tests {
+    use super::*;
+
+    struct Profile(PathBuf);
+    impl Drop for Profile { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    #[inline(never)]
+    fn window(store: &Store) -> Box<rune::Runtime<State>> {
+        let mut s = State::default();
+        s.demo = true;
+        s.browser.initialized = true;
+        s.data = Some(store.clone());
+        s.settings_panel.settings = locust_core::workspace_settings::load(store).unwrap();
+        s.settings_panel.own_copies = Some(crate::own_copies::with_fresh_answer(Ok(vec![])));
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Privacy);
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = Box::new(rune::Runtime::with_text(s, crate::view, (1400.0, 3300.0), rune::Env::new(true, 1.0), fonts));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn press(rt: &mut rune::Runtime<State>, key: &str) {
+        rt.update(|_, tx| tx.scroll_into_view(key));
+        for _ in 0..12 { rt.frame(0.05); }
+        let (x, y) = rt.find(key).expect(key);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    }
+
+    fn land(rt: &mut rune::Runtime<State>) {
+        rt.frame(0.0);
+        finish_privacy_test_work(&mut rt.state);
+        rt.invalidate();
+        for _ in 0..12 { rt.frame(0.05); }
+    }
+
+    fn pick(rt: &mut rune::Runtime<State>, button: &str, folder: Option<PathBuf>, title: &str) {
+        press(rt, button);
+        let (kind, options) = rt.file_dialog().expect("the real button asks the OS for a folder");
+        assert!(matches!(kind, rune::FileDialogKind::Folder));
+        assert_eq!(options.title, title);
+        rt.resolve_file_dialog(folder).unwrap();
+        land(rt);
+    }
+
+    // Screens.tsx:1186–1280. Real buttons and actual picker callback,
+    // actual backup receipt and startup restore consumer. Test builds never
+    // restart the process. Ask for a fresh engine answer at confirmation.
+    #[test]
+    fn job247_backup_restore_picker_cancel_unknown_and_confirm_use_the_startup_receipt() {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = Profile(std::env::temp_dir().join(format!("locust-job247-backup-{}-{}", std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+        let store = Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+        let output = root.0.join("backups");
+        std::fs::create_dir_all(&output).unwrap();
+        locust_core::workspace_settings::write_settings(&store, &serde_json::json!({"keepATodoList":false})).unwrap();
+        let mut rt = window(&store);
+        pick(&mut rt, "backup-choose", None, "Choose a folder to back up to");
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
+        pick(&mut rt, "backup-choose", Some(output.clone()), "Choose a folder to back up to");
+        assert!(rt.find("backup-done").is_some());
+        let files = std::fs::read_dir(&output).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(files.len(), 1);
+        let backup = files[0].path();
+        assert!(profile_backup::read_backup(&backup, env!("CARGO_PKG_VERSION")).is_ok());
+        locust_core::workspace_settings::write_settings(&store, &serde_json::json!({"keepATodoList":true})).unwrap();
+        let pending = store.root().join(profile_backup::PENDING_RESTORE_FILE);
+        pick(&mut rt, "backup-restore-choose", None, "Choose a backup folder to restore from");
+        assert!(!pending.exists());
+        pick(&mut rt, "backup-restore-choose", Some(backup.clone()), "Choose a backup folder to restore from");
+        assert!(rt.find("backup-preview-receipt").is_some());
+        press(&mut rt, "backup-restore-cancel");
+        assert!(!pending.exists());
+        assert!(rt.find("backup-preview-receipt").is_none());
+        assert!(locust_core::workspace_settings::load(&store).unwrap().keep_a_todo_list);
+
+        pick(&mut rt, "backup-restore-choose", Some(backup.clone()), "Choose a backup folder to restore from");
+        rt.state.settings_panel.own_copies = Some(crate::own_copies::with_fresh_answer(Err("fixture read refused".into())));
+        press(&mut rt, "backup-restore-confirm");
+        land(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("backup-error")
+            && e.text.as_deref() == Some("Locust could not check for running turns, so nothing was restored. Try again.")));
+        assert!(!pending.exists());
+
+        pick(&mut rt, "backup-restore-choose", Some(backup), "Choose a backup folder to restore from");
+        rt.state.settings_panel.own_copies = Some(crate::own_copies::with_fresh_answer(Ok(vec![])));
+        press(&mut rt, "backup-restore-confirm");
+        land(&mut rt);
+        assert!(rt.find("backup-restarting").is_some());
+        assert!(pending.is_file());
+        assert!(locust_core::workspace_settings::load(&store).unwrap().keep_a_todo_list, "the request does not yet restore");
+        drop(rt);
+        let done = profile_backup::apply_pending_restore_alone(store.root(), env!("CARGO_PKG_VERSION"),
+            Local::now(), std::time::Duration::ZERO).expect("startup applies the saved receipt");
+        assert!(done.ok);
+        assert!(!pending.exists());
+        assert!(!locust_core::workspace_settings::load(&store).unwrap().keep_a_todo_list);
+        let mut fresh = window(&store);
+        fresh.update(|s, _| {
+            s.last_restore = profile_backup::take_last_restore(store.root());
+            s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Teammates);
+        });
+        fresh.frame(0.0);
+        assert!(fresh.find("restore-notice").is_some());
+        assert!(fresh.elements().iter().any(|e| e.text.as_deref() == Some(crate::settings_panel::PLANS_OFF)));
+        press(&mut fresh, "restore-notice-ok");
+        assert!(fresh.find("restore-notice").is_none());
+        assert!(profile_backup::take_last_restore(store.root()).is_none());
+    }
+}

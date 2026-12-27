@@ -290,3 +290,154 @@ fn job233_scout_settings_controls_use_compact_control_seats() {
     assert!((refresh.target[0]-hide.target[0]-hide.target[2]-4.0).abs()<0.6);
     assert!((hide.target[3]-expected).abs()<0.6);
 }
+
+struct Job247ScoutProfile(std::path::PathBuf);
+impl Drop for Job247ScoutProfile {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+#[inline(never)]
+fn job247_scout_window(store: &crate::store::Store) -> (
+    Box<rune::Runtime<State>>,
+    std::sync::Arc<locust_core::scout::scheduler::FakeScheduler>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    use std::sync::Arc;
+    let scheduler = locust_core::scout::scheduler::FakeScheduler::new(0);
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    s.data = Some(store.clone());
+    let host = Arc::new(locust_core::scout::host::ScoutHost::start_with_scheduler(store.clone(), scheduler.clone()));
+    s.scout.host = Some(host);
+    s.scout.host_root = Some(store.root().to_path_buf());
+    let (wake, heard) = std::sync::mpsc::channel();
+    let waker: rune::Waker = Arc::new(move || { let _ = wake.send(()); });
+    crate::scout_cards::setup_wakers(&mut s, &waker);
+    crate::scout_cards::request_refresh_state(&mut s);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while s.scout.state.is_none() {
+        crate::scout_cards::poll(&mut s);
+        if s.scout.state.is_none() {
+            assert!(std::time::Instant::now() < until, "Scout's saved settings were not read");
+            let _ = heard.recv_timeout(std::time::Duration::from_millis(20));
+        }
+    }
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Box::new(rune::Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (1240.0, 4800.0), rune::Env::new(true, 1.0), fonts));
+    rt.frame(0.0);
+    (rt, scheduler, heard)
+}
+
+fn job247_scout_answer(rt: &mut rune::Runtime<State>, wake: &std::sync::mpsc::Receiver<()>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.scout.setting_busy {
+        rt.update_if(|s, _| crate::scout_cards::poll(s));
+        if rt.state.scout.setting_busy {
+            assert!(std::time::Instant::now() < until, "Scout's setting receipt did not land");
+            let _ = wake.recv_timeout(std::time::Duration::from_millis(20));
+        }
+    }
+    rt.invalidate();
+    rt.frame(0.0);
+}
+
+fn job247_scout_press(rt: &mut rune::Runtime<State>, key: &str) {
+    rt.update(|_, tx| tx.scroll_into_view(key));
+    for _ in 0..10 { rt.frame(0.05); }
+    click_key(rt, key);
+}
+
+// The portalled list is anchored after the trigger's new frame. Wait
+// for the real layout/transition, then prove the pointer is over the
+// option before clicking it, rather than treating find() as hit testing.
+fn job247_scout_choose(rt: &mut rune::Runtime<State>, key: &str) {
+    job247_scout_press(rt, "scout-every");
+    rt.settle_all();
+    for _ in 0..10 { rt.frame(0.05); }
+    let option = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .expect("cadence option is mounted");
+    let (x, y) = rt.find(key).unwrap();
+    let picked = rt.element_at(x, y).expect("cadence option is visible");
+    assert!(picked.path() == option.path || picked.path().starts_with(&(option.path.clone()+"/")),
+        "cadence hit {:?} instead of {:?} at ({x},{y})", picked.path(), option.path);
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    click_key(rt, key);
+    rt.frame(0.016);
+    assert!(!rt.state.settings_panel.select.is_open("scout-every"), "a real choice closed the menu");
+    assert!(rt.state.scout.setting_busy, "the different cadence actually started its worker");
+}
+
+// ScoutSetting.tsx:227–279, 316–348. Use a real host with fake time,
+// no advancing its timers or looking at a repository. The next scheduled
+// look's interval is owned by the same saved setting read on reopening.
+#[test]
+fn job247_scout_goal_notes_watch_and_cadence_survive_reopen_and_switch_off_clears_timer() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = Job247ScoutProfile(std::env::temp_dir().join(format!("locust-job247-scout-{}-{}", std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+    let store = crate::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    std::fs::write(store.root().join("scout.json"), serde_json::json!({
+        "settings":{"on":true,"teammateId":"tm_fixture","everyMinutes":10,"watches":{"comments":false,"github":true}}
+    }).to_string()).unwrap();
+    let (mut rt, timer, wake) = job247_scout_window(&store);
+    job247_scout_press(&mut rt, "scout-goal-input");
+    rt.paste("Discard this draft");
+    rt.frame(0.0);
+    job247_scout_press(&mut rt, "scout-goal-cancel");
+    assert!(rt.find("scout-goal-save").is_none());
+    let kept = || {
+        let host = locust_core::scout::host::ScoutHost::start_with_scheduler(store.clone(),
+            locust_core::scout::scheduler::FakeScheduler::new(0));
+        host.scout.state_checked().unwrap()
+    };
+    // Read the file directly while this host is mounted rather than register
+    // a second active host merely to inspect one saved field.
+    let disk = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(store.root().join("scout.json")).unwrap()).unwrap();
+    assert!(disk()["settings"]["goal"].is_null());
+    job247_scout_press(&mut rt, "scout-goal-input");
+    rt.paste("Review the sample");
+    rt.frame(0.0);
+    job247_scout_press(&mut rt, "scout-goal-save");
+    job247_scout_answer(&mut rt, &wake);
+    assert_eq!(disk()["settings"]["goal"], "Review the sample");
+    job247_scout_press(&mut rt, "scout-notes-input");
+    rt.paste("Keep a sample note");
+    rt.frame(0.0);
+    job247_scout_press(&mut rt, "scout-notes-save");
+    job247_scout_answer(&mut rt, &wake);
+    assert_eq!(disk()["notes"][0], "Keep a sample note");
+    job247_scout_press(&mut rt, "scout-watch-github");
+    job247_scout_answer(&mut rt, &wake);
+    assert_eq!(disk()["settings"]["watches"]["github"], false);
+    job247_scout_choose(&mut rt, "scout-every-60");
+    job247_scout_answer(&mut rt, &wake);
+    assert_eq!(disk()["settings"]["everyMinutes"], 60);
+    assert_eq!(timer.pending_count(), 1, "the actual Scout timer owner scheduled the selected cadence");
+    drop(rt);
+    assert_eq!(timer.pending_count(), 0, "dropping that owner clears its timer");
+    let reopened = kept();
+    assert_eq!(reopened.settings.goal.as_deref(), Some("Review the sample"));
+    assert_eq!(reopened.notes, ["Keep a sample note"]);
+    assert!(!reopened.settings.watches.github);
+    assert_eq!(reopened.settings.every_minutes, 60);
+
+    let (mut fresh, timer, wake) = job247_scout_window(&store);
+    assert!(collect_rt_text(&fresh).contains("Every hour"));
+    job247_scout_choose(&mut fresh, "scout-every-30");
+    job247_scout_answer(&mut fresh, &wake);
+    assert_eq!(timer.pending_count(), 1);
+    job247_scout_press(&mut fresh, "scout-setting-switch");
+    job247_scout_answer(&mut fresh, &wake);
+    assert_eq!(timer.pending_count(), 0);
+    assert_eq!(disk()["settings"]["on"], false);
+    drop(fresh);
+    let (after, _, _) = job247_scout_window(&store);
+    assert!(after.find("scout-setting-switch").is_some());
+    assert!(after.find("scout-goal-input").is_none());
+}
