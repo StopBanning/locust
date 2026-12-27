@@ -117,7 +117,7 @@ fn job250_b3_write_it_from_changes_then_commit_the_generated_message(){
         assert!(std::time::Instant::now()<deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-    rt.update(|s,tx|poll(s,0.0,tx));settle(&mut rt);
+    rt.update(|s,tx|{poll(s,0.0,tx);});settle(&mut rt);
     assert!(matches!(rt.state.commit.changes.as_ref(),Some((_,crate::folder_commit::FolderChanges::Changes{..}))));
     click(&mut rt,"commit-header");
     assert!(all_words(&rt).contains("note.txt"));
