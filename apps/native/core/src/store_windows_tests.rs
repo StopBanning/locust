@@ -428,3 +428,42 @@ fn job249_windows_dangling_file_symlink_never_creates_its_protected_target() {
     assert!(!target.exists());
     f.protected_unchanged();
 }
+
+#[test]
+fn job249_windows_another_plain_target_at_publication_does_not_get_overwritten() {
+    let f = Fixture::new();
+    let store = f.store();
+    let old = json!({"fixture":"old"});
+    let wanted = json!({"fixture":"wanted"});
+    let another = json!({"fixture":"another"});
+    store.save_json("index.json", &old).unwrap();
+    let path = store.root().join("index.json");
+    let old_path = store.root().join("displaced.json");
+    let before = fs::read(&path).unwrap();
+    let attempt = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = attempt.clone();
+    let dest = path.clone();
+    let displaced = old_path.clone();
+    let substitution = another.to_string();
+    crate::store_windows::before_publish_for_test(move || {
+        if fs::rename(&dest, &displaced).is_err() {
+            seen.set(Some(false));
+        } else {
+            let mut replacement = OpenOptions::new().write(true).create_new(true).open(dest).unwrap();
+            replacement.write_all(substitution.as_bytes()).unwrap();
+            replacement.sync_all().unwrap();
+            seen.set(Some(true));
+        }
+    });
+    let result = store.save_json("index.json", &wanted);
+    if attempt.get().expect("actual final publish reached the plain-target race witness") {
+        assert!(result.is_err(), "the ordinary target's original identity changed");
+        assert_eq!(fs::read(&old_path).unwrap(), before);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap(), another);
+    } else if result.is_ok() {
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap(), wanted);
+    } else {
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+    f.protected_unchanged();
+}
