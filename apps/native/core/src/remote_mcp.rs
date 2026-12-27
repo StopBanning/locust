@@ -459,6 +459,10 @@ pub struct RemoteMcp {
     relay_transition: Mutex<()>,
     /// Serializes grant decisions and durable snapshots, not waiting for a person or tool.
     grant_changes: Mutex<()>,
+    #[cfg(test)]
+    before_keys_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    before_remove_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Writes to the file one at a time, in order.
     writing: Mutex<()>,
 }
@@ -470,6 +474,10 @@ impl RemoteMcp {
             inner: Mutex::new(Inner { enabled: false, occupied: false, grants: Vec::new(), pending_removals: Vec::new(), message: None, codes: Vec::new(), asking: Vec::new(), used_due: None }),
             relay_transition: Mutex::new(()),
             grant_changes: Mutex::new(()),
+            #[cfg(test)]
+            before_keys_write: Mutex::new(None),
+            #[cfg(test)]
+            before_remove_write: Mutex::new(None),
             writing: Mutex::new(()),
         }
     }
@@ -635,6 +643,8 @@ impl RemoteMcp {
             next.push(grant);
             (inner.enabled, next)
         };
+        #[cfg(test)]
+        if let Some(hold) = self.before_keys_write.lock().unwrap().take() { hold(); }
         if self.write(enabled, &next).is_err() {
             // Keys the computer could not keep are keys it must not give.
             return reply(500, json!({"error": "server_error"}));
@@ -973,6 +983,8 @@ impl RemoteMcp {
         }
         // Even a failed write must not leave the relay answering with the revoked app's keys.
         self.share_keys();
+        #[cfg(test)]
+        if let Some(hold) = self.before_remove_write.lock().unwrap().take() { hold(); }
         let _ = self.persist(); // On failure the retry receipt stays, never a live grant.
         drop(changes);
         self.tell();

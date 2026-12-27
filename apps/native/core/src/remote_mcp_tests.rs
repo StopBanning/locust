@@ -1144,3 +1144,59 @@ fn job248_failed_remote_removal_refuses_this_run_warns_and_retries_the_durable_r
     assert!(fresh().load().apps.is_empty(), "a new owner sees the durable revoke");
     assert_eq!(room.rpc(access, "tools/list", None, Some(2)).0, 401);
 }
+
+// The serialization gate covers the two exact points where a whole grant
+// snapshot could be overtaken. The hooks hold actual token/remove workers,
+// never mock the grant result. A removed lock is caught even if the OS
+// schedules the second thread after the first one's write on this run.
+#[test]
+fn job248_remote_renewal_and_removal_hold_one_gate_through_their_saved_grants() {
+    use std::sync::mpsc;
+    let room = world("renew-remove-gate");
+    room.remote.set_enabled(&json!(true));
+    let (keys, _) = room.connected();
+    let id=room.remote.settings().apps[0].id.clone();
+    let refresh=keys["refresh_token"].as_str().unwrap().to_owned();
+    let token_body=form(&[("grant_type","refresh_token"),("refresh_token",&refresh)]);
+    let token_request=RemoteMcpAsk{ask:"renew".into(),kind:AskKind::Token,body:token_body,auth:None};
+    let (entered, held)=mpsc::channel();
+    let (release, wait)=mpsc::channel();
+    *room.remote.before_keys_write.lock().unwrap()=Some(Box::new(move||{
+        entered.send(()).unwrap();
+        let _=wait.recv_timeout(Duration::from_secs(30));
+    }));
+    let renew=room.remote.clone();
+    let request=token_request.clone();
+    let renewing=std::thread::spawn(move||renew.answer(&request));
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(room.remote.grant_changes.try_lock().is_err(), "the renewal snapshot must hold the decision gate until its write");
+
+    let (entered, held)=mpsc::channel();
+    let (remove_release, wait)=mpsc::channel();
+    *room.remote.before_remove_write.lock().unwrap()=Some(Box::new(move||{
+        entered.send(()).unwrap();
+        let _=wait.recv_timeout(Duration::from_secs(30));
+    }));
+    let removing=room.remote.clone();
+    let (asked, ask)=mpsc::channel();
+    let removed=std::thread::spawn(move||{
+        asked.send(()).unwrap();
+        removing.remove(&id)
+    });
+    ask.recv_timeout(Duration::from_secs(30)).unwrap();
+    release.send(()).unwrap();
+    let renewed=renewing.join().unwrap();
+    assert_eq!(renewed.status,200);
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(room.remote.grant_changes.try_lock().is_err(), "removal must own the same gate across its save");
+    let now=body(&renewed);
+    let next_access=now["access_token"].as_str().unwrap();
+    assert_eq!(room.rpc(next_access,"tools/list",None,Some(1)).0,401,"removal blocks authorization before its write");
+    remove_release.send(()).unwrap();
+    let state=removed.join().unwrap();
+    assert!(state.apps.is_empty());
+    assert!(state.pending_removals.is_empty());
+    assert_eq!(room.token(&form(&[("grant_type","refresh_token"),("refresh_token",now["refresh_token"].as_str().unwrap())])).status,400);
+    assert_eq!(room.rpc(next_access,"tools/list",None,Some(2)).0,401);
+    assert!(serde_json::from_str::<Value>(&room.file()).unwrap()["grants"].as_array().unwrap().is_empty());
+}
