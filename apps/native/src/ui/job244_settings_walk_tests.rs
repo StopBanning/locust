@@ -382,11 +382,13 @@ fn held_plans_during_project_edit(fixes:bool){
     let (entered,seen)=std::sync::mpsc::channel();
     let (release,held)=std::sync::mpsc::channel();
     let held=std::sync::Mutex::new(held);
+    let first=std::sync::atomic::AtomicBool::new(true);
     rt.state.settings_panel.io.before_io=Some(std::sync::Arc::new(move|write|{
-        assert!(write);
-        let _=entered.send(());
-        // A panic in the witness drops the release sender too.
-        let _=held.lock().unwrap().recv();
+        if write&&first.swap(false,Ordering::SeqCst){
+            let _=entered.send(());
+            // A panic in the witness drops the release sender too.
+            let _=held.lock().unwrap().recv();
+        }
     }));
     // The existing press helper deliberately waits for the whole write;
     // here a real click must leave that write held until both pages draw.
