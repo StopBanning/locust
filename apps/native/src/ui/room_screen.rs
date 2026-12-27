@@ -1409,7 +1409,6 @@ fn view_room_title(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
 
 fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     let now_ms = s.rooms.answer_clock_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
-    let rid = room.room_id.clone();
 
     let mut header = row()
         .key("room-header")

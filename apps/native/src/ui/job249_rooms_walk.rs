@@ -238,6 +238,10 @@ fn job249_room_name_itself_opens_the_focused_rename_editor(){
     replace_focused(&mut rt,"room-rename-input","Do not save this draft");
     type_key(&mut rt,Key::Escape);
     assert!(rt.find("room-rename-input").is_none());
+    assert!(!rt.state.rooms.change_job.is_pending(), "Escape retires the editor without a rename job");
+    click(&mut rt,"room-composer");
+    assert!(node(&rt,"room-composer").focused);
+    assert!(!rt.state.rooms.change_job.is_pending(), "later focus cannot save the abandoned edit");
     assert_eq!(room_read(&store).name,NAME);
 }
 
@@ -301,4 +305,38 @@ fn job249_room_enter_on_blank_or_unchanged_name_closes_without_a_write(){
         assert!(has_in(&rt,"room-header",NAME));
         assert!(rt.find("room-error").is_none(),"blank or unchanged name is an abandoned edit, not a refusal");
     }
+}
+
+// While the first real rename write is held, the name button and the
+// existing More actions route cannot start a second visit with stale words.
+#[test]
+fn job249_room_does_not_open_another_rename_while_the_previous_write_is_held(){
+    let (dirs,store,_hook)=room_setup();
+    let mut rt=mounted(&store,&dirs.0);
+    create(&mut rt,&store);
+    opened_rename(&mut rt);
+    replace_focused(&mut rt,"room-rename-input",RENAMED);
+    rt.set_system_reduced_motion(true);
+    let gate=std::fs::OpenOptions::new().read(true).write(true)
+        .open(store.root().join("rooms.json.lock")).unwrap();
+    gate.lock().unwrap();
+    rt.key(Key::Enter.into());rt.frame(0.016);
+    assert!(rt.state.rooms.change_job.is_pending());
+    assert!(rt.find("room-rename-input").is_none());
+    click(&mut rt,"room-name");
+    assert!(rt.find("room-rename-input").is_none(),"the old visible name cannot reopen an editor while its write is held");
+    click(&mut rt,"room-menu-btn");
+    click(&mut rt,"room-rename-open");
+    assert!(rt.find("room-rename-input").is_none(),"the menu uses the same held-rename guard");
+    assert!(rt.state.rooms.change_job.is_pending());
+    assert_eq!(room_read(&store).name,NAME);
+    drop(gate);
+    read_after(&mut rt,&store,RENAMED);
+    if rt.find("room-menu").is_some() { type_key(&mut rt,Key::Escape); }
+    click(&mut rt,"room-name");
+    assert!(node(&rt,"room-rename-input").focused);
+    assert_eq!(rt.state.rooms.rename_draft.text,RENAMED,"a new visit after the saved answer uses the new name");
+    type_key(&mut rt,Key::Escape);
+    assert!(!rt.state.rooms.change_job.is_pending());
+    assert_eq!(room_read(&store).name,RENAMED);
 }
