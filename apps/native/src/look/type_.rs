@@ -450,7 +450,18 @@ pub const WORKING_SHIMMER_PX: f32 = 14.0;
 pub const WORKING_SPARK_GLYPH_PX: f32 = 13.0;
 pub const WORKING_SPARK: TextStyle = TextStyle::new(WORKING_SPARK_GLYPH_PX, 400.0)
     .lh(WORKING_SPARK_GLYPH_PX)
-    .family(rune::Family::Named("Segoe UI Symbol, Apple Symbols, Noto Sans Symbols 2, DejaVu Sans, sans-serif"));
+    .family(rune::Family::Named(SYMBOL_FACES));
+/// `--lc-font-symbol`. Asking for a family that is not loaded makes the window read every font the computer has, a
+/// quarter of a second or more, so a Mac's list leaves out the other systems' families.
+#[cfg(target_os = "macos")]
+const SYMBOL_FACES: &str = "Apple Symbols, sans-serif";
+#[cfg(not(target_os = "macos"))]
+const SYMBOL_FACES: &str = "Segoe UI Symbol, Apple Symbols, Noto Sans Symbols 2, DejaVu Sans, sans-serif";
+/// A keycap's face, `system-ui, -apple-system, 'Segoe UI'` (shell.css:25270–25285): neither named family is a Mac's.
+#[cfg(target_os = "macos")]
+pub const KEYCAP_FACES: &str = "system-ui, ui-sans-serif";
+#[cfg(not(target_os = "macos"))]
+pub const KEYCAP_FACES: &str = "system-ui, -apple-system, Segoe UI";
 
 /// Native math renderer sizes, retained for display and inline layout respectively.
 pub const DISPLAY_MATH_PX: f32 = 22.0;

@@ -45,7 +45,7 @@ pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
         size: crate::look::type_::KEYBOARD_SHEET_CAP_PX,
         weight: 500.0,
         line_height: 11.5,
-        family: rune::Family::Named("system-ui, -apple-system, Segoe UI"),
+        family: rune::Family::Named(crate::look::type_::KEYCAP_FACES),
         ..l.ty.body
     };
     // `min-width: 22px; height: 21px; padding: 0 6px`, a 1px `--lc-border-control` edge inside them (border-box), the
