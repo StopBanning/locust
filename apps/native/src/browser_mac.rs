@@ -26,6 +26,18 @@ use std::{
     rc::Rc,
 };
 
+/// A page lies over what Rune draws, and the hint about pointing over the page.
+const PAGE_Z: f64 = rune::DRAWN_LAYER_Z + 1.0;
+const HINT_Z: f64 = PAGE_Z + 1.0;
+
+/// Puts `view` over the window's drawing. Being the later subview is not enough: with a system material under the window
+/// (the sidebar's frost, Liquid glass) Rune's own layer is raised over its siblings, and a web view left at zero runs
+/// unseen behind it.
+fn over_the_drawing(view: &NSView, z: f64) {
+    view.setWantsLayer(true);
+    if let Some(layer) = view.layer() { layer.setZPosition(z); }
+}
+
 pub struct Ivars {
     host: Shared,
     id: u64,
@@ -433,6 +445,8 @@ struct Page {
     /// A page in its turn's card: what it is seen through, and where the page sits in that.
     frame: Option<Retained<NSView>>,
     inside: crate::browser_panel::NativeFrame,
+    /// The corners it was last cut to.
+    round: Option<crate::browser::Round>,
 }
 /// However a page is let go of, what it was seen through goes with it.
 impl Drop for Page {
@@ -662,6 +676,7 @@ fn page(
         Ok(Page {
             frame: in_card.then(|| card::window_onto(mtm, &view)),
             inside: Default::default(),
+            round: None,
             view,
             delegate,
             mount,
@@ -868,7 +883,7 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                 let here=match &place{Some(place)=>place.is_some(),None=>h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.};
                 let visible=p.ready.get()&&!h.occluded&&h.open&&h.refusal.is_none()&&here;
                 let outer: &NSView = match &p.frame { Some(frame) => frame, None => &p.view };
-                if outer.superview().is_none() { parent.addSubview(outer); p.layout = Default::default(); }
+                if outer.superview().is_none() { parent.addSubview(outer); over_the_drawing(outer, PAGE_Z); p.layout = Default::default(); }
                 let [x,y,w,height]=match cut{Some(cut)=>cut.map_or([0.;4],|(seen,_)|seen),None=>h.rect};
                 let y=if parent.isFlipped(){y as f64}else{parent.bounds().size.height-y as f64-height as f64};
                 p.layout.apply([x as f64,y,w.max(0.) as f64,height.max(0.) as f64], |[x,y,w,height]| {
@@ -878,12 +893,16 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                     // A plain NSView counts up from its bottom edge. A page that gives way to its picture keeps its size
                     // behind an empty frame: hidden, WebKit stops running its frames, and may have none ready when it is back.
                     let inside = match place.cut() {
-                        Some((seen, [left, top, wide, tall])) => [left, seen[3] - top - tall, wide, tall],
-                        None => [0., 0., place.rect[2], place.rect[3]],
+                        // WebKit draws whole points and leaves its own ground in what is over, so the page is a part of a
+                        // point larger than its card, which cuts it.
+                        Some((seen, [left, top, wide, tall])) => [left, seen[3] - top - tall.ceil(), wide.ceil(), tall.ceil()],
+                        None => [0., 0., place.rect[2].ceil(), place.rect[3].ceil()],
                     };
                     p.inside.apply(inside.map(f64::from), |[x,y,w,height]| {
                         p.view.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
                     });
+                    let corners = place.corners();
+                    if p.round != Some(corners) { card::round(frame, corners); p.round = Some(corners); }
                     frame.setHidden(!visible);
                 } else if let Some(frame) = &p.frame { frame.setHidden(true); }
                 if (!visible||cut==Some(None))&& let Some(window)=parent.window()&& window.firstResponder().and_then(|r|r.downcast::<NSView>().ok()).is_some_and(|v|v.isDescendantOf(&p.view)){window.makeFirstResponder(Some(parent));}

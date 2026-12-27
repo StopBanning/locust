@@ -258,8 +258,7 @@ thread_local! {
 
 pub(super) fn occluded(s: &State) -> bool {
     s.pending_approvals.first().is_some()
-        || s.palette_open
-        || s.keyboard_sheet.open
+        || crate::page_card_ui::dialog_open(s, &Palette::new(true))
         || crate::pages::is(s, crate::pages::Page::Settings)
         || crate::pages::is(s, crate::pages::Page::Team)
 }

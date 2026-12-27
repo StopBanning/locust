@@ -3701,7 +3701,7 @@ pub(super) enum PickPlace {
 }
 
 /// Which model picker is open over the message box while a comparison is set up.
-fn pick_place(s: &State) -> Option<PickPlace> {
+pub(super) fn pick_place(s: &State) -> Option<PickPlace> {
     let slot = s.compare.model_menu.filter(|_| ticks_models(s))?;
     if s.compare.slot_picker {
         (!s.compare.picks.is_empty() && slot <= s.compare.picks.len() && slot < MAX_COMPARE_SLOTS).then_some(PickPlace::Slot(slot))

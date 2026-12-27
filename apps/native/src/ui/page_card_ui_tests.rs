@@ -244,6 +244,29 @@ fn a_page_steps_aside_for_what_opens_over_it() {
     rt.frame(0.05);
     assert!(!given(&rt.state));
     assert_eq!(running(&rt.state).len(), 1, "it went on all the while");
+    // The page lies over the window's own drawing: a menu missing from the list would open unseen behind it. (Nothing
+    // here says where a menu lies, so each counts as over all of it.)
+    let opens: [(&str, fn(&mut State, bool)); 6] = [
+        ("the model list", |s, on| s.model_menu = on.then(String::new)),
+        ("the ways to work", |s, on| s.mode_menu = on),
+        ("the + menu", |s, on| s.plus_menu = on),
+        ("the folders", |s, on| s.reference_menu = on),
+        ("the ways to compare", |s, on| s.compare.mode_menu = on),
+        ("find", |s, on| s.find_open = on),
+    ];
+    for (what, open) in opens {
+        rt.update(|s, _| open(s, true));
+        rt.frame(0.05);
+        assert!(given(&rt.state), "{what}");
+        rt.update(|s, _| open(s, false));
+        rt.frame(0.05);
+        assert!(!given(&rt.state), "{what} closed");
+    }
+    // The Browser panel's page lies over the same drawing.
+    assert!(!crate::browser_panel::occluded(&rt.state));
+    rt.state.usage_panel.open = true;
+    assert!(crate::browser_panel::occluded(&rt.state), "a dialog's scrim covers the side pane too");
+    rt.state.usage_panel.open = false;
     // The way back down floats over the scroll's end, where no page may cover it.
     let current = owner(&rt.state).unwrap();
     let whole = through(&rt.state, &current);
@@ -268,12 +291,46 @@ fn a_page_that_stands_there_wakes_nothing() {
 #[test]
 fn a_page_is_cut_to_the_scroll() {
     let through = [100.0, 50.0, 600.0, 400.0];
-    let cut = |y: f32| Place { rect: [120.0, y, 500.0, 359.0], through }.cut();
+    let cut = |y: f32| Place { rect: [120.0, y, 500.0, 359.0], through, ..Default::default() }.cut();
     assert_eq!(cut(60.0), Some(([120.0, 60.0, 500.0, 359.0], [0.0, 0.0, 500.0, 359.0])), "whole");
     assert_eq!(cut(-50.0), Some(([120.0, 50.0, 500.0, 259.0], [0.0, -100.0, 500.0, 359.0])), "its top is cut off");
     assert_eq!(cut(400.0), Some(([120.0, 400.0, 500.0, 50.0], [0.0, 0.0, 500.0, 359.0])), "its end is cut off");
     assert_eq!(cut(450.0), None);
     assert_eq!(cut(-309.0), None);
+}
+
+#[test]
+fn a_page_keeps_its_cards_corners_where_the_scroll_does_not_cut_it() {
+    use crate::browser::Round;
+    let through = [100.0, 50.0, 600.0, 400.0];
+    let all = Round { radius: 9.0, top: true, bottom: true };
+    let corners = |y: f32, round: Round| Place { rect: [120.0, y, 500.0, 359.0], through, round }.corners();
+    assert_eq!(corners(60.0, all), all, "whole");
+    assert_eq!(corners(-50.0, all), Round { top: false, ..all }, "its top is cut straight");
+    assert_eq!(corners(400.0, all), Round { bottom: false, ..all }, "its end is cut straight");
+    assert_eq!(corners(60.0, Round { top: false, ..all }), Round { top: false, ..all }, "under a bar");
+    assert_eq!(corners(60.0, Round::default()), Round::default(), "in the middle of a turn's card");
+}
+
+/// Every menu hung from a control is one a page steps aside for, or is named here with why it need not be.
+#[test]
+fn no_menu_opens_behind_a_page() {
+    let listed = include_str!("page_card_ui.rs");
+    let mut missing = Vec::new();
+    for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui")).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") { continue; }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for call in ["menu_card(l, ", "menu_card(&l, ", "menu_card_overflow_visible(l, "] {
+            for (at, _) in source.match_indices(call) {
+                let rest = source[at + call.len()..].trim_start_matches("&format!(");
+                let Some(key) = rest.strip_prefix('"').and_then(|rest| rest.split(['"', '{']).next()) else { continue };
+                if !listed.contains(&format!("\"{key}")) { missing.push(format!("{name}: {key}")); }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "a page would hide these (page_card_ui.rs `over`): {missing:?}");
 }
 
 #[test]
@@ -285,5 +342,8 @@ fn the_window_keeps_the_cards_pages_in_step() {
     // The FileViewer's own surface and rules, in a third place: attached, hidden and disposed of with the others.
     assert_eq!(mac.matches("for host in [&NATIVE, &FILE_PREVIEW, &CARD_PAGES]").count(), 3);
     assert!(mac.contains("sync_in(shared, &CARD_PAGES, None)"));
+    // Rune's layer is raised over its siblings in a window with frost or glass: a page left at its own height runs unseen.
+    assert!(mac.contains("parent.addSubview(outer); over_the_drawing(outer, PAGE_Z);"));
+    assert!(mac.contains("const PAGE_Z: f64 = rune::DRAWN_LAYER_Z + 1.0;"));
     assert!(mac.contains("card::view(mtm, &config, shared, id)") && mac.contains("card::window_onto(mtm, &view)"));
 }
