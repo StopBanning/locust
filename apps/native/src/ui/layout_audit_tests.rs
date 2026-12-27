@@ -645,9 +645,9 @@ fn job227_actual_atkinson_markers_fit_the_widest_number_of_each_list() {
     let rt = marker_window("atkinson", "atkinson", "largest");
     let elements = rt.elements();
     for ((num1, body1), (num2, body2), indent) in [
-        (("1.", "First list item"), ("2.", "Second list item"), 20.0_f32),
-        (("9.", "Before the next decade"), ("10.", "After the next decade"), 20.0),
-        (("1.", "Nested first item"), ("2.", "Nested second item"), 12.0),
+        (("1.", "First list item"), ("2.", "Second list item"), 40.0_f32),
+        (("9.", "Before the next decade"), ("10.", "After the next decade"), 40.0),
+        (("1.", "Nested first item"), ("2.", "Nested second item"), 40.0),
     ] {
         let (a, first, list) = numbered_item(&elements, num1, body1);
         let (b, second, _) = numbered_item(&elements, num2, body2);
@@ -655,13 +655,14 @@ fn job227_actual_atkinson_markers_fit_the_widest_number_of_each_list() {
         let (words_b, room_b) = marker_room(&rt, &b);
         let widest = words_a.max(words_b);
         assert!(room_a + 0.01 >= widest && room_b + 0.01 >= widest,
-            "{num1}/{num2}: actual Atkinson Mono needs {widest:.2}; allocated widths {room_a:.2}/{room_b:.2}");
+            "{num1}/{num2}: actual Atkinson needs {widest:.2}; allocated widths {room_a:.2}/{room_b:.2}");
         assert!((a.rect[2] - b.rect[2]).abs() < 0.01, "a list's markers have one common width");
         let font = a.text_style.unwrap();
-        assert_eq!(font.family, rune::Family::Mono, "the actual marker uses the selected code face, not the reply face");
-        let gap = rune::text::measure("x x", &[], font, None).0 - rune::text::measure("xx", &[], font, None).0;
+        assert_eq!(font.family, rune::Family::Prose, "the actual marker uses the reply face its item is set in");
+        // Half a letter between the number and its item, at the largest reply size of 20.
+        let gap = 10.0;
         let expected = indent.max(widest.ceil() + gap);
-        assert!((a.rect[2] - expected).abs() < 0.1, "the marker width is just the actual widest number and trailing space: {} vs {expected}", a.rect[2]);
+        assert!((a.rect[2] - expected).abs() < 0.1, "the marker width is just the actual widest number and the gap after it: {} vs {expected}", a.rect[2]);
         for (number, text) in [(a, first), (b, second)] {
             assert!((text.rect[0] - list.rect[0] - indent).abs() < 0.1, "the reader's existing item inset is retained");
             assert!(number.visible[0] <= number.rect[0] + 1.0 && number.visible[0] + number.visible[2] >= number.rect[0] + number.rect[2] - 1.0,
@@ -679,10 +680,10 @@ fn glyph_boxes(rt: &Runtime<State>, marker: &ElementInfo, body: &ElementInfo) ->
         .map(|i| [i.rect[0] - body.rect[0], i.rect[1] - marker.rect[1], i.rect[2], i.rect[3]]).collect()
 }
 
-// The old marker ends a space before the item. Compare its real glyph instances,
+// A marker ends half a letter (8 at 16) before its item. Compare real glyph instances,
 // not just the nominal padding; the default reply must not shift by a point.
-fn old_marker_glyphs(number: &str, font: rune::TextStyle, indent: f32) -> Vec<[f32; 4]> {
-    let gap = rune::text::measure("x x", &[], font, None).0 - rune::text::measure("xx", &[], font, None).0;
+fn marker_glyphs(number: &str, font: rune::TextStyle, indent: f32) -> Vec<[f32; 4]> {
+    let gap = 8.0;
     let mut rt = Runtime::new((number.to_owned(), font, indent, gap), |(number, font, indent, gap), _| {
         row().pl(96.0).child(text(number.clone()).font(*font).exact_lines().w(*indent).align(rune::Align::End).pr(*gap).key("original-number"))
             .child(el().w(1.0).h(font.line_px()).key("original-body"))
@@ -695,21 +696,22 @@ fn old_marker_glyphs(number: &str, font: rune::TextStyle, indent: f32) -> Vec<[f
 }
 
 #[test]
-fn job227_default_numbered_item_and_nested_marker_keep_their_old_glyph_and_body_positions() {
+fn job227_default_numbered_item_and_nested_marker_end_half_a_letter_before_their_words() {
     let _family = rune::text::with_families(look::FAMILIES.0, look::FAMILIES.1);
     let rt = marker_window("figtree", "geist", "standard");
     let elements = rt.elements();
-    for (number, body, indent) in [("1.", "First list item", 20.0), ("1.", "Nested first item", 12.0)] {
+    for (number, body, indent) in [("1.", "First list item", 32.0), ("1.", "Nested first item", 32.0)] {
         let (mark, body, list) = numbered_item(&elements, number, body);
-        assert!((body.rect[0] - list.rect[0] - indent).abs() < 0.1, "the existing root/nested item indentation remains");
+        assert!((body.rect[0] - list.rect[0] - indent).abs() < 0.1, "a numbered item is two letters in from its list, nested or not");
         let (words, room) = marker_room(&rt, &mark);
         assert!(room + 0.01 >= words, "the default {number} now has its full marker box, including nested defaults");
         assert!((mark.rect[0] + mark.rect[2] - body.rect[0]).abs() < 0.1, "the outside marker's right edge is unchanged");
-        let prior = old_marker_glyphs(number, mark.text_style.unwrap(), indent);
+        let prior = marker_glyphs(number, mark.text_style.unwrap(), indent);
         let actual = glyph_boxes(&rt, &mark, &body);
-        assert_eq!(prior.len(), 2, "both original glyphs were shaped");
+        assert_eq!(prior.len(), 2, "both glyphs were shaped");
         assert_eq!(actual.len(), 2, "both current glyphs paint beside the item");
-        assert!(prior.iter().zip(&actual).all(|(a,b)| a.iter().zip(b).all(|(a,b)| (a-b).abs() <= 1.0)),
-            "the old and new marker's glyph geometry stays at the same right edge: {prior:?} vs {actual:?}");
+        // A glyph's box is whole pixels and the row may start partway down one: a pixel, and that part of the next.
+        assert!(prior.iter().zip(&actual).all(|(a,b)| a.iter().zip(b).all(|(a,b)| (a-b).abs() <= 1.25)),
+            "the marker's glyphs end where they should: {prior:?} vs {actual:?}");
     }
 }

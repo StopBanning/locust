@@ -147,6 +147,16 @@ fn launcher() -> io::Result<std::path::PathBuf> {
 #[cfg(test)]
 thread_local! {
     pub(crate) static FAKE_LAUNCHER: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// Only the worker building this fixture command sees its synthetic HOME.
+    pub(crate) static FAKE_MCP_HOME: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn mcp_home() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = FAKE_MCP_HOME.with(|f| f.borrow().clone()) {
+        return Some(home);
+    }
+    std::env::var_os("HOME").map(Into::into)
 }
 
 pub fn command(
@@ -173,8 +183,8 @@ pub fn command(
         super::safety::assert_safe_runtime_command("copilot", &args, Some(sandbox_for(mode))).map_err(err)?;
         c.args(args);
         // The person's settings are read only for a run that leaves their servers off (codex-mission.ts:2530-2532).
-        if let Some(home) = std::env::var_os("HOME").filter(|_| sandbox_for(mode) == "read-only") {
-            c.args(mcp_off_args(mode, &mcp_server_names(Path::new(&home))));
+        if sandbox_for(mode) == "read-only" && let Some(home) = mcp_home() {
+            c.args(mcp_off_args(mode, &mcp_server_names(&home)));
         }
     }
     c.current_dir(folder);

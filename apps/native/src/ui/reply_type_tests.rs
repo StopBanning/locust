@@ -67,7 +67,9 @@ fn same(a: [f32; 4], b: [f32; 4]) -> bool {
 
 // case: apps/desktop/src/renderer/src/shell.css:1858 `.lc-code--inline` (and its later rule at :16422), used at
 // components/ThreadItems.tsx:283 — a code span is a small chip with 4px corners, its words in regular-weight mono at
-// 0.92em in `--lc-text-secondary`: never the reply's bright ink at a heavier weight (Big Brother row 43, 7 Dec 2026).
+// 0.92em, never at a heavier weight (Big Brother row 43, 7 Dec 2026).
+// Known difference (27 Dec 2026): its words are in the reply's own ink, as Claude's are, where Electron has `--lc-text-secondary`;
+// a client with a colour of its own for them brings it (`Palette::for_client`, client_reply_look_tests.rs).
 // Known difference (Colin, 24 Dec 2026): the chip is a light wash with no border, where Electron fills it with
 // `--lc-diff-surface` inside a hairline. Both of a reply's paths draw it: rune-kit's Markdown (`markdown_style`) and a
 // paragraph with inline maths (`inline_markdown_spans`).
@@ -81,7 +83,7 @@ fn a_replys_inline_code_is_a_quiet_borderless_chip_in_regular_mono() {
     let radius = px(&css(sel, "border-radius").unwrap());
     for dark in [true, false] {
         let t = crate::look::tokens(dark);
-        let (fill, ink) = (crate::look::reading_size::chip(dark), t.color(var(&css(sel, "color").unwrap())));
+        let (fill, ink) = (crate::look::reading_size::chip(dark), t.color("text-primary"));
         let p = Palette::new(dark);
         for size in ["standard", "large", "largest"] {
             let font = type_::prose(size);
@@ -100,7 +102,7 @@ fn a_replys_inline_code_is_a_quiet_borderless_chip_in_regular_mono() {
             assert_eq!(code, &rune::Span { start: a as u32, end: b as u32, ..want.clone() }, "maths paragraph's code, dark={dark} {size}");
             assert_eq!(inline_code_rings(inl, &p), [], "nor on the maths paragraph's, dark={dark}");
         }
-        // Drawn: the chip is painted with its fill and its corners, and the words in the quiet ink.
+        // Drawn: the chip is painted with its fill and its corners, and the words in the reply's ink.
         let rt = draw("Open `main.rs` now.", dark, "standard");
         let chip = rt
             .instances
@@ -114,7 +116,7 @@ fn a_replys_inline_code_is_a_quiet_borderless_chip_in_regular_mono() {
         };
         let glyphs: Vec<_> = rt.instances.iter().filter(inside).collect();
         assert!(glyphs.len() >= 7, "main.rs drawn inside its chip, dark={dark}");
-        assert!(glyphs.iter().all(|g| painted(ink).into_iter().any(|c| same(g.fill, c))), "code words in --lc-text-secondary, dark={dark}");
+        assert!(glyphs.iter().all(|g| painted(ink).into_iter().any(|c| same(g.fill, c))), "code words in the reply's ink, dark={dark}");
         // Drawn the same in a paragraph that holds inline maths (its own path, prose_flex_items).
         let rt = draw("Open `main.rs` when $c_1 = y$ holds.", dark, "standard");
         let alike = rt.instances.iter().any(|i| {
@@ -131,8 +133,10 @@ fn a_replys_inline_code_is_a_quiet_borderless_chip_in_regular_mono() {
 // (shell.css:16436) — Chromium paints a disc as a round dot, `(ascent * 2 / 3 + 1) / 2` px across with its top
 // `3 * (ascent - ascent * 2 / 3) / 2` below the marker font's ascent line (ListMarker::RelativeSymbolMarkerRect), in the
 // marker's `--lc-text-muted`: not the mono font's • glyph, a pinpoint (Big Brother row 46, 7 Dec 2026).
+// Known difference (27 Dec 2026): the reply's own lists take that disc for the item's own face and size, in the item's ink, half a
+// letter before the words, as Claude's do; the smaller lists elsewhere keep Electron's.
 #[test]
-fn a_reply_list_bullet_is_chromiums_round_disc_in_the_marker_colour() {
+fn a_reply_list_bullet_is_chromiums_round_disc_in_the_items_ink() {
     let marker = ".lc-list li::marker";
     assert!(css(marker, "font-family").is_some_and(|f| var(&f) == "font-mono"));
     let caption = crate::look::tokens(true).px(var(&css(marker, "font-size").unwrap()));
@@ -157,18 +161,19 @@ fn a_reply_list_bullet_is_chromiums_round_disc_in_the_marker_colour() {
         assert!(els.iter().all(|e| e.text.as_deref() != Some("•")), "no • glyph, dark={dark}");
         let bullets: Vec<_> = els.iter().filter(|e| e.key.as_deref() == Some("bullet")).collect();
         assert_eq!(bullets.len(), 2, "one dot per item, dark={dark}");
-        let muted = crate::look::tokens(dark).color(var(&css(marker, "color").unwrap()));
+        let own = crate::look::tokens(dark).color("text-primary");
         let ink = rune::text::ink("H", type_::prose(size)).unwrap();
-        let space = rune::text::measure("x x", &[], type_::REPLY_LIST_MARKER, None).0
-            - rune::text::measure("xx", &[], type_::REPLY_LIST_MARKER, None).0;
+        let space = crate::look::reading_size::px(size) * 0.5;
+        // Figtree's ascent is 950 of its 1000 units: 15, 17 and 19 at the three sizes.
+        let [d, lift] = match size { "standard" => [5.0, 3.0], "large" => [6.0, 2.0], _ => [6.0, 3.0] };
         for (dot, words) in bullets.iter().zip(["one", "two"]) {
             assert_eq!((dot.rect[2], dot.rect[3]), (d, d), "{words}: the dot's size, dark={dark}");
             assert_eq!(dot.radius, d / 2.0, "{words}: round, dark={dark}");
-            assert_eq!(dot.fill, muted, "{words}: the marker colour, dark={dark}");
+            assert_eq!(dot.fill, own, "{words}: the item's ink, dark={dark}");
             let item = with_text(&els, words);
             let baseline = item.rect[1] + ink.bounds[1] + ink.bounds[3];
             assert!((dot.rect[1] + dot.rect[3] - (baseline - lift)).abs() < 0.51, "{words}: the dot sits {lift} above the baseline: {:?} vs {baseline}", dot.rect);
-            assert!((dot.rect[0] + dot.rect[2] - (item.rect[0] - space)).abs() < 0.51, "{words}: a space before the words: {:?} vs {:?}", dot.rect, item.rect);
+            assert!((dot.rect[0] + dot.rect[2] - (item.rect[0] - space)).abs() < 0.51, "{words}: half a letter before the words: {:?} vs {:?}", dot.rect, item.rect);
         }
     }
 }
@@ -233,19 +238,19 @@ fn gemini_emphasis_slants_at_the_size_and_weight_of_its_sentence() {
 }
 
 #[test]
-fn gemini_h3_and_h4_use_electrons_heading_depth_and_ink_at_the_reply_size() {
+fn gemini_h3_and_h4_are_one_step_over_the_words_in_the_replys_own_ink() {
     // case: agentText.ts:309–315; ThreadItems.tsx:469–478; shell.css:17172–17190.
-    let expected = crate::look::tokens(true).color(var(&css(".lc-heading--3","color").unwrap()));
+    // Known difference (27 Dec 2026): 1.125 of the reply's size on a 1.3 line in its own ink; Electron's are the words' size in grey.
+    let expected = crate::look::tokens(true).color("text-primary");
     let size = crate::look::reading_size::px("standard");
-    let lead: f32 = css(".lc-heading", "line-height").unwrap().parse().unwrap();
-    let em: f32 = css(".lc-heading--3", "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
+    let (lead, em) = (1.3, 1.125);
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let rt = draw(GEMINI_REPLY, true, "standard");
     let els = rt.elements();
     for words in ["1. Where Antigravity's ~2.3 s goes","Existing Systems That Would Now Fall Short"] {
         let h = with_text(&els, words);
         assert_eq!(h.role, "heading");
-        eprintln!("Gemini {words}: CSS font {} pt; Native line height {} pt, ink {:?}", size*em, h.rect[3], h.text_color);
+        eprintln!("Gemini {words}: font {} pt; line height {} pt, ink {:?}", size*em, h.rect[3], h.text_color);
         assert!((h.rect[3] - size*em*lead).abs() < 0.6, "{:?} vs {}", h.rect, size*em*lead);
         assert_eq!(h.text_color, Some(expected), "{words}");
     }
@@ -386,12 +391,12 @@ fn a_reply_draws_the_browser_bullet_shape_at_each_list_depth() {
         let els = rt.elements();
         let bullets: Vec<_> = els.iter().filter(|e| e.key.as_deref() == Some("bullet")).collect();
         let [disc, circle, square] = bullets[..] else { panic!("one marker per bullet, not per number: {bullets:?}") };
-        let muted = crate::look::tokens(dark).color(var(&css(".lc-list li::marker", "color").unwrap()));
-        let d = type_::REPLY_LIST_BULLET[0];
-        assert_eq!((disc.radius, disc.fill, disc.border_width), (d / 2., muted, 0.), "top level is a filled disc, dark={dark}");
+        let ink = crate::look::tokens(dark).color("text-primary");
+        let d = type_::reply_bullet("standard")[0];
+        assert_eq!((disc.radius, disc.fill, disc.border_width), (d / 2., ink, 0.), "top level is a filled disc, dark={dark}");
         assert_eq!((circle.radius, circle.fill, circle.border, circle.border_width),
-            (d / 2., rune::Color::TRANSPARENT, muted, 1.), "second level is a hollow circle, dark={dark}");
-        assert_eq!((square.radius, square.fill, square.border_width), (0., muted, 0.), "third level is a filled square, dark={dark}");
+            (d / 2., rune::Color::TRANSPARENT, ink, 1.), "second level is a hollow circle, dark={dark}");
+        assert_eq!((square.radius, square.fill, square.border_width), (0., ink, 0.), "third level is a filled square, dark={dark}");
         for (bullet, word) in bullets.into_iter().zip(["Outer", "Middle", "Inner"]) {
             assert_eq!([bullet.rect[2], bullet.rect[3]], [d, d], "same browser marker box at every depth");
             assert!(bullet.rect[0] + d < with_text(&els, word).rect[0], "the marker is outside its item");

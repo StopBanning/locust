@@ -1112,8 +1112,10 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     let foot_takes_copy = foot_index.is_some();
                     let newest = last_speech == Some(index);
                     let live = locust_core::thread_view::streaming(*r#final, running);
-                    let reply=if let Some(authority)=file_scope(memory_mission){reply_actions::reply_beside(s,&shown,live,p,&authority)}
-                        else{reply_actions::reply_in_thread(s,&shown,live,false,p)};
+                    // Read in the colours of the client that wrote this turn, not the one picked for the next.
+                    let wrote=&p.for_client(memory_current.and_then(|at|metas.get(at)).map_or("",|meta|meta.runtime.as_str()));
+                    let reply=if let Some(authority)=file_scope(memory_mission){reply_actions::reply_beside(s,&shown,live,wrote,&authority)}
+                        else{reply_actions::reply_in_thread(s,&shown,live,false,wrote)};
                     let reply = if !active_reply && !foot_takes_copy && (newest || turn_ends.contains(&index)) {
                         reply_actions::with_thread_copy(reply, s, &shown, &scope, newest, p)
                     } else {

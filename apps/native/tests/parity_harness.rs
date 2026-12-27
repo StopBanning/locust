@@ -917,6 +917,27 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "Big Brother",
                 "2026-12-25"
             ],
+            [
+                "thread-code-path,thread-code-path-light",
+                "region:content/region:content from Nothing else moved.",
+                "stepped",
+                "Colin",
+                "2026-12-27"
+            ],
+            [
+                "thread-code-path,thread-code-path-light",
+                "region:content/export const total = *",
+                "moved",
+                "Colin",
+                "2026-12-27"
+            ],
+            [
+                "thread-code-path,thread-code-path-light",
+                "region:content/SRC/RECEIPT.TS",
+                "moved",
+                "Colin",
+                "2026-12-27"
+            ],
         ])
     );
     let text = std::fs::read_to_string(Path::new(NATIVE).join("parity/differences.tsv")).unwrap();

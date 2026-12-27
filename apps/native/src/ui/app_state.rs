@@ -31,9 +31,25 @@ pub(super) struct Palette {
     pub(super) green: Color,
     pub(super) amber: Color,
     pub(super) red: Color,
+    /// The words inside a reply's code marks and file names (`for_client`).
+    pub(super) code: Color,
+    /// A file named in a reply has its language's icon before it and opens when pressed (`for_client`).
+    pub(super) names_files: bool,
 }
 
 impl Palette {
+    /// The colours a reply is read in, by the client that wrote it: one layout for them all, and what each client's own
+    /// app does with code. Antigravity draws code words in a soft blue and a file with its language's icon; Claude
+    /// leaves both in the words' own ink, and so does every client whose app has shown nothing else.
+    pub(super) fn for_client(self, runtime: &str) -> Self {
+        if runtime != "antigravity" {
+            return Self { code: self.text, names_files: false, ..self };
+        }
+        // The app's blue with a quarter of its grey in it, as muted as theirs: a full blue reads as a web link.
+        let t = crate::look::tokens(self.dark);
+        Self { code: t.color("blue-text").mix(t.color("text-muted"), 0.25), names_files: true, ..self }
+    }
+
     pub(super) fn new(dark: bool) -> Self {
         let tokens = if dark {
             [
@@ -81,6 +97,8 @@ impl Palette {
             green,
             amber,
             red,
+            code: text,
+            names_files: false,
         }
     }
 
@@ -387,6 +405,8 @@ pub(super) struct State {
     pub(super) skills_job: Latest<crate::skills_from_github::Answer>,
     pub(super) claude_app_job: Latest<crate::claude_app_card::Answer>,
     pub(super) review_job: Latest<crate::review_changes::Answer>,
+    #[cfg(test)]
+    pub(super) review_send_hook: Option<crate::review_action::SendHook>,
     pub(super) review_settling: Option<crate::review_changes::Settlement>,
     #[cfg(test)]
     pub(super) review_test_host: Option<crate::review_changes::TestHost>,
@@ -972,6 +992,8 @@ impl Default for State {
             skills_job: Latest::default(),
             claude_app_job: Latest::default(),
             review_job: Latest::default(),
+            #[cfg(test)]
+            review_send_hook: None,
             review_settling: None,
             #[cfg(test)]
             review_test_host: None,

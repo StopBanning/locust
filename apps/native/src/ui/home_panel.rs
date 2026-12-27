@@ -3337,6 +3337,7 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &
             .list(20.0, l.t.px("space-2"))
             .list_markers_outside(true)
             .list_marker_font(type_::REPLY_LIST_MARKER)
+            .inline_code_text(l.c("text-secondary"))
             .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
             .block_flow(rune_kit::markdown::BlockFlow {
                 para: [body.size; 2],

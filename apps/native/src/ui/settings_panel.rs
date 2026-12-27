@@ -3163,3 +3163,7 @@ mod settings_organization_policy_tests;
 #[cfg(test)]
 #[path = "job180_settings_basics_tests.rs"]
 mod job180_settings_basics_tests;
+
+#[cfg(test)]
+#[path="job244_settings_walk_tests.rs"]
+mod job244_settings_walk_tests;

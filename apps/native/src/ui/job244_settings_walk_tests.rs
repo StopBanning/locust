@@ -1,0 +1,177 @@
+//! Actual settings categories and local preferences through one mounted
+//! window. Never start an account, connector, provider, update or backup.
+use super::*;
+use crate::settings_pages::SettingsPageId;
+use std::{path::PathBuf,sync::atomic::{AtomicUsize,Ordering}};
+use rune::{Runtime,Env};
+
+struct Profile {root:PathBuf,store:crate::store::Store}
+impl Profile{
+    fn new()->Self{
+        static NEXT:AtomicUsize=AtomicUsize::new(0);
+        let root=std::env::temp_dir().join(format!("locust-job244-settings-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+        let folder=root.join("work");
+        store.save_json("teammates.json",&serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_settings","name":"Sample teammate","role":"Code & Migrations","hue":"teal","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"synthetic-model","mode":"ask"},"folder":folder}],"missionOwners":{},"settings":{}})).unwrap();
+        workspace_settings::save_theme(&store,ThemeChoice::Dark).unwrap();
+        Self{root,store}
+    }
+}
+impl Drop for Profile{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
+#[inline(never)]
+fn loaded(profile:&Profile,page:SettingsPageId)->State{
+    let mut s=State::default();
+    s.data=Some(profile.store.clone());
+    s.demo=true;
+    s.browser.initialized=true;
+    s.home.folder_path=Some(profile.root.join("work").to_string_lossy().into_owned());
+    // As at startup: the saved local preferences are read, not patched to
+    // the test's desired values.
+    crate::composer_wiring::load_startup_appearance(&mut s,&profile.store,"darwin");
+    s.settings_panel.settings=workspace_settings::load(&profile.store).unwrap();
+    s.layout_pref=s.settings_panel.settings.layout.clone();
+    crate::pages::show(&mut s,crate::pages::Page::Settings);
+    s.settings_panel.page=Some(page);
+    s.settings_panel.landed=(Some(page),None);
+    s
+}
+#[inline(never)]
+fn window(profile:&Profile,page:SettingsPageId)->Box<Runtime<State>>{
+    let mut rt=Box::new(Runtime::with_text(loaded(profile,page),crate::view,(1400.,3300.),Env::new(true,1.),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.frame(0.0);
+    rt
+}
+fn settle(rt:&mut Runtime<State>){for _ in 0..12{rt.frame(0.05);}}
+fn node(rt:&Runtime<State>,key:&str)->rune::ElementInfo{
+    rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("not drawn: {key}"))
+}
+fn press(rt:&mut Runtime<State>,key:&str){
+    settle(rt);
+    let (x,y)=rt.find(key).unwrap_or_else(||panic!("not drawn: {key}"));
+    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(rt);
+    // The existing ordered writer: no fabricated success and no sleeps.
+    finish_io_test(&mut rt.state);
+    rt.invalidate();settle(rt);
+}
+fn pane_has(rt:&Runtime<State>,words:&str)->bool{
+    let path=node(rt,"settings-pane").path;
+    rt.elements().iter().any(|e|!e.exiting&&e.path.starts_with(&(path.clone()+"/"))&&e.text.as_deref()==Some(words))
+}
+fn chosen(rt:&Runtime<State>,key:&str){
+    fn find<'a>(root:&'a serde_json::Value,key:&str)->Option<&'a serde_json::Value>{
+        if root["key"]==key{return Some(root)}
+        root["children"].as_array()?.iter().find_map(|item|find(item,key))
+    }
+    let tree=rt.accessibility_json();
+    let e=find(&tree,key).unwrap_or_else(||panic!("not announced: {key}"));
+    assert!(e["states"].as_array().is_some_and(|states|states.iter().any(|s|s=="checked")),"{key} isn't shown chosen: {e}");
+}
+fn page(rt:&mut Runtime<State>,id:&str){
+    press(rt,&format!("settings-nav-{id}"));
+    assert_eq!(rt.state.settings_panel.page,SettingsPageId::from_str(id));
+}
+
+// Electron settingsPages.ts lists every actual nav entry; Screens.tsx:
+// 2004–2065 opens the selected page. Cloud off is the recorded native
+// difference. Every entry has real pane content, not only a selected flag.
+#[test]
+fn job244_b_settings_each_category_opens_its_actual_pane(){
+    let p=Profile::new();
+    let mut rt=window(&p,SettingsPageId::App);
+    let expected=[
+        ("app","General","Startup"),
+        ("chat","Chat","Your commands"),
+        ("appearance","Appearance","Reply text size"),
+        ("privacy","Privacy & data","Privacy & local data"),
+        ("teammates","Teammates","Auto mode"),
+        ("memory","Memory","What your team remembers"),
+        ("relay","Between teammates","Between teammates"),
+        ("runtimes","AI agents","AI agents & accounts"),
+        ("models","Your own models","Your own models"),
+        ("connectors","Connectors","GitHub"),
+        ("cloud","Cloud computers","Cloud computers"),
+        ("workspace","Project folder","Project folder"),
+        ("whatsnew","What's new","Changelog"),
+    ];
+    let all=rt.elements();
+    let nav=all.iter().filter(|e|!e.exiting&&e.role=="button"&&e.key.as_deref().is_some_and(|k|k.starts_with("settings-nav-")))
+        .map(|e|e.label.as_deref().unwrap_or("")).collect::<Vec<_>>();
+    assert_eq!(nav,expected.iter().map(|(_,label,_)|*label).collect::<Vec<_>>());
+    for (id,label,heading) in expected{
+        page(&mut rt,id);
+        let nav=node(&rt,&format!("settings-nav-{id}"));
+        assert_eq!(nav.label.as_deref(),Some(label));
+        assert_eq!(nav.fill,crate::look::controls::Look::new(true).c("bg-selected"));
+        assert!(pane_has(&rt,heading),"category {id} lacks its actual pane heading {heading}");
+    }
+}
+
+// Cross-category settings receipts. The selected values are pressed, kept
+// on disk, survive a brand-new window and are used by the ordinary brief.
+#[test]
+fn job244_b_settings_local_preferences_survive_categories_and_reopen(){
+    let p=Profile::new();
+    let mut rt=window(&p,SettingsPageId::Teammates);
+    let brief=||locust_core::people::turn_brief(&p.store,"tm_settings",&p.root.join("work"),"Read the sample.",None,Some("codex"),&[],0).unwrap().0;
+    assert!(brief().contains("KEEP A TODO LIST"),"default plan reaches real briefing");
+    press(&mut rt,"settings-plans");
+    assert!(pane_has(&rt,PLANS_OFF));
+    assert!(!workspace_settings::load(&p.store).unwrap().keep_a_todo_list);
+    assert!(!brief().contains("KEEP A TODO LIST"),"the actual brief stops asking");
+    press(&mut rt,"settings-auto-mode");
+    assert!(pane_has(&rt,AUTO_ON));
+    press(&mut rt,"settings-own-skills");
+    assert!(pane_has(&rt,OWN_SKILLS_ON));
+    let saved=workspace_settings::load(&p.store).unwrap();
+    assert!(saved.auto_mode&&saved.claude_own_skills&&!saved.keep_a_todo_list);
+
+    page(&mut rt,"memory");
+    press(&mut rt,"settings-memory-mode-off");chosen(&rt,"settings-memory-mode-off");
+    assert_eq!(workspace_settings::load(&p.store).unwrap().memory_mode,"off");
+    page(&mut rt,"relay");
+    press(&mut rt,"settings-relay-interrupt");
+    press(&mut rt,"settings-relay-cap-4");chosen(&rt,"settings-relay-cap-4");
+    let saved=workspace_settings::load(&p.store).unwrap();
+    assert!(saved.relay&&saved.interrupt);assert_eq!(saved.relay_hop_cap,4);
+    press(&mut rt,"settings-relay-auto");
+    assert!(!node(&rt,"settings-relay-interrupt").focusable&&!node(&rt,"settings-relay-cap-8").focusable);
+    press(&mut rt,"settings-relay-cap-8");
+    let saved=workspace_settings::load(&p.store).unwrap();
+    assert!(!saved.relay&&saved.interrupt&&saved.relay_hop_cap==4,"disabled press writes nothing");
+    press(&mut rt,"settings-relay-auto");
+
+    page(&mut rt,"appearance");
+    for control in ["settings-reply-size-largest","settings-reply-font-atkinson","settings-code-font-jetbrains",
+        "settings-terminal-faces-off","settings-plush-on","settings-send-metal-gold","settings-send-strength-subtle",
+        "settings-send-motion-always","settings-send-bend-on","settings-boot-screen-subtle"]{
+        press(&mut rt,control);chosen(&rt,control);
+    }
+    // Layout is last in the wide window; it really changes the next view.
+    press(&mut rt,"settings-sidebar-compact");chosen(&rt,"settings-sidebar-compact");
+    press(&mut rt,"settings-theme-light");chosen(&rt,"settings-theme-light");
+    let saved=workspace_settings::load(&p.store).unwrap();
+    assert_eq!(saved.reply_size,"largest");assert_eq!(saved.reply_font,"atkinson");assert_eq!(saved.code_font,"jetbrains");
+    assert!(!saved.terminal_faces&&saved.plush&&saved.metal_bend);
+    assert_eq!(saved.layout,"compact");assert_eq!(saved.tube,"subtle");
+    assert_eq!((saved.metal.as_str(),saved.metal_strength.as_str(),saved.metal_motion.as_str()),("gold","subtle","always"));
+    assert_eq!(workspace_settings::load_theme(&p.store),ThemeChoice::Light);
+    assert!(saved.relay&&saved.interrupt&&saved.relay_hop_cap==4&&saved.auto_mode&&saved.claude_own_skills&&!saved.keep_a_todo_list&&saved.memory_mode=="off");
+    drop(rt);
+    let mut fresh=window(&p,SettingsPageId::Appearance);
+    for key in ["settings-reply-size-largest","settings-reply-font-atkinson","settings-code-font-jetbrains",
+        "settings-terminal-faces-off","settings-plush-on","settings-sidebar-compact","settings-send-metal-gold",
+        "settings-send-strength-subtle","settings-send-motion-always","settings-send-bend-on","settings-boot-screen-subtle","settings-theme-light"]{
+        chosen(&fresh,key);
+    }
+    assert_eq!(fresh.state.appearance,Some(false));
+    assert_eq!(fresh.state.layout_pref,"compact");
+    page(&mut fresh,"memory");chosen(&fresh,"settings-memory-mode-off");
+    page(&mut fresh,"relay");chosen(&fresh,"settings-relay-cap-4");
+    chosen(&fresh,"settings-relay-auto");chosen(&fresh,"settings-relay-interrupt");
+    page(&mut fresh,"teammates");
+    assert!(pane_has(&fresh,PLANS_OFF)&&pane_has(&fresh,AUTO_ON)&&pane_has(&fresh,OWN_SKILLS_ON));
+    assert!(!brief().contains("KEEP A TODO LIST"));
+}

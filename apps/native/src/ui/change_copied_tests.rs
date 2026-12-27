@@ -104,3 +104,73 @@ fn a_changed_files_row_offers_copy_of_the_whole_file() {
     assert_eq!(pressed_copy(&mut rt, "Copy src/cart.js").as_deref(), Some("function total(items) {\n  return sum(items)\n}\n"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ActivityCard.tsx:65–75,630–633 and CopyButton.tsx:31–50. The
+// opened change's whole-file row must show its own receipt, not
+// silently copy or place a read error in a distant status bar.
+#[test]
+fn job244_a_changed_file_row_confirms_its_own_write_and_refusal() {
+    let dir = std::env::temp_dir().join(format!("locust-copy-receipt-{}-{}",
+        std::process::id(), locust_core::invariants::unique_nanos()));
+    struct Clean(std::path::PathBuf);
+    impl Drop for Clean { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _clean = Clean(dir.clone());
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let file = dir.join("src/cart.js");
+    let words = "Whole current file, not changed lines.\n";
+    std::fs::write(&file, words).unwrap();
+    let folder = dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let mut rt = edited(EDIT, Some(&folder));
+    let board = rune::clipboard::memory();
+    board.set_text(words);
+    board.fail_writes(Some("fixture: clipboard refused"));
+    rt.use_clipboard(&board);
+    let key = offered(&rt, "Copy src/cart.js").unwrap();
+    let press = |rt: &mut rune::Runtime<State>| {
+        let (x, y) = rt.find(&key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 { rt.frame(0.016); }
+    };
+    let detail = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str())).unwrap();
+    press(&mut rt);
+    assert_eq!(detail(&rt).help.as_deref(), Some(crate::reply_actions::CLIPBOARD_REFUSED));
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Not copied") && e.path.starts_with(&format!("{}/", detail(&rt).path))));
+    board.fail_writes(None);
+    press(&mut rt);
+    assert_eq!(board.text().as_deref().map(String::as_str), Some(words));
+    assert_eq!(detail(&rt).label.as_deref(), Some("Copied src/cart.js"));
+    assert_eq!(detail(&rt).help.as_deref(), Some("Copied"));
+    std::fs::remove_file(&file).unwrap();
+    press(&mut rt);
+    assert_eq!(detail(&rt).label.as_deref(), Some("Copy src/cart.js"));
+    assert_eq!(detail(&rt).help.as_deref(), Some(locust_core::text_files::NOT_THERE));
+    assert_eq!(board.text().as_deref().map(String::as_str), Some(words));
+}
+
+// A name in the folder that leads out of it is not read: the button says so, and what was copied before stays.
+#[cfg(unix)]
+#[test]
+fn a_changed_file_that_leads_out_of_its_folder_is_refused_in_words() {
+    let dir = std::env::temp_dir().join(format!("locust-copy-outside-{}-{}",
+        std::process::id(), locust_core::invariants::unique_nanos()));
+    struct Clean(std::path::PathBuf);
+    impl Drop for Clean { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _clean = Clean(dir.clone());
+    std::fs::create_dir_all(dir.join("project/src")).unwrap();
+    std::fs::write(dir.join("elsewhere.js"), "Not this project's.\n").unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere.js"), dir.join("project/src/cart.js")).unwrap();
+    let folder = dir.join("project").canonicalize().unwrap().to_string_lossy().into_owned();
+    let mut rt = edited(EDIT, Some(&folder));
+    let board = rune::clipboard::memory();
+    board.set_text("copied before");
+    rt.use_clipboard(&board);
+    let key = offered(&rt, "Copy src/cart.js").unwrap();
+    let (x, y) = rt.find(&key).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..10 { rt.frame(0.016); }
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str())).unwrap();
+    assert_eq!(button.help.as_deref(), Some(super::UNREACHABLE_FILE));
+    assert_eq!(board.text().as_deref().map(String::as_str), Some("copied before"));
+}

@@ -692,16 +692,16 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
             None => std::path::PathBuf::from(path),
         };
         let roots: Vec<std::path::PathBuf> = folder.iter().map(std::path::PathBuf::from).collect();
-        if !roots.is_empty() && !crate::file_menu::inside_on_disk(&file, &roots) { return; }
+        if !roots.is_empty() && !crate::file_menu::inside_on_disk(&file, &roots) {
+            return refuse_foot_copy(s, tx, key, UNREACHABLE_FILE);
+        }
         file
     };
+    // ActivityCard.tsx:65–75,630–633 and CopyButton.tsx:31–50:
+    // the row owns the receipt, not the words read from the file.
     match locust_core::text_files::read_for_copy(path, &file) {
-        Ok(text) => crate::reply_actions::request_copy(tx, text),
-        Err(why) if authority.column.is_some()||authority.beside.is_some() => refuse_foot_copy(s, tx, key, &why),
-        Err(why) => {
-            s.status = why;
-            s.status_tone = StatusTone::Amber;
-        }
+        Ok(text) => crate::reply_actions::request_copy_for(tx, text, key.to_owned()),
+        Err(why) => refuse_foot_copy(s, tx, key, &why),
     }
 }
 

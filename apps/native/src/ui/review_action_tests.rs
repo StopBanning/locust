@@ -14,25 +14,16 @@ struct RecordedSend {
     runtime: Option<String>,
 }
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-struct HookGuard {
+struct Captured {
     sent: Arc<Mutex<Vec<RecordedSend>>>,
-    _lock: std::sync::MutexGuard<'static, ()>,
+    hook: SendHook,
 }
 
-impl Drop for HookGuard {
-    fn drop(&mut self) {
-        *SEND_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-}
-
-fn capture_sends() -> HookGuard {
-    let lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+fn capture_sends() -> Captured {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let sink = sent.clone();
     let seq = Arc::new(std::sync::atomic::AtomicUsize::new(1));
-    *SEND_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |job, origin| {
+    let hook: SendHook = Arc::new(Mutex::new(Box::new(move |job, origin| {
         let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         sink.lock().unwrap_or_else(|e| e.into_inner()).push(RecordedSend {
             teammate_id: job.teammate.id.clone(),
@@ -47,8 +38,8 @@ fn capture_sends() -> HookGuard {
             mode: "ask".into(),
             turn: None,
         })
-    }));
-    HookGuard { sent, _lock: lock }
+    })));
+    Captured { sent, hook }
 }
 
 fn teammate(id: &str, name: &str, runtime: &str, model: Option<&str>, runs_in: &str) -> Teammate {
@@ -92,8 +83,9 @@ fn tool_shell(id: &str, command: &str, exit_code: Option<i64>) -> ledger::Item {
     }
 }
 
-fn review_window(others: Vec<Teammate>, items: Vec<ledger::Item>, turn_metas: Vec<ledger::Metadata>) -> Runtime<State> {
+fn review_window(others: Vec<Teammate>, items: Vec<ledger::Item>, turn_metas: Vec<ledger::Metadata>, hook: &Captured) -> Runtime<State> {
     let mut s = State::default();
+    s.review_send_hook = Some(hook.hook.clone());
     let author = teammate("wren", "Wren", "codex", Some("gpt-5.4"), "accept-edits");
     s.teammates.push(author.clone());
     s.conversations.insert("wren".into(), Default::default());
@@ -175,7 +167,7 @@ fn choosing_a_lone_reviewer_builds_the_brief_from_the_conversation_and_starts_a_
         ledger::Metadata { mission_id: "m1".into(), prompt: "Build the export module.".into(), runtime: "codex".into(), cwd: Some("/tmp/shop".into()), ..Default::default() },
         ledger::Metadata { mission_id: "m2".into(), prompt: "Add the export button.".into(), runtime: "codex".into(), cwd: Some("/tmp/shop".into()), ..Default::default() },
     ];
-    let mut rt = review_window(vec![teammate("casper", "Casper", "claude", Some("claude-sonnet-4-6"), "accept-edits")], items, metas);
+    let mut rt = review_window(vec![teammate("casper", "Casper", "claude", Some("claude-sonnet-4-6"), "accept-edits")], items, metas, &_hook);
 
     press(&mut rt, "thread-header-more");
     press(&mut rt, "row-menu-item-ask-casper-for-a-review");
@@ -227,6 +219,7 @@ fn choosing_the_pair_from_the_submenu_starts_two_reviews_on_two_agents_and_selec
         ],
         items,
         metas,
+        &_hook,
     );
 
     press(&mut rt, "thread-header-more");
@@ -262,7 +255,7 @@ fn host_started_turn_uses_root_ask_as_request_and_answer_only_turn_carries_earli
         ledger::Metadata { mission_id: "m1".into(), prompt: "Build the export module.".into(), runtime: "codex".into(), cwd: Some("/tmp/shop".into()), ..Default::default() },
         ledger::Metadata { mission_id: "m2".into(), prompt: "Host assembled briefing".into(), runtime: "codex".into(), cwd: Some("/tmp/shop".into()), started_by_kind: Some("relay".into()), ..Default::default() },
     ];
-    let mut rt = review_window(vec![teammate("casper", "Casper", "claude", None, "ask")], items, metas);
+    let mut rt = review_window(vec![teammate("casper", "Casper", "claude", None, "ask")], items, metas, &_hook);
 
     press(&mut rt, "thread-header-more");
     press(&mut rt, "row-menu-item-ask-casper-for-a-review");
@@ -286,7 +279,7 @@ fn the_author_is_who_started_the_newest_turn_not_the_teammate_the_pane_is_under(
         ledger::Item::Assistant { item_id: "a1".into(), text: "Tidied.".into(), r#final: true },
     ];
     let metas = vec![ledger::Metadata { mission_id: "m1".into(), prompt: "Tidy the README.".into(), runtime: "opencode".into(), cwd: Some("/tmp/shop".into()), ..Default::default() }];
-    let mut rt = review_window(vec![teammate("vale", "Vale", "opencode", Some("opencode/free"), "accept-edits")], items, metas);
+    let mut rt = review_window(vec![teammate("vale", "Vale", "opencode", Some("opencode/free"), "accept-edits")], items, metas, &_hook);
     rt.update(|s, _| {
         s.mission_owners.insert("m1".into(), "vale".into());
         if let Some(pane) = s.ledger.as_mut() {
@@ -302,4 +295,30 @@ fn the_author_is_who_started_the_newest_turn_not_the_teammate_the_pane_is_under(
     let calls = _hook.sent.lock().unwrap();
     assert_eq!(calls[0].teammate_id, "wren", "Vale started the turn, so Wren is the one asked");
     assert!(calls[0].prompt.starts_with("Vale finished a piece of work"), "{}", calls[0].prompt);
+}
+
+#[inline(never)]
+fn boxed_review(hook: &Captured) -> Box<Runtime<State>> {
+    Box::new(review_window(
+        vec![teammate("casper", "Casper", "claude", None, "ask")],
+        vec![ledger::Item::User("Fixture request.".into()),
+             ledger::Item::Assistant { item_id: "answer".into(), text: "Fixture answer.".into(), r#final: true }],
+        vec![ledger::Metadata { mission_id: "fixture-review".into(), prompt: "Fixture request.".into(),
+             runtime: "codex".into(), cwd: Some("/tmp/shop".into()), ..Default::default() }],
+        hook,
+    ))
+}
+
+#[test]
+fn job244_review_workers_capture_the_window_sender_not_the_latest_test_hook() {
+    let first = capture_sends();
+    let mut rt = boxed_review(&first);
+    let other = capture_sends();
+    let other_window = boxed_review(&other);
+    press(&mut rt, "thread-header-more");
+    press(&mut rt, "row-menu-item-ask-casper-for-a-review");
+    wait_for_sends(&mut rt, &first.sent, 1);
+    assert_eq!(first.sent.lock().unwrap().len(),1);
+    assert!(other.sent.lock().unwrap().is_empty());
+    drop(other_window);
 }

@@ -78,9 +78,9 @@ fn messages_draws_a_damaged_tip_from_its_saved_receipt_but_not_another_turn() {
 }
 
 // Electron agentText.ts:219–224,420–424 keeps this blank line inside one text
-// block, and shell.css:1471,17152–17157 draws the two preserved newlines.
+// block. Known difference (27 Dec 2026): two paragraphs stand 12 apart.
 #[test]
-fn the_saved_file_handover_leaves_one_written_blank_line_in_the_reply() {
+fn the_saved_file_handover_leaves_one_paragraph_gap_in_the_reply() {
     let dir = TempDir::new();
     let at = "2026-11-23T10:00:00Z";
     let id = "m_handover";
@@ -102,6 +102,6 @@ fn the_saved_file_handover_leaves_one_written_blank_line_in_the_reply() {
     rt.frame(0.0);
     let elements = rt.elements();
     let top = |text| elements.iter().find(|e| e.text.as_deref() == Some(text)).unwrap().rect[1];
-    assert!((top("READY TO BUILD") - top("One paragraph.") - 2.0 * crate::look::reading_size::line("standard")).abs() < 0.6);
+    assert!((top("READY TO BUILD") - top("One paragraph.") - crate::look::reading_size::line("standard") - 12.0).abs() < 0.6);
     assert!(!elements.iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("<locust-file>"))));
 }

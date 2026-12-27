@@ -22,6 +22,9 @@ pub static GITHUB: Icon = Icon {
 /// What an app draws before an external link: the site's favicon, once it has it.
 pub(super) type FaviconWire = Rc<dyn Fn(&str) -> Option<Pixels>>;
 
+/// What an app draws before a link of its own choosing: the picture, its size and the gap after it.
+pub(super) type LinkImageWire = Rc<dyn Fn(&str) -> Option<(Pixels, f32, f32)>>;
+
 /// The host of an `http` or `https` URL, lowercased, without its user, port or path.
 pub(super) fn link_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).or_else(|| {
@@ -53,11 +56,28 @@ impl Markdown {
         self.link_favicon = Some(Rc::new(f));
         self
     }
+
+    /// A picture `(pixels, size, gap)` before any link the app chooses by destination, whatever its scheme: a file's
+    /// language before its name. `None` leaves the link as it was. (Locust patch.)
+    pub fn link_image(mut self, f: impl Fn(&str) -> Option<(Pixels, f32, f32)> + 'static) -> Self {
+        self.link_image = Some(Rc::new(f));
+        self
+    }
 }
 
 impl Renderer {
     /// `e`, the text of `inl`, with an icon before each of its links to a web page.
     pub(super) fn link_icons(&self, mut e: El, inl: &Inline) -> El {
+        if let Some(image) = &self.link_image {
+            for (a, b, url) in &inl.links {
+                // Before the first word, not the blank a code chip opens with: an icon stands before a word or not at all.
+                let words = inl.text.get(*a..*b).unwrap_or("");
+                let blank = words.len() - words.trim_start().len();
+                if blank < words.len() && let Some((pixels, size, gap)) = image(url) {
+                    e = e.inline_icon(*a + blank, InlineIcon::image(pixels).size(size).gap(gap));
+                }
+            }
+        }
         let Some([size, gap]) = self.s.link_icon else { return e };
         for (a, b, url) in &inl.links {
             let Some(host) = link_host(url) else { continue };

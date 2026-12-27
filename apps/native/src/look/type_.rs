@@ -146,6 +146,10 @@ pub const REPLY_HEADING_1: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.15, 600.
 pub const REPLY_HEADING_2: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.05, 600.0).lh(REPLY_BASE_PX * 1.05 * 1.3);
 pub const REPLY_HEADING_3: TextStyle = TextStyle::new(REPLY_BASE_PX, 600.0).lh(REPLY_BASE_PX * 1.3);
 
+/// A reply's three title sizes over its words: Claude's own second and third (1.375em and 1.125em), and a first one step
+/// up. Electron's are 1.15, 1.05 and 1em, the third in grey: beside bold words a title was the quietest line of the reply.
+pub const REPLY_TITLE_EMS: [f32; 3] = [1.5, 1.375, 1.125];
+
 /// A heading inside a reply scales with the chosen paragraph size.
 pub fn reply_heading(reply_size: &str, em: f32) -> TextStyle {
     let size = prose_px(reply_size) * em;
@@ -186,6 +190,12 @@ pub const MONO_ASCENT_EM: f32 = 1.005;
 /// ascent line. The marker font is `REPLY_LIST_MARKER`, Geist Mono at `--lc-text-mono-caption` (11.5px, an ascent of
 /// 12): a dot 4 across whose bottom is 2 above the baseline.
 pub const REPLY_LIST_BULLET: [f32; 2] = disc_marker(REPLY_LIST_MARKER.size * MONO_ASCENT_EM);
+
+/// A reply's own list marks, as Claude draws them (`li::marker { color: currentColor }`, in the item's own face): Chromium's
+/// disc for the reply face, Figtree (an ascent of 950 of its 1000 units), at the reply's size: 5 across at 16.
+pub fn reply_bullet(reply_size: &str) -> [f32; 2] {
+    disc_marker(prose_px(reply_size) * 0.95)
+}
 
 /// The stopped receipt's default outside disc, in the item's own mono face
 /// (CancellationCard.tsx:91–97,124–130; shell.css:54–56,2826–2836,15331–15337).

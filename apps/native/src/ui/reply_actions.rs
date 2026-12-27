@@ -152,11 +152,9 @@ pub(super) fn request_copy(tx: &mut Tx, body: String) {
 
 /// The receipt can belong to a control whose source text is only read on press.
 pub(super) fn request_copy_for(tx: &mut Tx, body: String, key: String) {
-    let expected = body.clone();
-    tx.copy(body);
-    // Write is flushed before reads in Rune's clipboard worker; confirm what landed.
-    tx.read_clipboard(move |s: &mut State, content, tx| {
-        let ok = content.text() == expected;
+    // CopyButton.tsx:31–37 settles from this write's receipt. An old
+    // identical clipboard value does not prove that this write succeeded.
+    tx.copy_with_status(body, move |s: &mut State, ok, tx| {
         s.copy_feedback = Some(settle_copy_feedback(&key, ok, Instant::now()));
         let hold = copy_said(ok).1;
         tx.wake_after(hold);
@@ -945,7 +943,7 @@ pub(super) enum InlinePiece {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ReplySegment {
     Markdown(String),
-    InlineMathPara { pieces: Vec<InlinePiece>, blank_lines_before: usize },
+    InlineMathPara { pieces: Vec<InlinePiece> },
 }
 
 fn is_block_starter(line: &str) -> bool {
@@ -1055,10 +1053,8 @@ pub(super) fn split_inline_math_segments(
         }
         let para = std::mem::take(para_buf);
         if let Some(pieces) = parse_inline_math_pieces(para.trim_end_matches(['\r', '\n']), inline_math) {
-            // A blank-only buffer between two formulas will not draw any block.
-            let blank_lines_before = if md_buf.trim().is_empty() { md_buf.lines().count() } else { 0 };
             flush_md(segments, md_buf);
-            segments.push(ReplySegment::InlineMathPara { pieces, blank_lines_before });
+            segments.push(ReplySegment::InlineMathPara { pieces });
         } else {
             md_buf.push_str(&para);
         }
@@ -1144,7 +1140,7 @@ pub(super) fn inline_markdown_spans(
                     .iter()
                     .find(|l| (l.0, l.1) == (a, b))
                     .map(|l| l.2.as_str());
-                if let Some(own) = url.and_then(|u| file_label(u, font.size, p.secondary)
+                if let Some(own) = url.and_then(|u| file_label(u, font.size, p.code)
                     .or_else(|| crate::markdown_prep::reply_link_look(u, p.dark).map(|(span, _)| span)))
                 {
                     sp = rune::Span {
@@ -1268,14 +1264,24 @@ pub(super) fn reply_link_hover(p: &Palette) -> rune::LinkPaint {
 // Electron's local labels are words, not primary links (ThreadItems.tsx:306–312).
 // shell.css:16356–16362 uses secondary mono at 0.92 of the surrounding text, without a rule.
 const FILE_LABEL_EM: f32 = 0.92;
+/// The language's icon before a file name, and the room after it (`Palette::for_client`).
+const FILE_ICON: f32 = 14.0;
+const FILE_ICON_GAP: f32 = 4.0;
 
 fn file_label_path(url: &str) -> Option<&str> {
     url.strip_prefix("file://").filter(|path| path.starts_with('/'))
 }
 
-pub(super) fn file_label(url: &str, base: f32, secondary: Color) -> Option<rune::Span> {
+/// The language's drawing for a file named in a reply, its size and the room after it.
+pub(super) fn file_label_icon(url: &str, dark: bool) -> Option<(rune::Pixels, f32, f32)> {
+    let name = file_label_path(url)?;
+    let name = file_target(name).map_or_else(|| name.to_owned(), |target| target.path);
+    super::file_icons::before_name(&name, dark).map(|pixels| (pixels, FILE_ICON, FILE_ICON_GAP))
+}
+
+pub(super) fn file_label(url: &str, base: f32, ink: Color) -> Option<rune::Span> {
     file_label_path(url)?;
-    Some(rune::Span::new(0, 0).mono().size(base * FILE_LABEL_EM).color(secondary))
+    Some(rune::Span::new(0, 0).mono().size(base * FILE_LABEL_EM).color(ink))
 }
 
 fn file_label_menu(s: &mut State, owner: Option<&inline_file_menu::Owner>, id: &str, at: rune::PointerPress) {
@@ -1353,7 +1359,7 @@ pub(super) fn walkthrough_prose(words: &str, p: &Palette, font: rune::TextStyle,
     for (a, b, url) in &inline.links {
         if !locust_core::published_links::is_web_link(url) {
             if let Some(span) = spans.iter_mut().find(|span| span.start == *a as u32 && span.end == *b as u32) {
-                *span = rune::Span::new(*a, *b).mono().size(font.size * FILE_LABEL_EM).color(p.secondary);
+                *span = rune::Span::new(*a, *b).mono().size(font.size * FILE_LABEL_EM).color(p.code);
             }
         }
     }
@@ -1657,15 +1663,18 @@ fn without_bare_header(body: &str) -> &str {
 /// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
 /// Nov look): the app's Markdown colours (`markdown_style`), with
 /// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;
-/// - headings 1.15em, 1.05em and 1em of 13.5 at 600 on a 1.3 line (`.lc-heading--1/2/3`);
+/// - headings at `REPLY_TITLE_EMS` of the words, at 600 on a 1.3 line, all in the reply's own ink;
 /// - fenced code in mono 11.5 on a 1.6 line, 12 by 10 inside its frame (`.lc-code`), inline code 0.92em of its words
 ///   (`.lc-code--inline`, set in `markdown_style`);
-/// - lists 20 in with their markers outside, 4 between items, a nested list 12 in (`.lc-list`, `.lc-list--nested`);
+/// - lists two of the reply's ems in, their markers in the words' own ink and face half an em before them, 4 between
+///   items (Claude's: 2.5em, .5em and 4), so a two-figure number still stands inside the column;
 /// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`);
 /// - list words and marker lines use the chosen paragraph line, and headings scale with it.
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     let t = crate::look::tokens(p.dark);
+    let [bullet, lift] = type_::reply_bullet(reply_size);
+    let size = type_::prose_px(reply_size);
     reply_ink(p)
         .body_font(type_::prose(reply_size))
         // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).
@@ -1677,9 +1686,9 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .table_header_text(p.secondary)
         .table_rules(p.hairline)
         .table_tabular_figures(true)
-        .heading_font(1, type_::reply_heading(reply_size, 1.15))
-        .heading_font(2, type_::reply_heading(reply_size, 1.05))
-        .heading_font(3, type_::reply_heading(reply_size, 1.0))
+        .heading_font(1, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[0]))
+        .heading_font(2, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[1]))
+        .heading_font(3, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[2]))
         .code_block_font(type_::REPLY_CODE)
         .code_block(
             color(if p.dark { "#16191a" } else { "#f7f7f4" }),
@@ -1705,20 +1714,22 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         })
         // `.lc-code`'s 10 by 12 plus its 1px border: Rune measures the padding from the card's outer edge, CSS inside the border.
         .code_block_padding(13.0, 11.0)
-        .list(20.0, 4.0)
+        .list(size * 2.0, 4.0)
+        .list_marker_gap(size * 0.5)
         .list_markers_outside(true)
-        .list_nested_indent(12.0, 12.0)
+        .list_nested_indent(size * 1.5, size * 2.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
         .list_font(type_::prose(reply_size))
-        .list_marker_font(type_::REPLY_LIST_MARKER.lh(type_::prose(reply_size).line_px()))
-        .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
+        .list_marker_font(type_::prose(reply_size))
+        .list_marker_text(p.text)
+        .list_bullet_dot(bullet, lift)
         // ThreadItems.tsx:385–407, shell.css:16327–16343,19224–19227: nested <ul>s
         // keep Chromium's own circle/square shapes. Blink paints the circle with a 1px stroke.
         .browser_nested_bullets(1.0)
-        .small_heading(p.secondary)
         .rule_width(1.0)
         // What a drawing backs its edge labels with: the raised ground its frame stands on (`.lc-replypage`).
         .diagram_surface(t.color("bg-raised"), t.color("border-card"), p.text.alpha(if p.dark { 0.04 } else { 0.025 }))
+        .headings_balance(true)
         .block_flow(REPLY_FLOW)
         .prose_family()
 }
@@ -1728,19 +1739,20 @@ fn reply_ink(p: &Palette) -> MarkdownStyle {
     markdown_style(p).inline_code_font_box(type_::REPLY_INLINE_CODE_PAD_Y)
 }
 
-/// How a reply's blocks sit: `.lc-agentline__body` is a flex column with `gap: var(--lc-space-4)` (8), and its blocks'
-/// own margins add to that: a paragraph and a list none (`.lc-agentline p`, `.lc-list`), a heading 4 above
-/// (`.lc-heading`), a code block 2 on each side (`.lc-code`), a quote 4 on each side (`.lc-quote`).
+/// How a reply's blocks sit, on Claude's own rhythm at 16 points (its `.prose` rules, 27 Dec 2026): 12 between two
+/// paragraphs, 24 over a title and 10 under it, more after a list than between its items, a rule well clear of both
+/// sides. Electron sets everything 8 apart, a title 4 more. The first and last block keep no outer margin.
 pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown::BlockFlow {
     gap: 8.0,
-    para: [0.0, 0.0],
-    heading: [4.0, 0.0],
-    code: [2.0, 2.0],
-    list: [0.0, 0.0],
-    quote: [4.0, 4.0],
-    table: [4.0, 4.0],
-    rule: [6.0, 6.0],
-    media: [0.0, 0.0],
+    trim: true,
+    para: [2.0, 2.0],
+    heading: [14.0, 0.0],
+    code: [2.0, 6.0],
+    list: [2.0, 6.0],
+    quote: [4.0, 6.0],
+    table: [4.0, 8.0],
+    rule: [12.0, 12.0],
+    media: [2.0, 6.0],
 };
 
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette) -> El {
@@ -1780,7 +1792,9 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let display_math_scale = type_::prose_px(&s.settings_panel.settings.reply_size) / type_::prose_px("standard");
     let dark = p.dark;
     let page = *p;
-    let secondary = p.secondary;
+    let ink = p.code;
+    // A room's own answers have no file to open (RoomScreen.tsx:1308-1315), so their file names stay words.
+    let (names_files, opens_files) = (p.names_files, p.names_files && side.is_none_or(|side| !side.is_room()));
 
     let file_menu_owner = if side.is_some(){None}else{inline_file_menu::owner(s)};
     let standings=crate::pull_request_chip::reply_statuses(s,body,p);
@@ -1814,7 +1828,6 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
         let link_side=side.cloned();
         Markdown::new(chunk)
             .prose_lines()
-            .prose_paragraph_gaps()
             .streaming(live)
             // ThreadItems.tsx:450,592,601,607; shell.css:1883–1889. The
             // mark is a single laid-out inline rule, not a blinking timer or text.
@@ -1824,7 +1837,8 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             .on_inline_code_secondary(inline_file_menu::span_id, move |s: &mut State, id, at, _| {
                 file_label_menu(s, file_menu_owner.as_ref(), id, at);
             })
-            .passive_links(move |url, base| file_label(url, base, secondary))
+            .passive_links(move |url, base| (!opens_files).then(|| file_label(url, base, ink)).flatten())
+            .link_image(move |url| names_files.then(|| file_label_icon(url, dark)).flatten())
             .on_link_tx(move |s: &mut State, url, tx| handle_scoped_reply_link(s,url,can_draft,chip_reply,tx,link_side.as_ref()))
             // Where a web link really goes, under the pointer, so its label cannot lie about it (linkHost).
             // A link to a local picture the host would not draw says why (1 Dec 2026, step_pictures::link_picture).
@@ -1838,7 +1852,11 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             .link_note(crate::markdown_prep::link_host_note)
             .link_status(link_status.clone())
             // A table's status as a chip, a colour code's swatch (statusChips.ts, hexColourOf).
-            .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
+            .link_style(move |url| {
+                file_label_path(url).filter(|_| opens_files)
+                    .map(|_| (rune::Span::new(0, 0).mono().color(ink), rune::LinkPaint::new().color(ink).underline(ink)))
+                    .or_else(|| crate::markdown_prep::reply_link_look(url, dark))
+            })
             .image_frame(move |shown, frame| {
                 if frame.src.starts_with(crate::math_tex::MATH_SRC_PREFIX) {
                     return math_image_el(frame.image, frame.alt, display_math_scale).unwrap_or(shown);
@@ -1979,23 +1997,25 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     } else {
         let mut stack = col().w_full();
         let prose_font = type_::prose(&s.settings_panel.settings.reply_size);
-        let blank = |line: &&str| line.trim_matches([' ', '\t']).is_empty();
-        let mut previous = None;
+        let mut previous: Option<f32> = None;
         let mut chunk_base = 0;
         let total=segments.len();
         for (at, seg) in segments.into_iter().enumerate() {
-            let (starts_prose, ends_prose, leading, trailing, shown) = match seg {
+            let ([over, under], shown) = match seg {
                 ReplySegment::Markdown(md) => {
-                    let (first, last) = rune_kit::markdown::prose_edges(&md, live);
-                    let leading = md.lines().take_while(blank).count();
-                    let trailing = md.lines().rev().take_while(blank).count();
+                    let edges = rune_kit::markdown::flow_edges(&md, live, &REPLY_FLOW);
                     let count = crate::diagram::count_framed_blocks(&md);
                     let shown = render_md_chunk(md, chunk_base, at+1==total);
                     chunk_base += count;
-                    (first, last, leading, trailing, shown)
+                    // A chunk of nothing but a link's address draws no block, so it takes no room.
+                    let Some(edges) = edges else {
+                        stack = stack.child(shown);
+                        continue;
+                    };
+                    (edges, shown)
                 }
-                ReplySegment::InlineMathPara { pieces, blank_lines_before } => (
-                    true, true, blank_lines_before, 0,
+                ReplySegment::InlineMathPara { pieces } => (
+                    REPLY_FLOW.para,
                     render_inline_math_para(
                         &pieces,
                         &math_pngs,
@@ -2010,17 +2030,10 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                     )
                 ),
             };
-            // Math stays inline in its own paragraph. Its top-level prose edges
-            // follow agentText.ts:219–224,420–424 and shell.css:17152–17157 too.
-            let gap = match previous {
-                Some((true, written)) if starts_prose && (written + leading) > 0 => {
-                    (written + leading) as f32 * prose_font.line_px()
-                }
-                Some(_) => 12.0,
-                None => 0.0,
-            };
+            // Math stays inline in its own paragraph, spaced from the blocks beside it as any other one is.
+            let gap = previous.map_or(0.0, |before| before + REPLY_FLOW.gap + over);
             stack = stack.child(shown.mt(gap));
-            previous = Some((ends_prose, trailing));
+            previous = Some(under);
         }
         stack
     };

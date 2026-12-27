@@ -8271,3 +8271,6 @@ mod job242_b1_walk_tests;
 
 #[path = "job242_b3.rs"]
 mod job242_b3;
+
+#[path = "job244_standalone.rs"]
+mod job244_standalone;
