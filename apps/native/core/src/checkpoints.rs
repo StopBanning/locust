@@ -1132,7 +1132,22 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
             Ok(state)=>state,
             Err(why)=>{plan.cannot.push((format!("a reply ({id})"),why.to_string()));continue;}
         };
-        if state.receipt.is_some(){undone.push(id);continue;}
+        if let Some(receipt)=state.receipt{
+            // A Windows partial Undo is a real receipt but is not a
+            // proof that all of this turn's changes are back. Never let
+            // an all-or-none put-back skip the remaining files as done.
+            #[cfg(windows)]
+            if let Some(left)=receipt["leftAlone"].as_array().filter(|rows|!rows.is_empty()){
+                plan.cannot.extend(left.iter().map(|row|(
+                    row["path"].as_str().unwrap_or(id).to_owned(),
+                    row["why"].as_str().unwrap_or("the previous Undo left this file alone").to_owned()
+                )));
+                continue;
+            }
+            #[cfg(not(windows))]
+            let _=receipt;
+            undone.push(id);continue;
+        }
         if state.claimed{plan.cannot.push((format!("a reply ({id})"),retention::CLAIMED.into()));continue;}
         let Some(value)=state.record else{
             plan.cannot.push((format!("a reply ({id})"),"no record of what it changed was kept".into()));
@@ -1184,6 +1199,12 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
         }
     }
     plan.files = plan.steps.iter().map(|s| s.path.clone()).collect();
+    // Tell the person at the preview, not only after they confirm. The
+    // Windows single-turn partial road is not an all-or-none restore.
+    #[cfg(windows)]
+    if !plan.files.is_empty(){
+        plan.cannot.extend(plan.files.iter().cloned().map(|p|(p,"Safe Undo cannot put back all these files on Windows.".to_owned())));
+    }
     // One already undone keeps its own claim and receipt: a second claim is refused, and nothing would go back.
     for id in turns.iter().filter(|id| !undone.contains(id)) {
         let own: Vec<String> = plan.steps.iter().map(|s| s.path.clone()).filter(|p| changed_by(&dir, id, p)).collect();
