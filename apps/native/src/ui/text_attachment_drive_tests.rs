@@ -254,7 +254,10 @@ fn moved_away_while_copying(replace_the_project: bool) -> (Dirs, Box<Runtime<Sta
     rt.update(|s, _| apply_team(s, vec![teammate(&root, "ask"), pip]));
     rt.update(|s, tx| select_teammate(s, "tm_codec", tx));
     settle(&mut rt);
-    let (text, sheet) = (root.join("kept.txt"), root.join("chart.png"));
+    // This fixture compares a copied relative path to the remaining
+    // whole-path intake. Pictures now use the checked copy as well, so a
+    // non-picture sheet preserves the original two different path cases.
+    let (text, sheet) = (root.join("kept.txt"), root.join("chart.csv"));
     std::fs::write(&text, TEXT).unwrap();
     std::fs::write(&sheet, b"not opened here").unwrap();
     let (release, held) = mpsc::channel::<()>();
