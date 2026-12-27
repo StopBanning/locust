@@ -116,10 +116,20 @@ fn a_picture_counts_the_same_wherever_the_sheets_put_it(){
     assert_eq!(face_first,face_second);
     assert_ne!(face_first,said(&[picture(1.0,0.0),picture(0.0,0.0),picture(0.0,0.0)]),"one picture in the place of another");
 }
+/// Each window makes its picture files in a folder named by the clock (scenes.rs): the same words here for every one.
+fn same_folder(drawn:String)->String{
+    let head=format!("locust-scene-visit-{}-",std::process::id());
+    let mut parts=drawn.split(head.as_str());
+    let first=parts.next().unwrap_or_default().to_owned();
+    parts.fold(first,|out,rest|out+&head+rest.trim_start_matches(|c:char|c.is_ascii_digit()))
+}
+fn same_folder_json(said:serde_json::Value)->serde_json::Value{
+    serde_json::from_str(&same_folder(said.to_string())).unwrap()
+}
 fn scene(rt:&rune::Runtime<State>)->Scene{
-    Scene{tree:format!("{:?}",rt.elements()),paint:format!("{:?}",drawn_instances(rt)),
+    Scene{tree:same_folder(format!("{:?}",rt.elements())),paint:format!("{:?}",drawn_instances(rt)),
         pages:format!("{:?}",rt.state.view_memo.drawn_pages()),register:rt.state.view_memo.live_register(),
-        accessibility:rt.accessibility_json(),keyboard:rt.keyboard_audit()}
+        accessibility:same_folder_json(rt.accessibility_json()),keyboard:rt.keyboard_audit().into_iter().map(same_folder_json).collect()}
 }
 fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
     let mut cold=window(turns,true,kind,dark);

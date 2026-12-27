@@ -163,6 +163,25 @@ fn kind(path: &str) -> Kind {
     }
 }
 
+/// A file's drawing by its name, for a line of words: `None` for one no icon was drawn for.
+pub(super) fn before_name(path: &str, dark: bool) -> Option<rune::Pixels> {
+    let kind = kind(path);
+    (!matches!(kind, Kind::File)).then(|| ready(kind, dark).pixels().clone())
+}
+
+fn ready(kind: Kind, dark: bool) -> &'static Image {
+    let image = kind.image(dark);
+    if (cfg!(test) || crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed))
+        && image.wait().is_ok()
+    {
+        // Rune publishes the decoded dimensions just before it installs the pixels.
+        while image.pixels().size().0 == 0 {
+            std::thread::yield_now();
+        }
+    }
+    image
+}
+
 pub(super) fn badge(path: &str, dark: bool) -> El {
     let kind = kind(path);
     // shell.css gives the old letters a 16 px column and the page/image glyphs 14 px.
@@ -179,15 +198,7 @@ pub(super) fn badge(path: &str, dark: bool) -> El {
         | Kind::Folder => SIZE,
         _ => 16.0,
     };
-    let image = kind.image(dark);
-    if (cfg!(test) || crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed))
-        && image.wait().is_ok()
-    {
-        // Rune publishes the decoded dimensions just before it installs the pixels.
-        while image.pixels().size().0 == 0 {
-            std::thread::yield_now();
-        }
-    }
+    let image = ready(kind, dark);
     let icon = row()
         .size(SIZE, SIZE)
         .pixels_fit(image.pixels(), rune::SurfaceFit::Fit);

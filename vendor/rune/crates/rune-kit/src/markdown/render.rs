@@ -39,6 +39,7 @@ pub(super) struct Renderer {
     pub(super) code_frame: Option<CodeWire>,
     /// `Markdown::link_favicon`.
     pub(super) link_favicon: Option<link_icon::FaviconWire>,
+    pub(super) link_image: Option<link_icon::LinkImageWire>,
     /// `Markdown::images` and `Markdown::on_image`.
     pub(super) images: Option<image::ImageWire>,
     pub(super) omit_unavailable_images: bool,
@@ -112,7 +113,7 @@ fn block_key(i: usize, keys: &[String], used: &mut Vec<String>) -> String {
 }
 
 /// A direct child's margins in the outer flex column.
-fn flow_margins(b: &Block, f: &BlockFlow) -> [f32; 2] {
+pub(super) fn flow_margins(b: &Block, f: &BlockFlow) -> [f32; 2] {
     match b {
         Block::Para(_) => f.para,
         Block::Heading(..) => f.heading,
@@ -625,7 +626,7 @@ impl Renderer {
                 let ink = secondary.unwrap_or(if *l >= 4 { s.muted } else { s.text });
                 let heading = self.inline_line(inl, inl_map, s.headings[(*l as usize).clamp(1, 4) - 1], ink, false)
                     .role("heading").level(u32::from(*l));
-                if secondary.is_some() { heading.balance_lines() } else { heading }
+                if secondary.is_some() || s.headings_balance { heading.balance_lines() } else { heading }
             }
             Block::Code(code) => {
                 let n = self.next_source.get();

@@ -4395,9 +4395,10 @@ fn reply_link_ink(p: &Palette) -> (Color, Color) {
     (p.text, p.text.alpha(0.45))
 }
 
-/// Inline code: words in regular-weight mono at 0.92em in `--lc-text-secondary` (`.lc-code--inline`, shell.css:1858) on a
-/// light wash of the text's own colour, so it reads as part of the sentence on any ground (Colin, 24 Dec 2026). Electron
-/// draws a filled `--lc-diff-surface` box with a border, which over Liquid glass is a dark hole in the line.
+/// Inline code: words in regular-weight mono at 0.92em (`.lc-code--inline`, shell.css:1858, there in
+/// `--lc-text-secondary`) in the ink of the client that wrote them (`Palette::for_client`, 27 Dec 2026), on a light wash
+/// of the text's own colour, so it reads as part of the sentence on any ground (Colin, 24 Dec 2026). Electron draws a
+/// filled `--lc-diff-surface` box with a border, which over Liquid glass is a dark hole in the line.
 fn markdown_style(p: &Palette) -> MarkdownStyle {
     let t = look::tokens(p.dark);
     MarkdownStyle::neutral(p.dark)
@@ -4406,7 +4407,7 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .link(reply_link_ink(p).0)
         .link_underline(reply_link_ink(p).1)
         .inline_code_bg(p.text.alpha(if p.dark { 0.09 } else { 0.06 }))
-        .inline_code_text(p.text)
+        .inline_code_text(p.code)
         .inline_code_pad(type_::INLINE_CODE_PAD)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
         .code_block(p.raised, p.hairline)

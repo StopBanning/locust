@@ -735,7 +735,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
                         if !shown.is_empty() {
                             let streaming = newest && locust_core::thread_view::streaming(*r#final, answering);
                             // SideChat.tsx:109–130 calls Thread without an onDraft: read-only reply actions.
-                            thread = thread.child(crate::reply_actions::reply_with_copy(s, &shown, streaming, false, p));
+                            thread = thread.child(crate::reply_actions::reply_with_copy(s, &shown, streaming, false, &p.for_client(&side.runtime)));
                         }
                     }
                     ledger::Item::Note { level, text: body } if !level.is_empty() => {
