@@ -4,10 +4,13 @@
 use crate::{State, conversation_list::{SidebarMission, held_for}};
 use locust_core::conversation_names::{self as names, Named};
 use rune::Latest;
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, time::{Duration, Instant}};
 
 /// The newest conversations looked through each time the list is read.
 const LOOKS: usize = 200;
+/// The list is drawn for new names at most this often. A first start has up to 200 to give, about four a second, and
+/// each drawing also glides the rows it changed: the window worked without a rest for 50 seconds (27 Dec 2026).
+const DRAW_EVERY: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(super) struct AutoNames {
@@ -17,6 +20,9 @@ pub(super) struct AutoNames {
     /// From asking until the answer is taken. The job itself is no longer pending once its answer has landed, and asking
     /// again then would throw that answer away.
     asking: bool,
+    /// Names taken and not drawn yet, and when the list was last drawn for one.
+    fresh: bool,
+    drawn: Option<Instant>,
     /// Asked this launch and left unanswered: no model here, or a file that would not take it.
     passed: HashSet<String>,
     /// A test's model; without one a test asks nothing.
@@ -106,7 +112,8 @@ pub(super) fn look(s: &mut State) {
     }
 }
 
-/// True when a name landed, so the list is drawn again.
+/// True when the list should be drawn again: for the first name at once, then for those that came in the last
+/// [`DRAW_EVERY`] together, and for the last ones when no more are being asked for.
 pub(super) fn poll(s: &mut State) -> bool {
     let Some(landed) = s.auto_names.job.take() else { return false };
     s.auto_names.asking = false;
@@ -128,7 +135,14 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
     };
     look(s);
-    changed
+    let names = &mut s.auto_names;
+    names.fresh |= changed;
+    if !names.fresh || names.asking && names.drawn.is_some_and(|at| at.elapsed() < DRAW_EVERY) {
+        return false;
+    }
+    names.fresh = false;
+    names.drawn = Some(Instant::now());
+    true
 }
 
 #[cfg(test)]

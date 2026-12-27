@@ -56,7 +56,13 @@ impl ByHand {
 /// Keeps the window's copy of where the update stands in step with the app's update service (Electron's
 /// `onAppUpdateState`), so a version that finished downloading in the background shows here without opening Settings.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let changed = poll_install(s,tx) | s.settings_panel.by_hand.poll(Instant::now(), tx);
+    // Another real frame after the quit was requested means the app is
+    // still alive; the shell may have declined or cancelled it. Mounted
+    // runtimes retain the shell request for their explicit host to consume.
+    let cancelled=!cfg!(test) && s.settings_panel.update_installing && !rune::quitting();
+    if cancelled {crate::quit_to_install::cancelled(s);}
+    let changed = cancelled | poll_install(s,tx) | s.settings_panel.by_hand.poll(Instant::now(), tx)
+        | poll_restart_notice(s);
     let Some(svc) = s.settings_panel.update_service.as_ref() else {
         return changed;
     };
@@ -66,6 +72,43 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     s.settings_panel.update = now;
     true
+}
+
+// Recovery of an existing install outcome is independent of enabling new
+// updates. Finder may reopen the app without its original feed environment.
+// No update service, lock-file creation or feed is touched by this worker.
+#[cfg(any(test,target_os="macos"))]
+fn poll_restart_notice(s:&mut State)->bool{
+    let p=&mut s.settings_panel;
+    #[cfg(target_os="macos")]
+    if !p.restart_notice_started && s.send_waker.is_some(){
+        p.restart_notice_started=true;
+        if !crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && locust_core::update_exchange::packaged_app(){
+            if let Some(wake)=&s.send_waker {p.restart_notice_job.set_waker(wake.clone());}
+            p.restart_notice_job.request((),|()|locust_core::update_exchange::startup_notice());
+        }
+    }
+    #[cfg(not(target_os="macos"))]
+    {let _=p.restart_notice_started;}
+    if let Some(Some(notice))=p.restart_notice_job.take(){
+        p.restart_notice=Some(notice);
+        return true;
+    }
+    false
+}
+#[cfg(not(any(test,target_os="macos")))]
+fn poll_restart_notice(_: &mut State)->bool{false}
+
+/// Our own interrupted-restore sentence; Electron only reports updater
+/// preparation trouble while it is running. Draw once across pages and
+/// let the person acknowledge it, like the existing restore notice.
+pub(super) fn restart_notice_banner(s:&State,p:&Palette)->Option<El>{
+    let notice=s.settings_panel.restart_notice.as_ref()?;
+    let l=Look::of(p);
+    Some(row().key("update-restart-notice").role("status").live_region(rune::LiveRegion::Polite)
+        .w_full().center_y().gap(l.t.px("space-3")).px(l.t.px("space-5")).py(l.t.px("space-2"))
+        .child(text(notice.clone()).key("update-restart-notice-words").font(l.ty.body).color(l.c("amber-text")).grow(1.0).shrink().wrap())
+        .child(button(&l,"OK",Tone::Neutral,false).key("update-restart-notice-ok").on_press(|s:&mut State|s.settings_panel.restart_notice=None)))
 }
 
 pub(super) fn request_install(s:&mut State){

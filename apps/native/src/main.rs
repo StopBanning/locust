@@ -4293,6 +4293,7 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
         engine.shut_down();
         // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
         if let Err(why) = engine.shutdown_receipt() {
+            quit_to_install::record_failed_quit();
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -4700,6 +4701,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(rail::title_bar(s, &p, running))
         .children(restored_folders_card::card(s, &p))
         .children(backup_section::restore_notice_banner(s, &p))
+        .children(update_banner::restart_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
         .child(body)
@@ -4811,6 +4813,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
+                settings_panel::window_focused(s);
                 agents_section::window_focused(s, std::time::Instant::now());
                 commit_panel::window_focused(s);
                 // A folder deleted or added while the window was away: the chip and the title look again.
@@ -5607,6 +5610,11 @@ fn main() {
             startup_times::begin(move || main_start.elapsed());
         }
     }
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if std::env::args().nth(1).as_deref()==Some(locust_core::update_exchange::FLAG){
+        let result=locust_core::update_exchange::helper_main();
+        std::process::exit(if result.is_ok(){0}else{1});
+    }
     // The command guard hook runs before every shell command a Claude Code turn makes: answer at once, before anything
     // else this binary does at start.
     if std::env::args().nth(1).as_deref() == Some("--command-guard") {
@@ -5884,6 +5892,7 @@ fn main() {
         engine.shutdown_receipt().err()
     };
     let failed = failed.or_else(|| QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take());
+    if failed.is_some() {quit_to_install::record_failed_quit();}
     if let Err(why) = quit_to_install::LAST_STEP.end(|| {}, || failed) {
         eprintln!("{why}");
         std::process::exit(1);

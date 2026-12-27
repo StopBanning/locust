@@ -569,3 +569,80 @@ fn job246_update_swap_refuses_without_an_original_app_directory(){
     assert_eq!(launch(&f.stage()),NEW);
     assert!(!f.root.join("opened").exists());
 }
+
+#[cfg(any(target_os="macos",target_os="linux"))]
+#[test]
+fn job247_native_signed_fixture_parent_child(){
+    if std::env::var_os("LOCUST_JOB247_SIGNED_PARENT").is_none(){return;}
+    let f=Fixture::new();
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    updater.native_exchange=true;
+    // Stand-in signed feed, real signature+digest, real copy, real service.
+    let (tx,rx)=mpsc::channel();
+    let (quit,receipt)=mpsc::channel();
+    let service=create_update_service(UpdateServiceOptions{
+        updater,current_version:OLD.into(),supported:true,held_back:None,check_only:false,package_url:None,
+        live_mission_count:Arc::new(||0),request_quit:Arc::new(move|then|quit.send(then.unwrap()).unwrap()),
+        on_state_change:Some(Arc::new(move|state|{let _=tx.send(state.clone());})),every_build:false
+    });
+    assert!(service.check().is_ok());
+    loop{
+        let next=rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        assert_ne!(next.phase,AppUpdatePhase::Failed);
+        if next.phase==AppUpdatePhase::Ready{break;}
+    }
+    assert_eq!(launch(&f.app()),OLD);
+    assert_eq!(launch(&f.stage()),NEW);
+    assert!(service.install().is_ok());
+    assert!(service.install().error().is_some());
+    println!("JOB247-SIGNED-ROOT={}",f.root.display());
+    std::io::stdout().flush().unwrap();
+    receipt.recv_timeout(Duration::from_secs(15)).unwrap()();
+    assert_eq!(f.quits.load(Ordering::Relaxed),1);
+    // A real process exit; no destructors and no fake parent PID.
+    std::process::exit(0);
+}
+
+#[cfg(any(target_os="macos",target_os="linux"))]
+#[test]
+fn job247_native_signed_fixture_found_to_running_via_helper(){
+    let output=std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact","mac_self_update::job246_tests::job247_native_signed_fixture_parent_child","--nocapture","--test-threads=1"])
+        .env("LOCUST_JOB247_SIGNED_PARENT","1").output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let text=String::from_utf8_lossy(&output.stdout);
+    let root=PathBuf::from(text.lines().find_map(|line|line.split_once("JOB247-SIGNED-ROOT=").map(|(_,s)|s)).unwrap());
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(root.clone());
+    let deadline=std::time::Instant::now()+Duration::from_secs(15);
+    // The fixture's shell makes the file first and writes the version a moment later.
+    while std::fs::read_to_string(root.join("opened")).unwrap_or_default()!=NEW{
+        assert!(std::time::Instant::now()<deadline,"the detached helper did not open the fixture");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(std::fs::read_to_string(root.join("opened")).unwrap(),NEW);
+    assert_eq!(launch(&root.join("Locust.app")),NEW);
+    assert_eq!(launch(&root.join(".Locust-update.app")),OLD);
+    assert_eq!(crate::update_exchange::take_notice(&root.join("Locust.app")),None);
+    assert!(!root.join(".Locust-update.outcome").exists(),"the successful install is consumed once");
+}
+
+
+#[cfg(any(target_os="macos",target_os="linux"))]
+#[test]
+fn job247_native_handoff_refused_before_spawn_leaves_a_profile_notice(){
+    let f=Fixture::new();
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    updater.native_exchange=true;
+    check_direct(&mut updater).unwrap();
+    let receipt=f.root.join(".Locust-update.outcome");
+    std::fs::write(&receipt,b"earlier unreadable outcome").unwrap();
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.quits.load(Ordering::Relaxed),0);
+    assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+    assert_eq!(std::fs::read(receipt).unwrap(),b"earlier unreadable outcome");
+    assert_eq!(launch(&f.app()),OLD);
+    assert_eq!(crate::update_exchange::take_profile_failure(&f.root.join("cache")).as_deref(),Some(crate::update_exchange::INTERRUPTED));
+    assert_eq!(crate::update_exchange::take_profile_failure(&f.root.join("cache")),None);
+}

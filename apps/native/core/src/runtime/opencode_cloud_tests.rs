@@ -9,6 +9,7 @@ pub(crate) const SERVER: &str = r#"#!/usr/bin/env python3
 import base64, json, re, sys, threading, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 root=Path(__file__).parent
 scenario=(root/'scenario').read_text()
 if (root.parent/'native').is_dir():

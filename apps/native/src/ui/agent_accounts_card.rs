@@ -43,6 +43,8 @@ pub(super) struct Card {
     reading: Option<(Option<std::path::PathBuf>, mpsc::Receiver<Result<Snapshot, String>>)>,
     chip: Option<ChipChange>,
     #[cfg(test)]
+    pub(super) hold_chip: Option<Box<dyn FnOnce()+Send>>,
+    #[cfg(test)]
     hold_read: Option<mpsc::Receiver<()>>,
     #[cfg(test)]
     jobs_started: usize,
@@ -595,15 +597,22 @@ fn poll_chip(s: &mut State) -> bool {
     true
 }
 
+pub(super) fn chip_write_pending(s:&State)->bool{s.agent_accounts.chip.is_some()}
+
 fn choose_account_on_chip(s: &mut State, agent: Agent, shown: bool) {
     if s.agent_accounts.chip.is_some() || !active(s, agent) || s.settings_panel.settings.account_on_chip != shown
         || !s.agent_accounts.accounts.iter().any(|a| a.agent == agent) { return; }
     let Some(store) = s.data.clone() else { return; };
     let (send, answer) = mpsc::channel();
+    crate::settings_panel::local_focus_choice(s,"accountOnChip");
     s.agent_accounts.chip = Some(ChipChange { root: store.root().to_path_buf(), shown, agent, answer });
     let wake = s.agent_accounts.waker.clone();
+    #[cfg(test)]
+    let hold=s.agent_accounts.hold_chip.take();
     let _ = std::thread::Builder::new().name("locust-account-chip".into()).spawn(move || {
         let _wake = CompletionWake(wake);
+        #[cfg(test)]
+        if let Some(hold)=hold{hold();}
         let send = send;
         let result = locust_core::workspace_settings::write_settings(&store, &serde_json::json!({ "accountOnChip": !shown }))
             .map(|kept| kept.account_on_chip);

@@ -16,6 +16,16 @@ pub struct Locked(File);
 impl Locked {
     /// `file` is already locked by the caller, or is locked through this later.
     pub(crate) fn new(file: File) -> Self { Self(file) }
+    /// A successful exec inherited this exact locked file description. Close
+    /// our copy without explicitly unlocking the child's. This is only for
+    /// update handoff; ordinary writers always unlock in Drop.
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    pub(crate) fn handoff(self) {
+        let held=std::mem::ManuallyDrop::new(self);
+        // SAFETY: bypass Locked's destructor, move the owned File once and
+        // close it normally; the child retains its own open descriptor.
+        drop(unsafe{std::ptr::read(&held.0)});
+    }
 }
 impl Drop for Locked {
     fn drop(&mut self) { let _ = self.0.unlock(); }

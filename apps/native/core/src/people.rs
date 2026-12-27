@@ -3374,7 +3374,7 @@ mod tests {
     fn job241_owner_repair_reservations_are_bounded_and_returned() {
         // The real admission reservations use the same atomic counter. The
         // native fixture lock excludes other fake turns while this owns it.
-        let _fixture = crate::invariants::lock(&crate::native::hooks::LOCK);
+        let _fixture = crate::invariants::gate(&crate::native::hooks::LOCK);
         let held = (0..MAX_OWNER_REPAIRS).map(|_| OwnerRepair::begin().expect("within capacity")).collect::<Vec<_>>();
         assert!(OwnerRepair::begin().is_none(), "the next pending write must be refused");
         drop(held);

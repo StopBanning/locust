@@ -30,6 +30,7 @@ fn an_ordinary_claude_code_follow_up_is_not_a_fork() {
 const SERVER: &str = r#"
 import json, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass

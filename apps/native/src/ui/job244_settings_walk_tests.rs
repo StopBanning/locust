@@ -437,3 +437,308 @@ fn job246_a_check_save_does_not_retract_the_held_plans_press(){
 fn job246_a_check_fix_receipt_does_not_retract_the_held_plans_press(){
     held_plans_during_project_edit(true);
 }
+
+// Window focus is the actual Rune entry, not a private read helper.
+fn focus_turn(rt:&mut Runtime<State>){
+    rt.window_focus(false);rt.frame(0.0);
+    rt.window_focus(true);rt.frame(0.0);
+}
+fn finish_focus(rt:&mut Runtime<State>){
+    finish_io_test(&mut rt.state);rt.invalidate();settle(rt);
+}
+
+#[test]
+fn job247_focus_costs_no_json_read_when_the_stamp_and_local_write_are_known(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide","replySize":"standard"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    let (sent,answers)=std::sync::mpsc::channel();
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{let _=sent.send(parsed);}));
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    assert!(answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap(),"cold focus reads once");
+    chosen(&rt,"settings-sidebar-wide");
+    for _ in 0..8{
+        focus_turn(&mut rt);finish_focus(&mut rt);
+        assert!(!answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap(),"unchanged focus only checks the stamp");
+    }
+    press(&mut rt,"settings-reply-size-large");
+    chosen(&rt,"settings-reply-size-large");
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    assert!(!answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap(),"a confirmed local write with a matching complete projection also supplies a stamp");
+    // A second owner changed both a presentation field and one that
+    // App.tsx:1841–1861 deliberately does not reread on focus.
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"compact","replySize":"largest","relay":false})).unwrap();
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    assert!(answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap());
+    chosen(&rt,"settings-sidebar-compact");chosen(&rt,"settings-reply-size-largest");
+    assert!(rt.find("rail").is_some()&&rt.find("sidebar").is_none());
+    page(&mut rt,"relay");
+    assert!(node(&rt,"settings-relay-interrupt").focusable,"relay was not part of Electron's focus projection");
+    assert!(!workspace_settings::load(&p.store).unwrap().relay,"the newer file remains as written");
+}
+
+#[test]
+fn job247_focus_refusal_is_not_the_default_and_a_later_focus_recovers(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"compact","replySize":"largest"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    focus_turn(&mut rt);finish_focus(&mut rt);chosen(&rt,"settings-reply-size-largest");
+    let path=p.store.root().join("teammates.json");
+    let saved=std::fs::read(&path).unwrap();
+    std::fs::write(&path,b"{bad").unwrap();
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    chosen(&rt,"settings-reply-size-largest");chosen(&rt,"settings-sidebar-compact");
+    assert!(rt.find("rail").is_some(),"unknown cannot replace the held picture");
+    std::fs::write(&path,saved).unwrap();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"large"})).unwrap();
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    chosen(&rt,"settings-reply-size-large");
+}
+
+#[test]
+fn job247_a_held_focus_receipt_cannot_retract_newer_layout_or_check_draft(){
+    let p=Profile::new();
+    let ws=workspace_settings::workspace_id_for(&p.root.join("work"));
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide","keepATodoList":true})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Workspace);
+    press(&mut rt,"settings-check-command");
+    rt.paste("unsaved local check");settle(&mut rt);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({
+        "layout":"compact","checkCommands":{(ws.clone()):"other window command"},"replySize":"largest"
+    })).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    let first=std::sync::atomic::AtomicBool::new(true);
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{
+        if first.swap(false,Ordering::SeqCst){
+            assert!(parsed);
+            let _=entered.send(());let _=held.lock().unwrap().recv();
+        }
+    }));
+    focus_turn(&mut rt);
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // Two real choices leave the live layout exactly equal to its value
+    // when the read began; comparing only values cannot detect this ABA.
+    let click=|rt:&mut Runtime<State>,key:&str|{
+        settle(rt);let (x,y)=rt.find(key).unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);settle(rt);
+    };
+    click(&mut rt,"settings-nav-appearance");
+    click(&mut rt,"settings-sidebar-compact");
+    click(&mut rt,"settings-sidebar-wide");
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some());
+    release.send(()).unwrap();
+    finish_focus(&mut rt);
+    chosen(&rt,"settings-sidebar-wide");chosen(&rt,"settings-reply-size-largest");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
+    page(&mut rt,"workspace");
+    fn field(tree:&serde_json::Value)->Option<&serde_json::Value>{
+        if tree["key"]=="settings-check-command"{return Some(tree);}
+        tree["children"].as_array()?.iter().find_map(field)
+    }
+    assert_eq!(field(&rt.accessibility_json()).unwrap()["value"],"unsaved local check");
+    assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)).as_deref(),Some("other window command"));
+}
+
+#[test]
+fn job247_a_held_focus_read_rebases_queued_local_choices_without_erasing_them(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"keepATodoList":true})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Teammates);
+    assert!(pane_has(&rt,PLANS_ON));
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"keepATodoList":false,"replySize":"largest"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{
+        assert!(parsed);let _=entered.send(());let _=held.lock().unwrap().recv();
+    }));
+    focus_turn(&mut rt);seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    let (write_entered,write_seen)=std::sync::mpsc::channel();
+    let (write_release,write_held)=std::sync::mpsc::channel();let write_held=std::sync::Mutex::new(write_held);
+    let first=std::sync::atomic::AtomicBool::new(true);
+    rt.state.settings_panel.io.before_io=Some(std::sync::Arc::new(move|write|{
+        if write&&first.swap(false,Ordering::SeqCst){let _=write_entered.send(());let _=write_held.lock().unwrap().recv();}
+    }));
+    // Local choices: Off, then On again. Both are queued, not yet on disk.
+    for _ in 0..2{
+        let (x,y)=rt.find("settings-plans").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    }
+    assert!(pane_has(&rt,PLANS_ON));assert!(!workspace_settings::load(&p.store).unwrap().keep_a_todo_list);
+    release.send(()).unwrap();
+    let limit=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    loop{
+        rt.update(|s,_|{settings_io::poll(s);});rt.frame(0.0);
+        if write_seen.try_recv().is_ok(){break}
+        assert!(std::time::Instant::now()<limit,"focus receipt has not let the first write enter");std::thread::yield_now();
+    }
+    assert!(pane_has(&rt,PLANS_ON),"the queued On beats the earlier read");
+    write_release.send(()).unwrap();finish_focus(&mut rt);
+    assert!(pane_has(&rt,PLANS_ON));assert!(workspace_settings::load(&p.store).unwrap().keep_a_todo_list);
+    page(&mut rt,"appearance");chosen(&rt,"settings-reply-size-largest");
+}
+
+#[test]
+fn job247_a_focus_taken_after_the_account_chip_press_waits_for_its_own_receipt(){
+    use locust_core::agent_accounts::{Account,AccountState,Agent,Accounts,Cancel};
+    let p=Profile::new();
+    let _accounts=crate::agent_accounts_card::test_guard();
+    crate::agent_accounts_card::use_accounts(Accounts::new(&p.root.join("accounts"),
+        std::sync::Arc::new(|_,_,_,_|Ok(Box::new(||{}) as Cancel)),Box::new(||None),Box::new(|_,_|false)));
+    let mut rt=window(&p,SettingsPageId::Runtimes);
+    // The ordinary added-account card, with a stand-in ready account;
+    // this preference does not start an agent or sign in.
+    rt.update(|s,_|{
+        let mut scene=State::default();
+        crate::agents_section::scene(&mut scene);
+        s.settings_panel.agents=scene.settings_panel.agents.take();
+        s.agent_accounts.accounts.push(Account{
+            id:"account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),agent:Agent::Claude,
+            name:"Fixture".into(),state:AccountState::Ready});
+    });
+    settle(&mut rt);
+    fn chip(tree:&serde_json::Value)->Option<bool>{
+        if tree["key"]=="account-on-chip-claude"{
+            return Some(tree["states"].as_array().is_some_and(|states|states.iter().any(|state|state=="checked")))
+        }
+        tree["children"].as_array()?.iter().find_map(chip)
+    }
+    assert_eq!(chip(&rt.accessibility_json()),Some(false));
+    // Another window wrote On but this window still offers the old Off switch.
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"accountOnChip":true})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.agent_accounts.hold_chip=Some(Box::new(move||{
+        let _=entered.send(());let _=held.recv();
+    }));
+    let (x,y)=rt.find("account-on-chip-claude").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(chip(&rt.accessibility_json()),Some(false));
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    assert_eq!(chip(&rt.accessibility_json()),Some(false),"a read is not the held chip request's acknowledgement");
+    release.send(()).unwrap();
+    let limit=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while crate::agent_accounts_card::chip_write_pending(&rt.state){
+        rt.update(|s,_|{crate::agent_accounts_card::poll(s);});rt.frame(0.0);
+        assert!(std::time::Instant::now()<limit,"chip receipt did not arrive");std::thread::yield_now();
+    }
+    rt.invalidate();settle(&mut rt);
+    assert_eq!(chip(&rt.accessibility_json()),Some(true));
+    assert!(workspace_settings::load(&p.store).unwrap().account_on_chip);
+}
+
+#[test]
+fn job247_a_newer_browser_workspace_receipt_supersedes_a_held_focus_read(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"compact"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{
+        assert!(parsed);let _=entered.send(());let _=held.lock().unwrap().recv();
+    }));
+    focus_turn(&mut rt);seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // The existing browser receipt road accepts its checked write.
+    // The newer value equals the original one; value comparison alone
+    // would let the older Compact receipt replace it.
+    let fresh=workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide"})).unwrap();
+    rt.update(|s,_|settings_io::external_settings(s,fresh));rt.frame(0.0);
+    release.send(()).unwrap();finish_focus(&mut rt);
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
+}
+
+#[test]
+fn job247_focus_updates_memory_s_saved_note_without_erasing_the_person_s_edit(){
+    let p=Profile::new();
+    locust_core::people::settings(&p.store,"Old saved note",None).unwrap();
+    let mut rt=window(&p,SettingsPageId::Memory);
+    press(&mut rt,"open-memory-from-settings");
+    crate::people_panel::wait_for_profile_test(&mut rt.state);
+    rt.invalidate();settle(&mut rt);
+    let (x,y)=rt.find("about-you").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    rt.key(rune::Key::Command('a').into());rt.paste("Half typed local note");settle(&mut rt);
+    fn value(tree:&serde_json::Value)->Option<&serde_json::Value>{
+        if tree["key"]=="about-you"{return Some(&tree["value"]);}
+        tree["children"].as_array()?.iter().find_map(value)
+    }
+    assert_eq!(value(&rt.accessibility_json()).unwrap(),"Half typed local note");
+    locust_core::people::settings(&p.store,"New saved note",Some(vec![serde_json::json!({
+        "id":"ays_fixture","text":"Keep the change small","by":"Fixture","at":"2026-11-01T00:00:00Z"
+    })])).unwrap();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"memoryMode":"off"})).unwrap();
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    assert_eq!(value(&rt.accessibility_json()).unwrap(),"Half typed local note");
+    assert!(rt.find("memory-suggestion-ays_fixture").is_some(),"fresh suggestion is drawn in Memory itself");
+    assert!(node(&rt,"about-you-save").focusable,"the unfinished words still need Save");
+    assert_eq!(workspace_settings::load(&p.store).unwrap().about_you.as_deref(),Some("New saved note"));
+}
+
+#[test]
+fn job247_a_focus_receipt_for_a_replaced_profile_does_not_move_the_new_sidebar(){
+    let p=Profile::new();let replacement=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide"})).unwrap();
+    workspace_settings::write_settings(&replacement.store,&serde_json::json!({"layout":"wide"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"compact"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{
+        assert!(parsed);let _=entered.send(());let _=held.lock().unwrap().recv();
+    }));
+    focus_turn(&mut rt);seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // Replace the fixture's profile as startup/restore can. The new
+    // window's saved choice equals the old one before its held read.
+    rt.update(|s,_|s.data=Some(replacement.store.clone()));
+    release.send(()).unwrap();finish_focus(&mut rt);
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
+}
+
+#[test]
+fn job247_focus_never_publishes_a_file_replaced_during_the_read(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"standard"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"large"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.before_focus_stamp=Some(std::sync::Arc::new(move||{
+        let _=entered.send(());let _=held.lock().unwrap().recv();
+    }));
+    focus_turn(&mut rt);seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // The body was read, but a second writer replaced it before the worker
+    // could attest the final stamp. The obsolete intermediate choice must
+    // never be displayed in this actual window.
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"largest"})).unwrap();
+    release.send(()).unwrap();finish_focus(&mut rt);
+    chosen(&rt,"settings-reply-size-standard");
+    rt.state.settings_panel.io.before_focus_stamp=None;
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    chosen(&rt,"settings-reply-size-largest");
+}
+
+#[test]
+fn job247_repeated_focus_while_a_read_is_held_keeps_only_one_following_read(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"standard"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"large"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    let first=std::sync::atomic::AtomicBool::new(true);
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{
+        let _=entered.send(parsed);
+        if first.swap(false,Ordering::SeqCst){let _=held.lock().unwrap().recv();}
+    }));
+    focus_turn(&mut rt);assert!(seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap());
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"largest"})).unwrap();
+    for _ in 0..8 {focus_turn(&mut rt);}
+    chosen(&rt,"settings-reply-size-standard");
+    release.send(()).unwrap();finish_focus(&mut rt);
+    assert!(seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap());
+    assert!(seen.try_recv().is_err(),"eight real focus events during one read require only the last following read");
+    chosen(&rt,"settings-reply-size-largest");
+}

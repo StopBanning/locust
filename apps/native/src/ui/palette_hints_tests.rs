@@ -324,3 +324,20 @@ fn job173_the_window_palette_close_fades_and_presses_like_electrons_close() {
     rt.frame(0.0);
     assert!(!rt.state.palette_open, "release closes the palette");
 }
+
+/// The first Cmd+K of every start took a quarter of a second or more: a keycap asked for `-apple-system` and `Segoe UI`,
+/// which are no Mac's fonts, and the first look for a font that is not loaded reads all the computer has.
+#[cfg(target_os = "macos")]
+#[test]
+fn keycaps_and_the_working_mark_look_through_no_fonts_on_a_mac() {
+    let before = rune::text::installed_font_lookups();
+    let rt = draw_on(state("darwin"), "darwin");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("palette-hint-"))));
+    let mut mark = Runtime::new((), |_, _| rune::text("\u{2736}").font(crate::look::type_::WORKING_SPARK), (100.0, 100.0), Env::new(true, 1.0));
+    mark.frame(0.05);
+    assert_eq!(rune::text::installed_font_lookups() - before, 0);
+    // The count is of the real thing.
+    let mut absent = Runtime::new((), |_, _| rune::text("a").font(crate::look::type_::BODY.family(rune::Family::Named("No Such Face, sans-serif"))), (100.0, 100.0), Env::new(true, 1.0));
+    absent.frame(0.05);
+    assert_eq!(rune::text::installed_font_lookups() - before, 1);
+}

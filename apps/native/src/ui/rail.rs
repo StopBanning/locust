@@ -109,6 +109,7 @@ pub(super) fn choose_layout(s: &mut State, preference: &str) {
     } else {
         preference.to_owned()
     };
+    crate::settings_panel::local_focus_choice(s,"layout");
     s.layout_pref = accepted.clone();
     s.settings_panel.settings.layout = accepted;
 }
@@ -322,7 +323,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                     .h(48.0)
                     .center()
                     .radius(crate::look::shape::RAIL_CORNER)
-                    .fill(if open { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
+                    .fill(if open { crate::window_glass::sidebar_open_row(s, p, &l) } else { crate::window_glass::sidebar_row_ground(s, p) })
                     .hover(l.c("hover-surface"))
                     .child(crate::sidebar::roster_face(s, "rail", teammate, views.get(&teammate.id), glances.get(&teammate.id).copied(), 32.0, &l)),
             );

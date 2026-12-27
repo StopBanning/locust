@@ -164,3 +164,64 @@ fn an_unopened_rail_tile_paints_nothing_on_glass() {
         }
     }
 }
+
+/// Everything one window draws; a window of its own on the stack each time.
+#[inline(never)]
+fn drawn_with(glass: bool, dark: bool, layout: &str, open: fn(&mut State)) -> Vec<rune::ElementInfo> {
+    let mut s = State::default();
+    for (id, name) in [("tm_one", "One"), ("tm_two", "Two")] {
+        s.conversations.insert(id.into(), Default::default());
+        s.teammates.push(Teammate { id: id.into(), name: name.into(), role: "Custom".into(), model: None,
+            runtime: Some("codex".into()), folder: None, runs_in: "ask".into(), account: None, busy: false });
+    }
+    open(&mut s);
+    (s.mac_glass, s.appearance, s.layout_pref) = (glass, Some(dark), layout.to_owned());
+    let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(dark, 1.0));
+    rt.frame(0.0);
+    rt.elements().into_iter().filter(|e| !e.exiting).collect()
+}
+
+/// What an open row paints: on a light Mac's glass the wash Electron's light Liquid glass gives `--lc-bg-selected`; in
+/// dark, and with no glass, the token itself.
+fn open_ground(glass: bool, dark: bool) -> Color {
+    if glass && !dark { color("#1c1e1d").alpha(0.07) } else { crate::look::tokens(dark).color("bg-selected") }
+}
+
+const LOOKS: [(bool, bool); 3] = [(true, false), (true, true), (false, false)];
+
+#[test]
+fn the_open_conversation_and_the_chosen_face_show_on_a_light_macs_glass() {
+    const SHELL: &str = include_str!("../../../desktop/src/renderer/src/shell.css");
+    assert!(SHELL.contains("--lc-bg-selected: rgba(28, 30, 29, 0.07);"), "Electron's light Liquid glass says another value");
+    for (glass, dark) in LOOKS {
+        let all = drawn_with(glass, dark, "wide", |s| {
+            ledger_scene(s, false, false);
+            s.demo = false;
+            let pane = s.ledger.as_mut().unwrap();
+            pane.items = vec![locust_core::ledger::Item::User("Settled open conversation".into())];
+            pane.snapshot.items = pane.items.clone();
+        });
+        let expected = open_ground(glass, dark);
+        assert_eq!(find(&all, "recent-synthetic-ledger").fill, expected, "conversation, glass {glass}, dark {dark}");
+        let faces: Vec<Color> = all.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("teammate-")) && e.rect[0] < 260.0).map(|e| e.fill).collect();
+        assert_eq!(faces.iter().filter(|c| **c == expected).count(), 1, "the chosen face alone, glass {glass}, dark {dark}: {faces:?}");
+    }
+}
+
+#[test]
+fn the_team_button_on_its_page_shows_on_a_light_macs_glass() {
+    for (glass, dark) in LOOKS {
+        let all = drawn_with(glass, dark, "wide", |s| crate::pages::show(s, crate::pages::Page::Team));
+        assert_eq!(find(&all, "sidebar-faces-team").fill, open_ground(glass, dark), "glass {glass}, dark {dark}");
+    }
+}
+
+#[test]
+fn an_opened_rail_tile_shows_on_a_light_macs_glass() {
+    for (glass, dark) in LOOKS {
+        let all = drawn_with(glass, dark, "compact", |s| s.rail_open = Some("tm_two".into()));
+        let slot = find(&all, "rail-tm_two").rect;
+        let tile = all.iter().find(|e| e.radius == 9.0 && e.rect[3] == 48.0 && e.rect[1] >= slot[1] && e.rect[1] + 48.0 <= slot[1] + slot[3]).expect("Two's tile");
+        assert_eq!(tile.fill, open_ground(glass, dark), "glass {glass}, dark {dark}");
+    }
+}
