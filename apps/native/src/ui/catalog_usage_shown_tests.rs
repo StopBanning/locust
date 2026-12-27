@@ -5,9 +5,20 @@
 use super::*;
 use rune::{Env, Runtime};
 
-/// The catalog keeps one reading for the whole program, so in one test program these take turns: the reading one of them
-/// stores was answered at once to the other, whose catalog must find nothing kept.
-static ONE_READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The catalog cache, revision and wake are process owners. Running the
+/// exact fixture in its own child isolates all three from other mounted
+/// fixtures, not just from the other writer in this file.
+fn isolated(name: &str) -> bool {
+    const CHILD: &str = "LOCUST_JOB244_CATALOG_CHILD";
+    if std::env::var_os(CHILD).is_some() { return true }
+    let name = format!("{}::{name}", module_path!());
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+        .env(CHILD,"1").output().unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    false
+}
 
 struct Dirs(std::path::PathBuf);
 
@@ -18,7 +29,7 @@ impl Drop for Dirs {
 }
 
 fn opened() -> (Dirs, Vec<String>) {
-    let root = std::env::temp_dir().join(format!("locust-catalog-usage-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("locust-catalog-usage-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
     std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
     let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
     std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
@@ -40,7 +51,7 @@ fn opened() -> (Dirs, Vec<String>) {
 
 #[test]
 fn the_usage_dialog_shows_the_catalogs_antigravity_reading() {
-    let _turn = crate::invariants::lock(&ONE_READING);
+    if !isolated("the_usage_dialog_shows_the_catalogs_antigravity_reading") { return }
     // Electron's reading, as the catalog keeps it once `agy /usage` answered (model-catalog.ts: `· as of` the read).
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     locust_core::antigravity_usage::store_cached_usage_text(format!("Gemini: weekly window 67% left \u{b7} as of {at}"));
@@ -60,7 +71,7 @@ fn the_usage_dialog_shows_the_catalogs_antigravity_reading() {
 // through the window's usual setup (model-catalog.ts:642, index.ts:3367).
 #[test]
 fn job231_a_late_antigravity_answer_wakes_the_open_usage_dialog_without_a_press() {
-    let _turn = crate::invariants::lock(&ONE_READING);
+    if !isolated("job231_a_late_antigravity_answer_wakes_the_open_usage_dialog_without_a_press") { return }
     use locust_core::antigravity_usage::{AgyFound, UsageExecSpec, catalog_reading, late_usage_revision, usage_cache};
     use std::time::{Duration, Instant};
     let root = std::env::temp_dir().join(format!("locust-late-usage-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));

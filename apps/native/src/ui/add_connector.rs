@@ -92,33 +92,13 @@ impl Agents for Real {
     }
 }
 
-static AGENTS_IN_USE: std::sync::Mutex<Option<std::sync::Arc<dyn Agents>>> = std::sync::Mutex::new(None);
-
-/// Tests answer for the agents themselves; without that, a test never runs a real CLI (it finds none installed).
-/// One test at a time answers for the agents: the stand-in is the whole process's, so every test that sets it holds
-/// this while it runs (both test files share it).
-#[cfg(test)]
-pub(super) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
-pub(super) fn use_agents(agents: std::sync::Arc<dyn Agents>) {
-    *AGENTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = Some(agents);
-}
-
-fn agents() -> Option<std::sync::Arc<dyn Agents>> {
-    let held = AGENTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    #[cfg(test)]
-    return held;
-    #[cfg(not(test))]
-    Some(held.unwrap_or_else(|| std::sync::Arc::new(Real)))
-}
-
+/// A stand-in belongs only to the window which supplied it. Discovery,
+/// Add and Undo capture that same owner when they start a worker.
 fn agents_for(_form: &Form) -> Option<std::sync::Arc<dyn Agents>> {
     #[cfg(test)]
-    if let Some(host) = &_form.test_agents {
-        return Some(host.clone());
-    }
-    agents()
+    return _form.test_agents.clone();
+    #[cfg(not(test))]
+    Some(std::sync::Arc::new(Real))
 }
 
 /// Look for the installed agents off the window's thread, once.

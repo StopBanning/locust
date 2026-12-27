@@ -152,11 +152,9 @@ pub(super) fn request_copy(tx: &mut Tx, body: String) {
 
 /// The receipt can belong to a control whose source text is only read on press.
 pub(super) fn request_copy_for(tx: &mut Tx, body: String, key: String) {
-    let expected = body.clone();
-    tx.copy(body);
-    // Write is flushed before reads in Rune's clipboard worker; confirm what landed.
-    tx.read_clipboard(move |s: &mut State, content, tx| {
-        let ok = content.text() == expected;
+    // CopyButton.tsx:31–37 settles from this write's receipt. An old
+    // identical clipboard value does not prove that this write succeeded.
+    tx.copy_with_status(body, move |s: &mut State, ok, tx| {
         s.copy_feedback = Some(settle_copy_feedback(&key, ok, Instant::now()));
         let hold = copy_said(ok).1;
         tx.wake_after(hold);

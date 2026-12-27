@@ -217,3 +217,38 @@ fn job239_xml_tag_attributes_and_diff_headers_paint_the_actual_fences() {
         }
     }
 }
+
+// codeColors.ts:25–57 and :108–115: all 31 pinned named grammars reach
+// the production reply painter. This is a lexical witness per grammar,
+// not a claim that every TextMate scope in Shiki matches our scanner.
+#[test]
+fn job244_every_pinned_named_grammar_paints_one_representative_fence() {
+    let examples = [
+        ("typescript", "// note"), ("tsx", "// note"),
+        ("javascript", "// note"), ("jsx", "// note"),
+        ("json", "\"note\""), ("jsonc", "// note"),
+        ("python", "# note"), ("shellscript", "# note"),
+        ("powershell", "# note"), ("bat", "REM note"),
+        ("css", "/* note */"), ("html", "<!-- note -->"),
+        ("markdown", "# Note"), ("yaml", "# note"),
+        ("toml", "# note"), ("rust", "// note"),
+        ("go", "// note"), ("java", "// note"),
+        ("kotlin", "// note"), ("swift", "// note"),
+        ("c", "// note"), ("cpp", "// note"),
+        ("csharp", "// note"), ("ruby", "# note"),
+        ("php", "# note"), ("sql", "-- note"),
+        ("diff", "+note"), ("xml", "<!-- note -->"),
+        ("dockerfile", "# note"), ("ini", "; note"),
+        ("lua", "-- note"),
+    ];
+    for dark in [true, false] {
+        let plain = css_ink("foreground", dark);
+        let foreground = [plain.premul(1.0), plain.premul_srgb(1.0)];
+        for (grammar, line) in examples {
+            let glyphs = reply_code_glyphs(line, dark, false, grammar, FontSmoothing::default());
+            assert!(glyphs.iter().any(|got| !foreground.iter().any(|ink|
+                ink.iter().zip(got).all(|(w, g)| (w - g).abs() < 2e-3))),
+                "{grammar} fell back to plain text: {line:?}");
+        }
+    }
+}
