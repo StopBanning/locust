@@ -927,6 +927,20 @@ fn begin_room_rename(s: &mut State, tx: &mut Tx, room_id: &str) {
     tx.focus_key("room-rename-input");
 }
 
+// RoomScreen.tsx:886–898: Enter and blur finish the same edit.
+// Retire the editor before asking the worker, so blur after Return
+// (or a later input from the departing field) cannot submit it again.
+// Escape retires it without ever taking this road.
+fn finish_room_rename(s: &mut State, room_id: &str) {
+    if !s.rooms.renaming || !matches!(&s.rooms.active, RoomView::Room(id) if id == room_id) { return; }
+    let Some(room) = s.rooms.rooms.iter().find(|r| r.room_id == room_id) else { return };
+    let words = s.rooms.rename_draft.text.trim();
+    let changed = !words.is_empty() && words != room.name;
+    if changed && s.rooms.change_job.is_pending() { return; }
+    s.rooms.renaming = false;
+    if changed { submit_rename(s, room_id.to_owned()); }
+}
+
 pub(super) fn submit_rename(s: &mut State, room_id: String) {
     let Some(store) = s.data.clone() else {
         return;
@@ -1351,53 +1365,59 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline);
 
-    if s.rooms.renaming {
-        let rid_save = rid.clone();
-        header = header
-            .child(
-                text_input(&s.rooms.rename_draft, type_::BODY)
-                    .key("room-rename-input")
-                    .label("Room name")
-                    .single_line()
-                    .grow(1.0)
-                    .padding(6.0)
-                    .radius(crate::look::shape::ROOM_SCREEN_VIEW_ROOM_ROOM_RENAME_INPUT)
-                    .fill(p.field)
-                    .border(1.0, p.hairline)
-                    .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.rooms.rename_draft)
-                    .on_submit(move |s: &mut State, _| submit_rename(s, rid.clone())),
-            )
-            .child(
-                button(l, "Save", Tone::Active, false)
-                    .key("room-rename-save")
-                    .on_press(move |s: &mut State| submit_rename(s, rid_save.clone())),
-            )
-            .child(
-                button(l, "Cancel", Tone::Neutral, false)
-                    .key("room-rename-cancel")
-                    .on_press(|s: &mut State| s.rooms.renaming = false),
-            );
+    let member_names: Vec<String> = room.teammate_ids.iter()
+        .map(|id| roster_member_name(&s.teammates, id)).collect();
+    // RoomScreen.tsx:878–913: only the name becomes an editor; the
+    // room's members and header actions stay mounted. There is no
+    // second Save button beside it.
+    let title = if s.rooms.renaming {
+        let on_enter = rid.clone();
+        let on_blur = rid.clone();
+        let on_escape = rid.clone();
+        let style = rune::TextStyle::new(crate::look::type_::BOARD_SCREEN_TITLE_PX, 400.0);
+        text_input(&s.rooms.rename_draft, style)
+            .key("room-rename-input")
+            .label("Room name")
+            .single_line().w_full().min_w(0.0)
+            // shell.css:3328–3331, the screen-title size and 22ch maximum.
+            .max_w(rune::text::advance("0000000000000000000000", style))
+            .padding(6.0)
+            .radius(crate::look::shape::ROOM_SCREEN_VIEW_ROOM_ROOM_RENAME_INPUT)
+            .fill(p.field)
+            .border(1.0, p.hairline)
+            .color(p.text)
+            .on_edit(|s: &mut State| &mut s.rooms.rename_draft)
+            .on_submit(move |s: &mut State, tx| {
+                finish_room_rename(s, &on_enter);
+                if !s.rooms.renaming { tx.blur(); }
+            })
+            .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
+                if !focused { finish_room_rename(s, &on_blur); }
+            })
+            .on_input_key(move |s: &mut State, event, tx| {
+                if event.key != Key::Escape || !matches!(&s.rooms.active, RoomView::Room(id) if id == &on_escape) {
+                    return false;
+                }
+                s.rooms.renaming = false;
+                tx.blur();
+                true
+            })
     } else {
-        let member_names: Vec<String> = room
-            .teammate_ids
-            .iter()
-            .map(|id| roster_member_name(&s.teammates, id))
-            .collect();
         let title_id = rid.clone();
         let rename = move |s: &mut State, tx: &mut Tx| begin_room_rename(s, tx, &title_id);
         // .lc-room__name, shell.css:3305–3322: the plain name is
         // a button, underlined on hover without changing its resting ink.
         let underline = s.hover.is_open("room-name-underline").then(||
             rune::Span::new(0, room.name.len()).underline(p.text));
-        let title = text(room.name.clone())
+        text(room.name.clone())
             .key("room-name").font(rune::TextStyle::new(crate::look::type_::ROOM_TITLE_PX, 600.0)).color(p.text)
             .spans(underline.into_iter().collect::<Vec<_>>()).truncate().min_w(0.0)
             .role("button").label(room.name.clone()).help("Rename this room").focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
             .on_hover_change(|s: &mut State, over, _| s.hover.set("room-name-underline", over))
-            .on_press_tx(rename.clone()).on_key(crate::sidebar::enter_on_conversation_button(rename));
-        header = header
+            .on_press_tx(rename.clone()).on_key(crate::sidebar::enter_on_conversation_button(rename))
+    };
+    header = header
             .child(
                 col()
                     .grow(1.0)
@@ -1439,7 +1459,6 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                         s.rooms.confirming_remove = false;
                     }),
             );
-    }
 
     let mut root = col()
         .key(format!("room-view-{}", room.room_id))
