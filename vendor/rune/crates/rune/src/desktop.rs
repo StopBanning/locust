@@ -441,6 +441,7 @@ pub(crate) fn run(windows: Vec<AnyWindowSpec>, selected: usize, args: Args, acce
             dump: in_range && (args.out.is_some() || args.strip.is_some()) && (k - start_frame).is_multiple_of(args.every),
             video: in_range && has_video,
             snap: k == snap_frame && args.snap.is_some(),
+            traffic_lights: None,
         };
         let first_pixels = args.first_pixels && k == 0;
         let want_pixels = shot.dump || shot.video || shot.snap || first_pixels;

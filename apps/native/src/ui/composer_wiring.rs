@@ -299,6 +299,7 @@ pub(super) fn load_composer_store(s: &mut State) {
 // The app and its first-frame tests enter through the same persisted preference path.
 pub(super) fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
     let prefs = crate::workspace_settings::load_appearance_for_platform(store, platform);
+    s.settings_panel.view_zoom.set(crate::workspace_settings::load_view_zoom(store));
     crate::settings_panel::apply_theme(s, prefs.theme);
     s.settings_panel.look = prefs.look;
     s.settings_panel.glass_ground = prefs.glass_ground;
@@ -902,7 +903,7 @@ fn attachment_source(folder: &std::path::Path, path: &str) -> Option<(std::path:
 
 pub(super) fn save_pasted_image(s: &mut State, png: &[u8]) -> Option<String> {
     if png.len() > composer::MAX_PASTED_BYTES {
-        s.composer_note = Some("That image is too large to attach.".into());
+        s.composer_note = Some("That is too large to paste. Attach it with the + button instead.".into());
         return None;
     }
     let store = s.data.as_ref()?;

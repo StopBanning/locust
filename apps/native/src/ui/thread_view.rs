@@ -431,6 +431,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // mounts the workroom actions (even after it settles); history or a run
         // owned by another conversation does not. Terminal and Browser are
         // title-bar controls instead while no run is held (App.tsx:9379–9380).
+        let stacked_header = cx.is_some_and(|cx| cx.view_zoom()>1.0
+            && cx.layout_with("thread-header", |r| r[2]<380.0).unwrap_or(false));
         let actions = (crate::pages::is(s, crate::pages::Page::Conversation)
             && terminal_panel::has_shown_run(s)).then(|| {
             // App.tsx:10341–10454; shell.css:15847–15862: gaps only between
@@ -468,6 +470,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .tab_index(1)
             .disabled(composer_running(s) && has_queued)
             .placeholder(placeholder, p.muted)
+            // shell.css:8765 `field-sizing: content`: a hint that wraps in a narrow box is shown whole.
+            .fits_placeholder()
             .color(p.text)
             .w_full()
             // One line is as tall as the send circle (Electron: a 16-point line and 12 above and below, the send's 40).
@@ -615,6 +619,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // takes its cue from the actual box when Terminal (or another pane)
         // leaves less room. A wide window can still hold a narrow composer.
         let narrow = cx.and_then(|cx| cx.layout_with("composer-box", |r| r[2] <= 480.0)).unwrap_or(false);
+        // Narrower than any pane leaves it at full size: only a window zoomed in gets here.
+        let tight = narrow && cx.and_then(|cx| cx.layout_with("composer-box", |r| r[2] <= 320.0)).unwrap_or(false);
         let shown = if no_agent { "No AI agent" } else { base_name.as_str() };
         let (runtime_word, model_word) = if model == locust_core::models::ACCOUNT_DEFAULT && active_account.is_none() {
             shown.split_once(" / ").map_or((None, shown), |(runtime, model)| (Some(runtime), model))
@@ -1224,9 +1230,19 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if comparing_slots {
             right = right.shrink();
         }
+        let mut under = row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0);
+        // Cmd and + in a small window leave a box where the two groups do not fit side by side. The second one then goes
+        // under the first, still at the right (as shell.css:9014-9037 has it for the buttons in the box), and never over it.
+        let stack_footer = tight && !comparing_slots && cx.is_some_and(|cx|cx.view_zoom()>1.0);
+        if tight && !comparing_slots {
+            under = under.flex_wrap();
+            right = if stack_footer {right.w_full().justify_end()} else {right.grow_from_content(1.0).justify_end()};
+        }
         // shell.css:25125–25140: the under-box row has 8px side insets and two groups with 2px between controls.
-        row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0)
-            .child(row().center_y().min_w(0.0).shrink().gap(2.0)
+        let left = row().center_y().min_w(0.0).shrink().gap(2.0);
+        let left = if stack_footer { left.w_full().flex_wrap() } else { left };
+        under
+            .child(left
                 .child(crate::compare_view::composer_mode_chip(s, &l))
                 .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))
                 .child(
@@ -1481,8 +1497,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children((!start_screen_shown(s)).then(|| {
                 let owner = shown_header_owner(s, teammate);
                 // Workroom header box: Electron shell.css:569–579; --lc-space-5 is 12px (tokens.css:577).
-                row()
-                    .key("thread-header")
+                let identity = row()
                     .w_full()
                     .h(60.0)
                     .px(20.0)
@@ -1516,13 +1531,24 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         crate::look::faces::face(s.image_cache.as_deref(), LEDGER_TARGET, "", Some(&plain), 32.0, s.settings_panel.settings.terminal_faces, &l)
                             .key("thread-header-plain-face")
                     })
-                    .child(conversation_header_identity(s, teammate, owner, &l, cx))
-                    .children(actions)
+                    .child(conversation_header_identity(s, teammate, owner, &l, cx));
+                if stacked_header && actions.is_some() {
+                    col().key("thread-header").w_full()
+                        .child(identity)
+                        .children(actions.map(|a|a.w_full().scroll_x().px(20.0)))
+                } else {
+                    identity.key("thread-header").children(actions)
+                }
             }))
             .children(crate::exchange_strip::view_in(s, p, cx))
             .children(compare_view::kept_in_conversation(s, p))
             .child(transcript_box)
-            .child(terminal_panel::commands(s, p))
+            .child(if let Some(cap)=cx.filter(|cx|cx.view_zoom()>1.0)
+                .and_then(|cx|Some((cx.layout_with("app-panes",|r|r[3])?
+                    -cx.layout_with("thread-header",|r|r[3]).unwrap_or(0.0)
+                    -cx.layout_with("composer-column",|r|r[3])?-40.0).max(24.0))) {
+                terminal_panel::commands_with_cap(s,p,Some(cap))
+            } else {terminal_panel::commands(s,p)})
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .children(crate::row_notices::view(s, p))
             .children(keychain_note())
@@ -3125,17 +3151,13 @@ pub(crate) fn conversation_folders(s: &State, teammate: Option<&Teammate>) -> (n
     };
     let turns = s.ledger.as_ref().map_or((0, false), |pane| (pane.snapshot.turn_metas.len(), pane.snapshot.running));
     let key = (store.root().to_path_buf(), mate.folder.clone(), s.home.folder_path.clone(), recorded.clone(), turns);
-    if let Some(known) = RUN_FOLDERS.with(|m| m.borrow().get(&key).cloned()) {
+    if let Some(known) = RUN_FOLDERS.with(|m| m.borrow_mut().get(&key).cloned()) {
         return known;
     }
     let choose = |recorded: Option<&str>| native::run_folder_choice(store, store.electron(), mate, None, recorded).unwrap_or_else(|_| open());
     let chosen = (choose(recorded.as_deref()), choose(None));
     RUN_FOLDERS.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() >= 64 {
-            m.clear();
-        }
-        m.insert(key, chosen.clone());
+        m.borrow_mut().insert(key, chosen.clone());
     });
     chosen
 }
@@ -3190,8 +3212,8 @@ pub(crate) fn forget_run_folders() {
 thread_local! {
     /// Choices already made, so a frame reads no file: keyed by what the window holds that the choice reads (the
     /// files it reads are seen again on focus, when a send is refused, and when a turn starts or ends).
-    static RUN_FOLDERS: std::cell::RefCell<std::collections::HashMap<RunFolderKey, (native::RunFolder, native::RunFolder)>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static RUN_FOLDERS: std::cell::RefCell<locust_core::recent_cache::RecentCache<RunFolderKey, (native::RunFolder, native::RunFolder)>> =
+        std::cell::RefCell::new(locust_core::recent_cache::RecentCache::new(64));
 }
 
 /// The chip's folder, and the runner's refusal when it would refuse (said on hover, the name in the warning tone).

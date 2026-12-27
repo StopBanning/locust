@@ -146,6 +146,10 @@ pub const REPLY_HEADING_1: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.15, 600.
 pub const REPLY_HEADING_2: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.05, 600.0).lh(REPLY_BASE_PX * 1.05 * 1.3);
 pub const REPLY_HEADING_3: TextStyle = TextStyle::new(REPLY_BASE_PX, 600.0).lh(REPLY_BASE_PX * 1.3);
 
+/// A reply's three title sizes over its words: Claude's own second and third (1.375em and 1.125em), and a first one step
+/// up. Electron's are 1.15, 1.05 and 1em, the third in grey: beside bold words a title was the quietest line of the reply.
+pub const REPLY_TITLE_EMS: [f32; 3] = [1.5, 1.375, 1.125];
+
 /// A heading inside a reply scales with the chosen paragraph size.
 pub fn reply_heading(reply_size: &str, em: f32) -> TextStyle {
     let size = prose_px(reply_size) * em;
@@ -186,6 +190,12 @@ pub const MONO_ASCENT_EM: f32 = 1.005;
 /// ascent line. The marker font is `REPLY_LIST_MARKER`, Geist Mono at `--lc-text-mono-caption` (11.5px, an ascent of
 /// 12): a dot 4 across whose bottom is 2 above the baseline.
 pub const REPLY_LIST_BULLET: [f32; 2] = disc_marker(REPLY_LIST_MARKER.size * MONO_ASCENT_EM);
+
+/// A reply's own list marks, as Claude draws them (`li::marker { color: currentColor }`, in the item's own face): Chromium's
+/// disc for the reply face, Figtree (an ascent of 950 of its 1000 units), at the reply's size: 5 across at 16.
+pub fn reply_bullet(reply_size: &str) -> [f32; 2] {
+    disc_marker(prose_px(reply_size) * 0.95)
+}
 
 /// The stopped receipt's default outside disc, in the item's own mono face
 /// (CancellationCard.tsx:91–97,124–130; shell.css:54–56,2826–2836,15331–15337).
@@ -440,7 +450,18 @@ pub const WORKING_SHIMMER_PX: f32 = 14.0;
 pub const WORKING_SPARK_GLYPH_PX: f32 = 13.0;
 pub const WORKING_SPARK: TextStyle = TextStyle::new(WORKING_SPARK_GLYPH_PX, 400.0)
     .lh(WORKING_SPARK_GLYPH_PX)
-    .family(rune::Family::Named("Segoe UI Symbol, Apple Symbols, Noto Sans Symbols 2, DejaVu Sans, sans-serif"));
+    .family(rune::Family::Named(SYMBOL_FACES));
+/// `--lc-font-symbol`. Asking for a family that is not loaded makes the window read every font the computer has, a
+/// quarter of a second or more, so a Mac's list leaves out the other systems' families.
+#[cfg(target_os = "macos")]
+const SYMBOL_FACES: &str = "Apple Symbols, sans-serif";
+#[cfg(not(target_os = "macos"))]
+const SYMBOL_FACES: &str = "Segoe UI Symbol, Apple Symbols, Noto Sans Symbols 2, DejaVu Sans, sans-serif";
+/// A keycap's face, `system-ui, -apple-system, 'Segoe UI'` (shell.css:25270–25285): neither named family is a Mac's.
+#[cfg(target_os = "macos")]
+pub const KEYCAP_FACES: &str = "system-ui, ui-sans-serif";
+#[cfg(not(target_os = "macos"))]
+pub const KEYCAP_FACES: &str = "system-ui, -apple-system, Segoe UI";
 
 /// Native math renderer sizes, retained for display and inline layout respectively.
 pub const DISPLAY_MATH_PX: f32 = 22.0;

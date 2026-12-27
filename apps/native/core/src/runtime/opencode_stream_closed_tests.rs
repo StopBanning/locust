@@ -27,6 +27,7 @@ const SESSION: &str = "ses_dropped";
 const SERVER: &str = r#"
 import base64, json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 S = json.load(open('script.json'))
 SESSION = 'ses_dropped'
 auth = 'Basic ' + base64.b64encode(('opencode:' + os.environ.get('OPENCODE_SERVER_PASSWORD', '')).encode()).decode()

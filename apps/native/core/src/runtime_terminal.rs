@@ -707,6 +707,17 @@ pub struct CatchUpFacts<'a> {
     pub reader: &'a TranscriptReader,
 }
 
+// Test-only seam in the actual worker, between its durable import and
+// its independent owner write. Limit it to the test's own temporary store.
+#[cfg(any(test, feature = "test-hooks"))]
+type AfterTerminalLedger = (std::path::PathBuf, Box<dyn FnOnce(&str) + Send>);
+#[cfg(any(test, feature = "test-hooks"))]
+static AFTER_TERMINAL_LEDGER: std::sync::Mutex<Option<AfterTerminalLedger>> = std::sync::Mutex::new(None);
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn after_terminal_ledger_for_test(store: &crate::store::Store, f: impl FnOnce(&str) + Send + 'static) {
+    *crate::invariants::lock(&AFTER_TERMINAL_LEDGER) = Some((store.root().to_path_buf(), Box::new(f)));
+}
+
 /// One catch-up at a time (`createTerminalCatchUp`): two asked at once must not both bring the same exchanges back.
 static CATCHING_UP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -866,6 +877,14 @@ fn persist(
         .map_err(|e| e.to_string())?;
         imports[id] = serde_json::json!({"through":e.finished});
         store.save_json("terminal-imports.json", &imports)?;
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            let hook = {
+                let mut held = crate::invariants::lock(&AFTER_TERMINAL_LEDGER);
+                if held.as_ref().is_some_and(|(root, _)| root == store.root()) { held.take() } else { None }
+            };
+            if let Some((_, after)) = hook { after(&mission); }
+        }
         // Whose it is (`ownerOf` / `assign`): the conversation's teammate, so the turn is drawn as theirs.
         if let Some(owner) = owner
             && crate::people::assign_mission(store, owner, &mission).is_ok()

@@ -190,6 +190,33 @@ fn a_press_puts_the_reply_on_the_clipboard_and_then_says_copied() {
     assert_eq!(info(&rt, "copy").help.as_deref(), Some("Copied"));
 }
 
+// CopyButton.tsx:31–37,44–50: an unsuccessful attempted write is a
+// refusal even when the old clipboard happens to contain these words.
+#[test]
+fn job244_a_refused_reply_copy_does_not_claim_a_matching_old_clipboard() {
+    let mut rt = drawn(None);
+    let board = rune::clipboard::memory();
+    board.set_text(BODY);
+    board.fail_writes(Some("fixture: write refused"));
+    rt.use_clipboard(&board);
+    let press = |rt: &mut rune::Runtime<State>| {
+        let (x, y) = rt.find("copy").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 { rt.frame(1.0 / 60.0); }
+    };
+    press(&mut rt);
+    assert_eq!(board.text().as_deref().map(String::as_str), Some(BODY));
+    assert_eq!(info(&rt, "copy").label.as_deref(), Some("Copy this reply"));
+    assert_eq!(info(&rt, "copy").help.as_deref(), Some(CLIPBOARD_REFUSED));
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Not copied")));
+    board.fail_writes(None);
+    press(&mut rt);
+    assert_eq!(info(&rt, "copy").label.as_deref(), Some("Copied this reply"));
+    assert_eq!(info(&rt, "copy").help.as_deref(), Some("Copied"));
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("Copied")));
+}
+
 #[test]
 fn the_copy_verb_changes_but_keeps_the_electron_reply_subject() {
     // case: CopyButton.tsx:44 and Thread.tsx:343,688 — the copied subject remains "this reply".

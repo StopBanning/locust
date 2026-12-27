@@ -4,7 +4,13 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Experimental; latch once for the process, before the first runtime/renderer uses it.
+pub(crate) fn regional_uploads() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("RUNE_REGIONAL_ATLAS_UPLOAD").is_some_and(|v| v == "1"))
+}
 
 pub const IMAGE_ATLAS_SIZE: u32 = 1024;
 
@@ -225,6 +231,12 @@ pub struct ImagePage {
     pub data: Vec<u8>,
     /// Rows `[y0, y1)` changed since the last upload.
     pub dirty: Option<(u32, u32)>,
+    // None means the row receipt has no complete regional proof (or the switch is off).
+    regions: Option<Vec<[u32; 4]>>,
+    // Whether a complete upload has established that all CPU/GPU texels agree.
+    // A page may be replaced at the same index across CPU frames without a GPU look.
+    regional_base: bool,
+    regional: bool,
     shelf_x: u32,
     shelf_y: u32,
     shelf_h: u32,
@@ -232,6 +244,16 @@ pub struct ImagePage {
     shown: bool,
     /// Drawn from in this frame so far; only ever set until the frame ends.
     touched: bool,
+}
+
+/// RGBA8 copies are padded to the GPU buffer-to-texture alignment.
+fn upload_bytes([_, _, w, h]: [u32; 4]) -> u64 {
+    (u64::from(w) * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64) * u64::from(h)
+}
+
+pub(crate) enum ImageUpload {
+    Rows([u32; 4]),
+    Regions(Vec<[u32; 4]>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,16 +264,23 @@ pub struct Placed {
 }
 
 /// Streaming buffers keep one slot. Static images keep a slot per sampled mip level.
-#[derive(Default)]
 pub struct ImageAtlas {
     pub pages: Vec<ImagePage>,
     slots: HashMap<(u64, usize), Slot>,
+    regional: bool,
     /// Frames copied in so far, so the idle meter sees new pixels in a slot it already drew.
     #[cfg(debug_assertions)]
     pub(crate) copies: u64,
 }
 
+impl Default for ImageAtlas {
+    fn default() -> Self { Self::with_regional(regional_uploads()) }
+}
+
 impl ImageAtlas {
+    pub(crate) fn with_regional(regional: bool) -> Self {
+        Self { pages: Vec::new(), slots: HashMap::new(), regional, #[cfg(debug_assertions)] copies: 0 }
+    }
     /// The atlas origin and size of `pixels`, copying a new frame in when it changed. None while
     /// it's empty or doesn't fit.
     pub fn place(&mut self, pixels: &Pixels, drawn: [f32; 2]) -> Option<Placed> {
@@ -294,8 +323,7 @@ impl ImageAtlas {
                 let src = line * w as usize * 4;
                 page.data[dst..dst + w as usize * 4].copy_from_slice(&bytes[src..src + w as usize * 4]);
             }
-            let (y0, y1) = (slot.y, slot.y + h);
-            page.dirty = Some(page.dirty.map_or((y0, y1), |(a, b)| (a.min(y0), b.max(y1))));
+            page.record_upload([slot.x, slot.y, w, h]);
         }
         Some(Placed { rect: [slot.x, slot.y, w, h], page: slot.page, premultiplied: frame.mips.is_some() })
     }
@@ -313,7 +341,9 @@ impl ImageAtlas {
             page.shown = std::mem::take(&mut page.touched);
             if !self.slots.values().any(|slot| slot.page == i) {
                 (page.shelf_x, page.shelf_y, page.shelf_h) = (0, 0, 0);
+                if page.dirty.is_some() { page.regional_base = false; }
                 page.dirty = None;
+                page.regions = None;
                 if page.width > IMAGE_ATLAS_SIZE || page.height > IMAGE_ATLAS_SIZE {
                     page.data = Vec::new();
                 }
@@ -325,12 +355,12 @@ impl ImageAtlas {
 
     /// Marks every row for upload (a new texture).
     pub fn invalidate(&mut self) {
-        for page in &mut self.pages { page.dirty = Some((0, page.height)); }
+        for page in &mut self.pages { page.invalidate_upload(); }
     }
 
     fn allocate(&mut self, w: u32, h: u32) -> (usize, u32, u32) {
         for (i, page) in self.pages.iter_mut().enumerate() {
-            if page.data.is_empty() { *page = ImagePage::new(w, h); }
+            if page.data.is_empty() { *page = ImagePage::new(w, h, self.regional); }
             if let Some((x, y)) = page.allocate(w, h) { return (i, x, y); }
         }
         // Full: start over a shelf page that showed nothing last frame or yet this one. A page
@@ -344,7 +374,7 @@ impl ImageAtlas {
             let (x, y) = page.allocate(w, h).unwrap();
             return (i, x, y);
         }
-        let mut page = ImagePage::new(w, h);
+        let mut page = ImagePage::new(w, h, self.regional);
         let (x, y) = page.allocate(w, h).unwrap();
         self.pages.push(page);
         (self.pages.len() - 1, x, y)
@@ -352,11 +382,64 @@ impl ImageAtlas {
 }
 
 impl ImagePage {
-    fn new(w: u32, h: u32) -> Self {
+    fn new(w: u32, h: u32, regional: bool) -> Self {
         let (width, height) = if w > IMAGE_ATLAS_SIZE || h > IMAGE_ATLAS_SIZE { (w, h) }
             else { (IMAGE_ATLAS_SIZE, IMAGE_ATLAS_SIZE) };
         Self { width, height, data: vec![0; width as usize * height as usize * 4],
-            dirty: None, shelf_x: 0, shelf_y: 0, shelf_h: 0, shown: false, touched: false }
+            dirty: None, regions: None, regional_base: false, regional, shelf_x: 0, shelf_y: 0, shelf_h: 0, shown: false, touched: false }
+    }
+
+    /// Rows remain the authoritative receipt. A bounded list is only supplementary evidence;
+    /// a missing/incomplete list, invalidation or too many writes falls back to rows.
+    fn record_upload(&mut self, rect: [u32; 4]) {
+        let [_, y, _, h] = rect;
+        if self.regional && self.regional_base {
+            if self.dirty.is_none() { self.regions = Some(Vec::new()); }
+            if let Some(regions) = &mut self.regions {
+                if !regions.contains(&rect) {
+                    if regions.len() == 64 { self.regions = None; }
+                    else { regions.push(rect); }
+                }
+            }
+        }
+        self.dirty = Some(self.dirty.map_or((y, y + h), |(a, b)| (a.min(y), b.max(y + h))));
+    }
+
+    pub(crate) fn invalidate_upload(&mut self) {
+        self.dirty = Some((0, self.height));
+        self.regions = None;
+    }
+
+    /// The very same planner used by the renderer and the CPU mirror tests. Rows are preferred
+    /// on ties; a bounding box beats separate regions on equal payload (fewer commands).
+    pub(crate) fn take_upload(&mut self, regional: bool) -> Option<ImageUpload> {
+        let regions = self.regions.take();
+        let (y0, y1) = self.dirty.take()?;
+        if y1 <= y0 { return None; } // The old write_rows ignored empty ranges.
+        let rows = [0, y0, self.width, y1 - y0];
+        let row_upload = ImageUpload::Rows(rows);
+        if !regional || !self.regional { return Some(row_upload); }
+        if !self.regional_base {
+            // Match legacy rows until a full upload has established the baseline. In
+            // particular, a skipped presentation may have discarded other dirty rows.
+            self.regional_base = y0 == 0 && y1 == self.height;
+            return Some(row_upload);
+        }
+        let Some(mut rects) = regions.filter(|r| !r.is_empty()) else { return Some(row_upload); };
+        let min_x = rects.iter().map(|r| r[0]).min().unwrap();
+        let min_y = rects.iter().map(|r| r[1]).min().unwrap();
+        let max_x = rects.iter().map(|r| r[0] + r[2]).max().unwrap();
+        let max_y = rects.iter().map(|r| r[1] + r[3]).max().unwrap();
+        if min_y != y0 || max_y != y1 || max_x > self.width || max_y > self.height {
+            return Some(row_upload);
+        }
+        let bbox = [min_x, min_y, max_x - min_x, max_y - min_y];
+        let row_cost = upload_bytes(rows);
+        let box_cost = upload_bytes(bbox);
+        let rect_cost: u64 = rects.iter().copied().map(upload_bytes).sum();
+        if row_cost <= box_cost.min(rect_cost) { return Some(row_upload); }
+        if box_cost <= rect_cost { rects.clear(); rects.push(bbox); }
+        Some(ImageUpload::Regions(rects))
     }
 
     fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
@@ -801,3 +884,6 @@ mod tests {
         assert_eq!(atlas.pages.len(), 1, "the first page keeps its images");
     }
 }
+
+#[cfg(test)]
+mod regional_tests;

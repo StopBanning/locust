@@ -926,3 +926,66 @@ fn going_home_turns_off_the_last_teammate_face_while_the_turn_keeps_running() {
     assert!(!rt.state.stopping.is_pending() && rt.state.stopping_turn.is_none(), "Home leaves the running turn alone");
     assert_ne!(info(&rt, &key).fill, selected, "Home clears the painted selection");
 }
+
+// Sidebar.tsx:1168–1179 and 1183–1205 — six ordinary wide-place buttons.
+// tokens.css:1007–1015: a keyboard-only 2px border 2px outside the element.
+// The optional rows have held synthetic receipts; touching them would
+// invoke a provider in a real window, so this test tabs through them only.
+#[inline(never)]
+fn job243_wide_places_state()->State{
+    let mut s=with_background();
+    s.layout_pref="wide".into();
+    s.browser.initialized=true;
+    let mut first=comparison("cmp_job243_first","m_a","m_b");
+    first.reruns=vec!["cmp_job243_again".into()];
+    let mut again=comparison("cmp_job243_again","m_a2","m_b2");
+    again.rerun_of=Some("cmp_job243_first".into());
+    s.compare.compares=vec![first,again];
+    s.cloud.codex.tasks.push(locust_core::cloud_tasks::CloudTask {
+        task_id:"task_job243_fixture".into(),url:"https://chatgpt.com/codex/tasks/task_job243_fixture".into(),
+        runtime:"codex".into(),repo:"fixture/widgets".into(),branch:None,prompt:"Sample page".into(),
+        folder:"/tmp/fixture".into(),created_at:AT.into(),teammate_id:None,
+        status:locust_core::cloud_tasks::CloudStatus{state:locust_core::cloud_tasks::CloudState::Pending,title:None,added:None,removed:None,files:None},
+        applied_at:None,
+    });
+    s
+}
+
+#[inline(never)]
+fn job243_wide_places_window()->Box<Runtime<State>>{
+    let mut rt=Box::new(Runtime::with_text(job243_wide_places_state(),crate::view,(1400.,1000.),Env::new(true,1.),fonts()));
+    rt.on_key=Some(crate::on_key);
+    rt.frame(0.0);
+    rt
+}
+#[test]
+fn job243_c2_task14_all_wide_places_have_actual_keyboard_focus_and_ring(){
+    let mut rt=job243_wide_places_window();
+    let places=[
+        ("sidebar-place-conversations","Conversations",Some(crate::pages::Page::Missions)),
+        ("sidebar-place-rooms","Rooms",Some(crate::pages::Page::Rooms)),
+        ("sidebar-place-routines","Routines",Some(crate::pages::Page::Routines)),
+        ("sidebar-place-cloud-tasks","Cloud tasks",None),
+        ("sidebar-place-background","In the background",None),
+        ("sidebar-place-benchmarks","Benchmarks",None),
+    ];
+    for (key,label,page) in places{
+        for _ in 0..160 {
+            if info(&rt,key).focused{break}
+            rt.key(rune::Key::Tab.into());rt.frame(0.016);
+        }
+        let e=info(&rt,key);
+        assert!(e.focused&&e.focus_visible,"{label} must have the keyboard");
+        assert_eq!(e.role,"button");
+        assert_eq!(e.label.as_deref(),Some(label));
+        let bounds=[e.rect[0].round()-4.,e.rect[1].round()-4.,e.rect[2].round()+8.,e.rect[3].round()+8.];
+        let ink=crate::look::tokens(true).color("focus-ring").premul(1.);
+        assert!(rt.instances.iter().any(|i|(i.params[0]-2.).abs()<0.01
+            &&i.border.iter().zip(ink).all(|(a,b)|(a-b).abs()<0.001)
+            &&i.rect.iter().zip(bounds).all(|(a,b)|(a-b).abs()<1.01)),"{label} paints Electron's actual focus ring");
+        if let Some(page)=page{
+            rt.key(rune::Key::Text(" ".into()).into());rt.frame(0.016);
+            assert!(crate::pages::is(&rt.state,page),"{label} takes the real keyboard press");
+        }
+    }
+}

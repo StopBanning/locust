@@ -73,7 +73,9 @@ fn the_generated_agent_line_takes_fake_credentials_out_of_its_process() {
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::Command;
     // Fake local process. No real environment, gh, network, git or agent is used.
-    let folder = std::env::temp_dir().join(format!("locust-guard-fixture-{}", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let folder = std::env::temp_dir().join(format!("locust-guard-fixture-{}-{}", std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir(&folder).unwrap();
     let cleanup = GuardDirectory(folder.clone());
     let program = folder.join("fake-agent");
@@ -93,12 +95,15 @@ printf 'fixture saw no credentials\n'
     .unwrap();
     file.set_permissions(std::fs::Permissions::from_mode(0o700))
         .unwrap();
-    drop(file);
+    file.flush().unwrap();
+    // This script is the synthetic observer of the guard's environment, not
+    // the executable under test. Keep its writable descriptor so Linux
+    // proves the interpreter route survives an inherited writer.
     let ordinary_fixture_input = "offline-fixture-token";
     let line = agent_line(
         folder.to_str().unwrap(),
-        program.to_str().unwrap(),
-        &strings(&["fixture arg"]),
+        "/bin/sh",
+        &strings(&[program.to_str().unwrap(), "fixture arg"]),
         &[("OPENCODE_CONFIG_CONTENT".into(), CONFIG.into())],
     )
     .unwrap();
@@ -129,6 +134,7 @@ printf 'fixture saw no credentials\n'
     );
     assert_eq!(output.stdout, b"fixture saw no credentials\n");
     assert!(output.stderr.is_empty());
+    drop(file);
     drop(cleanup);
 }
 

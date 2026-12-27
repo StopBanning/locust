@@ -692,16 +692,16 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
             None => std::path::PathBuf::from(path),
         };
         let roots: Vec<std::path::PathBuf> = folder.iter().map(std::path::PathBuf::from).collect();
-        if !roots.is_empty() && !crate::file_menu::inside_on_disk(&file, &roots) { return; }
+        if !roots.is_empty() && !crate::file_menu::inside_on_disk(&file, &roots) {
+            return refuse_foot_copy(s, tx, key, UNREACHABLE_FILE);
+        }
         file
     };
+    // ActivityCard.tsx:65–75,630–633 and CopyButton.tsx:31–50:
+    // the row owns the receipt, not the words read from the file.
     match locust_core::text_files::read_for_copy(path, &file) {
-        Ok(text) => crate::reply_actions::request_copy(tx, text),
-        Err(why) if authority.column.is_some()||authority.beside.is_some() => refuse_foot_copy(s, tx, key, &why),
-        Err(why) => {
-            s.status = why;
-            s.status_tone = StatusTone::Amber;
-        }
+        Ok(text) => crate::reply_actions::request_copy_for(tx, text, key.to_owned()),
+        Err(why) => refuse_foot_copy(s, tx, key, &why),
     }
 }
 
@@ -801,7 +801,8 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
     let mut rows = col().w_full().gap(4.0);
     for entry in files {
         let key = format!("{scope}/{}", entry.key);
-        let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s) || default == Some(entry.key.as_str()));
+        let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s) || (default == Some(entry.key.as_str())
+            && !authority.column.as_ref().is_some_and(|column| column.page_is_pinned(&entry.file.path))));
         // ActivityCard.tsx: "large" when it is, and counts only when they are the change's own (fileRowCounts).
         let mut label = format!("{} {}", entry.file.path, entry.file.status);
         if entry.large { label.push_str(" · large"); }

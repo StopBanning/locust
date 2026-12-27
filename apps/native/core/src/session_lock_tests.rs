@@ -414,6 +414,36 @@ fn a_panicking_beat_does_not_kill_the_beater_loop_or_weaken_lost_locks() {
     ha.release();
 }
 
+/// Both passes used to find the lock due, and the second wrote over whatever stood there by then.
+#[test]
+fn two_passes_at_once_beat_a_due_lock_once() {
+    let r = root();
+    let now = Arc::new(AtomicI64::new(T0));
+    let beats = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = beats.clone();
+    let s = Seams {
+        app: App::Native,
+        before_beat_write: Some(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        })),
+        ..clock(&seams(&r.0), &now)
+    };
+    let Take::Held(h) = take(&s, RUNTIME, SESSION, "mission_a") else { panic!("not held") };
+    now.store(T0 + BEAT_MS, Ordering::SeqCst);
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                start.wait();
+                beater::beat_list(std::slice::from_ref(&h.inner));
+            });
+        }
+    });
+    assert_eq!(beats.load(Ordering::SeqCst), 1);
+    assert_eq!(on_disk(&s).beat_at.as_deref(), Some(iso(T0 + BEAT_MS).as_str()));
+}
+
 #[test]
 fn beat_due_keeps_beating_other_locks_in_the_same_pass_after_a_panic() {
     let ra = root();

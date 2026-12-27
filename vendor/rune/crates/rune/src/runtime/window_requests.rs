@@ -35,7 +35,7 @@ impl<S: 'static> Runtime<S> {
         // Only a macOS window and headless runs move the frame on a spring.
         if !jump && self.window_resting && (cfg!(target_os = "macos") || self.wall_start.is_none()) { self.fit_hold = true; }
         let request = crate::window::frame::FrameRequest {
-            size: Some((self.viewport.0, height)), animate: !jump,
+            size: Some((self.window_viewport().0, height * self.view_zoom)), animate: !jump,
             spring: (!jump).then(|| tx.motion.unwrap_or(motion::DEFAULT)), center: false,
         };
         self.window_frame = Some(self.window_frame.unwrap_or_default().merge(request));
@@ -47,6 +47,6 @@ impl<S: 'static> Runtime<S> {
         let measured = self.measure_pass(&Tx::default(), false);
         let height = measured.nodes.first().map_or(self.viewport.1, |root| root.local.h);
         self.discard_measured(measured);
-        height.ceil_to(self.env.scale).max(1.0)
+        height.ceil_to(self.env.scale).max(1.0) * self.view_zoom
     }
 }

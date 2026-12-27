@@ -2440,6 +2440,8 @@ fn home_team_card(
         .label(format!("{}: look now", mate.name))
         .help(if looking { "Looking…" } else { "Look now" })
         .key("scout-look-now")
+        // HomeTeam.tsx:187–190 and shell.css:7384–7392: a separate keyboard button, not a decorative eye.
+        .focusable(!looking).focus_ring(2.0, 1.0, l.c("lime-border-strong"))
         .child(crate::look::controls::glyph(l, &crate::look::icons::EYE, 13.0, Some(muted)));
     if looking {
         eye = eye.opacity(0.5).disabled(true);
@@ -3335,6 +3337,7 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &
             .list(20.0, l.t.px("space-2"))
             .list_markers_outside(true)
             .list_marker_font(type_::REPLY_LIST_MARKER)
+            .inline_code_text(l.c("text-secondary"))
             .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
             .block_flow(rune_kit::markdown::BlockFlow {
                 para: [body.size; 2],

@@ -314,3 +314,165 @@ fn job231_d_kept_skill_has_the_dot_tag_not_a_code_pill() {
         assert!((words.target[0]-dot.target[0]-12.0).abs()<0.5);
     }
 }
+
+// SkillsFromGitHub.tsx:108–113, 159–172, 215–221, 265–281:
+// looking alone does not lend a skill; Keep and a later confirmed Remove
+// change the actual copy prepared for the next turn, even after reopening.
+#[inline(never)]
+fn job247_skills_window(store: &crate::store::Store) -> (Box<Runtime<State>>, std::sync::mpsc::Receiver<()>) {
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    s.data = Some(store.clone());
+    s.skills_from_github.client = Some(Arc::new(Pack));
+    s.skills_from_github.remove_clock = Some(std::time::Instant::now());
+    let (wake, heard) = std::sync::mpsc::channel();
+    s.skills_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    reload(&mut s);
+    wait_for_skill_list_test(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(SettingsPageId::Teammates);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Box::new(Runtime::with_text(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0), fonts));
+    rt.frame(0.0);
+    (rt, heard)
+}
+
+fn job247_skills_answer(rt: &mut Runtime<State>, wake: &std::sync::mpsc::Receiver<()>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.skills_from_github.busy.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.skills_from_github.busy.is_some() {
+            assert!(std::time::Instant::now() < until, "skill action receipt did not land");
+            let _ = wake.recv_timeout(std::time::Duration::from_millis(20));
+        }
+    }
+    wait_for_skill_list_test(&mut rt.state);
+    rt.invalidate();
+    for _ in 0..20 { rt.frame(0.05); }
+}
+
+#[test]
+fn job247_skill_look_keep_cancel_remove_and_reopen_change_only_the_next_turns_copies() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = Temp(std::env::temp_dir().join(format!("locust-job247-skill-{}-{}", std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+    let store = crate::store::Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let scratch = root.0.join("copies");
+    let copies = || locust_core::skills::prepare_run(&scratch, &locust_core::skills::sources_for_store(&store, "tm_fixture"));
+    let (mut rt, wake) = job247_skills_window(&store);
+    click(&mut rt, "skills-pack-mattpocock/skills");
+    job247_skills_answer(&mut rt, &wake);
+    assert!(words(&rt).contains("Keep 1 skill"));
+    assert!(copies().is_none());
+    click(&mut rt, "skills-keep");
+    job247_skills_answer(&mut rt, &wake);
+    let kept = SkillLibrary::for_store(&store, Box::new(Offline)).list();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].source, "mattpocock/skills");
+    let running_copy = copies().expect("the next turn gets the kept skill");
+    assert_eq!(running_copy.skills, ["review"]);
+    let old_script = running_copy.skills_dir.join("review/scripts/check.py");
+    assert_eq!(std::fs::read_to_string(&old_script).unwrap(), "print(1)");
+    drop(rt);
+
+    let (mut fresh, wake) = job247_skills_window(&store);
+    let remove = "skills-remove-mattpocock/skills";
+    assert!(fresh.find(remove).is_some(), "a fresh Settings window shows the durable pack");
+    click(&mut fresh, remove);
+    assert!(words(&fresh).contains("Remove 1 skill?"));
+    fresh.key(rune::Key::Escape.into());
+    fresh.frame(0.0);
+    assert!(!words(&fresh).contains("Remove 1 skill?"));
+    assert!(copies().is_some(), "cancelling does not remove the skill");
+    click(&mut fresh, remove);
+    *fresh.state.skills_from_github.remove_clock.as_mut().unwrap() += std::time::Duration::from_millis(400);
+    click(&mut fresh, remove);
+    job247_skills_answer(&mut fresh, &wake);
+    assert!(SkillLibrary::for_store(&store, Box::new(Offline)).list().is_empty());
+    assert!(copies().is_none(), "the next turn no longer gets the removed skill");
+    assert_eq!(std::fs::read_to_string(&old_script).unwrap(), "print(1)", "a run that already has a copy keeps it");
+    drop(fresh);
+    let (after, _) = job247_skills_window(&store);
+    assert!(after.find(remove).is_none());
+}
+
+// A custom repository has no implied choices. Look for changes requests
+// the new commit, picks only what was kept, and changes next-run copies
+// only after another actual Keep (SkillsFromGitHub.tsx:151–172,181–261).
+struct Job248Pack(std::sync::atomic::AtomicBool);
+const JOB248_NEXT_SHA:&str="dddddddddddddddddddddddddddddddddddddddd";
+impl HttpClient for Job248Pack {
+    fn send(&self,req:HttpRequest)->Result<HttpResponse,String>{
+        let ok=|body:String|Ok(HttpResponse{status:200,headers:vec![],body:body.into_bytes()});
+        let url=req.url;
+        if url.ends_with("/repos/fixture/skills"){
+            return ok(json!({"full_name":"fixture/skills","default_branch":"main"}).to_string())
+        }
+        if url.ends_with("/commits/main"){
+            let sha=if self.0.load(std::sync::atomic::Ordering::Relaxed){JOB248_NEXT_SHA}else{SHA};
+            return ok(json!({"sha":sha}).to_string())
+        }
+        let newer=url.contains(JOB248_NEXT_SHA);
+        let review=if newer{"---\ndescription: Review v2.\n---\n"}else{"---\ndescription: Review v1.\n---\n"};
+        let files=[("skills/review/SKILL.md",review),("skills/inspect/SKILL.md","---\ndescription: Inspect it.\n---\n")];
+        if url.contains("/git/trees/"){
+            let tree:Vec<_>=files.iter().map(|(p,t)|json!({"path":p,"mode":"100644","type":"blob","sha":git_blob_id(t.as_bytes()),"size":t.len()})).collect();
+            return ok(json!({"tree":tree}).to_string())
+        }
+        if let Some((_,content))=files.iter().find(|(path,_)|url.ends_with(*path)){
+            return ok(content.to_string())
+        }
+        Ok(HttpResponse{status:404,headers:vec![],body:vec![]})
+    }
+}
+#[test]
+fn job248_skill_pasted_repository_individual_choices_and_look_again_reach_fresh_run() {
+    static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+    let root=Temp(std::env::temp_dir().join(format!("locust-job248-skills-{}-{}",std::process::id(),
+        NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed))));
+    let store=crate::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    let copies=||locust_core::skills::prepare_run(&root.0.join("copies"),
+        &locust_core::skills::sources_for_store(&store,"tm_fixture"));
+    let pack=Arc::new(Job248Pack(std::sync::atomic::AtomicBool::new(false)));
+    let (mut rt,wake)=job247_skills_window(&store);
+    rt.state.skills_from_github.client=Some(pack.clone());
+    click(&mut rt,"skills-link");rt.paste("https://github.com/fixture/skills");rt.frame(0.0);
+    click(&mut rt,"skills-look");job247_skills_answer(&mut rt,&wake);
+    assert!(rt.find("skills-skill-review").is_some()&&rt.find("skills-skill-inspect").is_some());
+    let tree=rt.accessibility_tree();
+    assert_eq!(tree.nodes.iter().find(|(_,n)|n.author_id()==Some("skills-skill-review")).unwrap().1.toggled(),Some(rune::accesskit::Toggled::False));
+    click(&mut rt,"skills-skill-review");rt.frame(0.0);
+    assert!(words(&rt).contains("Keep 1 skill"));
+    assert!(copies().is_none());
+    click(&mut rt,"skills-keep");job247_skills_answer(&mut rt,&wake);
+    let prior=copies().unwrap();
+    assert_eq!(prior.skills,["review"]);
+    let before=prior.skills_dir.join("review/SKILL.md");
+    assert!(std::fs::read_to_string(&before).unwrap().contains("Review v1."));
+    drop(rt);
+    pack.0.store(true,std::sync::atomic::Ordering::Relaxed);
+
+    let (mut fresh,wake)=job247_skills_window(&store);
+    fresh.state.skills_from_github.client=Some(pack);
+    click(&mut fresh,"skills-again-fixture/skills");job247_skills_answer(&mut fresh,&wake);
+    assert!(words(&fresh).contains("Keep 1 skill"));
+    assert!(words(&fresh).contains("Kept at ccccccc"));
+    assert_eq!(SkillLibrary::for_store(&store,Box::new(Offline)).list()[0].sha,SHA);
+    assert!(std::fs::read_to_string(copies().unwrap().skills_dir.join("review/SKILL.md")).unwrap().contains("Review v1."));
+    click(&mut fresh,"skills-skill-inspect");rt_settle_skill_choices(&mut fresh);
+    assert!(words(&fresh).contains("Keep 2 skills"));
+    click(&mut fresh,"skills-keep");job247_skills_answer(&mut fresh,&wake);
+    let kept=SkillLibrary::for_store(&store,Box::new(Offline)).list();
+    assert_eq!(kept[0].sha,JOB248_NEXT_SHA);
+    let next=copies().unwrap();
+    assert_eq!(next.skills.len(),2);
+    assert!(next.skills.contains(&"review".into())&&next.skills.contains(&"inspect".into()));
+    assert!(std::fs::read_to_string(next.skills_dir.join("review/SKILL.md")).unwrap().contains("Review v2."));
+    assert!(std::fs::read_to_string(&before).unwrap().contains("Review v1."),"already prepared run is untouched");
+    drop(fresh);
+    let (after,_)=job247_skills_window(&store);
+    assert!(after.find("skills-kept-fixture/skills").is_some());
+    assert!(words(&after).contains("inspect")&&words(&after).contains("review"));
+}
+fn rt_settle_skill_choices(rt:&mut Runtime<State>){ for _ in 0..10 {rt.frame(0.05);} }

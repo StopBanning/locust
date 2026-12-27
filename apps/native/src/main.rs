@@ -2857,7 +2857,11 @@ fn fresh_conversation(s: &mut State) {
     s.handed_file_refusal = None;
 }
 
+#[path = "ui/workroom_zoom.rs"]
+mod workroom_zoom;
+
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if workroom_zoom::key(s,event,tx) { return true; }
     // main.tsx:101–103 renders ElsewhereApp in place of App. The covered
     // computer does not receive the workroom's process-wide shortcuts.
     if s.elsewhere_cover.covered {
@@ -3486,7 +3490,9 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
         if let Some((_, ask)) = &mut s.pending_open_owner { *ask = false; }
         refresh_recent(s);
     }
-    warmed
+    // Parked finished panes serve a later press, not the view. Home and
+    // Missions can use a newly held live line, so retain that redraw.
+    warmed && s.parked_ledgers.iter().any(|pane|pane.snapshot.running)
 }
 
 #[cfg(test)]
@@ -3497,6 +3503,7 @@ thread_local! {
 /// Sample the visual clock on paint frames. Only real data wakes go through
 /// the conversation/engine/store poll below; the band is still a Live glyph fill.
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    workroom_zoom::sync(s,tx);
     let data = tx.poll_for_data();
     if s.window_fallback.failed() {
         return data && poll_data(s, now, tx);
@@ -3816,14 +3823,14 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         changed = true;
     }
     if let Some((id, result)) = s.model_job.take() {
-        changed = true;
         let retry = runtime_commands_ui::model_retry_answered(s, &id);
         match result {
             Ok(models) => {
-                s.models.insert(id, models);
+                changed |= s.models.replace_if_changed(id, models);
                 if s.compare.composer_mode != compare_view::CompareComposerMode::Direct && s.compare.picks.is_empty() {
                     compare_view::ensure_default_picks(s);
                     if !s.compare.picks.is_empty() {
+                        changed = true;
                         s.compare.model_menu = None;
                     }
                 }
@@ -3832,8 +3839,9 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
             // keeps the old list and the account-default route available.
             Err(_) if retry => {}
             Err(error) => {
-                s.models.insert(id.clone(), Vec::new());
+                changed |= s.models.replace_if_changed(id.clone(), Vec::new());
                 if s.model_menu.as_ref() == Some(&id) {
+                    changed = true;
                     s.status = error;
                     s.status_tone = StatusTone::Red;
                     s.model_menu = None;
@@ -4288,6 +4296,7 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
         engine.shut_down();
         // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
         if let Err(why) = engine.shutdown_receipt() {
+            quit_to_install::record_failed_quit();
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -4395,9 +4404,10 @@ fn reply_link_ink(p: &Palette) -> (Color, Color) {
     (p.text, p.text.alpha(0.45))
 }
 
-/// Inline code: words in regular-weight mono at 0.92em in `--lc-text-secondary` (`.lc-code--inline`, shell.css:1858) on a
-/// light wash of the text's own colour, so it reads as part of the sentence on any ground (Colin, 24 Dec 2026). Electron
-/// draws a filled `--lc-diff-surface` box with a border, which over Liquid glass is a dark hole in the line.
+/// Inline code: words in regular-weight mono at 0.92em (`.lc-code--inline`, shell.css:1858, there in
+/// `--lc-text-secondary`) in the ink of the client that wrote them (`Palette::for_client`, 27 Dec 2026), on a light wash
+/// of the text's own colour, so it reads as part of the sentence on any ground (Colin, 24 Dec 2026). Electron draws a
+/// filled `--lc-diff-surface` box with a border, which over Liquid glass is a dark hole in the line.
 fn markdown_style(p: &Palette) -> MarkdownStyle {
     let t = look::tokens(p.dark);
     MarkdownStyle::neutral(p.dark)
@@ -4406,7 +4416,7 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .link(reply_link_ink(p).0)
         .link_underline(reply_link_ink(p).1)
         .inline_code_bg(p.text.alpha(if p.dark { 0.09 } else { 0.06 }))
-        .inline_code_text(t.color("text-secondary"))
+        .inline_code_text(p.code)
         .inline_code_pad(type_::INLINE_CODE_PAD)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
         .code_block(p.raised, p.hairline)
@@ -4461,9 +4471,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.bot_stage.begin_frame();
     let _pet_frame = s.pet_faces.begin_frame(s.data.as_ref().map(|store| store.root()));
     look::faces::set_plush(s.settings_panel.settings.plush);
-    // The lights move for the glass whatever page is open, and move back once no view asks (mac-glass.ts `apply`).
+    // The same scale receipt drives the physical frame and every drawn
+    // titlebar-height anchor. A headless Chrome simulation has a leading
+    // inset too; a real non-Mac native frame does not.
+    s.chrome_leading.set(cx.titlebar_inset());
+    s.chrome_zoom.set(if cfg!(target_os="macos") || s.mac_glass || s.chrome_leading.get()>0.0 {
+        cx.view_zoom()
+    } else {1.0});
+    // The lights move for the glass whatever page is open, and move back
+    // to the approved Standard origin at 100% (mac-glass.ts `apply`).
     if let Some(titlebar) = window_glass::liquid_titlebar(s) {
         cx.set_titlebar(titlebar);
+    } else if s.chrome_zoom.get()!=1.0 {
+        cx.set_titlebar(window_glass::drawn_titlebar(s));
     }
     if s.icon_gallery {
         return look::gallery::icons_view(s.appearance.unwrap_or_else(|| cx.system_dark()));
@@ -4566,8 +4586,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let changes_shown = changes_panel::in_slot(s);
     // App.tsx:11398–11400 holds the toggle on other screens without
     // drawing Activity there. Only a shown conversation has a run to inspect.
+    let rail_width = window_glass::rail_width(s);
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
-        .then(|| inspector_panel::panel(s, &p)).flatten();
+        .then(|| if cx.view_zoom()>1.0 && compact
+            && cx.layout_with("app-window",move |r|r[2]-rail_width<688.0).unwrap_or(false) {
+                inspector_panel::panel_with_tabs(s, &p, true)
+            } else {inspector_panel::panel(s,&p)}).flatten();
     // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
     // A draft attachment may be opened from Home, without changing the draft
     // or treating an earlier conversation's viewer as that attachment.
@@ -4578,21 +4602,35 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let file_viewer_shown = (pages::is(s, pages::Page::Conversation) && s.compare.file_column.is_none()
         || compare_view::column_viewer_shown(s) || home_attachment_view) && reply_actions::viewer_in_slot(s);
     let wide_viewer = terminal_shown || browser_shown || changes_shown;
-    let window = if wide_viewer || file_viewer_shown {
+    let window = if wide_viewer || file_viewer_shown || inspector.is_some() {
         cx.layout_with("app-window", |r| r[2])
     } else { None };
     // App.tsx:9371 and shell.css:7885–7887,9807–9842. One width
     // from the viewport; the wide .has-viewer.has-changes wins, then
     // the ordinary viewer, then Activity's own width. Compact drawers
     // are absolute and reserve precisely one matching content inset.
+    // A zoomed logical viewport can be smaller than Electron's fixed 520pt
+    // viewer minimum. Keep both panes usable instead of drawing the viewer
+    // across the rail and reducing the workroom to zero. At 100% retain the
+    // original CSS clamp, including its normal compact behavior.
+    let zoomed_panes = (cx.view_zoom() > 1.0 && compact).then(|| {
+        window.map(|w| (w - window_glass::rail_width(s)).max(0.0))
+    }).flatten();
+    let fit_drawer = |width: f32| zoomed_panes.map_or(width, |available| {
+        // The mounted 2.0736 case has a usable 238pt thread. Keep the
+        // nominal viewer whenever it leaves at least that much (~240pt);
+        // otherwise make room. Don't widen an already usable narrow box
+        // simply to avoid its existing under-row wrapping.
+        if available - width >= 240.0 {width} else {width.min(available - 380.0_f32.min(available * 0.5))}
+    });
     let compact_inset = if !compact {
         None
     } else if wide_viewer {
-        Some(terminal_panel::panel_width(window))
+        Some(fit_drawer(terminal_panel::panel_width(window)))
     } else if file_viewer_shown {
-        Some(reply_actions::viewer_width(window))
+        Some(fit_drawer(reply_actions::viewer_width(window)))
     } else if inspector.is_some() {
-        Some(look::tokens(p.dark).px("inspector-width"))
+        Some(fit_drawer(look::tokens(p.dark).px("inspector-width")))
     } else { None };
     // shell.css:7885–7887,9816–9818: the Changes width is reserved once,
     // even in compact. The thread takes the remaining width.
@@ -4603,7 +4641,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Keep the mounted screen at the same path when a keychain warning comes
     // and goes. App.tsx:10758 adds a sibling, not a new parent of the screen.
     let mut thread = col().grow(1.0).h_full()
-        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 })
+        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown || zoomed_panes.is_some() { 0.0 } else { 380.0 })
         // The permanent zero-height lane holds the conditional diagnostic
         // without renaming the screen's scroll and input seats.
         .child(col().key("conversation-delete-error-lane").children(sidebar::delete_error_view(s, &p)))
@@ -4621,15 +4659,27 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let thread = if thread_view::reply_rewraps(s, reply_width) { thread.instant_changes() } else { thread };
     let thread = pages::pane(s, thread, cx);
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
-    if browser_shown && let Some(browser) = browser_panel::view(s, &p) {
+    let browser = if browser_shown {
+        if zoomed_panes.is_some() {
+            browser_panel::view_with_width(s, &p, Some(fit_drawer(terminal_panel::panel_width(window))))
+        } else {
+            browser_panel::view(s, &p)
+        }
+    } else { None };
+    if let Some(browser) = browser {
         // BrowserPanel.tsx:202 mounts .lc-viewer; its parent's
         // .has-changes sets the same viewport clamp as Terminal.
-        let width=terminal_panel::panel_width(window);
+        let width=fit_drawer(terminal_panel::panel_width(window));
         let browser=browser.w(width).min_w(width).max_w(width).shrink_weight(0.0);
         right=right.child(compact_side_drawer(browser,compact,&p));
     }
     if terminal_shown {
-        right = right.child(terminal_panel::view_in(s, &p, window));
+        let terminal = if zoomed_panes.is_some() {
+            terminal_panel::view_with_width(s, &p, fit_drawer(terminal_panel::panel_width(window)))
+        } else {
+            terminal_panel::view_in(s, &p, window)
+        };
+        right = right.child(terminal);
     }
     // App.tsx:11180 and the following alternatives put the file first.
     // Terminal and Browser are independent siblings at :11144–11167.
@@ -4644,14 +4694,16 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if changes_shown {
         // .has-changes sets the same clamp as the wide Terminal viewer.
-        right = right.child(compact_side_drawer(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window), cx),compact,&p));
+        right = right.child(compact_side_drawer(changes_panel::beside_view(s, &p, fit_drawer(terminal_panel::panel_width(window)), cx),compact,&p));
     } else if let Some(inspector) = inspector {
+        let inspector = if zoomed_panes.is_some() { inspector.w(fit_drawer(look::tokens(p.dark).px("inspector-width"))).min_w(0.0) } else { inspector };
         right = right.child(compact_side_drawer(inspector,compact,&p));
     }
     if file_viewer_shown {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
         let height = cx.layout_with("app-window", |r| r[3]);
         if let Some(viewer) = reply_actions::viewer_in_window(s, &p, window, height) {
+            let viewer = if zoomed_panes.is_some() { viewer.w(fit_drawer(reply_actions::viewer_width(window))).min_w(0.0) } else { viewer };
             right = right.child(viewer);
         }
     }
@@ -4683,6 +4735,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .child(sidebar)
         .child(right);
+    if s.chrome_zoom.get()!=1.0 {
+        // Even an overflowing decorative drawing (e.g. the wide sidebar's
+        // negative-margin SVG wordmark) must stay below the native bar.
+        // This clip also bounds actual hit targets. Keep the 100% tree.
+        body=body.clip_rounded(look::shape::MAC_CHROME_BODY_CLIP);
+    }
     if let Some(top) = flyout_top
         && let Some(card) = rail::flyout(s, &p, top - window_glass::titlebar_height(s))
     {
@@ -4694,6 +4752,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(rail::title_bar(s, &p, running))
         .children(restored_folders_card::card(s, &p))
         .children(backup_section::restore_notice_banner(s, &p))
+        .children(update_banner::restart_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
         .child(body)
@@ -4805,6 +4864,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
+                settings_panel::window_focused(s);
                 agents_section::window_focused(s, std::time::Instant::now());
                 commit_panel::window_focused(s);
                 // A folder deleted or added while the window was away: the chip and the title look again.
@@ -5601,6 +5661,11 @@ fn main() {
             startup_times::begin(move || main_start.elapsed());
         }
     }
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if std::env::args().nth(1).as_deref()==Some(locust_core::update_exchange::FLAG){
+        let result=locust_core::update_exchange::helper_main();
+        std::process::exit(if result.is_ok(){0}else{1});
+    }
     // The command guard hook runs before every shell command a Claude Code turn makes: answer at once, before anything
     // else this binary does at start.
     if std::env::args().nth(1).as_deref() == Some("--command-guard") {
@@ -5878,6 +5943,7 @@ fn main() {
         engine.shutdown_receipt().err()
     };
     let failed = failed.or_else(|| QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take());
+    if failed.is_some() {quit_to_install::record_failed_quit();}
     if let Err(why) = quit_to_install::LAST_STEP.end(|| {}, || failed) {
         eprintln!("{why}");
         std::process::exit(1);
@@ -6107,3 +6173,7 @@ mod fresh_route_171_tests;
 #[cfg(test)]
 #[path = "ui/engine_action_window_tests.rs"]
 mod engine_action_window_tests;
+
+#[cfg(test)]
+#[path = "ui/job247_panel_zoom_tests.rs"]
+mod job247_panel_zoom_tests;

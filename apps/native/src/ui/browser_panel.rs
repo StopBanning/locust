@@ -202,6 +202,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let activity_changed = std::mem::replace(&mut s.browser.activity_revision, activity_revision) != activity_revision;
     #[cfg(target_os = "macos")]
     {
+        crate::invariants::lock(&s.browser.host).zoom = tx.view_zoom();
         let changed = match crate::browser_mac::sync(&s.browser.host) {
             Ok(changed) => changed,
             Err(e) => {
@@ -258,8 +259,7 @@ thread_local! {
 
 pub(super) fn occluded(s: &State) -> bool {
     s.pending_approvals.first().is_some()
-        || s.palette_open
-        || s.keyboard_sheet.open
+        || crate::page_card_ui::dialog_open(s, &Palette::new(true))
         || crate::pages::is(s, crate::pages::Page::Settings)
         || crate::pages::is(s, crate::pages::Page::Team)
 }
@@ -551,7 +551,9 @@ fn point_button(l: &crate::look::controls::Look, c: locust_core::browser_point::
 /// BrowserPanel.tsx in `.lc-viewer.lc-browser`: the head (Browser, whose sign-ins, New tab, Hide), the whose-tab row
 /// when there are teammates with their own sign-ins and it was asked for, the tab strip, the address bar, the notes,
 /// the error, the pointing hint, and the page's place.
-pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
+pub(super) fn view(s: &State,p: &Palette)->Option<El>{view_with_width(s,p,None)}
+
+pub(super) fn view_with_width(s: &State, p: &Palette, width: Option<f32>) -> Option<El> {
     let h = crate::invariants::lock(&s.browser.host);
     if !h.open {
         return None;
@@ -578,6 +580,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .child(hue_dot(tab_hue(&l, &s.browser.hues, id), "browser-partition-hue".into()))
             .child(text(format!("{name}'s sign-ins")).font(mono_caption).color(l.c("text-secondary")).truncate()),
     };
+    let partition = if width.is_some_and(|w|w<360.0) { partition.min_w(0.0).shrink() } else { partition };
     let profiles = !h.profiles.is_empty();
     let mut plus = viewer_action(&l, &crate::look::icons::PLUS, "browser-new-tab", "New browser tab", "New tab", false).on_press(|s: &mut State| {
         if !shown(s) {
@@ -825,6 +828,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 false
             }
         });
+    let stacked_bar=width.is_some_and(|w|w<320.0);
     let bar = row()
         .key("browser-bar")
         .w_full()
@@ -838,7 +842,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(reload)
         .child(point_button(&l, crate::page_points_ui::control_of(&h, s)))
         .child(
-            row()
+            (if stacked_bar { row().w_full() } else { row() })
                 .key("browser-form")
                 .grow(1.)
                 .min_w(0.)
@@ -847,7 +851,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .child(address)
                 .child(crate::look::controls::button(&l, "Go", crate::look::controls::Tone::Neutral, false).key("browser-go").on_press(submit)),
         );
-    out = out.child(bar);
+    out = out.child(if stacked_bar {bar.flex_wrap()} else {bar});
 
     // BrowserPanel.tsx:392–400; shell.css:470–493,7632–7635,19011–19013,24693.
     if let Some((_, activity)) = h.activities.last_key_value() {
@@ -945,11 +949,19 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let mut viewport = col()
         .key("browser-viewport")
         .grow(1.)
-        .min_h(240.)
+        // At whole-window zoom the chrome can leave less than Electron's
+        // 240pt minimum. The native page's actual rectangle must stay in
+        // the workroom, not extend below the window.
+        .min_h(if width.is_some() {0.0} else {240.0})
         .w_full()
         .center()
         .fill(l.c("bg-chrome"))
         .on_layout(|s: &mut State, r| crate::invariants::lock(&s.browser.host).rect = r);
+    if width.is_some_and(|w|w<320.0) && (s.demo || active.is_none_or(|t|t.url.is_empty())) {
+        // This is placeholder text only. Never scroll a native WebView
+        // around a retained rectangle.
+        viewport=viewport.justify_start().scroll(rune::ScrollSpec {stick_bottom:false});
+    }
     if s.demo {
         viewport=viewport.padding(20.).gap(12.).child(text("Example Domain").color(p.text)).child(text("This region is reserved for the native web page. Headless scenes show panel chrome only.").font(type_::LABEL).color(p.muted).w_full().wrap());
     } else if active.is_none_or(|t| t.url.is_empty()) {

@@ -157,7 +157,7 @@ pub struct DiffState {
     copy_side: Side,
     hovered: Vec<(Side, String)>,
     highlighter: Highlighter,
-    chunks: RefCell<HashMap<(u32, Side, u32), Rc<Chunk>>>,
+    chunks: RefCell<crate::kept::Kept<(u32, Side, u32), Rc<Chunk>>>,
     /// Per file, per hunk, per side: the index in the hunk of each of its lines on that side.
     side_lines: Vec<Vec<[Vec<u32>; 2]>>,
     gaps: Vec<Vec<Gap>>,
@@ -211,7 +211,7 @@ impl DiffState {
             copy_side: Side::New,
             hovered: Vec::new(),
             highlighter: Highlighter::builtin(),
-            chunks: RefCell::new(HashMap::new()),
+            chunks: RefCell::new(crate::kept::Kept::new(512)),
             side_lines: Vec::new(),
             gaps: Vec::new(),
             digits: Vec::new(),
@@ -719,7 +719,7 @@ impl DiffState {
         }
         let c = n.saturating_sub(1) / CHUNK;
         let key = (f as u32, side, c);
-        let chunk = self.chunks.borrow().get(&key).cloned();
+        let chunk = self.chunks.borrow_mut().get(&key);
         let chunk = chunk.unwrap_or_else(|| {
             let mut text = String::new();
             let mut starts = Vec::with_capacity(CHUNK as usize + 1);
@@ -732,10 +732,8 @@ impl DiffState {
             let hl = self.highlighter.highlight(lang, &text);
             let chunk = Rc::new(Chunk { starts, hl });
             let mut cache = self.chunks.borrow_mut();
-            if cache.len() > 512 {
-                cache.clear();
-            }
-            cache.insert(key, chunk.clone());
+            cache.put(key, chunk.clone());
+            cache.trim(|_| true);
             chunk
         });
         let k = (n.saturating_sub(1) % CHUNK) as usize;
@@ -922,6 +920,23 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn job242_the_highlight_chunk_under_the_reader_survives_many_other_files() {
+        let files = (0..515).map(|i| FileDiff::from_texts(&format!("f{i}.rs"),
+            &format!("fn old_{i}() {{}}\n"),&format!("fn new_{i}() {{}}\n"))).collect();
+        let state=DiffState::new(files);
+        let hot=state.highlights(0,Side::New,1);
+        assert!(!hot.is_empty(),"a highlighted line rather than a plain-text fallback");
+        let key=(0,Side::New,0);
+        let held=state.chunks.borrow_mut().get(&key).unwrap();
+        for index in 1..515 {
+            assert!(!state.highlights(index,Side::New,1).is_empty());
+            assert_eq!(state.highlights(0,Side::New,1),hot);
+        }
+        let still=state.chunks.borrow_mut().get(&key).unwrap();
+        assert!(Rc::ptr_eq(&held,&still),"a read of the hot coloured chunk must not reconstruct it");
     }
 
     #[test]

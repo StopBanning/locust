@@ -68,6 +68,14 @@ pub(crate) fn sidebar_row_ground(s: &State, p: &Palette) -> Color {
     if s.mac_glass { Color::TRANSPARENT } else { p.sidebar }
 }
 
+/// What an open row, face, page button or rail tile paints on the sidebar: `--lc-bg-selected`, except on a light Mac's
+/// glass. There the glass turns the sidebar to about the token's own grey and the open row was fainter (1.03 to 1) than
+/// one under the pointer (1.10), so it takes the wash Electron's light Liquid glass gives the same token (shell.css
+/// 25424-25433), which darkens whatever shows through. A KNOWN DIFFERENCE, decided 27 Dec 2026.
+pub(crate) fn sidebar_open_row(s: &State, p: &Palette, l: &Look) -> Color {
+    if s.mac_glass && !p.dark && !liquid(s) { color("#1c1e1d").alpha(0.07) } else { l.c("bg-selected") }
+}
+
 /// The title bar's ground: the glass wash on glass, else the chrome's.
 pub(crate) fn title_bar_ground(s: &State, p: &Palette, l: &crate::look::controls::Look) -> Color {
     if liquid(s) {
@@ -109,14 +117,47 @@ pub(crate) fn rail_width(s: &State) -> f32 {
 /// The title bar's height: in Liquid glass as tall as macOS 26's own, so the lights sit inside the panel's corner
 /// (shell.css:25395-25396 `--lc-titlebar-height: 50px`), else Standard's 38 (tokens.css:607).
 pub(crate) fn titlebar_height(s: &State) -> f32 {
-    if liquid(s) { LIQUID_TITLEBAR_HEIGHT } else { crate::rail::TITLEBAR_HEIGHT }
+    let base=if liquid(s) { LIQUID_TITLEBAR_HEIGHT } else { crate::rail::TITLEBAR_HEIGHT };
+    let zoom=s.chrome_zoom.get();
+    // Native buttons cannot shrink with app content. Below 100%, keep the
+    // approved physical bar height and let the contents/body reflow around it.
+    base / zoom.min(1.0)
+}
+
+/// The same physical frame that the native lights and the headless overlay
+/// see. At 100% the Electron-approved origin (including Standard's one-point
+/// centre bias) is exact; at other scales the height and vertical origin move, and in Liquid glass the lights step in
+/// with the growing panel.
+pub(crate) fn drawn_titlebar(s:&State)->rune::Titlebar {
+    let zoom=s.chrome_zoom.get();
+    let base=if liquid(s){LIQUID_TITLEBAR_HEIGHT}else{crate::rail::TITLEBAR_HEIGHT};
+    let height=titlebar_height(s)*zoom;
+    let (x,y)=if liquid(s){LIQUID_LIGHTS}else{crate::WINDOW_CHROME.traffic_lights.expect("standard traffic lights")};
+    // The glass panel's own inset grows with the view, so the lights keep their distance from its edge. Below 100% they
+    // stay: the panel only moves away from them.
+    let x=if liquid(s){x+GLASS_INSET*(zoom.max(1.0)-1.0)}else{x};
+    rune::Titlebar::new(height).traffic_lights(x,y+(height-base)*0.5)
+}
+
+/// The native lights stay at fixed window-point width. The titlebar's
+/// drawn leading seat is in content points, including the tool's four-point
+/// clearance. Only enlarged/reduced Mac-chrome views need the extra seat.
+pub(crate) fn zoomed_leading_seat(s:&State)->Option<f32> {
+    let zoom=s.chrome_zoom.get();
+    if zoom==1.0{return None;}
+    let (x,_)=drawn_titlebar(s).traffic_lights_origin().expect("explicit light origin");
+    let expected=(x+2.0*rune::Chrome::TRAFFIC_PITCH+rune::Chrome::TRAFFIC_LIGHT)/zoom;
+    // mac::titlebar_inset uses AppKit's actual zoom button; Cx has
+    // already divided by zoom. The projected receipt covers the one
+    // frame before a Standard/Liquid move lands on the native shell.
+    Some(expected.max(s.chrome_leading.get())+4.0/zoom)
 }
 
 /// The title bar the window takes while it is drawn in Liquid glass, its lights moved into the panel (mac-glass.ts:33
 /// `LIQUID_LIGHTS`). None in any other look: the window's own, `standard_titlebar`, comes back with its lights where
 /// the window was made with them (mac-glass.ts `apply`, `STANDARD_LIGHTS`).
 pub(crate) fn liquid_titlebar(s: &State) -> Option<rune::Titlebar> {
-    liquid(s).then(|| rune::Titlebar::new(LIQUID_TITLEBAR_HEIGHT).traffic_lights(LIQUID_LIGHTS.0, LIQUID_LIGHTS.1))
+    liquid(s).then(|| drawn_titlebar(s))
 }
 
 /// The title bar the main window is made with. It names no lights, so they stay where `WINDOW_CHROME` puts them; it is
@@ -415,3 +456,7 @@ mod liquid_glass_tests;
 #[cfg(test)]
 #[path = "the_sidebar_is_electrons_width_tests.rs"]
 mod the_sidebar_is_electrons_width_tests;
+
+#[cfg(test)]
+#[path="job248_traffic_lights_tests.rs"]
+mod job248_traffic_lights_tests;

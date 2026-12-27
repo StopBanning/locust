@@ -48,6 +48,8 @@ pub(super) struct Panel {
     io: settings_io::SettingsIo,
     code_font_refresh: bool,
     pub theme: ThemeChoice,
+    /// Browser-style workroom zoom, independent of reply text size.
+    pub(super) view_zoom: crate::workroom_zoom::Scale,
     /// Where the theme segment's sliding thumb last came to rest, in window points (`components::sliding_segmented`).
     pub theme_thumb_rest: Option<[f32; 4]>,
     pub look: LookChoice,
@@ -113,6 +115,11 @@ pub(super) struct Panel {
     pub update_installing: bool,
     pub(super) install_pending: bool,
     pub(super) install_job: Latest<locust_core::updates::AppUpdateResponse>,
+    #[cfg(any(test,target_os="macos"))]
+    pub(super) restart_notice_job: Latest<Option<String>>,
+    #[cfg(any(test,target_os="macos"))]
+    pub(super) restart_notice_started: bool,
+    pub(super) restart_notice: Option<String>,
     pub update_service: Option<AppUpdates>,
     /// The service of a copy with a feed, being made away from the window's thread.
     update_making: Latest<AppUpdates>,
@@ -268,6 +275,13 @@ pub(super) fn keep_update_service(from: &mut State, to: &mut State) {
     to.install_pending=from.install_pending;
     to.install_job=std::mem::take(&mut from.install_job);
     to.update_installing=from.update_installing;
+    to.update_refusal=from.update_refusal.take();
+    to.restart_notice=from.restart_notice.take();
+    #[cfg(any(test,target_os="macos"))]
+    {
+        to.restart_notice_job=std::mem::take(&mut from.restart_notice_job);
+        to.restart_notice_started=from.restart_notice_started;
+    }
 }
 
 fn active_project_folder(s: &State) -> Option<String> {
@@ -323,6 +337,12 @@ fn persist(s:&mut State,key:&str){
     write_patch(s,patch);
 }
 
+pub(super) fn change_view_zoom(s: &mut State, level: f64) {
+    settings_io::view_zoom(s, level);
+}
+
+pub(super) fn window_focused(s:&mut State){ settings_io::focus(s); }
+pub(super) fn local_focus_choice(s:&mut State,key:&'static str){ settings_io::local_choice(s,key); }
 pub(super) fn set_io_waker(s:&State,waker:rune::Waker){ settings_io::set_waker(s,waker); }
 pub(super) fn flush_for_quit(s:&mut State,deadline:std::time::Instant)->Result<(),String>{settings_io::flush(s,deadline)}
 #[cfg(test)]
@@ -3163,3 +3183,7 @@ mod settings_organization_policy_tests;
 #[cfg(test)]
 #[path = "job180_settings_basics_tests.rs"]
 mod job180_settings_basics_tests;
+
+#[cfg(test)]
+#[path="job244_settings_walk_tests.rs"]
+mod job244_settings_walk_tests;

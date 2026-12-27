@@ -112,6 +112,14 @@ pub(crate) fn application(app: rune::App<State>, background: bool) -> rune::App<
         .menu_item(rune::MenuItem::new("Delete", |_, tx| {
             tx.send_key(rune::KeyEvent { key: rune::Key::Delete, mods: rune::Mods::default() });
         }).menu("Edit").before_action("selectAll:"))
+        // Electron v44.7.0 menu-item-roles.ts:164–170,233–247,318–331.
+        .menu_item(rune::MenuItem::new("Actual Size", crate::workroom_zoom::reset).menu("View")
+            .key_equivalent("cmd+0".parse().expect("actual size equivalent")))
+        .menu_item(rune::MenuItem::new("Zoom In", crate::workroom_zoom::larger).menu("View")
+            .key_equivalent("cmd+shift+equal".parse().expect("zoom in equivalent")))
+        .menu_item(rune::MenuItem::new("Zoom Out", crate::workroom_zoom::smaller).menu("View")
+            .key_equivalent("cmd+minus".parse().expect("zoom out equivalent")))
+        .menu_item(rune::MenuItem::separator().menu("View"))
         .menu_item(rune::MenuItem::new("Toggle Full Screen", |_, tx| tx.toggle_full_screen())
             .menu("View").key_equivalent("ctrl+cmd+f".parse().expect("full screen equivalent")).keys_first())
         .menu_item(rune::MenuItem::new("Zoom", |_, tx| tx.toggle_maximized()).menu("Window"))

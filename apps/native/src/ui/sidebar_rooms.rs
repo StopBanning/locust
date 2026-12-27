@@ -122,8 +122,9 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .gap(super::ROW_GAP)
         .center_y()
         .radius(crate::look::shape::SIDEBAR_ROOMS_ROOM_ROW_CORNER)
-        .fill(if here { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
-        .hover(l.c("hover-surface")).hover_group()
+        .fill(if here { crate::window_glass::sidebar_open_row(s, p, &l) } else { crate::window_glass::sidebar_row_ground(s, p) })
+        // `.lc-conv.is-active` comes after `:hover` (shell.css:19933-19941): the open room keeps its square.
+        .hover(if here { Color::TRANSPARENT } else { l.c("hover-surface") }).hover_group()
         .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
         .label(room.name.clone()).current_page(here) // Sidebar.tsx:824, current room.
         .description(format!("{}: a room with {}", room.name, members.join(" and ")))

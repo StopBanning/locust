@@ -21,6 +21,7 @@ mod card;
 mod checkbox;
 mod collapsible;
 mod combobox;
+mod kept;
 pub mod css;
 mod dialog;
 pub mod diff;

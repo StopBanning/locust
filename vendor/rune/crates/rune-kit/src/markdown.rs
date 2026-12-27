@@ -207,6 +207,7 @@ pub struct Markdown {
     diagram_frame: Option<FrameWire>,
     code_frame: Option<CodeWire>,
     link_favicon: Option<link_icon::FaviconWire>,
+    link_image: Option<link_icon::LinkImageWire>,
     images: Option<image::ImageWire>,
     omit_unavailable_images: bool,
     on_image: Option<image::ImagePress>,
@@ -222,7 +223,7 @@ impl Markdown {
         Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, keep_lines: false, keep_prose_blanks: false, reveal: -1.0, streaming: false, tail_rule:None, on_link: None, on_link_secondary: None, link_look: None, passive_link: None, link_help: None, link_note: None, link_status: None, link_ring: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
-            diagram_frame: None, code_frame: None, link_favicon: None, images: None, omit_unavailable_images: false, on_image: None }
+            diagram_frame: None, code_frame: None, link_favicon: None, link_image: None, images: None, omit_unavailable_images: false, on_image: None }
     }
     /// Highlight UTF-8 byte ranges of the Markdown source string (see [`find`]).
     ///
@@ -438,6 +439,7 @@ impl Markdown {
             && self.highlighter.is_builtin()
             && self.code_frame.is_none()
             && self.link_favicon.is_none()
+            && self.link_image.is_none()
             && self.images.is_none()
             && self.on_image.is_none()
             && !(cfg!(feature = "mermaid") && self.src.contains("mermaid"));
@@ -502,7 +504,7 @@ impl Markdown {
             highlighter: self.highlighter, sources, next_source: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),
             #[cfg(feature = "mermaid")]
-            diagram_frame: self.diagram_frame, code_frame: self.code_frame, link_favicon: self.link_favicon, images: self.images, omit_unavailable_images: self.omit_unavailable_images, on_image: self.on_image, flow: Cell::default() };
+            diagram_frame: self.diagram_frame, code_frame: self.code_frame, link_favicon: self.link_favicon, link_image: self.link_image, images: self.images, omit_unavailable_images: self.omit_unavailable_images, on_image: self.on_image, flow: Cell::default() };
         let root = r.blocks(&blocks, &maps, &keys, true).selection_group(self.selectable);
         if !(self.selectable && self.copy_source) { return root; }
         let names: Rc<[String]> = rendered_keys(blocks.len(), &keys).into();
@@ -511,12 +513,14 @@ impl Markdown {
     }
 }
 
-/// Whether the first and last rendered blocks in a prose-lines chunk are
-/// paragraphs. Uses the same cached parse as its renderer so a host can
-/// reserve the right gap beside an inline widget without parsing twice.
-pub fn prose_edges(src: &str, streaming: bool) -> (bool, bool) {
+/// The room `flow` puts above the first and below the last block of a
+/// prose-lines chunk, or `None` when it draws nothing. Uses the same cached
+/// parse as its renderer, so a host can space a trimmed chunk beside an inline
+/// widget as one document without parsing twice.
+pub fn flow_edges(src: &str, streaming: bool, flow: &BlockFlow) -> Option<[f32; 2]> {
     let blocks = cache::line_cached(src, streaming).0;
-    (matches!(blocks.first(), Some(Block::Para(_))), matches!(blocks.last(), Some(Block::Para(_))))
+    let (first, last) = (blocks.first()?, blocks.last()?);
+    Some([render::flow_margins(first, flow)[0], render::flow_margins(last, flow)[1]])
 }
 
 #[cfg(test)]

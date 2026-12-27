@@ -201,7 +201,7 @@ fn a_page_that_cannot_run_says_why_in_its_place() {
     // A page outside the conversation's folder never starts: core's own words for it.
     let mut s = State::default();
     let (_t, work) = temp("outside");
-    let owner = Owner { conversation: "c".into(), folder: Some(work) };
+    let owner = Owner { conversation: "c".into(), folder: Some(work), comparison: None };
     assert!(start(&mut s, &Drawn { path: "../elsewhere.html".into(), owner: owner.clone(), html: None }).is_err());
     assert!(host(&s).tabs.is_empty());
     let nowhere = Drawn { path: "index.html".into(), owner: Owner { folder: None, ..owner }, html: None };
@@ -244,10 +244,39 @@ fn a_page_steps_aside_for_what_opens_over_it() {
     rt.frame(0.05);
     assert!(!given(&rt.state));
     assert_eq!(running(&rt.state).len(), 1, "it went on all the while");
+    // The page lies over the window's own drawing: a menu missing from the list would open unseen behind it. (Nothing
+    // here says where a menu lies, so each counts as over all of it.)
+    let opens: [(&str, fn(&mut State, bool)); 7] = [
+        ("the models to compare", |s, on| {
+            use crate::compare_view::CompareComposerMode;
+            s.compare.composer_mode = if on { CompareComposerMode::Compare } else { CompareComposerMode::Direct };
+            s.compare.model_menu = on.then_some(0);
+        }),
+        ("the model list", |s, on| s.model_menu = on.then(String::new)),
+        ("the ways to work", |s, on| s.mode_menu = on),
+        ("the + menu", |s, on| s.plus_menu = on),
+        ("the folders", |s, on| s.reference_menu = on),
+        ("the ways to compare", |s, on| s.compare.mode_menu = on),
+        ("find", |s, on| s.find_open = on),
+    ];
+    for (what, open) in opens {
+        rt.update(|s, _| open(s, true));
+        rt.frame(0.05);
+        assert!(given(&rt.state), "{what}");
+        rt.update(|s, _| open(s, false));
+        rt.frame(0.05);
+        assert!(!given(&rt.state), "{what} closed");
+    }
+    // The Browser panel's page lies over the same drawing.
+    assert!(!crate::browser_panel::occluded(&rt.state));
+    rt.state.usage_panel.open = true;
+    assert!(crate::browser_panel::occluded(&rt.state), "a dialog's scrim covers the side pane too");
+    rt.state.usage_panel.open = false;
     // The way back down floats over the scroll's end, where no page may cover it.
-    let whole = through(&rt.state);
+    let current = owner(&rt.state).unwrap();
+    let whole = through(&rt.state, &current);
     rt.state.thread_away = true;
-    assert_eq!(through(&rt.state)[3], whole[3] - (24.0 + 8.0 + 30.0 + 4.0));
+    assert_eq!(through(&rt.state, &current)[3], whole[3] - (24.0 + 8.0 + 30.0 + 4.0));
 }
 
 #[test]
@@ -267,12 +296,46 @@ fn a_page_that_stands_there_wakes_nothing() {
 #[test]
 fn a_page_is_cut_to_the_scroll() {
     let through = [100.0, 50.0, 600.0, 400.0];
-    let cut = |y: f32| Place { rect: [120.0, y, 500.0, 359.0], through }.cut();
+    let cut = |y: f32| Place { rect: [120.0, y, 500.0, 359.0], through, ..Default::default() }.cut();
     assert_eq!(cut(60.0), Some(([120.0, 60.0, 500.0, 359.0], [0.0, 0.0, 500.0, 359.0])), "whole");
     assert_eq!(cut(-50.0), Some(([120.0, 50.0, 500.0, 259.0], [0.0, -100.0, 500.0, 359.0])), "its top is cut off");
     assert_eq!(cut(400.0), Some(([120.0, 400.0, 500.0, 50.0], [0.0, 0.0, 500.0, 359.0])), "its end is cut off");
     assert_eq!(cut(450.0), None);
     assert_eq!(cut(-309.0), None);
+}
+
+#[test]
+fn a_page_keeps_its_cards_corners_where_the_scroll_does_not_cut_it() {
+    use crate::browser::Round;
+    let through = [100.0, 50.0, 600.0, 400.0];
+    let all = Round { radius: 9.0, top: true, bottom: true };
+    let corners = |y: f32, round: Round| Place { rect: [120.0, y, 500.0, 359.0], through, round }.corners();
+    assert_eq!(corners(60.0, all), all, "whole");
+    assert_eq!(corners(-50.0, all), Round { top: false, ..all }, "its top is cut straight");
+    assert_eq!(corners(400.0, all), Round { bottom: false, ..all }, "its end is cut straight");
+    assert_eq!(corners(60.0, Round { top: false, ..all }), Round { top: false, ..all }, "under a bar");
+    assert_eq!(corners(60.0, Round::default()), Round::default(), "in the middle of a turn's card");
+}
+
+/// Every menu hung from a control is one a page steps aside for, or is named here with why it need not be.
+#[test]
+fn no_menu_opens_behind_a_page() {
+    let listed = include_str!("page_card_ui.rs");
+    let mut missing = Vec::new();
+    for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui")).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") { continue; }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for call in ["menu_card(l, ", "menu_card(&l, ", "menu_card_overflow_visible(l, "] {
+            for (at, _) in source.match_indices(call) {
+                let rest = source[at + call.len()..].trim_start_matches("&format!(");
+                let Some(key) = rest.strip_prefix('"').and_then(|rest| rest.split(['"', '{']).next()) else { continue };
+                if !listed.contains(&format!("\"{key}")) { missing.push(format!("{name}: {key}")); }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "a page would hide these (page_card_ui.rs `over`): {missing:?}");
 }
 
 #[test]
@@ -283,6 +346,67 @@ fn the_window_keeps_the_cards_pages_in_step() {
     let mac = include_str!("../browser_mac.rs");
     // The FileViewer's own surface and rules, in a third place: attached, hidden and disposed of with the others.
     assert_eq!(mac.matches("for host in [&NATIVE, &FILE_PREVIEW, &CARD_PAGES]").count(), 3);
-    assert!(mac.contains("sync_in(shared, &CARD_PAGES, None)"));
+    assert!(mac.contains("sync_in(shared, &CARD_PAGES, None, true)"));
+    // Rune's layer is raised over its siblings in a window with frost or glass: a page left at its own height runs unseen.
+    assert!(mac.contains("parent.addSubview(outer); over_the_drawing(outer, PAGE_Z);"));
+    assert!(mac.contains("const PAGE_Z: f64 = rune::DRAWN_LAYER_Z + 1.0;"));
     assert!(mac.contains("card::view(mtm, &config, shared, id)") && mac.contains("card::window_onto(mtm, &view)"));
+}
+
+// Cmd and +: the page goes along with its card and is told once how much larger everything is; what is kept of where the
+// card is stays as it was laid out.
+#[test]
+fn a_running_page_follows_the_windows_zoom() {
+    let (_t, mut rt) = thread("zoom", &[("index.html", PAGE)]);
+    let kept = |rt: &rune::Runtime<State>| {
+        let host = host(&rt.state);
+        (host.zoom, *host.places.as_ref().unwrap().values().next().expect("its place"))
+    };
+    let (before, small) = kept(&rt);
+    assert_eq!(before, 1.0);
+    rt.update(|_, tx| tx.set_view_zoom(1.25));
+    settle(&mut rt);
+    let (zoom, place) = kept(&rt);
+    assert_eq!(zoom, 1.25);
+    let [x, y, w, _] = page_rect(&rt);
+    // The card's line stays whole on the screen, so it is less than a point of the layout here.
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.3);
+    assert!(near(place.rect, [x, y, w, FRAME_H - 1.0]), "as laid out, in a window with room for less: {place:?}");
+    assert!(place.rect[2] < small.rect[2], "{place:?} {small:?}");
+    // Its place in the window's own points: the card's, as it is drawn.
+    let there = place.in_window(zoom);
+    assert_eq!(there.rect, rt.logical_to_window(place.rect));
+    assert!(there.rect[2] > place.rect[2] * 1.2 && there.through[2] > place.through[2] * 1.2, "{there:?}");
+    assert_eq!(there.round.radius, place.round.radius * 1.25);
+    // A card whose layout does not change is told of no new place: the look after it moves the page.
+    host(&rt.state).zoom = 1.0;
+    let tab = host(&rt.state).active.unwrap();
+    host(&rt.state).places.as_mut().unwrap().remove(&tab);
+    rt.frame(0.05);
+    assert_eq!(kept(&rt), (1.25, place));
+    assert_eq!(running(&rt.state).len(), 1, "it is not started again");
+}
+
+#[test]
+fn a_places_corners_and_scroll_grow_with_the_window() {
+    let place = Place { rect: [10.0, 20.0, 100.0, 80.0], through: [0.0, 40.0, 200.0, 300.0], round: Round { radius: 9.0, top: true, bottom: true } };
+    assert_eq!(place.in_window(1.0), place);
+    let large = place.in_window(2.0);
+    assert_eq!(large, Place { rect: [20.0, 40.0, 200.0, 160.0], through: [0.0, 80.0, 400.0, 600.0], round: Round { radius: 18.0, top: true, bottom: true } });
+    // Cut where the scroll cuts it, and only the corners that show are round.
+    assert_eq!(large.cut(), Some(([20.0, 80.0, 200.0, 120.0], [0.0, -40.0, 200.0, 160.0])));
+    assert_eq!(large.corners(), Round { radius: 18.0, top: false, bottom: true });
+}
+
+#[test]
+fn every_web_view_is_put_where_the_zoomed_window_shows_it() {
+    // No web view is made in a test, so what is asked of WebKit is read from the source.
+    let mac = include_str!("../browser_mac.rs");
+    assert!(mac.contains("place.in_window(zoom)") && mac.contains("crate::browser::in_window(h.rect, zoom)"));
+    assert!(mac.contains("&paint.in_window(zoom)"));
+    assert!(mac.contains("sync_in(shared, &NATIVE, None, false)") && mac.contains("sync_in(shared, &FILE_PREVIEW, hint, true)"));
+    assert!(mac.contains("p.view.setPageZoom(larger)"));
+    for source in [include_str!("browser_panel.rs"), include_str!("file_view_page.rs")] {
+        assert!(source.contains(".zoom = tx.view_zoom();"));
+    }
 }

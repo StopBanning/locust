@@ -2746,11 +2746,19 @@ pub(super) fn attached_files_light_scene(s: &mut State) {
     attached_files_scene_in(s, true);
 }
 
+// Keep the displayed basename stable while giving each visit its own files.
+#[cfg(any(test, feature = "tooling"))]
+fn scene_fixture_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join(format!("locust-scene-visit-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()))
+        .join(format!("locust-scene-{name}-{}", std::process::id()))
+}
+
 #[cfg(any(test, feature = "tooling"))]
 fn attached_files_scene_in(s: &mut State, light: bool) {
     thread_attachment_scene(s);
     s.appearance = Some(!light);
-    let folder = std::env::temp_dir().join(format!("locust-scene-attached-{}", std::process::id()));
+    let folder = scene_fixture_dir("attached");
     let copy = ".locust/attachments/report.txt";
     let _ = std::fs::create_dir_all(folder.join(".locust/attachments"));
     let _ = std::fs::write(folder.join("notes.md"), "notes\n");
@@ -2775,7 +2783,7 @@ pub(super) fn thread_folder_scene(s: &mut State) {
     ledger_scene(s, false, false);
     seed_picture_agents(s);
     s.voice = crate::voice_panel::Panel::picture();
-    let root = std::env::temp_dir().join(format!("locust-scene-folder-{}", std::process::id()));
+    let root = scene_fixture_dir("folder");
     let open = root.join("locust");
     let ran = root.join("Codex");
     let _ = std::fs::create_dir_all(&open);
@@ -2889,3 +2897,33 @@ mod thread_busy_164_rail_tests;
 #[cfg(any(test, feature = "tooling"))]
 #[path = "job232_scenes.rs"]
 pub(super) mod job232_scenes;
+
+#[cfg(test)]
+#[test]
+fn job244_picture_visits_keep_their_own_files_and_same_displayed_basenames() {
+    #[inline(never)]
+    fn attached(light: bool) -> std::path::PathBuf {
+        let mut s = Box::new(State::default());
+        attached_files_scene_in(&mut s, light);
+        std::path::PathBuf::from(s.home.folder_path.as_deref().unwrap())
+    }
+    #[inline(never)]
+    fn folder() -> std::path::PathBuf {
+        let mut s = Box::new(State::default());
+        thread_folder_scene(&mut s);
+        std::path::PathBuf::from(s.home.folder_path.as_deref().unwrap())
+    }
+    let a = attached(false);
+    std::fs::write(a.join("notes.md"), "first visit's own edit\n").unwrap();
+    let b = attached(true);
+    assert_ne!(a, b);
+    assert_eq!(a.file_name(),b.file_name());
+    assert_eq!(std::fs::read_to_string(a.join("notes.md")).unwrap(),"first visit's own edit\n");
+    assert_eq!(std::fs::read_to_string(b.join("notes.md")).unwrap(),"notes\n");
+    let c = folder();
+    let d = folder();
+    assert_ne!(c.parent(),d.parent());
+    assert_eq!(c.file_name(),d.file_name());
+    for p in [&a,&b] { let _=std::fs::remove_dir_all(p.parent().unwrap()); }
+    for p in [&c,&d] { let _=std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap()); }
+}

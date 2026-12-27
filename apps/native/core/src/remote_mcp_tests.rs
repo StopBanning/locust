@@ -1107,3 +1107,100 @@ fn queued_connect_cannot_raise_an_app_card_after_its_phone_session_stops() {
     assert_eq!((refused.status, body(&refused)), (403, json!({"error":"denied"})));
     assert!(w.said.lock().unwrap().is_empty(), "a closed phone session cannot raise a new card");
 }
+
+// Electron remote-mcp.ts:324–328 swallowed a failed write. Native-only:
+// the old grant must stay refused for this owner, and the failed removal
+// must be visible/retryable until the remaining grants actually reach disk.
+#[test]
+fn job248_failed_remote_removal_refuses_this_run_warns_and_retries_the_durable_revoke() {
+    let room = world("failed-revoke");
+    room.remote.set_enabled(&json!(true));
+    let (keys, _) = room.connected();
+    let access = keys["access_token"].as_str().unwrap();
+    let refresh = keys["refresh_token"].as_str().unwrap();
+    let id = room.remote.settings().apps[0].id.clone();
+    let original = room.file();
+    let temp = room.folder.join(format!("{REMOTE_MCP_FILE}.tmp"));
+    std::fs::create_dir(&temp).unwrap();
+    let failed = room.remote.remove(&id);
+    assert!(failed.apps.is_empty());
+    assert_eq!(failed.message.as_deref(), Some("This app is blocked for now, but its removal could not be saved. It may return when Locust restarts. Try Remove again."));
+    assert_eq!(room.file(), original, "the saved grant still exists because the write was refused");
+    assert_eq!(room.rpc(access, "tools/list", None, Some(1)).0, 401);
+    assert_eq!(room.token(&form(&[("grant_type", "refresh_token"), ("refresh_token", refresh)])).status, 400);
+    assert_eq!(room.relay.shared.lock().unwrap().last(), Some(&json!([])), "the relay gets no revoked grant");
+    // A real process restart would still find the older, saved grant. The
+    // warning is honest; this separate fake owner is not used by the UI.
+    let fresh = || {
+        let mut options = Options::new(room.folder.join(REMOTE_MCP_FILE), room.relay.clone(), room.tools.clone());
+        let now = room.now.clone();
+        options.now = Arc::new(move || now.load(Ordering::SeqCst));
+        RemoteMcp::new(options)
+    };
+    assert_eq!(fresh().load().apps.len(), 1);
+    let reloaded = room.remote.load();
+    assert!(reloaded.apps.is_empty(), "a reload of the same owner cannot revive the revoked grant");
+    assert_eq!(reloaded.pending_removals.len(), 1);
+    assert_eq!(room.rpc(access, "tools/list", None, Some(2)).0, 401);
+    std::fs::remove_dir(&temp).unwrap();
+    let retried = room.remote.remove(&id);
+    assert!(retried.apps.is_empty() && retried.message.is_none());
+    assert!(fresh().load().apps.is_empty(), "a new owner sees the durable revoke");
+    assert_eq!(room.rpc(access, "tools/list", None, Some(2)).0, 401);
+}
+
+// The serialization gate covers the two exact points where a whole grant
+// snapshot could be overtaken. The hooks hold actual token/remove workers,
+// never mock the grant result. A removed lock is caught even if the OS
+// schedules the second thread after the first one's write on this run.
+#[test]
+fn job248_remote_renewal_and_removal_hold_one_gate_through_their_saved_grants() {
+    use std::sync::mpsc;
+    let room = world("renew-remove-gate");
+    room.remote.set_enabled(&json!(true));
+    let (keys, _) = room.connected();
+    let id=room.remote.settings().apps[0].id.clone();
+    let refresh=keys["refresh_token"].as_str().unwrap().to_owned();
+    let token_body=form(&[("grant_type","refresh_token"),("refresh_token",&refresh)]);
+    let token_request=RemoteMcpAsk{ask:"renew".into(),kind:AskKind::Token,body:token_body,auth:None};
+    let (entered, held)=mpsc::channel();
+    let (release, wait)=mpsc::channel();
+    *room.remote.before_keys_write.lock().unwrap()=Some(Box::new(move||{
+        entered.send(()).unwrap();
+        let _=wait.recv_timeout(Duration::from_secs(30));
+    }));
+    let renew=room.remote.clone();
+    let request=token_request.clone();
+    let renewing=std::thread::spawn(move||renew.answer(&request));
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(room.remote.grant_changes.try_lock().is_err(), "the renewal snapshot must hold the decision gate until its write");
+
+    let (entered, held)=mpsc::channel();
+    let (remove_release, wait)=mpsc::channel();
+    *room.remote.before_remove_write.lock().unwrap()=Some(Box::new(move||{
+        entered.send(()).unwrap();
+        let _=wait.recv_timeout(Duration::from_secs(30));
+    }));
+    let removing=room.remote.clone();
+    let (asked, ask)=mpsc::channel();
+    let removed=std::thread::spawn(move||{
+        asked.send(()).unwrap();
+        removing.remove(&id)
+    });
+    ask.recv_timeout(Duration::from_secs(30)).unwrap();
+    release.send(()).unwrap();
+    let renewed=renewing.join().unwrap();
+    assert_eq!(renewed.status,200);
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(room.remote.grant_changes.try_lock().is_err(), "removal must own the same gate across its save");
+    let now=body(&renewed);
+    let next_access=now["access_token"].as_str().unwrap();
+    assert_eq!(room.rpc(next_access,"tools/list",None,Some(1)).0,401,"removal blocks authorization before its write");
+    remove_release.send(()).unwrap();
+    let state=removed.join().unwrap();
+    assert!(state.apps.is_empty());
+    assert!(state.pending_removals.is_empty());
+    assert_eq!(room.token(&form(&[("grant_type","refresh_token"),("refresh_token",now["refresh_token"].as_str().unwrap())])).status,400);
+    assert_eq!(room.rpc(next_access,"tools/list",None,Some(2)).0,401);
+    assert!(serde_json::from_str::<Value>(&room.file()).unwrap()["grants"].as_array().unwrap().is_empty());
+}

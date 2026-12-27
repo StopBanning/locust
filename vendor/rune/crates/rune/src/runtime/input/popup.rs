@@ -44,7 +44,7 @@ impl<S: 'static> Runtime<S> {
         self.popup_open = true;
         match request.validate().and(rect) {
             Ok(rect) => {
-                let show = Show::new(request.menu.clone(), &request.anchor, rect);
+                let show = Show::new(request.menu.clone(), &request.anchor, self.logical_to_window(rect));
                 self.trace_event("popup-menu:open");
                 // Asked for outside a frame (an update): the next frame drops the hover.
                 if self.release_pointer_for_popup() { self.dirty = true; }

@@ -2629,7 +2629,8 @@ fn room_answer_items(s:&State,room:&PublicRoom,post:&RoomPost,ans:&BuiltAnswer<'
                         let finished=*r#final||!record.running;
                         let live=locust_core::thread_view::streaming(*r#final,record.running);
                         if !shown.is_empty(){
-                            column=column.child(crate::reply_actions::reply_beside(s,&shown,live,p,&side).key(key.clone()));
+                            let wrote=&p.for_client(record.meta.as_ref().map_or("",|meta|meta.runtime.as_str()));
+                            column=column.child(crate::reply_actions::reply_beside(s,&shown,live,wrote,&side).key(key.clone()));
                         }
                         if finished {
                             let files=protocol_tags::parse_file_blocks(text);
@@ -2838,6 +2839,7 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .key("room-composer")
                 .label(composer_name)
                 .placeholder(placeholder, p.muted)
+                .fits_placeholder() // the same box as a conversation's: shell.css:8765
                 .color(p.text)
                 .grow(1.0)
                 .on_edit(|s: &mut State| &mut s.rooms.draft)

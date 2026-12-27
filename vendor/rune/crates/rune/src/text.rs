@@ -71,7 +71,7 @@ pub use hash::text_hash;
 pub(crate) use hash::{elide_key, shape_key};
 pub(crate) use families::choose_families;
 pub use families::{FontSource, set_font_palette};
-pub use system_fonts::system_ui_family;
+pub use system_fonts::{installed_font_lookups, system_ui_family};
 pub use measure::{FamiliesGuard, MeasuredTextRun, measured_text_runs, TextInk, advance, content_widths, inline_content_widths, font_epoch, ink, line_descent, measure, measure_with, with_families};
 pub use rich_layout::RichLayoutOptions;
 pub use run::{Run, RunLayout};

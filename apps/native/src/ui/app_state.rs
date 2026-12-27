@@ -31,9 +31,25 @@ pub(super) struct Palette {
     pub(super) green: Color,
     pub(super) amber: Color,
     pub(super) red: Color,
+    /// The words inside a reply's code marks and file names (`for_client`).
+    pub(super) code: Color,
+    /// A file named in a reply has its language's icon before it and opens when pressed (`for_client`).
+    pub(super) names_files: bool,
 }
 
 impl Palette {
+    /// The colours a reply is read in, by the client that wrote it: one layout for them all, and what each client's own
+    /// app does with code. Antigravity draws code words in a soft blue and a file with its language's icon; Claude
+    /// leaves both in the words' own ink, and so does every client whose app has shown nothing else.
+    pub(super) fn for_client(self, runtime: &str) -> Self {
+        if runtime != "antigravity" {
+            return Self { code: self.text, names_files: false, ..self };
+        }
+        // The app's blue with a quarter of its grey in it, as muted as theirs: a full blue reads as a web link.
+        let t = crate::look::tokens(self.dark);
+        Self { code: t.color("blue-text").mix(t.color("text-muted"), 0.25), names_files: true, ..self }
+    }
+
     pub(super) fn new(dark: bool) -> Self {
         let tokens = if dark {
             [
@@ -81,6 +97,8 @@ impl Palette {
             green,
             amber,
             red,
+            code: text,
+            names_files: false,
         }
     }
 
@@ -204,6 +222,15 @@ impl ModelCatalogues {
         self.listed.get(id).is_some_and(|rows| rows.iter().any(|row| {
             row.runtime == runtime && !row.models.is_empty()
         }))
+    }
+
+    // A catalogue may be asked repeatedly before a slow runtime lists its
+    // models. Equality of the complete held answer (not merely its count)
+    // lets this receipt leave every derived name and picker cache alone.
+    pub(super) fn replace_if_changed(&mut self,id:String,models:Vec<engine::Models>)->bool{
+        if self.listed.get(&id)==Some(&models){return false;}
+        self.insert(id,models);
+        true
     }
 
     pub(super) fn insert(&mut self, id: String, models: Vec<engine::Models>) {
@@ -387,6 +414,8 @@ pub(super) struct State {
     pub(super) skills_job: Latest<crate::skills_from_github::Answer>,
     pub(super) claude_app_job: Latest<crate::claude_app_card::Answer>,
     pub(super) review_job: Latest<crate::review_changes::Answer>,
+    #[cfg(test)]
+    pub(super) review_send_hook: Option<crate::review_action::SendHook>,
     pub(super) review_settling: Option<crate::review_changes::Settlement>,
     #[cfg(test)]
     pub(super) review_test_host: Option<crate::review_changes::TestHost>,
@@ -510,6 +539,9 @@ pub(super) struct State {
     pub(super) text_attachment_jobs: Vec<crate::composer_wiring::TextAttachmentJob>,
     pub(super) layout_pref: String,
     pub(super) layout_compact: std::cell::Cell<bool>,
+    /// Current whole-window scale for native traffic-light clearance and anchors.
+    pub(super) chrome_zoom: std::cell::Cell<f32>,
+    pub(super) chrome_leading: std::cell::Cell<f32>,
     pub(super) rail_open: Option<String>,
     pub(super) rail_pinned: bool,
     pub(super) rail_over_face: Option<String>,
@@ -972,6 +1004,8 @@ impl Default for State {
             skills_job: Latest::default(),
             claude_app_job: Latest::default(),
             review_job: Latest::default(),
+            #[cfg(test)]
+            review_send_hook: None,
             review_settling: None,
             #[cfg(test)]
             review_test_host: None,
@@ -1036,6 +1070,8 @@ impl Default for State {
             text_attachment_jobs: Vec::new(),
             layout_pref: "auto".into(),
             layout_compact: std::cell::Cell::new(false),
+            chrome_zoom: std::cell::Cell::new(1.0),
+            chrome_leading: std::cell::Cell::new(0.0),
             rail_open: None,
             rail_pinned: false,
             rail_over_face: None,

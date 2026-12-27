@@ -25,7 +25,7 @@ fn settings(on: bool) -> Runtime<State> {
         enabled: on,
         address: on.then(|| "https://app.locust.lol/v1/room/abc/mcp".into()),
         apps: vec![],
-        asking: vec![],
+        pending_removals: vec![], asking: vec![],
         message: None,
     });
     let mut rt = Runtime::new(s, |s, _: &mut Cx<State>| crate::settings_panel::view(s, &Palette::new(true)),
@@ -158,7 +158,7 @@ fn job216_remote_mcp_switch_waits_for_the_first_real_state() {
     let (send, receive) = std::sync::mpsc::channel();
     rt.state.phone_anywhere_link.remote_mcp_change = Some(receive);
     send.send(RemoteMcpState {
-        enabled: false, address: None, apps: vec![], asking: vec![], message: None,
+        enabled: false, address: None, apps: vec![], pending_removals: vec![], asking: vec![], message: None,
     }).unwrap();
     rt.update(|s, _| assert!(poll(s)));
     rt.frame(0.0);

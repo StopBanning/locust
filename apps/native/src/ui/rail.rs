@@ -109,6 +109,7 @@ pub(super) fn choose_layout(s: &mut State, preference: &str) {
     } else {
         preference.to_owned()
     };
+    crate::settings_panel::local_focus_choice(s,"layout");
     s.layout_pref = accepted.clone();
     s.settings_panel.settings.layout = accepted;
 }
@@ -322,7 +323,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                     .h(48.0)
                     .center()
                     .radius(crate::look::shape::RAIL_CORNER)
-                    .fill(if open { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
+                    .fill(if open { crate::window_glass::sidebar_open_row(s, p, &l) } else { crate::window_glass::sidebar_row_ground(s, p) })
                     .hover(l.c("hover-surface"))
                     .child(crate::sidebar::roster_face(s, "rail", teammate, views.get(&teammate.id), glances.get(&teammate.id).copied(), 32.0, &l)),
             );
@@ -686,9 +687,19 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
 /// ended turns' open decisions, urgent Scout cards, waiting routines, and proposed memory suggestions.
 pub(super) fn needs_you_items(s: &State) -> Vec<locust_core::needs_you::NeedsYouItem> {
     use locust_core::needs_you::{ApprovalInput, ConversationInput, RoutineInput, ScoutCardInput, needs_you};
-    let approvals: Vec<ApprovalInput<'_>> = s
-        .pending_approvals
+    // App.tsx:8536–8543 feeds the title bar every approval, not only
+    // the card in the selected thread. Use the held presentation answer
+    // from the data pass (including during an unknown generation); never
+    // read the engine again merely to draw or open this menu.
+    let waiting = if s.engine == Some(Kind::Native) {
+        s.engine_presentation.as_ref().map(|held| held.waiting.as_slice())
+            .unwrap_or(&s.pending_approvals)
+    } else {
+        &s.pending_approvals
+    };
+    let approvals: Vec<ApprovalInput<'_>> = waiting
         .iter()
+        .filter(|req| !s.approval_delivered.contains(&req.approval_id))
         .map(|req| ApprovalInput {
             approval_id: &req.approval_id,
             run_id: &req.mission_id,
@@ -960,6 +971,16 @@ fn build_title_bar(
                     .key("titlebar-running-words")),
         );
     }
+    let mut left=el().w(0.0).grow(1.0);
+    let title=text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate();
+    let mut controls=row().w(0.0).grow(1.0).justify_end();
+    if let Some(seat)=crate::window_glass::zoomed_leading_seat(s) {
+        // The twelve-point padding is already outside the seat. At extreme
+        // zoom the title and right controls must give way, not paint or hit
+        // under the OS buttons. Controls remain in a real scroll lane.
+        left=left.min_w((seat-12.0).max(0.0));
+        controls=controls.min_w(0.0).scroll_x();
+    }
     row()
         .key("titlebar")
         .w_full()
@@ -969,9 +990,9 @@ fn build_title_bar(
         .fill(crate::window_glass::title_bar_ground(s, p, &l))
         .border_sides([0.0, 0.0, 1.0, 0.0], crate::window_glass::edge(s, l.c("border-hairline")))
         .window_drag()
-        .child(el().w(0.0).grow(1.0))
-        .child(text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate())
-        .child(row().w(0.0).grow(1.0).justify_end().child(right.no_window_drag()))
+        .child(left)
+        .child(title)
+        .child(controls.child(right.no_window_drag()))
 }
 
 #[cfg(test)]

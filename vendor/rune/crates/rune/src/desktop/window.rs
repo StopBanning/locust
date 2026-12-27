@@ -237,7 +237,7 @@ impl<S: 'static> Window<S> {
 
     fn resize(&mut self, frame: [f32; 4]) {
         self.frame = frame;
-        let scale = self.rt.env.scale;
+        let scale = self.rt.device_scale();
         self.rt.set_viewport((frame[2], frame[3]), scale);
         self.rt.set_window_origin((frame[0], frame[1]));
     }
@@ -318,6 +318,8 @@ impl<S: 'static> Member for Window<S> {
 
     fn input(&mut self, kind: &Kind, (x, y): (f32, f32)) {
         let rt = &mut self.rt;
+        let (x,y)=rt.window_to_logical((x,y));
+        let zoom=rt.view_zoom();
         match kind {
             Kind::Focus(focused) => rt.window_focus(*focused),
             Kind::Move => rt.pointer_move(x, y),
@@ -329,8 +331,8 @@ impl<S: 'static> Member for Window<S> {
             Kind::Key(k, true) => rt.repeat_key(k.clone()),
             Kind::Physical(event) => rt.physical_input(*event),
             Kind::Paste(content) => rt.paste_content(content.clone()),
-            Kind::Wheel(dx, dy) => crate::tooling::wheel(rt, (x, y), *dx, *dy),
-            Kind::Fling(vx, vy) => crate::tooling::fling(rt, (x, y), *vx, *vy),
+            Kind::Wheel(dx, dy) => crate::tooling::wheel(rt, (x, y), *dx/zoom, *dy/zoom),
+            Kind::Fling(vx, vy) => crate::tooling::fling(rt, (x, y), *vx/zoom, *vy/zoom),
             Kind::Files(step) => crate::tooling::file_input(rt, step, (x, y)),
             Kind::Mark(_) | Kind::Reopen | Kind::Menu(_) | Kind::PopupMenu(_) | Kind::FileDialog(_) | Kind::Shortcut(_) => {}
             kind => { crate::tooling::canvas_input(rt, kind, (x, y)); }

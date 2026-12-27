@@ -79,6 +79,10 @@ fn has_gemini_flash(listed: &Listed) -> bool {
 /// and exits with `code`.
 struct FakeAgy {
     dir: PathBuf,
+    // Deterministically keep the Linux executable-writer window open.
+    // The script is a protocol fixture, not the executable being tested.
+    #[cfg(target_os = "linux")]
+    _writer: std::fs::File,
 }
 
 impl FakeAgy {
@@ -95,11 +99,18 @@ impl FakeAgy {
         std::fs::write(&path, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        FakeAgy { dir }
+        #[cfg(target_os = "linux")]
+        let _writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        FakeAgy {
+            dir,
+            #[cfg(target_os = "linux")]
+            _writer,
+        }
     }
     fn found(&self, prefix: &[&str]) -> AgyFound {
         let mut f = found(prefix, Some("1.1.11"));
-        f.spec.executable_path = self.dir.join("agy").to_string_lossy().into_owned();
+        f.spec.executable_path = "/bin/sh".into();
+        f.spec.prefix_args.insert(0, self.dir.join("agy").to_string_lossy().into_owned());
         f
     }
     fn args(&self) -> Vec<String> {
@@ -197,7 +208,9 @@ fn agy_usage_runs_only_the_discovered_executable_and_argv() {
     assert!(!args.iter().any(|a| a == "--disable-slash-commands"));
     assert_eq!(env.get("AGY_TEST").map(String::as_str), Some("yes"));
     assert_eq!((USAGE_TIMEOUT, MAX_OUTPUT), (Duration::from_secs(30), 256 * 1024));
-    // And for real, through the catalog: the executable is run itself, each argument as one argument, no shell between.
+    // And for real, through the catalog: direct invocation of the fixture's
+    // interpreter with the script path and each subsequent argument separate;
+    // never a shell command string (the semicolon must remain an ordinary arg).
     let fake = FakeAgy::new(&answer(0.2).to_string(), 0);
     let reading = catalog_reading(fresh_cache(), Some(&fake.found(&["prefix; echo shell"])), wait(), run_usage).expect("a reading");
     assert!(reading.starts_with("Gemini: 5-hour window 95% left"), "{reading}");

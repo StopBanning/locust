@@ -143,6 +143,48 @@ fn an_answer_not_yet_taken_is_not_asked_for_again() {
     assert_eq!((title(&s, "m_1").as_str(), ASKED.load(Ordering::Relaxed)), ("Receipt tax rounding", 1));
 }
 
+/// A first start has up to 200 names to give. The list is drawn for the first at once, for the rest together, and never
+/// left without the last ones.
+#[test]
+fn many_names_landing_draw_the_list_once_every_few_seconds_and_once_at_the_end() {
+    let ids: Vec<String> = (0..20).map(|n| format!("m_{n}")).collect();
+    let turns: Vec<_> = ids.iter().map(|id| (id.as_str(), RECEIPT, None, None)).collect();
+    let (_dir, mut s) = state(&turns);
+    let began = Instant::now();
+    let (mut draws, mut named_at_first) = (0, 0);
+    look(&mut s);
+    while s.auto_names.asking {
+        if poll(&mut s) {
+            draws += 1;
+            if draws == 1 {
+                named_at_first = s.auto_names.held.len();
+            }
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "a name never landed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!((named_at_first, s.auto_names.held.len(), s.auto_names.fresh), (1, 20, false));
+    let most = 2 + (began.elapsed().as_secs_f32() / DRAW_EVERY.as_secs_f32()) as usize;
+    assert!((2..=most).contains(&draws), "{draws} drawings, at most {most} asked for");
+}
+
+/// The last conversation could not be named: the ones before it are drawn all the same.
+#[test]
+fn names_waiting_to_be_drawn_are_drawn_when_the_last_answer_is_none() {
+    let (_dir, mut s) = state(&[("m_1", RECEIPT, None, None), ("m_2", RECEIPT, None, None), ("m_3", "nothing to call this by, however long it goes on for", None, None)]);
+    s.auto_names.model = Some(|_, asked| asked.contains("receipt").then(|| "receipt tax rounding".into()));
+    let mut last = false;
+    look(&mut s);
+    let began = Instant::now();
+    while s.auto_names.asking {
+        last = poll(&mut s);
+        assert!(began.elapsed() < Duration::from_secs(60), "a name never landed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(last && !s.auto_names.fresh, "two names were left undrawn");
+    assert!(s.auto_names.passed.contains("m_3"), "{:?}", s.auto_names.passed);
+}
+
 #[test]
 fn the_window_names_a_conversation_and_its_hover_still_has_the_first_line() {
     let (_dir, mut s) = state(&[("m_1", RECEIPT, None, None)]);

@@ -92,6 +92,7 @@ thread_local! {
     static RETRY_READS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static RETRY_COMPLETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RETRY_REFUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RETRY_GATE: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>>> = const { std::cell::RefCell::new(None) };
 }
 
 struct RetryHost {
@@ -109,7 +110,9 @@ impl RetryHost {
             RETRY_READS.with(|calls| calls.borrow_mut().push(id.clone()));
             let complete = RETRY_COMPLETE.with(std::cell::Cell::get);
             let refuse = RETRY_REFUSE.with(std::cell::Cell::get);
+            let gate=RETRY_GATE.with_borrow(Clone::clone);
             s.model_job.request(id, move |id| {
+                if let Some(gate)=gate{let _=gate.lock().unwrap().recv();}
                 let result = if refuse {
                     Err("catalogue temporarily unavailable".into())
                 } else {
@@ -170,6 +173,7 @@ impl RetryHost {
 impl Drop for RetryHost {
     fn drop(&mut self) {
         crate::MODEL_REQUEST.with(|hook| hook.set(self.prior));
+        RETRY_GATE.with_borrow_mut(|gate|*gate=None);
     }
 }
 
@@ -310,4 +314,109 @@ fn job231_opencode_commands_reach_the_real_slash_menu_before_a_run_and_clear_on_
     wait(&mut rt);rt.settle_all();rt.frame(0.016);
     assert!(rt.elements().iter().any(|e|!e.exiting&&e.help.as_deref()==Some("/preflight target — Read the fixture")));
     let _=std::fs::remove_dir_all(root);
+}
+
+
+// A held worker separates the real model deadline and the real receipt.
+// Count renderer commits and changed instance streams, not elapsed CPU
+// time, and do not pretend that an OS wake did not happen.
+fn startup_signature(rt:&rune::Runtime<State>)->u64{
+    use std::hash::{Hash,Hasher};
+    let mut hash=std::collections::hash_map::DefaultHasher::new();
+    rt.instances.len().hash(&mut hash);
+    for i in &rt.instances{
+        for v in [i.rect,i.radii,i.fill,i.border,i.params,i.uv,i.clip]{
+            for n in v{n.to_bits().hash(&mut hash);}
+        }
+        i.fade.hash(&mut hash);
+    }
+    hash.finish()
+}
+
+fn startup_retry_window(refuse:bool){
+    let _own=locust_core::models::own_claude_listed_for_this_thread();
+    let (host,mut rt)=RetryHost::fixture(false,refuse);
+    let (release,held)=std::sync::mpsc::channel();
+    RETRY_GATE.with_borrow_mut(|gate|*gate=Some(std::sync::Arc::new(std::sync::Mutex::new(held))));
+    rt.update(|s,_|{
+        s.model_menu=None;
+        if let Some(missing)=s.settings_panel.agents.as_mut().and_then(|agents|agents.iter_mut().find(|agent|agent.id=="cursor")){
+            missing.id="opencode".into();missing.display_name="OpenCode".into();
+        }
+        let items=vec![ledger::Item::User("Read the fixture.".into()),ledger::Item::Assistant{
+            item_id:"fixture-answer".into(),text:"The fixture is finished.".into(),r#final:true}];
+        s.ledger=Some(LedgerPane{header:s.teammates[0].clone(),conversation:Conversation{
+            conversation_id:Some("m_old_0".into()),turns:Vec::new()},items:items.clone(),
+            dir:std::path::PathBuf::new(),worker:None,snapshot:ledger::Snapshot{
+                items,tip:"m_old_0".into(),..Default::default()},cold_tip:None,due:f64::INFINITY,loading:false,
+            after_tip:None,after_tip_deadline:None,backoff:0.0});
+        for n in 0..200{
+            let id=format!("m_old_{n}");
+            let name=format!("Named old conversation {n}");
+            let at="2020-01-02T10:00:00Z".to_owned();
+            s.recent.push(engine::ConversationRow{id:id.clone(),teammate:"Fixture".into(),title:name.clone(),
+                started_by:"the person".into(),state:"completed".into(),updated:at.clone()});
+            s.ledger_summaries.insert(id.clone(),ledger::Summary{mission_id:id.clone(),title:name.clone(),
+                words:name.clone(),created_at:at.clone(),updated:at,..Default::default()});
+            s.org.titles.insert(id.clone(),name);
+            s.mission_owners.insert(id,"fixture".into());
+        }
+    });
+    rt.settle_all();rt.frame(0.0);rt.frame(0.0);
+    assert!(rt.find("model-chip").is_some());
+    assert!(rt.elements().iter().filter_map(|e|e.text.as_deref()).any(|words|words.contains("The fixture is finished.")));
+    let initial_polls=crate::DATA_POLLS.with(std::cell::Cell::get);
+    let (initial_commits,initial_paint)=(rt.stats.commits,startup_signature(&rt));
+    let mut draws=0usize;
+    for n in 1..=12{
+        let due=rt.state.runtime_commands.model_retry.as_ref().unwrap().1;
+        let before=rt.stats.commits;
+        let delta=(due-rt.clock).max(0.0)+0.001;
+        let (_,asks)=rune::Tx::audit_wakes(||rt.frame(delta));
+        let deadline_paint=startup_signature(&rt);
+        draws+=usize::from(deadline_paint!=initial_paint);
+        eprintln!("JOB248_MODEL_FRAME {} deadline asks={:?} commits={} changed={}",n,
+            asks.iter().map(|(file,line,paint,_)|(file.rsplit('/').next().unwrap_or(file),line,paint)).collect::<Vec<_>>(),
+            rt.stats.commits-before,deadline_paint!=initial_paint);
+        assert_eq!(host.calls(),n);
+        release.send(()).unwrap();
+        host.heard.recv_timeout(Duration::from_secs(30)).expect("the actual worker's answer wakes");
+        let before=rt.stats.commits;
+        let (_,asks)=rune::Tx::audit_wakes(||rt.frame(0.0));
+        let answer_paint=startup_signature(&rt);
+        draws+=usize::from(answer_paint!=deadline_paint);
+        eprintln!("JOB248_MODEL_FRAME {} receipt asks={:?} commits={} changed={}",n,
+            asks.iter().map(|(file,line,paint,_)|(file.rsplit('/').next().unwrap_or(file),line,paint)).collect::<Vec<_>>(),
+            rt.stats.commits-before,answer_paint!=deadline_paint);
+    }
+    assert_eq!(host.calls(),12);
+    assert!(rt.state.runtime_commands.model_retry.is_none(),"no later deadline after the minute budget");
+    assert_eq!(rt.stats.commits-initial_commits,0,"no rebuild for twelve unchanged model replies");
+    assert_eq!(draws,0,"none of the requested checks changed this finished conversation's picture");
+    eprintln!("JOB248_MODEL_TOTAL refuse={refuse} checks=12 deadline_and_receipt_frames=24 changed_streams={draws} commits={} data_polls={}",
+        rt.stats.commits-initial_commits,crate::DATA_POLLS.with(std::cell::Cell::get)-initial_polls);
+}
+// Like the history warmer's fixture, the idle picture census needs
+// its own process. Other mounted tests publish real process-wide signals
+// while running beside it; those are not this fixture's catalogue wakes.
+// No extra time or repaint tolerance: retain the exact zero assertions.
+fn startup_census_in_own_process(name:&str,refuse:bool){
+    const CHILD:&str="LOCUST_JOB248_MODEL_CHILD";
+    if std::env::var_os(CHILD).is_some(){startup_retry_window(refuse);return;}
+    let test=format!("runtime_commands_ui::claude_models_read_again_tests::{name}");
+    let out=std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact",&test,"--nocapture","--test-threads=1"])
+        .env(CHILD,"1").output().expect("start isolated startup census");
+    let stdout=String::from_utf8_lossy(&out.stdout);
+    let stderr=String::from_utf8_lossy(&out.stderr);
+    println!("{stdout}");eprintln!("{stderr}");
+    assert!(out.status.success()&&stdout.contains("1 passed"),"isolated startup census failed");
+}
+#[test]
+fn job248_unchanged_startup_catalogues_do_not_rebuild_the_finished_thread(){
+    startup_census_in_own_process("job248_unchanged_startup_catalogues_do_not_rebuild_the_finished_thread",false);
+}
+#[test]
+fn job248_refused_startup_catalogues_do_not_rebuild_the_finished_thread(){
+    startup_census_in_own_process("job248_refused_startup_catalogues_do_not_rebuild_the_finished_thread",true);
 }

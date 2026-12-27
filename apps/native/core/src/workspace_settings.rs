@@ -240,7 +240,26 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
 }
 
 pub fn load(store: &Store) -> Result<WorkspaceSettings, String> {
+    load_with_raw(store).map(|(settings, _)| settings)
+}
+
+/// The checked settings and their raw companion fields (About you suggestions)
+/// from the same team read, not a second copy that may already have changed.
+pub fn load_with_raw(store: &Store) -> Result<(WorkspaceSettings, Value), String> {
     let file = crate::people::team(store)?;
+    Ok(from_file(store, file))
+}
+
+/// Focus is a read, not a request to re-import a missing or damaged profile.
+pub fn read_saved_focus(store: &Store) -> Result<(WorkspaceSettings, Value), String> {
+    let path = store.root().join("teammates.json");
+    let file = crate::scout::store::checked_receipt(&path, 2 * 1024 * 1024)
+        .ok().flatten().filter(|file|file["schemaVersion"]==1 && file["teammates"].is_array())
+        .ok_or("The teammates file could not be read, so nothing was changed.")?;
+    Ok(from_file(store,file))
+}
+
+fn from_file(store: &Store, file: Value) -> (WorkspaceSettings, Value) {
     let mut settings = parse_settings(&file["settings"]);
     // teammate-store.ts:677 (managedSettings): an older preference for Auto reads as off where the organization does not
     // allow it.
@@ -248,7 +267,7 @@ pub fn load(store: &Store) -> Result<WorkspaceSettings, String> {
         settings.auto_mode = false;
     }
     apply_native_fonts(store, &mut settings);
-    Ok(settings)
+    (settings,file["settings"].clone())
 }
 
 /// Whether the organization's policy allows Auto (organization-policy.ts `policyModeAllowed(state, 'auto')`).
@@ -750,15 +769,44 @@ pub fn load_appearance_for_platform(store: &Store, platform: &str) -> Appearance
 }
 
 pub fn save_appearance(store: &Store, prefs: AppearancePrefs) -> Result<(), String> {
-    let _lock=crate::shared_write::lock(store,"appearance.json")?;
-    store.save_json(
-        "appearance.json",
-        &json!({
-            "theme": prefs.theme.as_str(),
-            "look": prefs.look.as_str(),
-            "glassGround": prefs.glass_ground.as_str(),
-        }),
-    )
+    // Keep another appearance field written by a newer native window.
+    change_appearance(store, |current| *current = prefs).map(|_| ())
+}
+
+// Electron 44.7's WebContentsZoomController (web_contents_zoom_controller.cc:65–70)
+// clamps a level to Chromium's displayable factor range. Keep the level so
+// reaching a bound and stepping away from it does not round to the nearest half.
+pub fn clamp_view_zoom(level: f64) -> f64 {
+    if !level.is_finite() { return 0.0; }
+    level.clamp(0.25_f64.log(1.2), 5.0_f64.log(1.2))
+}
+
+pub fn view_zoom_factor(level: f64) -> f32 {
+    1.2_f64.powf(clamp_view_zoom(level)) as f32
+}
+
+/// Only the native appearance contains this preference. A read of an unused
+/// feature must not create a file or import a Chromium Preferences file.
+pub fn load_view_zoom(store: &Store) -> f64 {
+    let Ok(path) = store.check(&store.root().join("appearance.json")) else { return 0.0 };
+    std::fs::read(path).ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|file| file["nativeViewZoom"].as_f64())
+        .map_or(0.0, clamp_view_zoom)
+}
+
+/// Write one field under the same gate as the other appearance writers.
+pub fn save_view_zoom(store: &Store, level: f64) -> Result<(), String> {
+    let _lock = crate::shared_write::lock(store, "appearance.json")?;
+    let mut file = store.seeded_json_locked("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?;
+    let fields = file.as_object_mut().ok_or("The saved appearance could not be read.")?;
+    let level = clamp_view_zoom(level);
+    if level == 0.0 {
+        fields.remove("nativeViewZoom");
+    } else {
+        fields.insert("nativeViewZoom".into(), json!(level));
+    }
+    store.save_json("appearance.json", &file)
 }
 
 #[cfg(test)]
@@ -1119,6 +1167,36 @@ mod tests {
         assert!(look_lede(LookChoice::Liquid, "win32").contains("Windows\u{2019} glass"));
         assert!(look_lede(LookChoice::Liquid, "darwin").contains("macOS\u{2019}s glass"));
         assert!(!look_lede(LookChoice::Standard, "win32").contains("Mac"));
+    }
+
+    #[test]
+    fn job245_b_view_zoom_read_does_not_seed_and_keeps_other_appearance_fields() {
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        static NEXT:AtomicUsize=AtomicUsize::new(0);
+        let root=std::env::temp_dir().join(format!("locust-job245-zoom-core-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        let _dir=DropDir(root.clone());
+        let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+        let path = store.root().join("appearance.json");
+        assert!(!path.exists());
+        assert_eq!(load_view_zoom(&store), 0.0);
+        assert!(!path.exists(), "before a zoom press no new file is written");
+        store.save_json("appearance.json", &json!({"theme":"dark","extraFixture":true})).unwrap();
+        save_view_zoom(&store, 1.5).unwrap();
+        assert_eq!(load_view_zoom(&store), 1.5);
+        save_theme(&store, ThemeChoice::Light).unwrap();
+        save_appearance(&store, AppearancePrefs { theme: ThemeChoice::Light, ..Default::default() }).unwrap();
+        assert_eq!(load_view_zoom(&store), 1.5);
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["extraFixture"], true);
+        save_view_zoom(&store, 0.0).unwrap();
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(value.get("nativeViewZoom").is_none());
+        assert_eq!(value["theme"], "light");
+        let unreadable = b"not a JSON object";
+        std::fs::write(&path, unreadable).unwrap();
+        assert_eq!(load_view_zoom(&store), 0.0);
+        assert!(save_view_zoom(&store, 1.0).is_err(), "a damaged preference is not an empty file");
+        assert_eq!(std::fs::read(path).unwrap(), unreadable);
     }
 
     #[test]

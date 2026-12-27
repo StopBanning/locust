@@ -2042,13 +2042,13 @@ fn a_managed_turn_is_refused_before_an_agent_starts() {
     struct Reopen;
     impl Drop for Reopen {
         fn drop(&mut self) {
-            crate::org_policy::use_policy(None);
+            crate::org_policy::use_policy_on_this_thread(None);
         }
     }
     let _reopen = Reopen;
     let restrict = |policy: Value| {
         let mut skipped = Vec::new();
-        crate::org_policy::use_policy(Some(crate::org_policy::PolicyState {
+        crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState {
             path: "/admin/policy.json".into(),
             present: true,
             policy: crate::org_policy::parse_policy(&policy, &mut |k| skipped.push(k.to_owned())).unwrap(),
@@ -2064,7 +2064,7 @@ fn a_managed_turn_is_refused_before_an_agent_starts() {
     auto.teammate.runs_in = "accept-edits".into();
     let refused = send(auto).err().expect("refused");
     assert!(refused.contains("Accept edits exceeds the highest allowed mode, Ask."), "{refused}");
-    crate::org_policy::use_policy(Some(crate::org_policy::PolicyState {
+    crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState {
         path: "/admin/policy.json".into(),
         present: true,
         policy: serde_json::Map::new(),
@@ -2072,10 +2072,46 @@ fn a_managed_turn_is_refused_before_an_agent_starts() {
     }));
     assert!(send(job(&t, None, "Work")).err().expect("refused").contains("cannot use the organization policy"));
     assert_eq!(ledgers(), 0, "a refused turn recorded something");
-    // An open policy lets the same turn start.
-    crate::org_policy::use_policy(None);
+    // An open policy lets the same turn start. Do not change another test's
+    // process-wide policy, even while this one starts its fake driver.
+    restrict(json!({}));
+
     let started = send(job(&t, None, "Work")).expect("starts");
     wait("the turn to end", || !owns(&started.conversation_id));
+}
+
+// The actual admission must read the test's own policy, not change a
+// concurrently drawing/reading worker's machine policy. A global restrictive
+// fixture used by the test above used to make every unscoped reader refuse.
+#[test]
+fn job244_managed_admission_does_not_change_an_unseparated_policy_reader() {
+    let t=Temp::new();
+    let store=t.store();
+    let _hooks=hooks::install(store.clone(),fake("success"));
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) { crate::org_policy::use_policy_on_this_thread(None); }
+    }
+    let _clear=Clear;
+    let (ready,baseline)=std::sync::mpsc::sync_channel(1);
+    let (look,asked)=std::sync::mpsc::sync_channel(1);
+    let worker=std::thread::spawn(move||{
+        let before=crate::org_policy::current();
+        ready.send(before).unwrap();
+        asked.recv().unwrap();
+        crate::org_policy::current()
+    });
+    let before=baseline.recv().unwrap();
+    let held=crate::org_policy::PolicyState {
+        path:"/fixture/managed.json".into(),present:true,error:None,
+        policy:crate::org_policy::parse_policy(&json!({"allowedAgents":["claude"]}),&mut |_|{}).unwrap(),
+    };
+    crate::org_policy::use_policy_on_this_thread(Some(held));
+    let refusal=send(job(&t,None,"Work")).unwrap_err();
+    assert!(refusal.contains("allowedAgents in /fixture/managed.json"),"{refusal}");
+    assert!(ledgers(&t).is_empty(),"refused admission recorded nothing");
+    look.send(()).unwrap();
+    assert_eq!(worker.join().unwrap(),before,"another worker still reads its own baseline");
 }
 
 /// An organization's policy on this test's thread only, opened again when the test ends however it ends.
@@ -2391,6 +2427,48 @@ os.execv(sys.executable, [sys.executable, fixture_path, scenario] + sys.argv[5:]
     ))
 }
 
+// The conversation slot is only the first release in Registered::drop.
+// The named-account map has its own lock and is removed after it.
+fn account_turn_finished(mission: &str, agent: crate::agent_accounts::Agent, account: &str) -> bool {
+    !owns(mission) && !account_in_use(agent, account)
+}
+
+#[test]
+fn job245_account_removal_waits_for_the_release_after_the_running_list() {
+    let t = Temp::new();
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), fake("success"));
+    let accounts = crate::agent_accounts::Accounts::new(
+        store.root(),
+        Arc::new(|_, _, _, _| Ok(Box::new(|| {}))),
+        Box::new(|| None),
+        Box::new(account_in_use),
+    );
+    let account = accounts.add("codex", "Fixture account").unwrap();
+    let _ = crate::agent_accounts::register(Arc::new(accounts));
+    let accounts = accounts_for(&store);
+    let (at, reached) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    *crate::invariants::lock(&hooks::BEFORE_ACCOUNT_RELEASE) = Some(Box::new(move || {
+        let _ = at.send(());
+        // Dropping the sender also lets the actual worker out on panic.
+        let _ = held.recv();
+    }));
+    let mut mate = codex(&t);
+    mate.account = Some(account.id.clone());
+    let run = send(Send { teammate: mate, ..job(&t, None, "Synthetic prompt") }).unwrap();
+    reached.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the actual turn released its slot");
+    let agent = crate::agent_accounts::Agent::Codex;
+    assert!(!owns(&run.conversation_id), "the old wait already succeeds");
+    assert!(!account_turn_finished(&run.conversation_id, agent, &account.id),
+        "the corrected wait cannot finish before account release");
+    assert_eq!(accounts.remove(&account.id).unwrap_err(), crate::agent_accounts::BUSY_REMOVE);
+    release.send(()).unwrap();
+    wait("both turn and account to finish", || account_turn_finished(&run.conversation_id, agent, &account.id));
+    assert!(!account_in_use(agent, &account.id));
+    accounts.remove(&account.id).unwrap();
+}
+
 #[test]
 fn named_codex_and_claude_accounts_launch_with_own_home_and_fail_cleanly() {
     let t = Temp::new();
@@ -2489,10 +2567,10 @@ fn named_codex_and_claude_accounts_launch_with_own_home_and_fail_cleanly() {
             error: None,
         };
         policy.policy.insert("accounts".into(), json!(false));
-        crate::org_policy::use_policy(Some(policy));
+        crate::org_policy::use_policy_on_this_thread(Some(policy));
         let blocked = send_from(job(&t, None, "Policy off"), Origin { account: Some(Some(codex_work.id.clone())), ..Default::default() });
         assert!(blocked.unwrap_err().contains("organization"), "accounts:false must refuse named account");
-        crate::org_policy::use_policy(None);
+        crate::org_policy::use_policy_on_this_thread(None);
     }
 
     // 4) Live account_in_use refuses removal while turn runs, then releases cleanly; and Claude uses CLAUDE_CONFIG_DIR.
@@ -2517,7 +2595,7 @@ fn named_codex_and_claude_accounts_launch_with_own_home_and_fail_cleanly() {
     wait("claude account busy", || account_in_use(crate::agent_accounts::Agent::Claude, &claude_work.id));
     assert_eq!(accounts.remove(&claude_work.id).unwrap_err(), crate::agent_accounts::BUSY_REMOVE);
     fs::write(&gate, "go").unwrap();
-    wait("claude turn finish", || !owns(&claude_run.conversation_id));
+    wait("claude turn finish and account release", || account_turn_finished(&claude_run.conversation_id, crate::agent_accounts::Agent::Claude, &claude_work.id));
     assert!(!account_in_use(crate::agent_accounts::Agent::Claude, &claude_work.id));
     accounts.remove(&claude_work.id).unwrap();
 
@@ -5153,3 +5231,6 @@ fn job223_the_large_panel_prompt_is_recorded_whole_but_not_by_the_ordinary_write
     assert_eq!(kept[0]["metadata"]["prompt"],prompt);
     assert_eq!(kept[0]["metadata"]["sandbox"],"read-only");
 }
+
+#[path = "owner_repair_241_tests.rs"]
+mod owner_repair_241_tests;

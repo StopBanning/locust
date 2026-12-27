@@ -5,6 +5,7 @@
 
 use crate::{routine_runner::RoutineRunner, store::Store};
 use serde_json::{Value, json};
+#[cfg(test)]
 use std::collections::HashMap;
 #[cfg(any(unix, test))]
 use std::io::{BufRead, BufReader, Read, Write};
@@ -37,7 +38,6 @@ struct Offered {
     runner: Arc<RoutineRunner>,
 }
 static RUNNER: Mutex<Option<Offered>> = Mutex::new(None);
-static LAST_STEP: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 
 fn root_of(store: &Store) -> PathBuf {
@@ -63,9 +63,6 @@ fn offer_in(store: &Store, runner: Arc<RoutineRunner>, shared: bool) -> Result<(
     }
     {
         let mut held = crate::invariants::lock(&RUNNER);
-        if held.as_ref().is_some_and(|o| o.root != root) {
-            *crate::invariants::lock(&LAST_STEP) = None;
-        }
         *held = Some(Offered { root, runner });
     }
     if shared && server.is_none() {
@@ -77,22 +74,6 @@ fn offer_in(store: &Store, runner: Arc<RoutineRunner>, shared: bool) -> Result<(
 fn runner_for(store: &Store) -> Option<Arc<RoutineRunner>> {
     let root = root_of(store);
     crate::invariants::lock(&RUNNER).as_ref().filter(|o| o.root == root).map(|o| o.runner.clone())
-}
-
-/// A routine's step started as `mission` (index.ts, on `mission-started` from a routine).
-pub fn step_started(routine_id: &str, mission: &str) {
-    let mut held = crate::invariants::lock(&LAST_STEP);
-    let map = held.get_or_insert_with(HashMap::new);
-    // A few hundred routines at most; never unbounded.
-    if map.len() >= 500 && !map.contains_key(routine_id) {
-        map.clear();
-    }
-    map.insert(routine_id.to_owned(), mission.to_owned());
-}
-
-/// The newest step `routine_id` started since Locust opened.
-pub fn last_step(routine_id: &str) -> Option<String> {
-    crate::invariants::lock(&LAST_STEP).as_ref()?.get(routine_id).cloned()
 }
 
 fn dispatch(store: &Store, runner: &RoutineRunner, request: &Value) -> Result<Value, String> {
@@ -109,7 +90,7 @@ fn dispatch(store: &Store, runner: &RoutineRunner, request: &Value) -> Result<Va
             runner.run_with_inputs(id()?, None, (!values.is_null()).then_some(values), None)?.map(|begun| Value::String(begun.mission_id))
         }
         Some("steps") => Ok(json!(runner.running().into_iter().map(|p| (p.routine_id, p.step, p.of, p.mission_id)).collect::<Steps>())),
-        Some("last") => Ok(json!(last_step(id()?))),
+        Some("last") => Ok(json!(crate::routines::progress::last_step(store, id()?)?)),
         _ => Err("Locust's routine runner does not know that request.".into()),
     }
 }
@@ -160,8 +141,10 @@ pub(crate) fn run(store: &Store, routine: &str, values: Option<&Value>) -> Resul
 pub(crate) fn steps(store: &Store) -> Steps {
     ask(store, json!({"op":"steps"})).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
 }
-pub(crate) fn last(store: &Store, routine: &str) -> Option<String> {
-    ask(store, json!({"op":"last", "routine":routine})).ok()?.as_str().map(str::to_owned)
+pub(crate) fn last(store: &Store, routine: &str) -> Result<Option<String>, String> {
+    // The door already checked that an owner offers this routine. The shared
+    // store is the sole receipt; no remote process-local map or second request.
+    crate::routines::progress::last_step(store, routine)
 }
 
 #[cfg(any(unix, test))]

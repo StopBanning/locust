@@ -223,6 +223,8 @@ pub mod limits;
 pub mod linux_install;
 pub mod login_item;
 pub mod mac_self_update;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod update_exchange;
 #[cfg(all(test, target_os = "macos"))]
 mod bundle_mac_tests;
 pub mod mission_export;
@@ -485,6 +487,7 @@ mod reply_session_tests;
 #[cfg(test)]
 mod turn_words_tests;
 
+pub mod recent_cache;
 pub mod recent_edits;
 pub mod recent_routes;
 pub mod start_timing;

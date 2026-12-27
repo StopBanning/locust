@@ -11,7 +11,6 @@
 //! [`ScrollBarStyle`] sets the thumb's colour and width, at rest and under the pointer.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::panic::Location;
 use std::rc::Rc;
 use std::time::Duration;
@@ -50,8 +49,7 @@ const GLIDE_SPAN: f64 = 0.5;
 const PAGE_DELAY: Duration = Duration::from_millis(300);
 const PAGE_EVERY: Duration = Duration::from_millis(60);
 
-/// The most scroll bars kept between views; past it they're all dropped, and each comes back on
-/// its next commit.
+/// The most scroll bars kept between views, except those still owned by a mounted view.
 const KEPT: usize = 256;
 
 /// How a scroll bar's thumb looks, at rest and while the pointer is over the bar or holds the
@@ -375,19 +373,15 @@ struct Bar {
 }
 
 thread_local! {
-    static BARS: RefCell<HashMap<(u64, String), Rc<Bar>>> = RefCell::new(HashMap::new());
+    static BARS: RefCell<crate::kept::Kept<(u64, String), Rc<Bar>>> = RefCell::new(crate::kept::Kept::new(KEPT));
 }
 
 fn kept(area: &str) -> Rc<Bar> {
     let id = (rune::current_runtime_id(), area.to_owned());
     BARS.with(|bars| {
         let mut bars = bars.borrow_mut();
-        if bars.len() >= KEPT && !bars.contains_key(&id) {
-            bars.clear();
-        }
-        bars.entry(id)
-            .or_insert_with(|| {
-                Rc::new(Bar {
+        let bar = bars.get(&id).unwrap_or_else(|| {
+                let new = Rc::new(Bar {
                     pos: Cell::new(ScrollPos::default()),
                     state: Cell::new(BarState::Uninit),
                     dragging: Cell::new(false),
@@ -404,9 +398,12 @@ fn kept(area: &str) -> Rc<Bar> {
                     thumb: Live::new([0.0; 4]),
                     fill: Live::new(Color::TRANSPARENT),
                     opacity: Live::new(1.0),
-                })
-            })
-            .clone()
+                });
+                bars.put(id, new.clone());
+                new
+            });
+        bars.trim(|bar| Rc::strong_count(bar) == 1);
+        bar
     })
 }
 

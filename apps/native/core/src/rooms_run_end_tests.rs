@@ -478,3 +478,33 @@ fn job222_desk_room_post_keeps_the_real_owner_and_exact_refusals(){
     let kept=room_store::get(&t.1,&room.room_id).unwrap().unwrap().posts.remove(0);
     assert_eq!(kept.starting,["tm_unclear"]);assert!(kept.queued.is_empty());
 }
+
+/// Electron index.ts:7766–7774,7789–7810 recovers the event stream before
+/// extracting the last final words from a completed mission. The ordinary
+/// on-disk Native writer uses mission.created/mission.event envelopes, unlike
+/// the bare-event fixtures above. Both formats must yield the same brief.
+#[test]
+fn job241_room_remembers_finished_wrapped_mission_events(){
+    let t=temp();
+    let room=room_store::create(&t.1,"Sample",&ids(&["tm_wren","tm_sage","tm_judge"])).unwrap();
+    let started=|_:&Store,_:&PublicRoom,who:&str,_:&RoomPost|
+        (StartMemberOutcome::Started{mission_id:format!("m_{who}")},who.to_owned());
+    post_and_start(&t.1,&room.room_id,"Read the sample",None,started).unwrap();
+    let dir=t.1.ledger_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id,words,end) in [("m_tm_wren","An answer","run.completed"),("m_tm_sage","Unfinished","run.cancelled"),("m_tm_judge","Other answer","run.completed")]{
+        let mut rows=vec![json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":id,"prompt":"Read the sample","runtime":"codex"}})];
+        for (seq,kind,payload) in [(1,"message.delta",json!({"itemId":"reply","text":words,"operation":"replace","final":true})),(2,end,json!({}))]{
+            rows.push(json!({"schemaVersion":27,"recordType":"mission.event","event":{"missionId":id,"sequence":seq,"type":kind,"payload":payload}}));
+        }
+        // A non-event envelope with event-looking data is not a receipt.
+        rows.push(json!({"recordType":"mission.note","event":{"type":"run.completed","payload":{}}}));
+        let text=rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")+"\n";
+        std::fs::write(dir.join(format!("{id}.jsonl")),text).unwrap();
+    }
+    let held=room_store::get(&t.1,&room.room_id).unwrap().unwrap();
+    let history=room_history_of(&t.1,&held,"later",&[]);
+    let answers=history.posts[0].answers.iter().map(|a|(a.teammate_id.as_str(),a.text.as_str())).collect::<Vec<_>>();
+    assert_eq!(answers,[("tm_judge","Other answer"),("tm_wren","An answer")]);
+    assert_eq!(mission_record(&t.1,"m_tm_sage").unwrap().phase,"cancelled");
+}

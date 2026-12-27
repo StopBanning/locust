@@ -27,6 +27,7 @@ impl LastStep {
     pub(super) fn end(&self, wait: impl FnOnce(), failed: impl FnOnce() -> Option<String>) -> Result<(), String> {
         wait();
         if let Some(why) = failed() {
+            self.hold(None);
             return Err(why);
         }
         let held = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -34,6 +35,18 @@ impl LastStep {
             finalise();
         }
         Ok(())
+    }
+}
+
+/// A failed final flush still exits the app without running the installer.
+/// Preserve that failed intent for the next launch, including the earlier
+/// on_quit receipt failure that can exit before main reaches LastStep::end.
+pub(super) fn record_failed_quit() {
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if LAST_STEP.0.lock().unwrap_or_else(|e|e.into_inner()).is_some() {
+        if locust_core::update_exchange::note_abandoned_install().is_err() {
+            eprintln!("{}",locust_core::update_exchange::INTERRUPTED);
+        }
     }
 }
 
@@ -48,6 +61,16 @@ pub(super) fn press(s: &mut State, _tx: &mut Tx, install: fn(&mut State)) {
 pub(super) fn accepted(s:&mut State,tx:&mut Tx){
     s.quit_guard.quit_requested=true;
     tx.quit();
+}
+
+/// The app did not quit (a later frame after the OS cancelled or ignored
+/// its request). Withdraw the held install rather than silently using it
+/// for some future ordinary quit.
+pub(super) fn cancelled(s:&mut State){
+    LAST_STEP.hold(None);
+    if let Some(service)=&s.settings_panel.update_service {service.cancel_install();}
+    s.settings_panel.update_installing=false;
+    s.quit_guard.quit_requested=false;
 }
 
 #[cfg(test)]

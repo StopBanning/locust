@@ -268,7 +268,7 @@ pub(super) fn teammate_dialog(s: &State, p: &Palette) -> Option<El> {
     teammate_dialog_open(s).then(|| teammate_dialog_layer(s, p))
 }
 
-fn teammate_dialog_open(s: &State) -> bool {
+pub(super) fn teammate_dialog_open(s: &State) -> bool {
     let panel = &s.people_panel;
     let from_home = (crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Conversation))
         && panel.home_form_visit == Some(s.page_visit);
@@ -554,6 +554,7 @@ fn changed_in_folder(memories: &Value, folder: Option<&str>) -> std::collections
         .collect()
 }
 pub(super) fn edit(s: &mut State, id: Option<&str>) {
+    crate::pet_picks::editor_opened(s);
     s.people_panel.voice_preview.reset();
     s.people_panel.skill_problem = None;
     let mut entry = id.and_then(|id|s.people_panel.team["teammates"].as_array()?.iter().find(|t|t["teammateId"] == id)).cloned().unwrap_or_else(||json!({"teammateId":"","role":"Research & Briefs"}));
@@ -2455,6 +2456,14 @@ enum RosterPress {
     Fixture(u32),
 }
 
+/// Set the existing monotonic armed-press fixture clock. A drawn frame's
+/// animation delta is not the input timestamp used by ArmedButton.
+#[cfg(test)]
+pub(super) fn set_roster_press_clock_test(s: &mut State, ms: u32) {
+    s.people_panel.roster_now = Some("2026-11-25T12:00:00Z".parse().unwrap());
+    s.people_panel.roster_press_ms = ms;
+}
+
 fn roster_press(s: &State, tx: &Tx) -> RosterPress {
     #[cfg(test)]
     if s.people_panel.roster_now.is_some() { return RosterPress::Fixture(s.people_panel.roster_press_ms); }
@@ -2933,10 +2942,34 @@ pub(super) fn settings_changed_elsewhere(s: &mut State, settings: &Value) {
     }
 }
 
+/// A focus reading has only the fields that were not overtaken by a
+/// direct local writer. Do not turn a missing field in that patch into
+/// an answer for Memory or its editor (or a whole older team receipt).
+pub(super) fn focus_settings_changed(s:&mut State,patch:&Value){
+    let panel=&mut s.people_panel;
+    let Some(fields)=patch.as_object().filter(|fields|!fields.is_empty()) else{return;};
+    if let Some(note)=fields.get("aboutYou").and_then(Value::as_str){
+        let saved=panel.team["settings"]["aboutYou"].as_str().unwrap_or("");
+        if panel.note.text==saved{panel.note=field(note);}
+    }
+    if let Some(mode)=fields.get("memoryMode").and_then(Value::as_str){
+        panel.memory_mode=mode.to_owned();
+    }
+    if panel.team.is_object(){
+        if !panel.team["settings"].is_object(){panel.team["settings"]=json!({});}
+        let settings=panel.team["settings"].as_object_mut().unwrap();
+        if fields.iter().any(|(key,value)|settings.get(key)!=Some(value)){
+            settings.extend(fields.clone());
+            panel.team_revision=panel.team_revision.wrapping_add(1);
+        }
+    }
+}
+
 fn set_memory_mode(s: &mut State, mode: &str) {
     let result = s.data.clone().ok_or("No native data folder".to_owned()).and_then(|store| {
         crate::workspace_settings::write_settings(&store, &json!({"memoryMode": mode})).map(drop)
     });
+    if result.is_ok(){crate::settings_panel::local_focus_choice(s,"memoryMode");}
     memory_done(s, result);
 }
 
@@ -3208,6 +3241,7 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
                                     // AboutYouCard carries its own refusal under the textarea (MemoryScreen.tsx:608–641),
                                     // rather than setting the screen's error above Waiting for you.
                                     if result.is_ok() {
+                                        crate::settings_panel::local_focus_choice(s,"aboutYou");
                                         done(s, result);
                                     }
                                 }),
@@ -3566,6 +3600,10 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
             let saved = s.people_panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
             let text_now = if add { locust_core::about_you::with_suggestion(&saved, &line) } else { saved };
             let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, Some(rest)));
+            if result.is_ok(){
+                crate::settings_panel::local_focus_choice(s,"aboutYou");
+                crate::settings_panel::local_focus_choice(s,"aboutYouSuggestions");
+            }
             memory_done(s, result);
         }
     };

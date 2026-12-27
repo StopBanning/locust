@@ -16,6 +16,8 @@ use super::*;
 pub(super) struct Uploads {
     /// Made on the first upload, which brings the queue.
     staging: Option<Staging>,
+    /// Read once via the runtime/renderer process latch; never re-read during a frame.
+    regional_images: bool,
     /// A compositor's `Frame::write_buffer`s, recorded into the frame's encoder as they come and
     /// sealed when it's submitted. Apart from `staging`, whose `submit` would seal them early.
     frame_writes: Option<Staging>,
@@ -40,7 +42,7 @@ pub(super) struct Uploads {
 
 impl Default for Uploads {
     fn default() -> Uploads {
-        Uploads { staging: None, frame_writes: None, instances: Vec::new(), batched: false, has_layers: false, viewport: AtomicU64::new(u64::MAX), srgb: None, lost: (0, 0),
+        Uploads { staging: None, regional_images: crate::pixels::regional_uploads(), frame_writes: None, instances: Vec::new(), batched: false, has_layers: false, viewport: AtomicU64::new(u64::MAX), srgb: None, lost: (0, 0),
             #[cfg(test)] globals_writes: 0, #[cfg(test)] batch_runs: 0 }
     }
 }
@@ -131,7 +133,7 @@ impl Renderer {
         let staging = self.uploads.staging(device, queue);
         if staging.lost() != self.uploads.lost.1 {
             self.uploads.lost.1 = staging.lost();
-            for page in &mut images.pages { page.dirty = Some((0, page.height)); }
+            images.invalidate();
         }
         let mut changed = self.images.len() != images.pages.len();
         self.images.resize_with(images.pages.len(), || None);
@@ -142,10 +144,16 @@ impl Renderer {
                 let bind = Self::bind_group(device, &self.bind_layout, &self.globals, &self.atlas, &texture, None);
                 self.images[index] = Some((texture, bind));
                 changed = true;
-                page.dirty = Some((0, page.height));
+                page.invalidate_upload();
             }
-            let Some(rows) = page.dirty.take() else { continue };
-            Self::write_rows(&staging, &self.images[index].as_ref().unwrap().0, &page.data, rows);
+            let Some(upload) = page.take_upload(self.uploads.regional_images) else { continue };
+            let texture = &self.images[index].as_ref().unwrap().0;
+            match upload {
+                crate::pixels::ImageUpload::Rows([_, y, _, h]) => Self::write_rows(&staging, texture, &page.data, (y, y + h)),
+                crate::pixels::ImageUpload::Regions(rects) => {
+                    for rect in rects { staging.write_texture_region(texture, rect, &page.data); }
+                }
+            }
         }
         if changed { self.images_changed(); }
         self.refresh_layer_bindings(device);

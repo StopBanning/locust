@@ -310,7 +310,8 @@ fn show_artifact(s: &mut State, dir: &Path, mission: &str, path: &str) {
     s.inspector_artifact_refusal = answer.err().map(|why| (dir.to_owned(), mission.to_owned(), why));
 }
 
-pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
+pub(super) fn panel(s: &State, p: &Palette) -> Option<El> { panel_with_tabs(s,p,false) }
+pub(super) fn panel_with_tabs(s: &State, p: &Palette, scroll_tabs:bool) -> Option<El> {
     if !s.inspector_open {
         return None;
     }
@@ -323,6 +324,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
     let l = Look::of(p);
     let header = inspector_head(&l);
     let tabs = inspector_tabs(s.inspector_tab, &l);
+    let tabs = if scroll_tabs {tabs.scroll_x()} else {tabs};
     let mut body = col().key("inspector-scroll").w_full().grow(1.0).min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false }).px(14.0).pt(14.0).pb(18.0);
 

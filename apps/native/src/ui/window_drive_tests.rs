@@ -8259,3 +8259,18 @@ fn job225_definite_startup_join_failure_releases_the_local_owner_and_wakes_the_w
 
 #[path = "window_drive_first_hour_232_tests.rs"]
 mod window_drive_first_hour_232_tests;
+
+#[path = "job241_c1_walk_tests.rs"]
+mod job241_c1_walk_tests;
+
+#[path = "job241_c2_tasks.rs"]
+mod job241_c2_tasks;
+
+#[path = "job242_b1_walk_tests.rs"]
+mod job242_b1_walk_tests;
+
+#[path = "job242_b3.rs"]
+mod job242_b3;
+
+#[path = "job244_standalone.rs"]
+mod job244_standalone;

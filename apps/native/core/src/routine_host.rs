@@ -201,7 +201,6 @@ impl Host for LiveHost {
             return Err(StartError::Refused { code: "POLICY_REFUSED".into(), message: "That teammate no longer exists.".into() });
         };
         teammate.runs_in = request.mode.clone();
-        let routine = request.started_by["routineId"].as_str().map(str::to_owned);
         let folder = request.cwd.clone().or_else(|| self.folder(&request.home));
         let follow_up = request.follow_up_of.clone();
         let job = Send { teammate, conversation: follow_up.clone(), prompt: request.prompt, model: request.model, effort: request.effort };
@@ -219,10 +218,6 @@ impl Host for LiveHost {
                     Some(_) => crate::native::real_tip(&started.conversation_id).map_err(StartError::Threw)?,
                     None => started.conversation_id,
                 };
-                // The door's routine_status reads the newest step each routine started (index.ts routineLastStep).
-                if let Some(routine) = &routine {
-                    crate::door_routines::step_started(routine, &mission);
-                }
                 Ok(Begun { run_id: format!("run_{mission}"), mission_id: mission })
             }
             Err(message) if crate::desk_actions::unknown(&message) => Err(StartError::Threw(message)),
@@ -537,14 +532,38 @@ mod tests {
         assert_eq!((ran["routine_id"].as_str(), ran["steps"].as_u64()), (Some(id.as_str()), Some(2)));
         let first = ran["first_conversation_id"].as_str().unwrap().to_owned();
         assert_eq!(read_turn(&first).unwrap().started_by, json!({"kind": "routine", "routineId": id, "step": 1}));
-        assert_eq!(crate::door_routines::last_step(&id).as_deref(), Some(first.as_str()), "kept as the step starts");
+        assert_eq!(crate::routines::progress::last_step(&store, &id).unwrap().as_deref(), Some(first.as_str()), "kept as the step starts");
+        // A separately opened store can read precisely the admitted mission,
+        // before the routine finishes; no process-local map is needed.
+        let reopened = Store::new(store.root().to_path_buf(), store.electron().to_path_buf()).unwrap();
+        let on_disk = || serde_json::from_slice::<Value>(&std::fs::read(store.root().join("routines.json")).unwrap()).unwrap();
+        assert_eq!(on_disk()["routines"][0]["lastStepMissionId"], first);
+        assert_eq!(crate::routines::progress::last_step(&reopened, &id).unwrap(), Some(first.clone()));
         wait("the run to finish", || {
             runner.ended().unwrap();
             crate::routines::progress::get(&store, &id).unwrap().unwrap()["runs"] == 1
         });
-        let second = crate::door_routines::last_step(&id).unwrap();
+        let second = crate::routines::progress::last_step(&store, &id).unwrap().unwrap();
         assert_ne!(second, first, "step 2 started and was kept");
         assert_eq!(tools.call("routine_status", &json!({"routine": id})).text, "Unknown cards scenario");
+        assert_eq!(on_disk()["routines"][0]["lastStepMissionId"], second);
+        assert!(on_disk()["routines"][0].get("execution").is_none());
+        assert_eq!(crate::routines::progress::last_step(&reopened, &id).unwrap(), Some(second.clone()));
+        // Exercise the door's actual read even if a record becomes damaged
+        // after the successful start: this is not "no answer".
+        let saved = on_disk();
+        let mut unreadable = saved.clone();
+        unreadable["routines"][0]["lastStepMissionId"] = json!("../not-a-mission");
+        store.save_json("routines.json", &unreadable).unwrap();
+        let answer = tools.call("routine_status", &json!({"routine": id}));
+        assert!(answer.is_error);
+        assert_eq!(answer.text, "The run ended, but its last step receipt could not be read.");
+        store.save_json("routines.json", &saved).unwrap();
+        assert_eq!(tools.call("routine_status", &json!({"routine": id})).text, "Unknown cards scenario");
+        crate::routines::remove(&store, &id).unwrap();
+        assert!(on_disk()["routines"].as_array().unwrap().is_empty());
+        assert!(crate::routines::progress::last_step(&reopened, &id).is_err());
+        assert!(tools.call("routine_status", &json!({"routine": id})).is_error);
         drop(_hook);
         let _ = std::fs::remove_dir_all(root);
     }

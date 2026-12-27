@@ -1033,6 +1033,8 @@ struct ServiceInner {
     every_build: bool,
     downloaded_version: Option<String>,
     downloading: bool,
+    install_requested: bool,
+    install_generation: u64,
 }
 
 pub struct UpdateService<U: UpdaterLike> {
@@ -1097,6 +1099,8 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
         every_build,
         downloaded_version: None,
         downloading: false,
+        install_requested: false,
+        install_generation: 0,
     }));
 
     let may_install = options.supported && !options.check_only && options.package_url.is_none();
@@ -1306,7 +1310,7 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
         };
         {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.downloading {
+            if guard.downloading || guard.install_requested {
                 return AppUpdateResponse::Ok(guard.state.clone());
             }
         }
@@ -1390,7 +1394,9 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 }
                 let on_disk = {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    let matches = guard.downloaded_version.as_deref() == Some(version);
+                    // A new staged image may have the same version string.
+                    // An actual replacement download invalidates that receipt.
+                    let matches = guard.downloaded_version.as_deref() == Some(version) && download.is_none();
                     if !matches {
                         guard.downloaded_version = None;
                     }
@@ -1560,7 +1566,25 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
             .set_auto_install_on_app_quit(false);
     }
 
+    /// A process that remains open after a cancelled quit may offer the
+    /// still-verified stage again. Invalidate even a retained old finalizer.
+    pub fn cancel_install(&self) {
+        let mut guard=self.inner.lock().unwrap_or_else(|e|e.into_inner());
+        guard.install_requested=false;
+        guard.install_generation=guard.install_generation.wrapping_add(1);
+    }
+
     pub fn install(&self) -> AppUpdateResponse {
+        // Do not accept an old Ready while another request checks or
+        // replaces the stage. Once accepted, no later check may replace it.
+        let _look = match self.look_gate.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return AppUpdateResponse::Err(AppUpdateError {
+                code: AppUpdateErrorCode::UpdateNotReady,
+                message: NOT_READY_MESSAGE.to_owned(),
+            }),
+        };
         let current = self.state();
         if current.phase != AppUpdatePhase::Ready {
             return AppUpdateResponse::Err(AppUpdateError {
@@ -1575,8 +1599,25 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 message: if live==UNKNOWN_MISSION_COUNT {UNKNOWN_MISSIONS_MESSAGE} else {BUSY_MESSAGE}.to_owned(),
             });
         }
+        let generation={
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.install_requested || guard.state != current {
+                return AppUpdateResponse::Err(AppUpdateError {
+                    code: AppUpdateErrorCode::UpdateNotReady,
+                    message: NOT_READY_MESSAGE.to_owned(),
+                });
+            }
+            guard.install_requested = true;
+            guard.install_generation=guard.install_generation.wrapping_add(1);
+            guard.install_generation
+        };
         let updater = Arc::clone(&self.updater);
+        let inner=Arc::clone(&self.inner);
         (self.request_quit)(Some(Box::new(move || {
+            {
+                let guard=inner.lock().unwrap_or_else(|e|e.into_inner());
+                if !guard.install_requested || guard.install_generation!=generation{return;}
+            }
             updater
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1903,6 +1944,27 @@ mod tests {
                 is_force_run_after: Some(true),
             }]
         );
+    }
+
+    #[test]
+    fn job247_a_cancelled_quit_releases_the_install_but_not_the_old_finaliser(){
+        let finalisers=Arc::new(Mutex::new(Vec::<Box<dyn FnOnce()+Send>>::new()));
+        let slot=finalisers.clone();
+        let updater=FakeUpdater::new();
+        let mut opts=default_options(updater.clone(),"0.5.0",true);
+        opts.request_quit=Arc::new(move|then|slot.lock().unwrap().push(then.unwrap()));
+        let service=create_update_service(opts);
+        updater.emit("update-downloaded",None);
+        assert!(service.install().is_ok());
+        assert!(service.install().error().is_some());
+        service.cancel_install();
+        assert!(service.install().is_ok(),"a real new press is admitted");
+        let mut held=std::mem::take(&mut *finalisers.lock().unwrap()).into_iter();
+        held.next().unwrap()();
+        assert!(updater.installs().is_empty(),"the cancelled quit cannot install later");
+        held.next().unwrap()();
+        assert_eq!(updater.installs().len(),1);
+        assert!(held.next().is_none());
     }
 
     // case: refuses to install what it has not downloaded

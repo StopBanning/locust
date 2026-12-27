@@ -1106,3 +1106,146 @@ fn job240_cover_uses_one_window_beat_and_does_not_turn_motion_into_data_poll() {
     // the per-frame animation itself must never start another data chain.
     assert!(short_data <= 2, "animation-only clock repeatedly requests data: {short_data}");
 }
+
+// Job248 A2: the same settled, focused Home used for the measurement, with
+// an actual compact Routines page variant where the active teammate is
+// below the rail's viewport. No face or band owns that variant's paint.
+#[inline(never)]
+fn job248_a2_fixture(working:bool,playing:bool,dot_only:bool)->Box<Runtime<State>>{
+    let mut s=State::default();
+    home_cover_scene(&mut s);
+    s.demo=true;s.browser.initialized=true;s.layout_pref="wide".into();
+    s.settings_panel.settings.tube="off".into();s.home.cover_lit_count=1;
+    if working{
+        s.teammates.iter_mut().find(|t|t.id=="argon").unwrap().busy=true;
+        s.recent.iter_mut().find(|r|r.id=="sample-2").unwrap().state="running".into();
+    }
+    if dot_only{
+        assert!(working&&!playing);
+        // The compact rail still has the real teammates' faces. Put idle
+        // rows in front of Argon so its running face is actually clipped.
+        let idle=s.teammates.iter().find(|t|!t.busy).unwrap().clone();
+        let mut rows=Vec::new();
+        for n in 0..16{
+            let mut mate=idle.clone();mate.id=format!("tm_job248_idle_{n}");mate.name=format!("Idle {n}");
+            rows.push(mate);
+        }
+        rows.append(&mut s.teammates);s.teammates=rows;
+        s.layout_pref="compact".into();
+        crate::pages::show(&mut s,crate::pages::Page::Routines);
+    }
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,800.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.pointer_leave();rt.window_focus(true);rt.poll=Some(poll_fixture);
+    rt.settle_all();for _ in 0..8{frame(&mut rt,FRAME);}
+    let past=rt.clock-if playing{0.0}else{60.0};
+    rt.state.cover=None;
+    crate::cover_watch::observe(&mut rt.state,past,rune::last_input());
+    rt.settle_all();for _ in 0..8{frame(&mut rt,FRAME);}
+    let until=rt.clock+4.0;
+    while let Some(next)=job248_a2_next(&rt){
+        if next>until{break;}
+        let dt=next-rt.clock;frame(&mut rt,dt);
+    }
+    assert_eq!(crate::cover_watch::away(&rt.state,rt.clock),!playing);
+    assert_eq!(rt.find("titlebar-working-dot").is_some(),working);
+    assert_eq!(crate::sidebar::shimmering_as_built(&rt.state),working&&!dot_only);
+    if dot_only{
+        assert!(crate::pages::is(&rt.state,crate::pages::Page::Routines));
+        assert!(rt.find("rail").is_some(),"the real compact rail is drawn");
+        let elements=rt.elements();
+        let argon=elements.iter().find(|e|!e.exiting&&e.key.as_deref()==Some("rail-argon"))
+            .expect("the real rail row of the working teammate is mounted");
+        assert!(argon.visible[3]<=0.5,"the running face is outside the rail viewport: {:?}",argon.visible);
+        assert_eq!(rt.state.bot_stage.active_count(),0,"no visible active face owns this window");
+    }else{
+        assert!(rt.find("home-card-argon").is_some());
+    }
+    rt
+}
+
+fn job248_a2_next(rt:&Runtime<State>)->Option<f64>{
+    rt.wake_deadline().into_iter().chain((rt.animating||rt.live_pending()).then_some(rt.clock+FRAME))
+        .min_by(f64::total_cmp).map(|t|t.max(rt.clock+FRAME))
+}
+
+#[test]
+fn job248_a2_dot_does_not_ask_between_the_shimmer_and_face_deadlines(){
+    let _clock=CoverClock::new();
+    let mut rt=job248_a2_fixture(true,false,false);
+    let until=rt.clock+4.0;
+    let mut requests=0;let mut changed=0;let mut previous=paint_signature(&rt);
+    while let Some(next)=job248_a2_next(&rt){
+        if next>until{break;}
+        let [_,paint,dot]=rt.wake_audit_deadlines();
+        let paint=paint.expect("the real visible shimmer asks for the next step");
+        let dot=dot.expect("the actual running dot remains mounted");
+        assert!(dot+1e-7>=paint,"dot asked at {dot:.6} before the next existing paint {paint:.6}");
+        let dt=next-rt.clock;frame(&mut rt,dt);requests+=1;
+        let now=paint_signature(&rt);changed+=usize::from(previous!=now);previous=now;
+    }
+    assert!(requests>60&&requests<=124,"the actual 15/20Hz owners supply at most 30fps: {requests}");
+    assert!(changed>60,"real paint is still changing");
+}
+
+#[test]
+fn job248_a2_dot_alone_keeps_asking_and_follows_its_wall_clock_curve(){
+    let _clock=CoverClock::new();
+    let mut rt=job248_a2_fixture(true,false,true);
+    let mark=|rt:&Runtime<State>|rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("titlebar-working-dot")).unwrap();
+    let first=mark(&rt);let started=rt.clock;let phase0=first.loop_phase.expect("the mounted pulse has a phase");
+    let until=started+3.2;
+    let mut requests=0;let mut lo=first.opacity;let mut hi=first.opacity;
+    let ease=rune::Easing::cubic(0.25,0.1,0.25,1.0);
+    // Electron shell.css:479,7632–7635. The cap changes only which
+    // pictures it asks for, not the 1.6s opacity curve between samples.
+    while let Some(next)=job248_a2_next(&rt){
+        if next>until{break;}
+        let [_,paint,dot]=rt.wake_audit_deadlines();
+        assert!(paint.is_none()&&!rt.animating&&!rt.live_pending(),"the mounted compact page has no other paint owner");
+        assert!(dot.is_some(),"the dot still owns a repaint with no face/band");
+        let dt=next-rt.clock;frame(&mut rt,dt);requests+=1;
+        let point=mark(&rt);let phase=point.loop_phase.unwrap();
+        let expected=(phase0+(rt.clock-started)/1.6).rem_euclid(1.0);
+        let error=(phase-expected).abs();
+        assert!(error.min(1.0-error)<0.002,"wall phase {phase:.5} expected {expected:.5}");
+        let value=if phase<0.5{1.0+(0.28-1.0)*ease.eval((phase*2.0)as f32)}
+            else{0.28+(1.0-0.28)*ease.eval(((phase-0.5)*2.0)as f32)};
+        assert!((point.opacity-value).abs()<0.035,"same CSS ease curve");
+        assert_eq!(point.rect,first.rect,"opacity only, no moving dot");
+        lo=lo.min(point.opacity);hi=hi.max(point.opacity);
+    }
+    assert!((60..=66).contains(&requests),"20Hz pulse must keep drawing on its own: {requests}");
+    assert!(lo<0.32&&hi>0.95,"the visible dot reaches both ends: {lo}..{hi}");
+}
+
+/// Normal debug/test build, no frame-profile feature needed for the amended
+/// request's five frame counts. The scratch one-hot restores the previous
+/// cap for an identical baseline run of this same mounted selector.
+#[test]
+fn job248_a2_count_all_five_states(){
+    let _clock=CoverClock::new();
+    for (name,working,playing,dot_only) in [
+        ("rest",false,false,false),("playing",false,true,false),("playing-working",true,true,false),
+        ("rest-working",true,false,false),("dot-only",true,false,true)
+    ]{
+        let mut rt=job248_a2_fixture(working,playing,dot_only);
+        let until=rt.clock+8.0;let start_commits=rt.stats.commits;
+        let mut count=0;let mut changed=0;let mut previous=paint_signature(&rt);
+        let mut due=[0usize;3];let mut sources=BTreeMap::<String,usize>::new();
+        while let Some(next)=job248_a2_next(&rt){
+            if next>until{break;}
+            for (i,at) in rt.wake_audit_deadlines().into_iter().enumerate(){
+                due[i]+=usize::from(at.is_some_and(|d|d<=next+1e-7));
+            }
+            let dt=next-rt.clock;let (_,requests)=frame(&mut rt,dt);count+=1;
+            for (file,line,paint,_) in requests{
+                let file=file.split_once("apps/native/").map_or(file,|(_,p)|p);
+                *sources.entry(format!("{file}:{line}:{}",if paint{"paint"}else{"data"})).or_default()+=1;
+            }
+            let now=paint_signature(&rt);changed+=usize::from(previous!=now);previous=now;
+        }
+        eprintln!("JOB248_A2 {name} virtual_seconds=8 requested={count} changed={changed} commits={} due={due:?}",rt.stats.commits-start_commits);
+        for (where_,n) in sources{eprintln!("JOB248_A2_ASK {name} {n} {where_}");}
+    }
+}

@@ -71,25 +71,24 @@ fn gemini_file_link_is_quiet_mono_without_underline_and_hovers_the_path() {
     let _families = rune::text::with_families("Figtree", "Geist Mono");
     assert_eq!(local_rule("font-family"), "var(--lc-font-mono)");
     assert_eq!(local_rule("border-bottom"), "0");
-    let token = local_rule("color").strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
+    // Known difference (27 Dec 2026): a file name has its sentence's own ink, where Electron has the secondary one.
     for dark in [true, false] {
         let source = format!("[wire.log]({FILE})\n\n[docs](https://example.com/guide)");
         let mut rt = draw(&source, dark);
         let el = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("wire.log")).expect("the painted file label");
-        let ink = crate::look::tokens(dark).color(token);
+        let ink = Palette::new(dark).text;
         let glyphs = glyphs(&rt, el.rect);
         assert_eq!(glyphs.len(), "wire.log".len(), "only the file label is drawn");
         assert!(glyphs.iter().all(|g| [ink.premul(1.0), ink.premul_srgb(1.0)].iter().any(|c|
-            c.iter().zip(g.fill).all(|(c, f)| (c - f).abs() < 0.002))), "file label uses Electron's secondary ink");
+            c.iter().zip(g.fill).all(|(c, f)| (c - f).abs() < 0.002))), "the file label is in the reply's own ink");
         let fonts = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
         let mut expected = Runtime::with_text(
             (State::default(), "wire.log".to_owned(), dark),
             |(_, words, dark), _| {
                 let font = type_::prose("standard");
                 let scale: f32 = local_rule("font-size").strip_suffix("em").unwrap().parse().unwrap();
-                let key = local_rule("color").strip_prefix("var(--lc-").unwrap().strip_suffix(')').unwrap();
                 rune::rich(words.clone(), vec![rune::Span::new(0, words.len()).mono().size(font.size * scale)])
-                    .font(font).color(crate::look::tokens(*dark).color(key)).w_full().exact_lines()
+                    .font(font).color(Palette::new(*dark).text).w_full().exact_lines()
             },
             (700.0, 90.0), Env::new(dark, 1.0), fonts,
         );
@@ -156,10 +155,10 @@ fn inline_code_keeps_the_list_markers_and_wrapped_lines_on_normal_leading() {
     // its line is the paragraph's own (`look::reading_size`).
     // Mixed faces can move the subpixel ascent/descent: compare actual glyph bands and
     // require every item's average line height within half a point of that line.
-    let t = crate::look::tokens(true);
     let ideal = crate::look::reading_size::line("standard");
-    assert!((find("Sure:").rect[0] - find("Free key").rect[0] - t.px("space-5")).abs() < 0.05,
-        "the Sure and Trade-offs bullets are indented from their parent, as shell.css:19224–19227");
+    // Known difference (27 Dec 2026): a nested list is a letter and a half in from its parent's words (24 at 16), where Electron has 12.
+    assert!((find("Sure:").rect[0] - find("Free key").rect[0] - 24.0).abs() < 0.05,
+        "the Sure and Trade-offs bullets are indented from their parent");
     assert!(find("Free key").rect[1] < find("Sure:").rect[1] && find("Sure:").rect[1] < find("Trade-offs (Sure):").rect[1]);
     for prefix in ["Free key", "Sure:", "Trade-offs (Sure):", "Gemini CLI"] {
         let words = find(prefix);

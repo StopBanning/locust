@@ -349,3 +349,56 @@ fn only_a_changed_params_or_length_batches_again() {
     assert_eq!(prepare(&mut renderer, &frame(5.0, 0.0, 2)).0, 1, "forgotten");
     assert_eq!(prepare(&mut renderer, &[]), (1, vec![], vec![]), "emptied");
 }
+
+/// Actual GPU renderer, opt-in and old upload road, with a changing narrow image at a
+/// nonzero atlas origin beside an unchanged neighbour. Hardware read-back is intentionally
+/// separate from the CPU mirror tests, so a machine without a GPU can still run those.
+#[test]
+#[ignore = "manual GPU readback; run on a backend with a headless adapter"]
+fn job244_gpu_regional_atlas_draw_matches_full_rows() {
+    use crate::pixels::{ImageAtlas, Pixels};
+    use crate::{El, Cx, Runtime, Env, el};
+    fn view(s: &[Pixels;3], _: &mut Cx<[Pixels;3]>) -> El {
+        el().size(64.,24.)
+            .child(el().size(16.,24.).pin(Some(0.),Some(0.),None,None).pixels(&s[0]))
+            .child(el().size(31.,21.).pin(Some(16.),Some(0.),None,None).pixels(&s[1]))
+            .child(el().size(17.,24.).pin(Some(47.),Some(0.),None,None).pixels(&s[2]))
+    }
+    let p=[Pixels::new(),Pixels::new(),Pixels::new()];
+    p[0].set(16,24,[255,0,0,255].repeat(16*24));
+    p[1].set(31,21,[0,0,255,255].repeat(31*21));
+    p[2].set(17,24,[0,255,0,255].repeat(17*24));
+    let gpu=Gpu::headless();
+    let mut old=Renderer::new(&gpu.device,OFFSCREEN_FORMAT);
+    let mut new=Renderer::new(&gpu.device,OFFSCREEN_FORMAT);
+    old.uploads.regional_images=false;
+    new.uploads.regional_images=true;
+    let mut a=Runtime::new(p.clone(),view,(64.,24.),Env::new(true,1.));
+    let mut b=Runtime::new(p.clone(),view,(64.,24.),Env::new(true,1.));
+    a.images=ImageAtlas::with_regional(false);
+    b.images=ImageAtlas::with_regional(true);
+    let out=Offscreen::new(&gpu.device,64,24);
+    let draw=|rt:&mut Runtime<[Pixels;3]>,r:&mut Renderer| {
+        rt.frame(1./60.);
+        r.prepare(&gpu.device,&gpu.queue,&mut rt.text.atlas,&rt.instances,(64,24));
+        let before=r.uploads.stats();
+        r.upload_images(&gpu.device,&gpu.queue,&mut rt.images);
+        let after=r.uploads.stats();
+        let mut enc=gpu.device.create_command_encoder(&Default::default());
+        r.draw(&mut enc,&out.view,[0.;4]);
+        out.copy(&mut enc);
+        r.submit(&gpu.queue,enc);
+        (out.read(&gpu.device),after.bytes-before.bytes,after.writes-before.writes)
+    };
+    let mut totals=[0;4];
+    for frame in 0..240 {
+        p[1].set(31,21,[frame as u8,20,90,255].repeat(31*21));
+        if frame==113 { a.images.invalidate(); b.images.invalidate(); }
+        let (av,ab,ac)=draw(&mut a,&mut old);
+        let (bv,bb,bc)=draw(&mut b,&mut new);
+        assert_eq!(av,bv,"GPU frame {frame}");
+        totals[0]+=ab;totals[1]+=bb;totals[2]+=ac;totals[3]+=bc;
+    }
+    assert!(totals[1]<totals[0],"{totals:?}");
+    eprintln!("JOB244_ATLAS_GPU [old bytes,new bytes,old commands,new commands]={totals:?}");
+}

@@ -562,6 +562,7 @@ fn on_diagnostic_from_opencode_provider_busy_asks_next_free_model() {
     let second_free = FREE_MODELS_BEST_FIRST[1];
     let py = r#"import json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 
 log_path = sys.argv[1]
 first_model = sys.argv[2]

@@ -4,6 +4,7 @@ text deltas on the event stream as fast as it can, then the finished part and th
 scripts/fixtures/m4-opencode-serve.py. It listens on 127.0.0.1 only."""
 import base64, json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 
 SID = "ses_soak"
 password = os.environ.get("OPENCODE_SERVER_PASSWORD", "")

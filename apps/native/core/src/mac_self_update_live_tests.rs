@@ -84,13 +84,21 @@ fn release_image(root: &Path, marker: &str, rust: bool) -> PathBuf {
     .unwrap();
     write_executable(&app.join("MacOS/locust-native"), marker);
     let image = root.join(format!("Locust-{NEW_VERSION}-mac-{}.dmg", arch()));
-    let made = Command::new("/usr/bin/hdiutil")
-        .args(["create", "-quiet", "-volname", "Locust", "-format", "UDZO", "-ov", "-srcfolder"])
-        .arg(&source)
-        .arg(&image)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    // macOS refuses one now and then with "Directory not empty" while other images are being made, and makes it when asked
+    // again (as scripts/bundle-mac.sh does). Not -quiet: that hides why.
+    for tries_left in (0..5).rev() {
+        let made = Command::new("/usr/bin/hdiutil")
+            .args(["create", "-volname", "Locust", "-format", "UDZO", "-ov", "-srcfolder"])
+            .arg(&source)
+            .arg(&image)
+            .output()
+            .unwrap();
+        if made.status.success() {
+            break;
+        }
+        let said = String::from_utf8_lossy(&made.stderr).into_owned();
+        assert!(tries_left > 0 && said.contains("Directory not empty"), "{said}");
+    }
     image
 }
 
@@ -201,7 +209,8 @@ fn the_app_downloads_a_newer_locust_from_its_feed_swaps_it_in_after_it_quits_and
 
     // The swap, once the app had gone: the new app in the old one's place, and opened.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !opened.exists() && Instant::now() < deadline {
+    // The file is there a moment before its line is.
+    while !std::fs::read_to_string(&opened).is_ok_and(|said| said.ends_with('\n')) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
     let app = apps.join("Locust.app");
@@ -353,6 +362,8 @@ fn an_image_refused_as_not_the_rust_app_is_not_downloaded_again_until_the_image_
     let served = Arc::new(Mutex::new((listed(&first), first.clone())));
     let (looks, downloads) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let (served_list, served_image, looks_in, downloads_in) = (served.clone(), served.clone(), looks.clone(), downloads.clone());
+    // The folder the app is in, where the updater puts its lock beside the copy it stages.
+    std::fs::create_dir_all(root.join("Apps")).unwrap();
     let updater = create_mac_updater(MacUpdaterOptions {
         current_version: "0.883.0".into(),
         arch: arch().into(),

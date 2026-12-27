@@ -105,19 +105,29 @@ pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     let folder = root(s);
     let running = turn_running(s);
-    let stale = s.commit.changes.as_ref().map(|(f, _)| Some(f.clone())) != Some(folder.clone());
-    if let Some(folder) = folder.clone()
-        && should_reread(stale, s.commit_read_job.is_pending(), s.commit.was_running, running)
-    {
-        read(s, folder);
-    }
-    s.commit.was_running = running;
-    if let Some((read_from, changes)) = s.commit_read_job.take()
+    // CommitChanges.tsx:59–78 consumes the folder answer before another
+    // read. Latest becomes not-pending as the answer lands; asking again
+    // before taking it discards that answer, so a cold folder never draws.
+    // Sample pending first: a result landing between take and the pending
+    // sample would otherwise be discarded by the next request.
+    let pending = s.commit_read_job.is_pending();
+    let landed = s.commit_read_job.take();
+    // A completed read for an old folder also frees this lane: if it
+    // arrived during this pass, immediately ask for the new folder.
+    let pending = pending && landed.is_none();
+    if let Some((read_from, changes)) = landed
         && folder.as_ref() == Some(&read_from)
     {
         s.commit.changes = Some((read_from, changes));
         changed = true;
     }
+    let stale = s.commit.changes.as_ref().map(|(f, _)| Some(f.clone())) != Some(folder.clone());
+    if let Some(folder) = folder.clone()
+        && should_reread(stale, pending, s.commit.was_running, running)
+    {
+        read(s, folder);
+    }
+    s.commit.was_running = running;
     if let Some((drafted_in, answer)) = s.commit_draft_job.take() {
         s.commit.drafting = false;
         if drafted_in == s.commit.folder {
@@ -734,6 +744,35 @@ mod tests {
         rt.update(|s, _| { assert!(poll(s)); });
         rt.frame(0.016);
         assert!(rt.find("commit-header").is_some(), "the actual header offers Commit for the newly dirty folder");
+    }
+
+    // CommitChanges.tsx:59–78: a read answers for the folder it was asked about. The person has opened a conversation in
+    // another folder meanwhile: the first folder's files must not offer a Commit there.
+    #[test]
+    fn an_answer_for_the_folder_just_left_never_offers_its_files_in_the_next_one() {
+        let (_temp, store) = crate::org::tests::temp_store();
+        let [left, now] = ["left", "now"].map(|name| {
+            let folder = store.root().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let out = std::process::Command::new("git").current_dir(&folder).args(["init", "-q"]).output().unwrap();
+            assert!(out.status.success(), "fixture git: {}", String::from_utf8_lossy(&out.stderr));
+            folder
+        });
+        std::fs::write(left.join("new.txt"), "a local edit").unwrap();
+        let mut s = State::default();
+        crate::scenes::thread_end_scene(&mut s);
+        s.browser.initialized = true;
+        s.commit.changes = None;
+        let (wake, heard) = std::sync::mpsc::channel();
+        s.commit_read_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        read(&mut s, left.clone());
+        heard.recv_timeout(std::time::Duration::from_secs(30)).expect("the first folder's read finished");
+        s.teammates[s.selected].folder = Some(now.to_string_lossy().into_owned());
+        s.ledger.as_mut().unwrap().header.folder = Some(now.to_string_lossy().into_owned());
+        assert_eq!(root(&s), Some(now), "the conversation on screen is in the other folder");
+        poll(&mut s);
+        assert!(s.commit.changes.is_none(), "the folder left behind answered for this one: {:?}", s.commit.changes);
+        assert!(s.commit_read_job.is_pending() || heard.try_recv().is_ok(), "the folder on screen is asked at once");
     }
 
     // CommitChanges.tsx `lc-commit__actions`: Commit (`lc-primarybutton`), Commit and push, Open a pull request (`lc-button`).
