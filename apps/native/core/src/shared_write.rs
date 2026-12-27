@@ -6,6 +6,7 @@ use crate::store::Store;
 use std::fs::{File, TryLockError};
 #[cfg(not(windows))]
 use std::fs::OpenOptions;
+#[cfg(not(windows))]
 use std::io;
 use std::time::{Duration, Instant};
 
