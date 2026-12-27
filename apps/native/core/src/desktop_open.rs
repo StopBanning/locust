@@ -78,7 +78,7 @@ fn path_target(kind: Kind, path: &Path) -> io::Result<PathBuf> {
         Kind::External => false,
     };
     if !valid { return Err(io::Error::new(io::ErrorKind::InvalidInput, "That item is not the expected kind.")); }
-    Ok(path.to_owned())
+    Ok(real)
 }
 
 /// The Electron default-app allowlist (shared/file-menu.ts); the window's
@@ -167,6 +167,42 @@ pub fn external(link: &str, completion: Completion) -> io::Result<()> {
     dispatch(Kind::External, OsStr::new(target), completion)
 }
 
+// Canonicalization yields extended drive/UNC paths on Windows. Shell APIs
+// take their ordinary filesystem spelling. Refuse an unrelated device
+// namespace or a component whose DOS spelling could mean another object.
+#[cfg(any(windows, test))]
+fn windows_words(mut out: Vec<u16>) -> io::Result<Vec<u16>> {
+    if out.contains(&0) { return Err(refusal()); }
+    let extended: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let device: Vec<u16> = r"\\.\".encode_utf16().collect();
+    if out.starts_with(&device) { return Err(refusal()); }
+    if out.starts_with(&extended) {
+        let unc: Vec<u16> = r"UNC\".encode_utf16().collect();
+        let tail = if out[4..].starts_with(&unc) {
+            &out[8..]
+        } else if out.len() >= 7 && matches!(out[4], 65..=90 | 97..=122)
+            && out[5] == u16::from(b':') && out[6] == u16::from(b'\\') {
+            &out[7..]
+        } else { return Err(refusal()); };
+        let components: Vec<_> = tail.split(|c| *c == u16::from(b'\\')).filter(|c| !c.is_empty()).collect();
+        let is_unc = out[4..].starts_with(&unc);
+        if is_unc && components.len() < 2 { return Err(refusal()); }
+        for component in components {
+            if component.last().is_some_and(|c| *c == u16::from(b'.') || *c == u16::from(b' '))
+                || component.contains(&u16::from(b':')) { return Err(refusal()); }
+            let stem = String::from_utf16_lossy(component).split('.').next().unwrap_or("").to_ascii_uppercase();
+            if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+                || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|n| matches!(n, "1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³")) {
+                return Err(refusal());
+            }
+        }
+        if is_unc { out.drain(..8); out.splice(..0, [u16::from(b'\\'), u16::from(b'\\')]); }
+        else { out.drain(..4); }
+    }
+    out.push(0);
+    Ok(out)
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -188,21 +224,8 @@ mod windows {
     impl Drop for Com { fn drop(&mut self) { unsafe { CoUninitialize() } } }
     struct Item(*mut c_void);
     impl Drop for Item { fn drop(&mut self) { unsafe { CoTaskMemFree(self.0) } } }
-    fn terminated(s: &OsStr) -> io::Result<Vec<u16>> {
-        let mut out: Vec<u16> = s.encode_wide().collect();
-        if out.contains(&0) { return Err(refusal()); }
-        // Canonical Windows paths returned by Rust use the verbatim drive
-        // prefix. The shell consumes DOS paths, not device names. Strip
-        // precisely that prefix for a local drive, never a namespace/UNC.
-        let prefix: Vec<u16> = r"\\?\".encode_utf16().collect();
-        if out.starts_with(&prefix) {
-            if out.len() < 7 || !matches!(out[4], 65..=90 | 97..=122)
-                || out[5] != u16::from(b':') || out[6] != u16::from(b'\\') { return Err(refusal()); }
-            out.drain(..4);
-        }
-        out.push(0);
-        Ok(out)
-    }
+    fn terminated(s: &OsStr) -> io::Result<Vec<u16>> { windows_words(s.encode_wide().collect()) }
+
     pub(super) fn invoke(plan: Plan) -> io::Result<()> {
         // COM initialization is scoped to the actual shell call. S_OK and
         // S_FALSE are both paired; a changed apartment model is a refusal.
@@ -316,20 +339,31 @@ mod tests {
         let script = f.0.join("not a document.ps1");
         std::fs::write(&doc, "made-up").unwrap();
         std::fs::write(&script, "made-up").unwrap();
-        assert_eq!(path_target(Kind::Folder, &f.0).unwrap(), f.0);
-        assert_eq!(path_target(Kind::Document, &doc).unwrap(), doc);
+        assert_eq!(path_target(Kind::Folder, &f.0).unwrap(), f.0.canonicalize().unwrap());
+        assert_eq!(path_target(Kind::Document, &doc).unwrap(), doc.canonicalize().unwrap());
         assert!(path_target(Kind::Folder, &doc).is_err());
         assert!(path_target(Kind::Document, &f.0).is_err());
         assert!(path_target(Kind::Document, &script).is_err());
         assert!(path_target(Kind::Document, Path::new("-file.txt")).is_err());
         assert!(path_target(Kind::Folder, &f.0.join("absent")).is_err());
         // Reveal a script without opening its default app.
-        assert_eq!(path_target(Kind::Reveal, &script).unwrap(), script);
+        assert_eq!(path_target(Kind::Reveal, &script).unwrap(), script.canonicalize().unwrap());
         #[cfg(unix)]
         {
             let alias = f.0.join("document.md");
             std::os::unix::fs::symlink(&script, &alias).unwrap();
             assert!(path_target(Kind::Document, &alias).is_err(), "a document spelling cannot run a script");
+            let safe_alias = f.0.join("read alias.md");
+            std::os::unix::fs::symlink(&doc, &safe_alias).unwrap();
+            let checked = path_target(Kind::Document, &safe_alias).unwrap();
+            let planned = plan("linux", Kind::Document, checked.as_os_str(), linux_bin).unwrap();
+            // The original symlink can be retargeted after planning. Its
+            // spelling must not be the name the opener gets.
+            std::fs::remove_file(&safe_alias).unwrap();
+            std::os::unix::fs::symlink(&script, &safe_alias).unwrap();
+            let real = doc.canonicalize().unwrap();
+            assert_eq!(command(&planned).unwrap().get_args().collect::<Vec<_>>(), [real.as_os_str()]);
+
         }
     }
     #[cfg(unix)]
@@ -346,6 +380,18 @@ mod tests {
         invoke(planned, Completion::Answer).unwrap();
         let receipt = std::fs::read_to_string(f.0.join("fake opener.args")).unwrap();
         assert_eq!(receipt, format!("1\n{}\n", target.display()));
+    }
+
+    #[test]
+    fn desktop_open_windows_shell_path_converts_only_unambiguous_filesystem_prefixes() {
+        let words = |s: &str| windows_words(s.encode_utf16().collect());
+        let decoded = |mut v: Vec<u16>| { assert_eq!(v.pop(), Some(0)); String::from_utf16(&v).unwrap() };
+        assert_eq!(decoded(words(r"\\?\C:\Work space\one.md").unwrap()), r"C:\Work space\one.md");
+        assert_eq!(decoded(words(r"\\?\UNC\server\share\one.md").unwrap()), r"\\server\share\one.md");
+        for bad in [r"\\?\GLOBALROOT\Device\volume", r"\\.\device", r"\\?\C:\one.md.", r"\\?\C:\one.md:stream", r"\\?\C:\CON.txt", r"\\?\UNC\server"] {
+            assert!(words(bad).is_err(), "{bad}");
+        }
+        assert!(words("https://example.invalid/\0bad").is_err());
     }
 
 }

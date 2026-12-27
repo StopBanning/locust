@@ -175,3 +175,41 @@ fn b15_regression_copy_save_and_markdown_actions_stay_wired() {
     press(&mut rt, "row-menu-item-copy-path");
     assert_eq!(rt.copy_request.as_deref(), Some("/work/docs/plan.md"));
 }
+
+// The real visible-link action uses the owned desktop worker. The first
+// answer must not become the refusal for a second press (or a later visit).
+#[test]
+fn job249_visible_link_late_refusal_does_not_land_on_a_new_press() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let mut s = Box::new(State::default());
+    let (entered, entries) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Arc::new(Mutex::new(held));
+    crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::new(move |url| {
+            entered.send(url.to_owned()).unwrap();
+            if url.ends_with("/first") { held.lock().unwrap().recv().unwrap(); Err("late".into()) }
+            else { Ok(()) }
+        }));
+    });
+    let (woke, wakes) = mpsc::channel();
+    crate::desktop_open_ui::setup(&s, Arc::new(move || { let _ = woke.send(()); }));
+    let first = "https://example.invalid/first";
+    let second = "https://example.invalid/second";
+    super::open_web_link_later(&mut s, first);
+    assert_eq!(entries.recv_timeout(Duration::from_secs(8)).unwrap(), first);
+    super::open_web_link_later(&mut s, second);
+    release.send(()).unwrap();
+    if !crate::desktop_open_ui::poll(&mut s) {
+        wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert!(crate::desktop_open_ui::poll(&mut s));
+    }
+    assert!(s.link_refusal.is_none(), "the earlier refusal belongs to neither this press nor its card");
+    assert_eq!(entries.recv_timeout(Duration::from_secs(8)).unwrap(), second);
+    loop {
+        if crate::desktop_open_ui::poll(&mut s) { break; }
+        wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+    }
+    assert!(s.link_refusal.is_none());
+    crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| { slot.borrow_mut().take(); });
+}

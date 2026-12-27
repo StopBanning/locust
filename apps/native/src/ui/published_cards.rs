@@ -62,7 +62,8 @@ fn launch_visible(s: &mut State, url: &str, allowed: bool) {
         s.link_refusal = Some((url.to_owned(), NOT_OPENED.into()));
         return;
     }
-    if cfg!(test) {
+    #[cfg(test)]
+    if !crate::desktop_open_ui::has_test_external() {
         s.opened_links.push(url.to_owned());
         return;
     }

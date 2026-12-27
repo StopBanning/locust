@@ -41,10 +41,24 @@ pub(super) fn request(s: &mut State, work: impl FnOnce() -> Result<(), String> +
     next(s);
 }
 
+#[cfg(test)]
+type FakeExternal = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_EXTERNAL: std::cell::RefCell<Option<FakeExternal>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(super) fn has_test_external() -> bool { TEST_EXTERNAL.with(|slot| slot.borrow().is_some()) }
+
 pub(super) fn external(s: &mut State, url: String,
     land: impl FnOnce(&mut State, Result<(), String>) + Send + 'static) {
-    request(s, move || locust_core::desktop_open::external(&url, locust_core::desktop_open::Completion::Started)
-        .map_err(|e| e.to_string()), land);
+    #[cfg(test)]
+    let fake = TEST_EXTERNAL.with(|slot| slot.borrow().clone());
+    request(s, move || {
+        #[cfg(test)]
+        if let Some(fake) = fake { return fake(&url); }
+        locust_core::desktop_open::external(&url, locust_core::desktop_open::Completion::Started).map_err(|e| e.to_string())
+    }, land);
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
