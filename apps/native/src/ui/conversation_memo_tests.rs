@@ -898,6 +898,15 @@ fn job240_prefix_guard_case(label:&str,alter:fn(&mut State)){
     alter(&mut s);
     let rt=job240_prefix_probe(s);
     assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"{label}: the real column must not enter the retained-prefix memo");
+    // An admission guard is a proof about the actual scene too, not only
+    // that a memo wasn't attempted. Compare every drawn field and input road.
+    let guarded=scene(&rt);
+    drop(rt);
+    let mut cold=running_work(true,3);
+    cold.draft.focused=true;
+    alter(&mut cold);
+    let cold=job240_prefix_probe(cold);
+    assert!(guarded==scene(&cold),"{label}: cold tree, paint or accessibility differs");
 }
 #[test]
 fn job240_running_prefix_requires_every_admission_receipt_part(){
@@ -1119,4 +1128,83 @@ fn job240_prefix_aperture_case(marker:&str){
 fn job240_prefix_aperture_and_compact_seats_cannot_share_version(){
     job240_prefix_aperture_case("w");
     job240_prefix_aperture_case("c");
+}
+
+/// Replay the same state transitions with and without the retained prefix.
+/// Real fold buttons, real composer keys and actual layout state, not a
+/// reconstructed subset of a turn's elements.
+#[inline(never)]
+fn job243_prefix_changes(cold:bool)->Vec<(&'static str,Scene)>{
+    let mut s=running_work(cold,4);
+    s.appearance=None;
+    let mut rt=mount(s);
+    let mut scenes=Vec::new();
+    let settles=|rt:&mut rune::Runtime<State>|for _ in 0..24{rt.frame(TICK);};
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    scenes.push(("warm typing",scene(&rt)));
+    assert!(rt.state.view_memo.live_register().0);
+    if !cold{assert!(rt.state.view_memo.prefix_hits.get()>0);}
+    let fold=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="button"&&e.expanded==Some(false)
+        &&e.key.as_deref().is_some_and(|k|k.starts_with("fold/")&&k.contains("/group/"))).unwrap().key.unwrap();
+    rt.update(|_,tx|tx.scroll_into_view_in("messages",fold.clone()));
+    settles(&mut rt);
+    press(&mut rt,&fold);
+    settles(&mut rt);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some(fold.as_str())&&e.expanded==Some(true)));
+    scenes.push(("earlier group opened",scene(&rt)));
+    press(&mut rt,&fold);
+    settles(&mut rt);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some(fold.as_str())&&e.expanded==Some(false)));
+    scenes.push(("earlier group closed",scene(&rt)));
+    press(&mut rt,"composer");
+    key(&mut rt,rune::Key::Text("y".into()));
+    scenes.push(("typing after fold",scene(&rt)));
+    rt.set_viewport((1120.0,720.0),1.0);
+    settles(&mut rt);
+    scenes.push(("resized",scene(&rt)));
+    rt.update(|s,_|s.settings_panel.settings.reply_size="largest".into());
+    settles(&mut rt);
+    let big=scene(&rt);
+    assert_ne!(big.paint,scenes.last().unwrap().1.paint,"the changed reply size actually changes the drawn text");
+    scenes.push(("larger replies",big));
+    rt.set_system_dark(false);
+    settles(&mut rt);
+    let light=scene(&rt);
+    assert_ne!(light.paint,scenes.last().unwrap().1.paint,"the changed system theme actually changes the drawn ink");
+    scenes.push(("light theme",light));
+    let pane=rt.state.ledger.as_ref().unwrap();
+    assert!(pane.items.iter().any(|item|matches!(item,ledger::Item::User(words) if words=="Question 0.")));
+    rt.update(|s,_|{
+        let pane=s.ledger.as_mut().unwrap();
+        let end=pane.items.iter().position(|item|matches!(item,ledger::Item::Trace(_))).unwrap();
+        pane.items.drain(..=end);
+        pane.snapshot.turn_metas.remove(0);
+        pane.snapshot.items=pane.items.clone();
+    });
+    settles(&mut rt);
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Question 0.")));
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Question 1.")));
+    assert!(rt.state.view_memo.live_register().0);
+    scenes.push(("earlier turn removed",scene(&rt)));
+    press(&mut rt,"composer");
+    key(&mut rt,rune::Key::Text("z".into()));
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("composer")&&e.focused));
+    assert_eq!(rt.state.draft.text,"seedxxxxxyz");
+    scenes.push(("typing after removal",scene(&rt)));
+    scenes
+}
+
+#[test]
+fn job243_retained_prefix_matches_a_cold_scene_through_fold_resize_font_theme_and_removal(){
+    let expected=job243_prefix_changes(true);
+    let kept=job243_prefix_changes(false);
+    assert_eq!(expected.len(),kept.len());
+    for ((label,expected),(actual_label,actual)) in expected.into_iter().zip(kept){
+        assert_eq!(label,actual_label);
+        assert!(expected.tree==actual.tree,"{label}: whole element tree");
+        assert!(expected.paint==actual.paint,"{label}: instances including actual clip/geometry");
+        assert_eq!(expected.accessibility,actual.accessibility,"{label}: accessibility");
+        assert_eq!(expected.keyboard,actual.keyboard,"{label}: keyboard focus/order");
+        assert_eq!((expected.pages,expected.register),(actual.pages,actual.register),"{label}: page and live registration");
+    }
 }
