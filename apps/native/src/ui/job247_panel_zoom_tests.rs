@@ -9,6 +9,16 @@ const SCALES:[f32;5]=[1.,1.2,1.44,1.728,2.0736];
 fn seeded(name:&str)->State {
     let mut s=State::default();
     match name {
+        "browser-held"|"browser-held-light"=>{
+            crate::browser_panel::scene(&mut s);
+            crate::scenes::ledger_transcript_scene(&mut s);
+            if name.ends_with("-light"){s.appearance=Some(false);}
+        },
+        "terminal-held"|"terminal-held-light"=>{
+            crate::terminal_panel::scene(&mut s);
+            crate::scenes::ledger_transcript_scene(&mut s);
+            if name.ends_with("-light"){s.appearance=Some(false);}
+        },
         "activity"|"activity-light"=>{
             crate::scenes::ledger_transcript_scene(&mut s);
             s.inspector_open=true;
@@ -54,9 +64,9 @@ fn picked(rt:&Runtime<State>,e:&rune::ElementInfo)->bool{
     let (x,y)=rt.window_to_logical((r[0],r[1]));
     rt.element_at(x,y).is_some_and(|p|p.path()==e.path||p.path().starts_with(&(e.path.clone()+"/")))
 }
-const SCENES_D:[&str;12]=["browser","browser-light","terminal","terminal-light","file-viewer","file-viewer-light",
-    "file-viewer-code","file-viewer-code-light","activity","activity-light","compare-two-answers","compare-two-answers-light"];
-const GROUPS:[&str;7]=["thread-header","composer-box","composer-footer","browser-head","browser-bar","terminal-panel","inspector-head"];
+const SCENES_D:[&str;16]=["browser","browser-light","terminal","terminal-light","file-viewer","file-viewer-light",
+    "file-viewer-code","file-viewer-code-light","browser-held","browser-held-light","terminal-held","terminal-held-light","activity","activity-light","compare-two-answers","compare-two-answers-light"];
+const GROUPS:[&str;12]=["thread-header","composer-box","composer-footer","browser-head","browser-bar","terminal-panel","inspector-head","inspector-tabs","file-reader/head","compare-heads","compare-feet","compare-bar"];
 const MEASURES:[&str;26]=["app-window","app-body","app-panes","conversation-column","thread-header","thread-header-actions",
     "thread-header-who","thread-header-name","thread-header-route","messages","composer-column","composer-box","composer",
     "composer-footer","mode-chip","folder-chip","model-chip","model-chip-name","composer-voice-send","browser-panel","browser-head",
@@ -74,6 +84,22 @@ fn job247_d_sweep_panel_geometry_and_tab() {
           let els=rt.elements();
           for e in els.iter().filter(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|MEASURES.contains(&k))){
               eprintln!("JOB247_D_RECT {name} {zoom:.4} {} rect={:?} visible={:?}",e.key.as_deref().unwrap(),rt.logical_to_window(e.rect),rt.logical_to_window(e.visible));
+          }
+          for key in ["browser-panel","terminal-panel","file-reader","inspector-panel"] {
+              let Some(pane)=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key))else{continue};
+              let work=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some("app-panes")).unwrap();
+              if !encloses(work.rect,pane.rect){eprintln!("JOB247_D_OUTSIDE_PANEL {name} {zoom:.4} {key}");}
+              for e in els.iter().filter(|e|visible(e)&&inside(e,pane)&&(e.focusable||e.text.is_some())) {
+                  if !encloses(pane.rect,e.visible){eprintln!("JOB247_D_OUTSIDE_CONTENT {name} {zoom:.4} {key} {}",e.key.as_deref().unwrap_or(&e.path));}
+              }
+              for key in ["thread-header","composer-box","composer-footer","model-chip-name"] {
+                  if let Some(e)=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key))&&intersects(e.visible,pane.visible) {
+                      eprintln!("JOB247_D_CROSS_PANE {name} {zoom:.4} {key} {:?}",pane.key);
+                  }
+              }
+          }
+          if let (Some(chip),Some(words))=(els.iter().find(|e|e.key.as_deref()==Some("model-chip")&&!e.exiting),els.iter().find(|e|e.key.as_deref()==Some("model-chip-name")&&!e.exiting)) {
+              if !encloses(chip.rect,words.rect){eprintln!("JOB247_D_MODEL_OUTSIDE_CHIP {name} {zoom:.4}");}
           }
           for group in GROUPS {
              let Some(p)=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(group))else{continue};
