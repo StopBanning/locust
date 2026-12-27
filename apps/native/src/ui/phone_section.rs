@@ -1964,10 +1964,7 @@ fn open_for_person(open: Option<&Arc<dyn Fn(&str) + Send + Sync>>, url: &str) {
     if cfg!(test) || !(url.starts_with("https://") || url.starts_with("http://")) {
         return;
     }
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
-    #[cfg(not(target_os = "macos"))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started);
 }
 
 // Keep the job alive across navigation: Electron's main process completes the

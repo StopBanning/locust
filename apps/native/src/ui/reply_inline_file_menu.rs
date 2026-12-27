@@ -259,21 +259,8 @@ fn open_document(displayed: &str, path: &Path) -> Result<(), String> {
     if !file_menu::default_app_may_open(displayed) || !file_menu::default_app_may_open(&path.to_string_lossy()) {
         return Err("Locust opens only documents, pictures, sound and video in the default app, never a file it could run. Open this one in an editor.".into());
     }
-    #[cfg(target_os = "macos")]
-    let program = "/usr/bin/open";
-    #[cfg(target_os = "linux")]
-    let program = "xdg-open";
-    #[cfg(target_os = "windows")]
-    let program = "explorer.exe";
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    return Err("Locust could not open that file.".into());
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    {
-        let mut command = std::process::Command::new(program);
-        command.arg(path);
-        crate::runtime::process::own_group(&mut command);
-        command.spawn().map(|_| ()).map_err(|error| error.to_string())
-    }
+    locust_core::desktop_open::document(path, locust_core::desktop_open::Completion::Started)
+        .map_err(|e| e.to_string())
 }
 
 pub(super) fn spans(inl: &rune_kit::markdown::Inline) -> Vec<(usize, usize, String)> {

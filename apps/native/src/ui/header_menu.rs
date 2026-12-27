@@ -191,7 +191,7 @@ pub(super) fn open_workspace_folder(path: &str, open: &mut dyn FnMut(&std::path:
     open(dir)
 }
 
-type FolderOpener = std::sync::Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
+pub(super) type FolderOpener = std::sync::Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
 
 #[cfg(test)]
 thread_local! {
@@ -202,7 +202,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn opener_for_press() -> FolderOpener {
+pub(super) fn opener_for_press() -> FolderOpener {
     if let Some(open) = TEST_FOLDER_OPENER.with(|open| open.borrow().clone()) { return open; }
     let opened = OPENED_FOLDERS.with(Clone::clone);
     std::sync::Arc::new(move |dir| {
@@ -214,21 +214,14 @@ fn opener_for_press() -> FolderOpener {
 /// The computer's file manager (Electron shell.openPath): the same road for
 /// the chosen folder, and nothing can execute the folder as a file.
 #[cfg(not(test))]
-fn opener_for_press() -> FolderOpener {
+pub(super) fn opener_for_press() -> FolderOpener {
     std::sync::Arc::new(file_manager)
 }
 
 #[cfg(not(test))]
 fn file_manager(dir: &std::path::Path) -> Result<(), String> {
-    let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
-    let mut cmd = std::process::Command::new(opener);
-    cmd.arg(dir);
-    locust_core::runtime::process::own_group(&mut cmd);
-    match cmd.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(_) => Err(FOLDER_NOT_OPENED.to_owned()),
-        Err(e) => Err(e.to_string()),
-    }
+    locust_core::desktop_open::folder(dir, locust_core::desktop_open::Completion::Answer)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::Other { FOLDER_NOT_OPENED.to_owned() } else { e.to_string() })
 }
 
 /// App.tsx:2227,10419–10429: the response belongs to the whole window,

@@ -22,12 +22,6 @@ pub struct FileMenuChoice {
     pub label: &'static str,
 }
 
-const VIEWABLE: &[&str] = &[
-    "txt", "md", "markdown", "log", "csv", "tsv", "json", "yaml", "yml", "pdf", "rtf", "docx",
-    "xlsx", "pptx", "odt", "ods", "odp", "html", "htm", "png", "jpg", "jpeg", "gif", "webp", "bmp",
-    "ico", "svg", "avif", "mp3", "wav", "ogg", "flac", "m4a", "mp4", "mov", "webm", "mkv",
-];
-
 pub fn file_base_name(path: &str) -> String {
     let base = path.replace('\\', "/");
     let name = base.rsplit('/').next().unwrap_or(path);
@@ -46,9 +40,7 @@ pub fn file_extension(path: &str) -> String {
     }
 }
 
-pub fn default_app_may_open(path: &str) -> bool {
-    VIEWABLE.iter().any(|e| *e == file_extension(path))
-}
+pub use locust_core::desktop_open::default_app_may_open;
 
 fn split_path(value: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -203,36 +195,8 @@ pub use locust_core::file_authority::{contains, decide_reveal, decide_teammate_f
 
 /// Reveal in Finder / file manager. Never opens/runs the file (`reveal-file.ts` rule).
 pub fn reveal_path(path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut cmd = std::process::Command::new("/usr/bin/open");
-        cmd.args(["-R", &path.to_string_lossy()]);
-        crate::runtime::process::own_group(&mut cmd);
-        let status = cmd.status().map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Locust could not show that file.".into())
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let parent = path.parent().unwrap_or(path);
-        let mut cmd = std::process::Command::new("xdg-open");
-        cmd.arg(parent);
-        crate::runtime::process::own_group(&mut cmd);
-        let status = cmd.status().map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Locust could not show that file.".into())
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = path;
-        Err("Locust could not show that file.".into())
-    }
+    locust_core::desktop_open::reveal(path, locust_core::desktop_open::Completion::Answer)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::Other { "Locust could not show that file.".into() } else { e.to_string() })
 }
 
 #[cfg(test)]

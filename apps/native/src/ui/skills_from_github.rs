@@ -351,15 +351,7 @@ fn open(s: &mut State, url: String) {
     };
     #[cfg(not(test))]
     let opened = {
-        #[cfg(target_os = "windows")]
-        let mut command = {
-            let mut command = std::process::Command::new("rundll32.exe");
-            command.arg("url.dll,FileProtocolHandler");
-            command
-        };
-        #[cfg(not(target_os = "windows"))]
-        let mut command = std::process::Command::new(if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" });
-        command.arg(url).spawn().is_ok()
+        locust_core::desktop_open::external(&url, locust_core::desktop_open::Completion::Started).is_ok()
     };
     s.skills_from_github.said = (!opened).then(|| ("Your browser could not be opened.".into(), false));
 }

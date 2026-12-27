@@ -105,7 +105,10 @@ pub fn chat_link(cli_session_id: &str) -> Option<String> {
 
 /// Opens a link the Claude app answers (`claude://`), with the system's `open`, the link one argument, no shell.
 pub fn open_link(link: &str) -> bool {
-    link.starts_with("claude://") && std::process::Command::new("/usr/bin/open").arg(link).status().is_ok_and(|s| s.success())
+    #[cfg(target_os = "macos")]
+    { link.starts_with("claude://") && std::process::Command::new("/usr/bin/open").arg(link).status().is_ok_and(|s| s.success()) }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = link; false }
 }
 
 /// [`owner_app`] with the real process table and the real list of running applications.

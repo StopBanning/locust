@@ -179,6 +179,7 @@ mod desk_snapshot_tests;
 pub mod disk_observation;
 pub mod cli_client;
 pub mod cli_sessions;
+pub mod desktop_open;
 pub mod door;
 pub mod door_cloud;
 pub mod door_tools;

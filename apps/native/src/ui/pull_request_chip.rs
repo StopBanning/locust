@@ -290,18 +290,7 @@ pub(super) fn open_github_url(s: &mut State, url: &str) {
         s.pr.opened_urls.push(url.to_owned());
         return;
     }
-    #[cfg(target_os = "macos")]
-    {
-        let mut cmd = std::process::Command::new("/usr/bin/open");
-        cmd.arg(url);
-        let _ = cmd.spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let mut cmd = std::process::Command::new("xdg-open");
-        cmd.arg(url);
-        let _ = cmd.spawn();
-    }
+    let _ = locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started);
 }
 
 fn start_folder_read(s: &mut State, folder: PathBuf) {

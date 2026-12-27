@@ -82,6 +82,8 @@ pub(super) struct Panel {
     pub(super) read_revision: u64,
     pub(super) shelf_job: Latest<ShelfRead>,
     pub(super) write_job: Latest<WriteReceipt>,
+    pub(super) copy_open_job: Latest<Result<(), String>>,
+    copy_open_root: Option<PathBuf>,
     write_pending: Option<(ShelfScope, WriteTarget, u64, u64)>,
     editor_generation: u64,
     refresh_after_write: bool,
@@ -203,6 +205,8 @@ impl Default for Panel {
             read_revision: 0,
             shelf_job: Latest::default(),
             write_job: Latest::default().own_workers(),
+            copy_open_job: Latest::default().own_workers(),
+            copy_open_root: None,
             write_pending: None,
             editor_generation: 0,
             refresh_after_write: false,
@@ -2854,15 +2858,35 @@ pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::
 
 /// Open the folder a routine's copy is in (the Routines screen's and the Board's Open the copy).
 pub(super) fn open_copy(s: &mut State, id: &str) {
+    if s.routines.copy_open_root.is_some() { return; }
     let Some(engine) = &s.routines.engine else { return };
     match engine.host.routine_copies().path(id) {
         Ok(path) => {
-            if let Err(e) = std::process::Command::new("open").arg(path).spawn() {
-                s.routines.error = format!("The copy could not be opened: {e}");
-            }
+            let root = engine.host.store().root().to_owned();
+            let open = crate::header_menu::opener_for_press();
+            s.routines.copy_open_root = Some(root);
+            s.routines.copy_open_job.request((path, open), |(path, open)| {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if !path.is_dir() { return Err("That folder is not there.".into()); }
+                    open(&path)
+                })).unwrap_or_else(|_| Err("The file manager could not be opened.".into()));
+                result.map_err(|e| format!("The copy could not be opened: {e}"))
+            });
         }
         Err(e) => s.routines.error = e,
     }
+}
+
+fn land_copy_open(s: &mut State) -> bool {
+    let Some(root) = s.routines.copy_open_root.as_ref() else { return false; };
+    let result = s.routines.copy_open_job.take();
+    if result.is_none() && s.routines.copy_open_job.is_pending() { return false; }
+    let same_root = s.data.as_ref().is_some_and(|data| data.root() == root.as_path());
+    s.routines.copy_open_root = None;
+    if same_root {
+        if let Some(Err(error)) = result { s.routines.error = error; }
+    }
+    true
 }
 
 /// Routines with this routine in view (App.tsx `showRoutine`): the screen opens and marks its row.
@@ -3015,7 +3039,7 @@ pub(super) fn settle(s: &mut State, id: &str, decision: locust_core::routine_rec
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = land_write(s) | land_shelf_refresh(s);
+    let mut changed = land_write(s) | land_shelf_refresh(s) | land_copy_open(s);
     if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.is_shown(s)) {
         s.routines.armed_discard = None;
         changed = true;

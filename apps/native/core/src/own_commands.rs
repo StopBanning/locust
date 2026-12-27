@@ -501,15 +501,8 @@ pub fn open_folder(profile: &Path, which: Source, folder: Option<&Path>, open: &
 /// Linux.
 pub fn open_folder_here(profile: &Path, which: Source, folder: Option<&Path>) -> Result<(), String> {
     open_folder(profile, which, folder, &mut |dir| {
-        let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
-        let mut cmd = std::process::Command::new(opener);
-        cmd.arg(dir);
-        crate::runtime::process::own_group(&mut cmd);
-        match cmd.status() {
-            Ok(status) if status.success() => Ok(()),
-            Ok(_) => Err(COULD_NOT_OPEN.to_owned()),
-            Err(e) => Err(e.to_string()),
-        }
+        crate::desktop_open::folder(dir, crate::desktop_open::Completion::Answer)
+            .map_err(|e| if e.kind() == std::io::ErrorKind::Other { COULD_NOT_OPEN.to_owned() } else { e.to_string() })
     })
 }
 

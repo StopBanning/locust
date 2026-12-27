@@ -109,17 +109,8 @@ fn current(s: &State, generation: u64) -> bool {
 }
 
 pub(super) fn open_external(url: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    let cmd = ("open", vec![url]);
-    #[cfg(target_os = "windows")]
-    let cmd = ("cmd", vec!["/c", "start", "", url]);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let cmd = ("xdg-open", vec![url]);
-    std::process::Command::new(cmd.0)
-        .args(&cmd.1)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("{e}"))
+    locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started)
+        .map_err(|e| e.to_string())
 }
 
 fn downloads_dir() -> Option<PathBuf> {

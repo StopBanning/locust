@@ -229,16 +229,8 @@ fn launch_credit_link(url: &str) -> Result<(), String> {
     return Ok(());
     #[cfg(not(test))]
     {
-        #[cfg(target_os = "macos")]
-        let mut command = std::process::Command::new("open");
-        #[cfg(target_os = "windows")]
-        let mut command = std::process::Command::new("rundll32.exe");
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let mut command = std::process::Command::new("xdg-open");
-        #[cfg(target_os = "windows")]
-        command.arg("url.dll,FileProtocolHandler");
-        command.arg(url).status().ok().filter(|status| status.success()).map(|_| ())
-            .ok_or_else(|| "Your browser could not be opened.".into())
+        locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Answer)
+            .map_err(|_| "Your browser could not be opened.".into())
     }
 }
 

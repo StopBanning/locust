@@ -703,10 +703,7 @@ fn open_url(url: &str) {
     if cfg!(test) || !url.starts_with("https://") {
         return;
     }
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
-    #[cfg(not(target_os = "macos"))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started);
 }
 
 fn launch(s: &mut State, url: &str) {
