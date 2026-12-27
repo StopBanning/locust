@@ -863,3 +863,21 @@ fn job250_listener_start_with_unavailable_termination_receipt_stays_unknown(){
     assert!(spawns(&t.0).len()<=1);
     assert!(prompts(&t.0).is_empty());
 }
+
+#[test]
+fn job250_unconfirmed_startup_exit_refuses_replacement_and_marks_the_receipt(){
+    struct Restore;
+    impl Drop for Restore{
+        fn drop(&mut self){super::super::acp::EXIT_CONFIRM_UNKNOWN.with(|v|v.set(false));}
+    }
+    let _restore=Restore;
+    let t=temp();
+    super::super::acp::EXIT_CONFIRMED.with(|v|v.set(None));
+    super::super::acp::EXIT_CONFIRM_UNKNOWN.with(|v|v.set(true));
+    let events=run(&t.0,"close-first",&turn(&t.0),|rt|rt);
+    assert_failure(&events,"termination-unconfirmed","startup",1);
+    assert_eq!(super::super::acp::EXIT_CONFIRMED.with(std::cell::Cell::get),Some(true),"actual cleanup succeeded before the test hides its receipt");
+    assert_eq!(events.last().unwrap().payload["process"]["terminationUnconfirmed"],true);
+    assert_eq!(spawns(&t.0).len(),1);
+    assert!(prompts(&t.0).is_empty());
+}

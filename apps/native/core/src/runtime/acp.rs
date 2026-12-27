@@ -169,6 +169,7 @@ impl Default for Profile {
 #[cfg(test)]
 thread_local! {
     /// A test's stand-in for a thread that cannot be started, on its own thread only.
+    pub(crate) static EXIT_CONFIRM_UNKNOWN:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
     pub(crate) static EXIT_CONFIRMED:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};
     pub(crate) static LISTEN_CONFIRM_UNKNOWN:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
     pub(crate) static LISTEN_STOPPED:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};
@@ -404,14 +405,16 @@ impl Acp {
         self.closed.store(true, Ordering::Relaxed);
         if self.reaped {
             #[cfg(test)]
-            EXIT_CONFIRMED.with(|v|v.set(Some(true)));
+            {EXIT_CONFIRMED.with(|v|v.set(Some(true)));return !EXIT_CONFIRM_UNKNOWN.with(std::cell::Cell::get);}
+            #[cfg(not(test))]
             return true;
         }
         signal(&self.child).group();
         let _ = self.child.kill();
         self.reaped = confirm_owned_exit(&mut self.child, timeout);
         #[cfg(test)]
-        EXIT_CONFIRMED.with(|v|v.set(Some(self.reaped)));
+        {EXIT_CONFIRMED.with(|v|v.set(Some(self.reaped)));self.reaped&&!EXIT_CONFIRM_UNKNOWN.with(std::cell::Cell::get)}
+        #[cfg(not(test))]
         self.reaped
     }
     #[cfg(all(test,windows))]
