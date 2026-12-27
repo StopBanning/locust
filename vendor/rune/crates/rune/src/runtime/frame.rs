@@ -44,6 +44,7 @@ impl<S: 'static> Runtime<S> {
         let scale = self.device_scale();
         let old = self.view_zoom;
         let point = self.pointer;
+        self.touch_cancel_for_zoom();
         self.cancel_pointer();
         self.view_zoom = zoom;
         // Preserve the same native pixel under a stationary pointer. Do not route an old

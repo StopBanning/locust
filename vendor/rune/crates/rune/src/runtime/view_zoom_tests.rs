@@ -201,3 +201,24 @@ fn job245_caption_buttons_keep_their_native_window_points_and_zoomed_body_reflow
     for (a,b) in old.into_iter().zip(new){assert!((a-b).abs()<0.51,"caption keeps its native window size");}
     assert_eq!(rt.window_viewport(),(500.,400.));
 }
+
+
+#[test]
+fn job245_touch_end_after_zoom_cannot_click_the_new_layout() {
+    let mut rt=Runtime::new(State::default(),view,(500.,400.),Env::new(true,2.));
+    rt.frame(0.);
+    let (x,y)=rt.find("button").unwrap();
+    rt.touch(1,crate::TouchPhase::Started,x,y,0.);
+    assert!(rt.touching());
+    rt.set_view_zoom(1.5);rt.frame(0.);
+    assert!(rt.touching(),"suppress promoted mouse events until the old finger lifts");
+    let (x,y)=rt.find("button").unwrap();
+    rt.touch(1,crate::TouchPhase::Moved,x+20.,y,0.02);
+    rt.touch(1,crate::TouchPhase::Ended,x+20.,y,0.03);
+    rt.frame(0.);
+    assert!(!rt.touching());
+    assert_eq!(rt.state.presses,0);
+    rt.touch(2,crate::TouchPhase::Started,x,y,0.04);
+    rt.touch(2,crate::TouchPhase::Ended,x,y,0.05);rt.frame(0.);
+    assert_eq!(rt.state.presses,1,"a new touch can be admitted");
+}
