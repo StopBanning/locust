@@ -163,3 +163,30 @@ fn job247_exchange_preserves_unreadable_receipt_and_profile_fallback_once(){
     assert_eq!(take_profile_failure(&cache),None);
     assert_eq!(launch(&paths.app),"old");
 }
+
+#[test]
+fn job247_exchange_uses_the_kernel_swap_or_only_the_unsupported_fallback(){
+    let (_fixture,paths)=Fixture::new();
+    // This temporary filesystem supports an atomic exchange on the Linux
+    // gate. A Mac volume with no swap reports Legacy rather than claiming
+    // that two renames are atomic.
+    let used=exchange(&paths).unwrap();
+    #[cfg(target_os="linux")]
+    assert_eq!(used,ExchangeKind::Atomic);
+    #[cfg(target_os="macos")]
+    {let _=used;}
+    assert_eq!(launch(&paths.app),"new");
+    assert_eq!(launch(&paths.stage),"old");
+    let (_fixture,paths)=Fixture::new();
+    assert!(exchange_with(&paths,|_|Err(io::Error::from_raw_os_error(libc::EACCES))).is_err());
+    assert_eq!(launch(&paths.app),"old");
+    assert_eq!(launch(&paths.stage),"new");
+    let backup=paths.app.with_extension("app.replaced");
+    fs::write(&backup,"made-up unrelated backup").unwrap();
+    assert!(exchange_with(&paths,|_|Err(io::Error::from_raw_os_error(libc::ENOSYS))).is_err());
+    assert_eq!(fs::read_to_string(&backup).unwrap(),"made-up unrelated backup");
+    fs::remove_file(backup).unwrap();
+    assert_eq!(exchange_with(&paths,|_|Err(io::Error::from_raw_os_error(libc::ENOSYS))).unwrap(),ExchangeKind::Legacy);
+    assert_eq!(launch(&paths.app),"new");
+    assert_eq!(launch(&paths.stage),"old");
+}
