@@ -14,7 +14,7 @@ use crate::secrets::scrub_secrets;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -217,7 +217,7 @@ pub trait ChatApp: Send + Sync {
     fn card_max(&self) -> usize;
     fn parse(&self, text: &str, bot: &ChatBot) -> Option<ParsedCommand>;
     fn code_in(&self, text: &str, bot: &ChatBot) -> Option<String>;
-    fn fresh_code(&self) -> String;
+    fn fresh_code(&self) -> Result<String, String>;
     fn pairing(&self, bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>);
     fn shown(&self, bot: &ChatBot) -> ChatAppBot;
     fn shape(&self, given: &TokenInput) -> Result<String, String>;
@@ -646,12 +646,10 @@ pub fn chat_answer(mission: &ChatMission, name: &str) -> String {
     }
 }
 
-pub fn random_base64url(bytes_len: usize) -> String {
+pub fn random_base64url(bytes_len: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes_len];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut buf);
-    }
-    encode_base64url(&buf)
+    crate::secure_random::fill(&mut buf).map_err(|e| e.to_string())?;
+    Ok(encode_base64url(&buf))
 }
 
 fn encode_base64url(bytes: &[u8]) -> String {
@@ -1152,6 +1150,16 @@ impl ChatLink {
             out.message = Some("This computer cannot encrypt the token, so it was not kept.".into());
             return out;
         }
+        // Obtain a code before a provider is asked or any credential is
+        // kept. If entropy failed, the previous bot/link remains untouched.
+        let code = match self.app.fresh_code() {
+            Ok(code) => code,
+            Err(_) => {
+                let mut out = self.settings();
+                out.message = Some("Locust could not make a new pairing code. Nothing changed.".into());
+                return out;
+            }
+        };
         let bot = match self.app.verify(&secret) {
             Ok(b) => b,
             Err(msg) => {
@@ -1205,7 +1213,7 @@ impl ChatLink {
             s.commands_set.clear();
             s.message = None;
             if next.chat.is_none() {
-                s.link = Some(LinkCode { code: self.app.fresh_code(), until: self.now() + CHAT_LINK_MS });
+                s.link = Some(LinkCode { code, until: self.now() + CHAT_LINK_MS });
                 s.wrong_codes = 0;
             }
             s.saved = Some(next.clone());
@@ -1236,7 +1244,15 @@ impl ChatLink {
                 out.message = Some(self.app.words().no_token.to_owned());
                 return out;
             }
-            s.link = Some(LinkCode { code: self.app.fresh_code(), until: self.now() + CHAT_LINK_MS });
+            let code = match self.app.fresh_code() {
+                Ok(code) => code,
+                Err(_) => {
+                    let mut out = self.settings_from(&s);
+                    out.message = Some("Locust could not make a new pairing code. Nothing changed.".into());
+                    return out;
+                }
+            };
+            s.link = Some(LinkCode { code, until: self.now() + CHAT_LINK_MS });
             s.wrong_codes = 0;
             self.settings_from(&s)
         };
@@ -1617,10 +1633,24 @@ impl ChatLink {
             s.wrong_codes += 1;
             let mut rotated = None;
             if s.wrong_codes >= WRONG_CODES && s.link.is_some() {
-                s.link = Some(LinkCode { code: self.app.fresh_code(), until: now + CHAT_LINK_MS });
-                s.wrong_codes = 0;
-                s.message = Some("Too many wrong codes were sent to the bot, so Locust made a new one.".into());
-                rotated = Some(self.settings_from(&s));
+                match self.app.fresh_code() {
+                    Ok(code) => {
+                        s.link = Some(LinkCode { code, until: now + CHAT_LINK_MS });
+                        s.wrong_codes = 0;
+                        s.message = Some("Too many wrong codes were sent to the bot, so Locust made a new one.".into());
+                        rotated = Some(self.settings_from(&s));
+                    }
+                    Err(_) => {
+                        // The old code has already had too many guesses.
+                        // Do not keep accepting it or send a replacement.
+                        s.link = None;
+                        s.message = Some("Locust could not make a new pairing code. Ask for a new code in Locust.".into());
+                        let settings = self.settings_from(&s);
+                        drop(s);
+                        self.emit_changed(settings);
+                        return;
+                    }
+                }
             }
             s.wrong_code_at.retain(|_, at| now.saturating_sub(*at) < 60_000);
             let last = s.wrong_code_at.get(&incoming.place).copied();
@@ -1852,7 +1882,7 @@ impl ChatLink {
                 .map(|(req, _)| req.approval_id)
                 .collect()
         });
-        let (place, transport, snapshot, added_claim) = {
+        let (place, transport, snapshot, added_claim, key) = {
             let mut s = crate::invariants::lock(&self.state);
             // A turn ending and a post starting share this lock; neither waits
             // for the other to return from the transport.
@@ -1868,6 +1898,18 @@ impl ChatLink {
             if there || (claimed && !asked) {
                 return;
             }
+            // A button key must exist before the durable post claim.
+            // Entropy failure is definitely no post, not a lost receipt.
+            let key = match random_base64url(6) {
+                Ok(key) => key,
+                Err(_) => {
+                    s.message = Some("Locust could not make a secure key for this card. It was not sent.".into());
+                    let settings = self.settings_from(&s);
+                    drop(s);
+                    self.emit_changed(settings);
+                    return;
+                }
+            };
             if !claimed {
                 sv.card_posts.push(request.approval_id.clone());
             }
@@ -1890,7 +1932,7 @@ impl ChatLink {
             posting.insert(request.approval_id.clone(), PostingCard {
                 mission_id: request.mission_id.clone(), settled: None,
             });
-            (place, transport, saved.clone(), !claimed)
+            (place, transport, saved.clone(), !claimed, key)
         };
         // A lost receipt is not a failed post. Record the attempt before the
         // operation. If that write fails, nothing is sent and the claim can go.
@@ -1902,13 +1944,12 @@ impl ChatLink {
             }
             return;
         }
-        self.post_card_now(request, name, &place, &transport);
+        self.post_card_now(request, name, &place, &transport, key);
         crate::invariants::lock(&self.state).posting.remove(&request.approval_id);
     }
 
-    fn post_card_now(&self, request: &Request, name: Option<&str>, place: &str, transport: &Arc<dyn ChatTransport>) {
+    fn post_card_now(&self, request: &Request, name: Option<&str>, place: &str, transport: &Arc<dyn ChatTransport>, key: String) {
         let who = name.unwrap_or("A teammate");
-        let key = random_base64url(6);
         let words = self.app.words();
         let mut text: String;
         let mut buttons: ChatButtons = Vec::new();
@@ -2686,7 +2727,7 @@ mod typing_loop_tests {
         fn code_in(&self, text: &str, _bot: &ChatBot) -> Option<String> {
             (text.trim() == "12345678").then(|| "12345678".to_owned())
         }
-        fn fresh_code(&self) -> String { "12345678".into() }
+        fn fresh_code(&self) -> Result<String, String> { Ok("12345678".into()) }
         fn pairing(&self, _bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
             (None, Some(ChatAppCode { code: code.to_owned(), until: until.to_owned() }))
         }

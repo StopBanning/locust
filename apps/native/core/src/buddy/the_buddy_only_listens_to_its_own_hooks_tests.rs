@@ -8,7 +8,7 @@ type Seen = (Value, Option<i32>);
 fn up() -> (Listening, String, Receiver<Seen>) {
     let (tx, rx) = channel();
     let tx = Mutex::new(tx);
-    let token = new_token();
+    let token = new_token().unwrap();
     let listening = start(0, &token, move |event, pid| {
         let _ = tx.lock().unwrap().send((event, pid));
     })
@@ -163,7 +163,7 @@ fn a_bad_pid_header_is_no_pid() {
 
 #[test]
 fn the_answer_is_sent_before_the_buddy_finishes() {
-    let token = new_token();
+    let token = new_token().unwrap();
     let (release, wait) = std::sync::mpsc::channel::<()>();
     let (entered, started) = std::sync::mpsc::channel::<()>();
     let (wait, entered) = (Mutex::new(wait), Mutex::new(entered));
@@ -210,7 +210,7 @@ const HOLD: &str = "x-locust-buddy-hold: 1";
 fn up_holding() -> (Listening, String, Receiver<(Value, Option<Answer>)>) {
     let (tx, rx) = channel();
     let tx = Mutex::new(tx);
-    let token = new_token();
+    let token = new_token().unwrap();
     let listening = start_holding(0, &token, move |event, _pid, answer| {
         let _ = tx.lock().unwrap().send((event, answer));
     })
@@ -254,4 +254,10 @@ fn an_answer_let_go_or_an_ask_not_marked_to_wait_gets_an_empty_reply_at_once() {
     assert_eq!(hook(listening.port, &token, &[HOLD], GOOD).1, "");
     assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().1.is_none());
     listening.stop();
+}
+
+#[test]
+fn job249_c0_buddy_key_refuses_instead_of_panicking_or_using_zeros() {
+    let err = crate::secure_random::failing(new_token).unwrap_err();
+    assert_eq!(err, "Locust Buddy could not make a secure key. Nothing was started or changed.");
 }

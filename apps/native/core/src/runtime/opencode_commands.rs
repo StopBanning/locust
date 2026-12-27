@@ -125,3 +125,20 @@ pub fn read_commands(mut command: Command, v2: bool, timeout: Duration) -> Resul
 #[cfg(all(test, unix))]
 #[path = "opencode_commands_case_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn job249_c0_opencode_failed_entropy_refuses_before_starting_command_server() {
+    const MARK: &str = "LOCUST_JOB249_ENTROPY_CHILD_MARK";
+    if let Some(mark) = std::env::var_os(MARK) {
+        std::fs::write(mark, "started").unwrap();
+        return;
+    }
+    let mark = std::env::temp_dir().join(format!("locust-rng-opencode-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    let test = "runtime::opencode_commands::job249_c0_opencode_failed_entropy_refuses_before_starting_command_server";
+    child.env(MARK, &mark).args(["--exact", test]);
+    let result = crate::secure_random::failing(|| read_commands(child, false, std::time::Duration::from_secs(2)));
+    assert!(!mark.exists(), "a server was started despite an entropy failure");
+    assert_eq!(result.unwrap_err(), crate::secure_random::UNAVAILABLE);
+}

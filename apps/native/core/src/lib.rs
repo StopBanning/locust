@@ -702,3 +702,5 @@ mod status_folded_effort_sweep_tests;
 
 #[cfg(test)]
 mod network_inventory_tests;
+
+pub mod secure_random;

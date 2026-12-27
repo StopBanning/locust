@@ -176,9 +176,9 @@ impl ChatApp for FakeApp {
         let p = self.parse(text, bot)?;
         if p.command == "start" && !p.rest.is_empty() { Some(p.rest) } else { None }
     }
-    fn fresh_code(&self) -> String {
+    fn fresh_code(&self) -> Result<String, String> {
         let n = self.code_seq.fetch_add(1, Ordering::SeqCst);
-        format!("code_{n}")
+        Ok(format!("code_{n}"))
     }
     fn pairing(&self, bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
         (Some(ChatAppLink { url: format!("https://t.me/{}?start={code}", bot.username), until: until.to_owned() }), None)
