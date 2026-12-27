@@ -358,7 +358,7 @@ mod regional_tests {
     fn job244_region_packing_reads_the_actual_origin_and_stride_and_leaves_padding() {
         let (w,h)=(259usize,23usize);
         let image:Vec<u8>=(0..w*h*4).map(|i| (i*17+i/13) as u8).collect();
-        for (x,y,rw,rh) in [(77,3,81,5),(1,12,2,7),(0,0,259,23)] {
+        for (x,y,rw,rh) in [(77usize,3usize,81usize,5usize),(1,12,2,7),(0,0,259,23)] {
             let padded=(rw*4).next_multiple_of(ROW_ALIGN as usize);
             let mut held=vec![0x6b;padded*rh];
             region_lines(&image,w*4,(y*w+x)*4,rw*4,rh as u32,padded,|to,line| {
