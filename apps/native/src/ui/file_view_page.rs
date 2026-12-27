@@ -38,6 +38,21 @@ pub(crate) struct PointHint {
     pub frosted: bool,
 }
 
+impl PointHint {
+    /// The label as the window shows it, with everything in it this much larger than it was laid out.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn in_window(&self, zoom: f32) -> Self {
+        if zoom == 1. { return self.clone(); }
+        let mut paint = self.clone();
+        paint.rect = crate::browser::in_window(self.rect, zoom);
+        for length in [&mut paint.horizontal, &mut paint.vertical, &mut paint.radius, &mut paint.size] { *length *= zoom; }
+        if let Some(shadow) = &mut paint.shadow {
+            for length in [&mut shadow.x, &mut shadow.y, &mut shadow.blur] { *length *= zoom; }
+        }
+        paint
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FilePage {
     // Separate from the Browser panel's host, sign-in profiles, IPC and tools.
@@ -303,7 +318,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some(host) = &s.file_view_page.host {
         if s.file_view_page.tab.is_some() || std::mem::take(&mut s.file_view_page.sync_pending) {
             let shown = s.file_view_page.owner.as_ref().is_some_and(|place| visible(s, place));
-            crate::invariants::lock(host).occluded = !shown || crate::browser_panel::occluded(s);
+            { let mut host = crate::invariants::lock(host); host.occluded = !shown || crate::browser_panel::occluded(s); host.zoom = tx.view_zoom(); }
             match crate::browser_mac::sync_file_preview(host, s.file_view_page.positioned_hint.as_ref()) {
                 Ok(moved) => changed |= moved,
                 // A test has no window for a view to live in, and no page fails there for want of one.

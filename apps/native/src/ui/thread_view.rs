@@ -615,6 +615,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // takes its cue from the actual box when Terminal (or another pane)
         // leaves less room. A wide window can still hold a narrow composer.
         let narrow = cx.and_then(|cx| cx.layout_with("composer-box", |r| r[2] <= 480.0)).unwrap_or(false);
+        // Narrower than any pane leaves it at full size: only a window zoomed in gets here.
+        let tight = narrow && cx.and_then(|cx| cx.layout_with("composer-box", |r| r[2] <= 320.0)).unwrap_or(false);
         let shown = if no_agent { "No AI agent" } else { base_name.as_str() };
         let (runtime_word, model_word) = if model == locust_core::models::ACCOUNT_DEFAULT && active_account.is_none() {
             shown.split_once(" / ").map_or((None, shown), |(runtime, model)| (Some(runtime), model))
@@ -1224,8 +1226,15 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         if comparing_slots {
             right = right.shrink();
         }
+        let mut under = row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0);
+        // Cmd and + in a small window leave a box where the two groups do not fit side by side. The second one then goes
+        // under the first, still at the right (as shell.css:9014-9037 has it for the buttons in the box), and never over it.
+        if tight && !comparing_slots {
+            under = under.flex_wrap();
+            right = right.grow_from_content(1.0).justify_end();
+        }
         // shell.css:25125–25140: the under-box row has 8px side insets and two groups with 2px between controls.
-        row().key("composer-footer").w_full().center_y().justify_between().gap(8.0).px(8.0)
+        under
             .child(row().center_y().min_w(0.0).shrink().gap(2.0)
                 .child(crate::compare_view::composer_mode_chip(s, &l))
                 .child(crate::hover::tip(s, &l, "mode-chip-tip", &mode_tip, el().child(mode_btn)))

@@ -27,6 +27,7 @@ enum Work {
     Read { folder: Option<String>, check_at_press: String, revision: u64, seen: Value, keep: bool, stay: bool },
     Workspace { wanted: Value, before: Value, relay_guard: bool },
     Appearance { wanted: AppearanceChange, before: AppearanceChange, told: Option<Told> },
+    ViewZoom { level: f64 },
     Plan { wanted: Option<PlanRunsOut>, before: Option<PlanRunsOut> },
     Login { before: LoginItemState },
 }
@@ -48,7 +49,7 @@ struct Reading {
 
 enum Answer {
     Read(Reading), Workspace(Result<workspace_settings::WorkspaceSettings,String>),
-    Appearance(Result<AppearancePrefs,String>), Plan(Result<(),String>), Login(LoginItemState), Lost,
+    Appearance(Result<AppearancePrefs,String>), ViewZoom(Result<(),String>), Plan(Result<(),String>), Login(LoginItemState), Lost,
 }
 
 #[derive(Default)]
@@ -108,6 +109,7 @@ fn run(job: Job) -> Answer {
         })),
         Work::Appearance { wanted,.. }=>Answer::Appearance(store.and_then(|store|
             workspace_settings::change_appearance(store,|reading|wanted.apply(reading)))),
+        Work::ViewZoom { level }=>Answer::ViewZoom(store.and_then(|store|workspace_settings::save_view_zoom(store,level))),
         Work::Plan { wanted,.. }=>Answer::Plan(store.and_then(|store|locust_core::people::set_plan_runs_out(store,wanted.as_ref()))),
         Work::Login{..}=>Answer::Login(read_login_item_on_worker()),
     }
@@ -205,6 +207,16 @@ pub(super) fn appearance_then(s:&mut State,wanted:AppearanceChange,told:Option<T
     apply_appearance(s,p);
     if s.data.is_none(){return;} // existing scene preference is session-only
     queue(s,Work::Appearance{wanted,before,told});
+}
+
+pub(super) fn view_zoom(s: &mut State, level: f64) {
+    if s.settings_panel.io.closing || s.settings_panel.view_zoom.level() == level { return; }
+    s.settings_panel.view_zoom.set(level);
+    // Page zoom is applied immediately, even if a preference cannot be kept.
+    // Like Electron's host zoom, a save failure must not undo the layout mid-read.
+    if s.data.is_some() {
+        queue(s, Work::ViewZoom { level });
+    }
 }
 
 pub(super) fn plan(s:&mut State,wanted:Option<PlanRunsOut>){
@@ -336,6 +348,10 @@ pub(super) fn poll(s:&mut State)->bool{
                 appearance_receipt(s,p,Some(before));
                 if let Some(told)=told{told(s,Err(failure.clone().unwrap_or_default()));}
             }
+            (Work::ViewZoom{..},Answer::ViewZoom(Ok(())))=>{},
+            (Work::ViewZoom{..},answer)=>{
+                failure=Some(match answer{Answer::ViewZoom(Err(e))=>e,_=>LOST.into()});
+            }
             (Work::Plan{wanted,..},Answer::Plan(Ok(())))=>plan_receipt(s,wanted.clone()),
             (Work::Plan{before,..},answer)=>{
                 failure=Some(match answer{Answer::Plan(Err(e))=>e,_=>LOST.into()});
@@ -347,7 +363,7 @@ pub(super) fn poll(s:&mut State)->bool{
     } else if job.work.writes() {
         // Never hide a failed write merely because the user navigated.
         failure=match answer {
-            Answer::Workspace(Err(e))|Answer::Appearance(Err(e))|Answer::Plan(Err(e))=>Some(e),
+            Answer::Workspace(Err(e))|Answer::Appearance(Err(e))|Answer::ViewZoom(Err(e))|Answer::Plan(Err(e))=>Some(e),
             Answer::Lost=>Some(LOST.into()),_=>None
         };
     }

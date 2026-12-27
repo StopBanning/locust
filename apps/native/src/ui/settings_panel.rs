@@ -48,6 +48,8 @@ pub(super) struct Panel {
     io: settings_io::SettingsIo,
     code_font_refresh: bool,
     pub theme: ThemeChoice,
+    /// Browser-style workroom zoom, independent of reply text size.
+    pub(super) view_zoom: crate::workroom_zoom::Scale,
     /// Where the theme segment's sliding thumb last came to rest, in window points (`components::sliding_segmented`).
     pub theme_thumb_rest: Option<[f32; 4]>,
     pub look: LookChoice,
@@ -321,6 +323,10 @@ pub(super) fn write_patch(s: &mut State, patch: serde_json::Value) {
 fn persist(s:&mut State,key:&str){
     let patch=serde_json::json!({key:workspace_settings::settings_to_json(&s.settings_panel.settings)[key]});
     write_patch(s,patch);
+}
+
+pub(super) fn change_view_zoom(s: &mut State, level: f64) {
+    settings_io::view_zoom(s, level);
 }
 
 pub(super) fn set_io_waker(s:&State,waker:rune::Waker){ settings_io::set_waker(s,waker); }

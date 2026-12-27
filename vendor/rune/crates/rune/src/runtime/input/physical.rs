@@ -144,7 +144,7 @@ impl<S: 'static> Runtime<S> {
         let ran = consumed || modifier | match fallback {
             // A release's logical key, for `on_key_up`.
             Some(Fallback { key, base, .. }) if matches!(event, PhysicalInput::Key { pressed: false, .. }) => {
-                let mut one = Tx { physical_key: code, key_base: base, ..self.transaction() };
+                let mut one = Tx { physical_key: code, key_base: base, requested_view_zoom: tx.requested_view_zoom, ..self.transaction() };
                 let ran = self.route_key_up(&key, &mut one);
                 fold_live(&mut live, ran, &one);
                 merge(tx, one);
@@ -157,7 +157,7 @@ impl<S: 'static> Runtime<S> {
                     self.paste_request = Some(self.paste_target());
                     false
                 } else {
-                    let mut one = Tx { physical_key: code, key_base: base, ..self.transaction() };
+                    let mut one = Tx { physical_key: code, key_base: base, requested_view_zoom: tx.requested_view_zoom, ..self.transaction() };
                     let ran = self.route_key(&key, repeat, &mut one);
                     // A held key repeats a menu item, as AppKit's own equivalents do, but closes once.
                     let unhandled = unhandled.filter(|u| !ran && (!repeat || matches!(u, Unhandled::Menu(_))));
@@ -200,7 +200,7 @@ impl<S: 'static> Runtime<S> {
     fn offer_physical(&mut self, event: &PhysicalInput, tx: &mut Tx, live: &mut Option<bool>) -> bool {
         let Some(handler) = self.focused.as_deref().and_then(|p| self.node(p))
             .and_then(|n| n.focus.physical.clone()) else { return false };
-        let mut one = Tx { key_repeat: matches!(event, PhysicalInput::Key { repeat: true, .. }), ..self.transaction() };
+        let mut one = Tx { key_repeat: matches!(event, PhysicalInput::Key { repeat: true, .. }), requested_view_zoom: tx.requested_view_zoom, ..self.transaction() };
         crate::runtime::cx::non_text_edit();
         let consumed = Tx::took(handler(states!(self), event, &mut one), &mut one);
         fold_live(live, consumed, &one);

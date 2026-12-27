@@ -46,6 +46,8 @@ enum Mode {
     Pending,
     Drag,
     Pan,
+    /// Zoom changed under this finger; ignore its remaining motion/release.
+    Cancelled,
 }
 
 impl<S: 'static> Runtime<S> {
@@ -72,8 +74,18 @@ impl<S: 'static> Runtime<S> {
         self.touch.finger = Some(Finger { id, origin: (x, y), last: 0.0, at: time, velocity: 0.0, mode: Mode::Pending, scroll, horizontal: false });
     }
 
+    /// A scale change cancels the held gesture, but keeps its finger id until the OS lifts
+    /// it, so a system-promoted mouse event cannot click after the cancellation.
+    pub(super) fn touch_cancel_for_zoom(&mut self) {
+        let Some(f)=self.touch.finger.as_mut() else { return };
+        let scroll=f.scroll.take();
+        f.mode=Mode::Cancelled;
+        self.touch_scroll_end(scroll,0.);
+    }
+
     fn touch_move(&mut self, id: u64, x: f32, y: f32, time: f64) {
         let Some(f) = self.touch.finger.as_ref().filter(|f| f.id == id) else { return };
+        if f.mode == Mode::Cancelled { return; }
         let (dx, dy) = (x - f.origin.0, y - f.origin.1);
         if f.mode == Mode::Pending && dx.hypot(dy) > TOUCH_SLOP {
             let (origin, scroll) = (f.origin, f.scroll);
@@ -95,6 +107,7 @@ impl<S: 'static> Runtime<S> {
 
     fn touch_up(&mut self, id: u64, x: f32, y: f32, time: f64, cancelled: bool) {
         let Some(f) = self.touch.finger.take_if(|f| f.id == id) else { return };
+        if f.mode == Mode::Cancelled { return; }
         let pan = f.mode == Mode::Pan;
         let velocity = if pan && !cancelled && time - f.at < FLING_HOLD { f.velocity } else { 0.0 };
         self.touch_scroll_end(f.scroll, velocity);

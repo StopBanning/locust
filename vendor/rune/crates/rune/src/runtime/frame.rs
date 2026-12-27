@@ -8,7 +8,62 @@ impl<S: 'static> Runtime<S> {
         self.wall_start.map_or(self.clock, |t| t.elapsed().as_secs_f64())
     }
 
+    /// The real content viewport in native window points, independent of view zoom.
+    pub fn window_viewport(&self) -> (f32, f32) {
+        if self.view_zoom == 1.0 { self.viewport } else { self.window_viewport }
+    }
+
+    /// The display's backing scale, without application zoom.
+    pub fn device_scale(&self) -> f32 {
+        if self.view_zoom == 1.0 { self.env.scale } else { self.device_scale }
+    }
+
+    pub fn view_zoom(&self) -> f32 { self.view_zoom }
+
+    /// View points to the actual window's points. The native window itself does not resize.
+    pub fn logical_to_window(&self, rect: [f32; 4]) -> [f32; 4] {
+        crate::runtime::cx::zoom_rect(rect, self.view_zoom)
+    }
+
+    /// Native point input to the view's logical coordinates.
+    pub fn window_to_logical(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        if self.view_zoom == 1.0 { (x,y) } else { (x/self.view_zoom,y/self.view_zoom) }
+    }
+
+    /// Backing pixel input to the view's logical coordinates.
+    pub fn pixel_to_logical(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (x/self.env.scale, y/self.env.scale)
+    }
+
+    /// A single whole-view zoom: layout in view points, rasterize with the actual effective
+    /// backing scale. No root transform and no additional element/key; 100% is the old road.
+    /// Invalid/non-finite zoom requests leave the current view alone.
+    pub fn set_view_zoom(&mut self, zoom: f32) {
+        if !crate::runtime::cx::valid_zoom(zoom) || zoom == self.view_zoom { return; }
+        let window = self.window_viewport();
+        let scale = self.device_scale();
+        let old = self.view_zoom;
+        let point = self.pointer;
+        self.touch_cancel_for_zoom();
+        self.cancel_pointer();
+        self.view_zoom = zoom;
+        // Preserve the same native pixel under a stationary pointer. Do not route an old
+        // captured press through a newly scaled layout.
+        self.pointer = point.map(|(x,y)| (x*old/zoom,y*old/zoom));
+        self.set_viewport(window,scale);
+        self.memo.clear();
+        self.layout_echoes = 0;
+        self.invalidate();
+        self.settle = true;
+    }
+
+    /// The host always reports its real window-point viewport and display backing scale.
     pub fn set_viewport(&mut self, viewport: (f32, f32), scale: f32) {
+        self.window_viewport = viewport;
+        self.device_scale = scale;
+        let (viewport,scale) = if self.view_zoom == 1.0 {(viewport,scale)} else {
+            ((viewport.0/self.view_zoom,viewport.1/self.view_zoom), scale*self.view_zoom)
+        };
         // Someone resized a window that fits its content (not a page's band): back to its height.
         if self.fit_height && !self.page.on && self.window_resting && (self.fit_asked.unwrap_or(self.viewport.1) - viewport.1).abs() > 0.5 {
             self.fit_asked = None;
@@ -22,6 +77,11 @@ impl<S: 'static> Runtime<S> {
     /// user's resize it doesn't land running motion: content at rest follows the window and
     /// springs keep going.
     pub(crate) fn step_viewport(&mut self, viewport: (f32, f32), scale: f32) {
+        self.window_viewport = viewport;
+        self.device_scale = scale;
+        let (viewport,scale) = if self.view_zoom == 1.0 {(viewport,scale)} else {
+            ((viewport.0/self.view_zoom,viewport.1/self.view_zoom), scale*self.view_zoom)
+        };
         let fresh = !self.relayout;
         if self.change_viewport(viewport, scale) && fresh { self.viewport_stepped = true; }
     }
@@ -143,6 +203,7 @@ impl<S: 'static> Runtime<S> {
         let changed = crate::tooling::perf_warn::timed("an `update` closure", || f(&mut self.state, &mut one));
         let stale = changed || one.frame_work() || one.window_frame.is_some() || one.srgb_blend.is_some_and(|b| b != self.srgb_blend) || one.font_smoothing.is_some_and(|m| m != self.text.smoothing)
             || self.changes_families(&one)
+            || one.requested_view_zoom.is_some_and(|z| z != self.view_zoom)
             || (one.blur && self.focused.is_some());
         self.latch_requests(&mut one);
         merge(&mut self.pending, one);
@@ -211,6 +272,7 @@ impl<S: 'static> Runtime<S> {
         for request in tx.file_dialogs.drain(..).filter_map(|call| call.take()) {
             self.request_file_dialog(request);
         }
+        if let Some(zoom) = tx.requested_view_zoom.take() { self.set_view_zoom(zoom); }
         if let Some(mode) = tx.font_smoothing.take() { self.set_font_smoothing(mode); }
         if let Some((sans, mono)) = tx.font_families.take() { self.set_font_families(&sans, &mono); }
         if let Some(srgb) = tx.srgb_blend.take() { self.set_srgb_blend(srgb); }
@@ -262,7 +324,8 @@ impl<S: 'static> Runtime<S> {
 
     pub(super) fn transaction(&self) -> Tx {
         Tx { trace: self.tracing().then(crate::el::TraceCalls::default), mods: self.held_mods, selection: self.selection_snapshot(),
-            input_time: crate::input::time::current(), hidden: !self.live_visible(), ..Tx::default() }
+            input_time: crate::input::time::current(), hidden: !self.live_visible(), zoom_at_event: Some(self.view_zoom),
+            ..Tx::default() }
     }
 
     /// A scalar from the actual draw path (e.g. `shell.width`). Values hold until resampled.

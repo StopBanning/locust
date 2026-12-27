@@ -210,15 +210,29 @@ fn task20_two_mounted_windows_start_hold_and_stop_only_their_own_turn(){
     let p=Profile::new();save_team(&p);
     let _host=native::hooks::install(p.1.clone(),Some((PathBuf::from("python3"),vec![format!("{}/scripts/fixtures/m1-app-server.py",env!("CARGO_MANIFEST_DIR")),"interrupt".into(),"--compare-models".into()])));
     let mut a=engine_window(&p,0);settled(&mut a);
+    // Another process may hold the durable team receipt gate. Starting a
+    // turn deliberately does not wait for that gate (people.rs:1101–1157).
+    // Prove the mount's old ready predicate before that later write, then
+    // release the actual writer; no time-based assumption about repair.
+    let owner_gate=std::fs::OpenOptions::new().read(true).write(true).create(true)
+        .truncate(false).open(p.1.root().join("teammates.json.lock")).unwrap();
+    // Let go by name below, before the file closes.
+    assert!(owner_gate.try_lock().is_ok(), "nobody else holds it yet");
     start_from_composer(&mut a,false,"Synthetic prompt");
     pump(&mut a,"window one's held run",|rt|crate::can_stop(&rt.state)&&rt.state.ledger.as_ref().is_some_and(|p|p.snapshot.running&&!p.snapshot.tip.is_empty()));
     let first=mission(&a);assert!(record(&p,&first).contains("Synthetic prompt"));
+    assert_eq!(locust_core::people::owner_of(&p.1,&first),None,
+        "a mounted running turn is not yet a durable owner receipt");
+    owner_gate.unlock().unwrap();
+    drop(owner_gate);
+    pump(&mut a,"the first turn's durable owner",|_|locust_core::people::owner_of(&p.1,&first).as_deref()==Some("tm_job241_0"));
     let mut b=engine_window(&p,1);settled(&mut b);
     start_from_composer(&mut b,true,"Synthetic prompt");
     pump(&mut b,"window two's held run",|rt|crate::can_stop(&rt.state)&&rt.state.ledger.as_ref().is_some_and(|p|p.snapshot.running&&!p.snapshot.tip.is_empty()));
     let second=mission(&b);assert_ne!(first,second);
     assert!(record(&p,&second).contains("Synthetic prompt"));
     let live=locust_core::engine_api::api().running();assert!(live.contains(&first)&&live.contains(&second),"two real engine turns overlap");
+    pump(&mut b,"the second turn's durable owner",|_|locust_core::people::owner_of(&p.1,&second).as_deref()==Some("tm_job241_1"));
     assert_eq!(locust_core::people::owner_of(&p.1,&first).as_deref(),Some("tm_job241_0"));
     assert_eq!(locust_core::people::owner_of(&p.1,&second).as_deref(),Some("tm_job241_1"));
     press(&mut a,"send");pump(&mut a,"first stop receipt",|rt|words(rt,"Stopped") && !crate::can_stop(&rt.state));

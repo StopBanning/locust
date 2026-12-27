@@ -2857,7 +2857,11 @@ fn fresh_conversation(s: &mut State) {
     s.handed_file_refusal = None;
 }
 
+#[path = "ui/workroom_zoom.rs"]
+mod workroom_zoom;
+
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if workroom_zoom::key(s,event,tx) { return true; }
     // main.tsx:101–103 renders ElsewhereApp in place of App. The covered
     // computer does not receive the workroom's process-wide shortcuts.
     if s.elsewhere_cover.covered {
@@ -3497,6 +3501,7 @@ thread_local! {
 /// Sample the visual clock on paint frames. Only real data wakes go through
 /// the conversation/engine/store poll below; the band is still a Live glyph fill.
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    workroom_zoom::sync(s,tx);
     let data = tx.poll_for_data();
     if s.window_fallback.failed() {
         return data && poll_data(s, now, tx);

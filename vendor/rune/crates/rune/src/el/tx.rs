@@ -118,6 +118,8 @@ pub struct Tx {
     pub(crate) srgb_blend: Option<bool>,
     /// `Tx::record_rewind`.
     pub(crate) rewind: Option<Option<crate::rewind::Rewind>>,
+    pub(crate) zoom_at_event: Option<f32>,
+    pub(crate) requested_view_zoom: Option<f32>,
     pub(crate) font_smoothing: Option<crate::text::FontSmoothing>,
     pub(crate) font_families: Option<(String, String)>,
     pub(crate) blur: bool,
@@ -160,6 +162,22 @@ pub enum Shell {
 }
 
 impl Tx {
+    /// Zoom factor currently held by this window, including an earlier request in the same
+    /// event batch. It is not a font-size preference and is independent of display DPI.
+    pub fn view_zoom(&self) -> f32 {
+        self.requested_view_zoom.or(self.zoom_at_event).unwrap_or(1.0)
+    }
+
+    /// Set whole-view zoom, applied once when this transaction reaches the runtime.
+    pub fn set_view_zoom(&mut self, factor: f32) {
+        if crate::runtime::valid_zoom(factor) { self.requested_view_zoom = Some(factor); }
+    }
+
+    /// Convert a logical rect from the event's displayed view to native window points.
+    pub fn logical_to_window(&self, rect: [f32; 4]) -> [f32; 4] {
+        crate::runtime::zoom_rect(rect, self.zoom_at_event.unwrap_or(1.0))
+    }
+
     /// A focused text input's declining key hook certifies that the
     /// potential plain key edit writes only its own documented state.
     /// The runtime accepts this only after a successful ordinary text edit;

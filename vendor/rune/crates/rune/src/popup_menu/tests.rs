@@ -257,3 +257,18 @@ fn a_menu_a_pick_asks_for_waits_for_the_element_the_pick_mounts() {
 fn support_is_macos_and_windows() {
     assert_eq!(popup_menu_supported(), cfg!(any(target_os = "macos", target_os = "windows")));
 }
+
+#[test]
+fn job245_native_menu_anchor_tracks_the_zoomed_control_in_window_points() {
+    let mut rt=runtime();
+    rt.set_view_zoom(1.5);
+    rt.frame(0.);
+    let e=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("theme")).unwrap();
+    let [x,y,w,h]=rt.logical_to_window(e.rect);
+    rt.update(|_,tx|tx.popup_menu(PopupMenu::new().item(PopupItem::new("a","A")),"theme",record));
+    let show=rt.take_popup().unwrap().unwrap();
+    assert!((show.at.0-x).abs()<0.01 && (show.at.1-y-h).abs()<0.01);
+    assert!((show.min_width-w).abs()<0.01);
+    rt.resolve_popup(Some("a")).unwrap();
+    assert!(rt.state.picks.iter().any(|p|p.as_deref()==Some("a")));
+}

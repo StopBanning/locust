@@ -367,3 +367,25 @@ fn the_footer_is_wide_just_above_electrons_480px_composer_rule() {
     assert!(rt.find("model-chip-free").is_some(), "the wide footer keeps Free");
     assert_footer_model_cap(&rt, collision_css(".lc-composer__under .lc-control__model", "max-width", COLLISION_SHELL));
 }
+
+#[test]
+fn a_window_zoomed_until_the_row_does_not_fit_puts_the_model_under_the_mode_and_never_over_it() {
+    let mut lines = Vec::new();
+    for zoom in [1.0, 1.0954, 1.2, 1.3145, 1.44] {
+        let mut rt = collision_window(true, false, false);
+        rt.update(|s, tx| {
+            s.layout_pref = "auto".into();
+            crate::invariants::lock(&s.browser.host).open = true;
+            tx.set_view_zoom(zoom);
+        });
+        settle(&mut rt);
+        let [bx, _, bw, _] = item(&rt, "composer-box").rect;
+        let (folder, model) = (item(&rt, "folder-chip").rect, item(&rt, "model-chip").rect);
+        let under = model[1] >= folder[1] + folder[3];
+        assert!(under || folder[0] + folder[2] <= model[0], "at {zoom} in {bw}: {folder:?} {model:?}");
+        assert!(model[0] >= bx - 0.5 && model[0] + model[2] <= bx + bw + 0.5, "at {zoom} it stays with its box: {model:?}");
+        assert!(bx + bw - model[0] - model[2] < 12.0, "at {zoom} it keeps to the right: {model:?}");
+        lines.push((bw, under));
+    }
+    assert!(!lines[0].1 && lines[4].1, "one row while it fits: {lines:?}");
+}

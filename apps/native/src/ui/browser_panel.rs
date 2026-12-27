@@ -202,6 +202,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let activity_changed = std::mem::replace(&mut s.browser.activity_revision, activity_revision) != activity_revision;
     #[cfg(target_os = "macos")]
     {
+        crate::invariants::lock(&s.browser.host).zoom = tx.view_zoom();
         let changed = match crate::browser_mac::sync(&s.browser.host) {
             Ok(changed) => changed,
             Err(e) => {

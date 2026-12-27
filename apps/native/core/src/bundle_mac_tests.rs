@@ -501,6 +501,46 @@ fn a_disk_image_that_cannot_be_made_stops_it_saying_why_and_leaves_no_image() {
 }
 
 #[test]
+fn an_image_macos_refuses_while_it_makes_another_is_asked_for_again_and_given_up_after_the_fifth() {
+    for (refusals, asked) in [(2, 3), (99, 5)] {
+        let root = temp_root("imageagain");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let count = root.join("asked");
+        // A stand-in `hdiutil` that says what the real one said with ten images being made at once.
+        let hdiutil = bin.join("hdiutil");
+        std::fs::write(
+            &hdiutil,
+            format!(
+                "#!/bin/sh\necho x >> '{0}'\nif [ $(wc -l < '{0}') -le {refusals} ]; then echo 'hdiutil: create failed - Directory not empty'; exit 1; fi\nfor last; do :; done\necho image > \"$last\"\n",
+                count.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hdiutil, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in_cargo(&root, &bin, "p=release; [ \"$2\" = --profile ] && p=$3; mkdir -p \"$CARGO_TARGET_DIR/$p\" && cp /usr/bin/true \"$CARGO_TARGET_DIR/$p/locust-native\"\n");
+        let repo = stand_in_repo(&root, &bin);
+        let out = root.join("out");
+        let done = Command::new("/bin/sh")
+            .arg(repo.join("apps/native/scripts/bundle-mac.sh"))
+            .args(["--release", "--out", out.to_str().unwrap()])
+            .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()))
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env_remove("LOCUST_BUILD_COMMIT")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        let made = asked > refusals;
+        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), asked, "{said}");
+        assert_eq!(done.status.success(), made, "{said}");
+        assert_eq!(out.join(format!("Locust-{}-mac-{}.dmg", crate_version(), arch())).exists(), made);
+        assert!(made || said.contains("the disk image could not be made") && said.contains("Directory not empty"), "{said}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn the_buddy_bundle_is_its_own_app() {
     let root = temp_root("buddy");
     let made = bundle(&root, &["--buddy", "--out", root.join("out").to_str().unwrap()], None);

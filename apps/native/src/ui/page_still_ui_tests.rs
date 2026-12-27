@@ -457,3 +457,24 @@ fn the_window_takes_and_draws_the_pictures() {
         assert!(voice.contains(&format!(".key(\"{key}\")")), "{key}");
     }
 }
+
+#[test]
+fn a_page_zoomed_with_the_window_is_pictured_again() {
+    let (_t, mut s) = loaded("still-zoom");
+    s.palette_open = true;
+    draw(&s);
+    look_once(&mut s);
+    look_once(&mut s);
+    assert_eq!(land(&mut s, 2), 1);
+    frames(&mut s);
+    assert_eq!(view(&s), None);
+    look_once(&mut s);
+    assert_eq!(land(&mut s, 9), 0, "nothing changed");
+    // Its card takes the same room in the layout, but the page in it was laid out for a window shown larger.
+    crate::invariants::lock(s.page_cards.host.as_ref().unwrap()).zoom = 2.0;
+    CLOCK.set(page_still::AGAIN);
+    look_once(&mut s);
+    assert_eq!((land(&mut s, 3), view(&s)), (1, None));
+    look_once(&mut s);
+    assert_eq!((land(&mut s, 9), picture(&s)), (0, 3), "once");
+}
