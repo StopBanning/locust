@@ -570,16 +570,18 @@ fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::C
 }
 #[inline(never)]
 fn job243_pet_window(s: Box<State>) -> Box<rune::Runtime<State>> {
-    let mut rt=Box::new(rune::Runtime::new(*s,|s,_|{
-        let _frame=s.pet_faces.begin_frame(s.data.as_ref().map(|d|d.root()));
-        if s.people_panel.form_open {
-            crate::people_panel::edit_form(s,&Palette::new(true))
-        } else {
-            crate::people_panel::view(s,&Palette::new(true))
-        }
-    },(1100.0,3000.0),rune::Env::new(true,1.0)));
+    let mut rt=Box::new(rune::Runtime::new(*s,crate::view,(1100.0,3000.0),rune::Env::new(true,1.0)));
     rt.frame(0.0);
     rt
+}
+// Move through the actual shell's modal enter/exit, rather than pressing
+// while the former dialog still owns the pointer. No production timer or sleep.
+fn job243_pet_press(rt:&mut rune::Runtime<State>,key:&str) {
+    rt.settle_all();
+    rt.frame(0.0);
+    press(rt,key);
+    rt.settle_all();
+    rt.frame(0.0);
 }
 fn job243_pet_wake(s: &mut State) -> std::sync::mpsc::Receiver<()> {
     let (send,recv)=std::sync::mpsc::sync_channel(32);
@@ -630,14 +632,14 @@ fn job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_
     let woke=job243_pet_wake(&mut s);
     let mut rt=job243_pet_window(s);
     assert!(asked.lock().unwrap().is_empty(),"drawing never downloads a whole sheet");
-    press(&mut rt,"team-pet-reaper");
+    job243_pet_press(&mut rt,"team-pet-reaper");
     job243_pet_until(&mut rt,&woke,"picked Reaper",|rt|{
         rt.state.pet_picks.adding.is_none() && rt.state.pet_picks.installed.as_ref().is_some_and(|p|p.iter().any(|p|p.id=="reaper"))
     });
     assert_eq!(checked_in(&rt,"team-pets"),vec!["Reaper".to_owned()]);
     assert_eq!(element(&rt,"team-pets-caption").text.as_deref(),Some("Reaper, from openpets.dev"));
     assert!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().is_empty(),"draft not saved by picking");
-    press(&mut rt,"team-save");
+    job243_pet_press(&mut rt,"team-save");
     assert!(!rt.state.people_panel.form_open,"save: {}",rt.state.people_panel.error);
     let team=locust_core::people::team(&store).unwrap();
     let entry=&team["teammates"][0];
@@ -650,17 +652,18 @@ fn job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_
     rt.frame(0.016);
     job243_pet_until(&mut rt,&woke,"saved face",|_|crate::look::faces::drawn_pet(&slot).as_deref()==Some("reaper"));
     assert!(rt.find(&format!("team-card-{id}")).is_some());
-    press(&mut rt,&format!("team-edit-{id}"));
-    press(&mut rt,"team-pet-robot");
+    job243_pet_press(&mut rt,&format!("team-edit-{id}"));
+    assert!(rt.state.people_panel.form_open,"the saved teammate edit reopened");
+    job243_pet_press(&mut rt,"team-pet-robot");
     job243_pet_until(&mut rt,&woke,"picked Robot",|rt|{
         rt.state.pet_picks.adding.is_none() && rt.state.pet_picks.installed.as_ref().is_some_and(|p|p.iter().any(|p|p.id=="robot"))
     });
     assert!(store.root().join("pets/robot/spritesheet.webp").is_file());
     // Draft Robot is not yet saved. The saved Reaper remains worn.
-    press(&mut rt,"team-pets-remove-some");
-    press(&mut rt,"team-pet-reaper");
-    press(&mut rt,"team-pet-robot");
-    press(&mut rt,"team-pets-remove-confirm");
+    job243_pet_press(&mut rt,"team-pets-remove-some");
+    job243_pet_press(&mut rt,"team-pet-reaper");
+    job243_pet_press(&mut rt,"team-pet-robot");
+    job243_pet_press(&mut rt,"team-pets-remove-confirm");
     job243_pet_until(&mut rt,&woke,"removed both",|rt|{
         rt.state.pet_picks.removed.iter().any(|p|p=="reaper")&&rt.state.pet_picks.removed.iter().any(|p|p=="robot")
     });
@@ -684,15 +687,13 @@ fn job243_a_download_from_a_cancelled_editor_cannot_wear_the_next_draft() {
     let release=Release(hold);
     let woke=job243_pet_wake(&mut s);
     let mut rt=job243_pet_window(s);
-    press(&mut rt,"team-pet-reaper");
+    job243_pet_press(&mut rt,"team-pet-reaper");
     assert_eq!(rt.state.pet_picks.adding.as_deref(),Some("reaper"));
-    press(&mut rt,"team-cancel");
+    job243_pet_press(&mut rt,"team-cancel");
     assert!(!rt.state.people_panel.form_open);
     // Team's actual New control reopens a fresh dialog. Use the form's own
     // open callback rather than resetting any PetPicks state in the fixture.
-    let add=rt.elements().into_iter().find(|e| e.role=="button" && e.label.as_deref()==Some("New teammate"))
-        .and_then(|e|e.key).expect("New teammate from the Team screen");
-    press(&mut rt,&add);
+    job243_pet_press(&mut rt,"team-new");
     assert!(rt.state.people_panel.form_open);
     let next=rt.state.people_panel.entry["avatar"].clone();
     drop(release);
