@@ -611,10 +611,8 @@ pub(super) fn await_owned_tree(child:&mut OwnedChild,budget:Duration)->TreeExit{
     await_tree(budget,||child.try_wait(),||group_empty(pid))
 }
 
+#[cfg(windows)]
 pub(crate) fn confirm_owned_exit(child:&mut OwnedChild,timeout:Duration)->bool{
-    #[cfg(not(windows))]
-    {confirm_exit(child,timeout)}
-    #[cfg(windows)]
     {let until=Instant::now()+timeout;
         loop{
             match child.try_wait(){
