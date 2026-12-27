@@ -30,9 +30,13 @@ fn key_tab(rt:&mut Runtime<State>,target:&str){
 }
 fn activate_day_two(rt:&mut Runtime<State>,target:&str,keyboard:bool){
     if keyboard{
-        key_tab(rt,target);
-        assert!(focused(rt,target),"the actual control holds the keys");
-        key(rt,Key::Text(" ".into()));
+        // The recent-* row is its painted wrapper; the title itself is the
+        // button (Sidebar.tsx:901–912, sidebar.rs:849–884).
+        let row=target.strip_prefix("recent-").map(|id|format!("conversation-open-{id}"));
+        let focus=row.as_deref().unwrap_or(target);
+        key_tab(rt,focus);
+        assert!(focused(rt,focus),"the actual control holds the keys");
+        key(rt,if row.is_some(){Key::Enter}else{Key::Text(" ".into())});
     }else{click(rt,target);}
 }
 fn activate_day_two_in_view(rt:&mut Runtime<State>,target:&str,keyboard:bool){
