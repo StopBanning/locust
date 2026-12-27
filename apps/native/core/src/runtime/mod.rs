@@ -224,3 +224,6 @@ mod termination_receipts_tests;
 
 #[cfg(windows)]
 mod windows_pipe;
+
+#[cfg(any(windows, test))]
+mod permission_wire;

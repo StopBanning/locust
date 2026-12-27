@@ -106,6 +106,7 @@ impl Pipe {
         if !valid_name(name) { return Err(io::Error::other("Invalid permission pipe name.")); }
         let name = wide(OsStr::new(name));
         loop {
+            if Instant::now() >= deadline { return Err(timed_out()); }
             // Exact rights: no FILE_CREATE_PIPE_INSTANCE, no impersonation of
             // this client. Connect retries are before any request is written.
             let handle = unsafe { CreateFileW(name.as_ptr(), ACCESS, 0, ptr::null_mut(), 3,
