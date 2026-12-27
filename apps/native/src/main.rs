@@ -4739,7 +4739,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Even an overflowing decorative drawing (e.g. the wide sidebar's
         // negative-margin SVG wordmark) must stay below the native bar.
         // This clip also bounds actual hit targets. Keep the 100% tree.
-        body=body.clip_rounded(0.0);
+        body=body.clip_rounded(look::shape::MAC_CHROME_BODY_CLIP);
     }
     if let Some(top) = flyout_top
         && let Some(card) = rail::flyout(s, &p, top - window_glass::titlebar_height(s))
