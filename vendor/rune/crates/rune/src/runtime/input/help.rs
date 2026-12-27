@@ -174,7 +174,7 @@ impl<S: 'static> Runtime<S> {
                 let Some(text) = self.help_text(i, link) else { continue };
                 if self.subtree_exiting(i) || !self.allowed(i) { continue; }
                 let words = crate::el::help_words(text);
-                regions.extend(self.unoccluded(i, r, seq).into_iter().map(|p| (p, words.clone().into_owned())));
+                regions.extend(self.unoccluded(i, r, seq).into_iter().map(|p| (self.logical_to_window(p), words.clone().into_owned())));
             }
             self.help.regions = regions;
             self.help.tip = None;

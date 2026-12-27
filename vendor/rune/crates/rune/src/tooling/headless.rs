@@ -230,7 +230,7 @@ fn render_headless<S: 'static>(
     let mut early_place = None;
     // `Tx::resize_window` moves the viewport on the virtual clock; the canvas keeps its size.
     let mut frame_anim = None;
-    let mut resize_from = rt.viewport;
+    let mut resize_from = rt.window_viewport();
     // As on macOS, a frame change asked for while nothing moves waits a frame to start.
     let mut idle = true;
     if script.iter().find(|e| !matches!(e.kind, Kind::Mark(_))).is_some_and(|e| e.t <= 1e-9) {
@@ -515,7 +515,8 @@ fn take_window_frame<S>(rt: &mut Runtime<S>, anim: &mut Option<crate::window::fr
     let Some(request) = rt.window_frame.take() else { return };
     let Some(size) = request.size else { return };
     let (w, h) = clamp_size(size, min, max);
-    let from = [0.0, 0.0, rt.viewport.0, rt.viewport.1];
+    let vp=rt.window_viewport();
+    let from = [0.0, 0.0, vp.0, vp.1];
     *anim = Some(FrameAnim::retarget(anim.as_ref(), request.spring, start, from, [0.0, 0.0, w, h]));
 }
 

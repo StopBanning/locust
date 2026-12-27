@@ -228,6 +228,7 @@ pub(super) fn merge(tx: &mut Tx, one: Tx) {
     tx.playground.extend(one.playground);
     tx.open_urls.extend(one.open_urls);
     tx.srgb_blend = one.srgb_blend.or(tx.srgb_blend);
+    tx.requested_view_zoom = one.requested_view_zoom.or(tx.requested_view_zoom);
     tx.font_smoothing = one.font_smoothing.or(tx.font_smoothing);
     if one.font_families.is_some() { tx.font_families = one.font_families; }
     if one.rewind.is_some() { tx.rewind = one.rewind; }
@@ -327,6 +328,7 @@ impl<S: 'static> Runtime<S> {
 
     fn dispatch_action(&mut self, action: Action, tx: &mut Tx) -> bool {
         let mut one = self.transaction();
+        one.requested_view_zoom = tx.requested_view_zoom;
         // Debug builds name the element too, for the stale-view warning.
         #[cfg(debug_assertions)]
         let live_label = live_only_handler(&action).map(|h| match action_path(&action) {

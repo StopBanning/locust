@@ -76,7 +76,7 @@ impl<S: 'static> Runtime<S> {
     /// the content view fills it (macOS full-size content without drag regions). Empty presses
     /// there take the titlebar double-click action. 0, the default, leaves them alone.
     pub fn set_native_titlebar_band(&mut self, points: f32) {
-        self.titlebar.native_band = points;
+        self.titlebar.native_band = points / self.view_zoom;
     }
 
     /// A window drag or titlebar double-click requested by the press just delivered. The shell
@@ -122,7 +122,7 @@ impl<S: 'static> Runtime<S> {
         let caption = titlebar.filter(|_| cfg!(target_os = "windows")).map(|t| crate::titlebar::Caption::new(t.height()));
         let height = titlebar.filter(|_| cfg!(any(target_os = "macos", target_os = "windows"))).map_or(0.0, |t| t.height());
         let leading = if cfg!(target_os = "macos") { inset } else { 0.0 };
-        let trailing = caption.map_or(0.0, |c| c.width(self.env.scale));
+        let trailing = caption.map_or(0.0, |c| c.width(self.device_scale()));
         self.set_chrome_insets(crate::ChromeInsets::new(leading, trailing, height));
         self.set_caption(caption);
         chrome

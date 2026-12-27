@@ -362,6 +362,7 @@ mod cx;
 pub use cx::{Cx, Env, Waker, commit_generation, non_text_edit_generation};
 pub(crate) use cx::non_text_edit;
 pub(crate) use cx::caret_of;
+pub(crate) use cx::{valid_zoom, zoom_rect};
 use cx::COMMITS;
 mod turn;
 pub(crate) use turn::intersect;
@@ -397,8 +398,11 @@ pub struct Runtime<S: 'static> {
     pub images: crate::pixels::ImageAtlas,
     pub scene: Scene,
     pub env: Env,
-    /// Viewport in points.
+    /// Viewport in view points (window points divided by the view zoom).
     pub viewport: (f32, f32),
+    view_zoom: f32,
+    window_viewport: (f32, f32),
+    device_scale: f32,
     /// Transparent native surfaces/headless exports clear to transparent black.
     pub transparent: bool,
     /// Opt-in gamma-space (sRGB) blending for translucent fills, shadows and blurs.
@@ -859,6 +863,9 @@ impl<S: 'static> Runtime<S> {
             scene,
             env,
             viewport,
+            view_zoom: 1.0,
+            window_viewport: viewport,
+            device_scale: env.scale,
             transparent: false,
             srgb_blend: false,
             native_overlay: false,

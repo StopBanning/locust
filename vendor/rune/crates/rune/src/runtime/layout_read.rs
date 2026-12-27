@@ -547,7 +547,10 @@ impl<S: 'static> Runtime<S> {
             if n.handlers.get().is_none_or(|h| if screen { h.on_screen_layout.is_none() } else { h.on_layout.is_none() }) || self.subtree_exiting(i) { continue; }
             let id = n.id;
             let [x, y, w, h] = self.laid_out(&self.nodes, i);
-            let r = [x + ox, y + oy, w, h];
+            let r = if screen {
+                let [x,y,w,h]=self.logical_to_window([x,y,w,h]);
+                [x+ox,y+oy,w,h]
+            } else { [x + ox, y + oy, w, h] };
             if !quiet && moved(last.get(&id).copied(), Some(r)) {
                 let path = self.nodes[i].path.clone();
                 queued = true;

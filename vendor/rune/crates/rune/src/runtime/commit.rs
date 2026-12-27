@@ -10,6 +10,7 @@ pub(super) struct Measurement<'a, S: 'static> {
     pub(super) view: fn(&S, &mut Cx<S>) -> El,
     pub(super) playground: Option<&'a crate::playground::Live<S>>,
     pub(super) env: Env,
+    pub(super) view_zoom: f32,
     pub(super) viewport: (f32, f32),
     pub(super) fit_height: bool,
     pub(super) system_reduced_motion: bool,
