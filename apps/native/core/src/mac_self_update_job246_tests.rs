@@ -283,3 +283,107 @@ fn job246_update_a_republished_version_must_verify_its_new_signature_and_not_ins
     assert_eq!(f.swaps.load(Ordering::Relaxed),0);
     assert_eq!(launch(&f.app()),OLD);
 }
+
+#[test]
+fn job246_update_service_does_not_call_a_replacement_of_the_same_version_ready() {
+    let f=Fixture::new();
+    let (tx,rx)=mpsc::channel();
+    let service=create_update_service(UpdateServiceOptions {
+        updater:f.updater(OLD,"cache",false,full(false)),current_version:OLD.into(),supported:true,held_back:None,
+        check_only:false,package_url:None,live_mission_count:Arc::new(||0),
+        request_quit:Arc::new(|_|panic!("a check never quits")),
+        on_state_change:Some(Arc::new(move|s|{let _=tx.send(s.clone());})),every_build:false,
+    });
+    service.check();
+    loop{if rx.recv_timeout(Duration::from_secs(15)).unwrap().phase==AppUpdatePhase::Ready{break;}}
+    // The event is emitted at the end of the staging worker, before its
+    // service's active-downloader flag is cleared. Wait for the actual idle
+    // worker rather than confuse a joined check with a new feed answer.
+    let deadline=std::time::Instant::now()+Duration::from_secs(15);
+    f.release(true);
+    loop{
+        let answer=service.check();
+        if f.fetches.load(Ordering::Relaxed)==2 {
+            assert_eq!(answer.data().unwrap().phase,AppUpdatePhase::Available);
+            break;
+        }
+        assert!(std::time::Instant::now()<deadline);
+        std::thread::yield_now();
+    }
+    loop {
+        let state=rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        if state.phase==AppUpdatePhase::Failed {break;}
+    }
+    assert!(service.install().error().is_some());
+    assert_eq!(launch(&f.app()),OLD);
+}
+
+#[test]
+fn job246_update_refuses_a_lost_stage_and_an_unclear_existing_stage_name() {
+    let f=Fixture::new();
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    std::fs::write(f.stage(),"a file occupying the stage name").unwrap();
+    let why=check_direct(&mut updater).unwrap_err();
+    assert!(why.contains("old staged update could not be removed"),"{why}");
+    assert_eq!(std::fs::read_to_string(f.stage()).unwrap(),"a file occupying the stage name");
+    std::fs::remove_file(f.stage()).unwrap();
+    check_direct(&mut updater).unwrap();
+    std::fs::remove_dir_all(f.stage()).unwrap();
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+    check_direct(&mut updater).unwrap();
+    assert_eq!(launch(&f.stage()),NEW,"a missing stage is not still ready");
+    assert_eq!(launch(&f.app()),OLD);
+}
+
+#[test]
+fn job246_update_does_not_follow_a_link_at_the_lock_name_or_quit_without_a_launcher() {
+    let f=Fixture::new();
+    let target=f.root.join("not-a-lock");
+    std::fs::write(&target,"unchanged").unwrap();
+    let lock=f.stage().with_extension("lock");
+    std::os::unix::fs::symlink(&target,&lock).unwrap();
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    let why=check_direct(&mut updater).unwrap_err();
+    assert!(why.contains("update folder could not be opened"),"{why}");
+    assert_eq!(f.downloads.load(Ordering::Relaxed),0);
+    assert_eq!(std::fs::read_to_string(target).unwrap(),"unchanged");
+    std::fs::remove_file(&lock).unwrap();
+    Arc::get_mut(&mut updater.options).unwrap().start_swap=None;
+    check_direct(&mut updater).unwrap();
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.quits.load(Ordering::Relaxed),0);
+    assert_eq!(launch(&f.app()),OLD);
+}
+
+#[test]
+fn job246_update_a_clone_cannot_prepare_the_same_stage_during_a_held_download() {
+    let f=Fixture::new();
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    let options=Arc::get_mut(&mut updater.options).unwrap();
+    let download=options.download.take().unwrap();
+    let (entered,held)=mpsc::channel();let (release,resume)=mpsc::channel();
+    let resume=Mutex::new(resume);
+    options.download=Some(Arc::new(move|url,to,progress|{
+        entered.send(()).unwrap();
+        resume.lock().unwrap().recv_timeout(Duration::from_secs(15)).unwrap();
+        download(url,to,progress)
+    }));
+    let mut other=updater.clone();
+    let first=std::thread::spawn(move||check_direct(&mut updater));
+    held.recv_timeout(Duration::from_secs(15)).unwrap();
+    // If a mutant starts another downloader it must not wait forever. Run
+    // the competing real request, observe whether its downloader starts,
+    // and release both paths before checking the result.
+    let result=std::thread::spawn(move||other.download_update());
+    let deadline=std::time::Instant::now()+Duration::from_secs(15);
+    while !result.is_finished() && std::time::Instant::now()<deadline {
+        if held.try_recv().is_ok(){let _=release.send(());let _=release.send(());break;}
+        std::thread::yield_now();
+    }
+    let _=release.send(());
+    let why=result.join().unwrap().unwrap_err();
+    assert!(why.contains("already being prepared"),"{why}");
+    first.join().unwrap().unwrap();
+    assert_eq!(f.downloads.load(Ordering::Relaxed),1);
+}
