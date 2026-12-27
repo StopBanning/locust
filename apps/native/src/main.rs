@@ -4573,9 +4573,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let changes_shown = changes_panel::in_slot(s);
     // App.tsx:11398–11400 holds the toggle on other screens without
     // drawing Activity there. Only a shown conversation has a run to inspect.
+    let rail_width = window_glass::rail_width(s);
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
         .then(|| if cx.view_zoom()>1.0 && compact
-            && cx.layout_with("app-window",|r|r[2]-window_glass::rail_width(s)<688.0).unwrap_or(false) {
+            && cx.layout_with("app-window",move |r|r[2]-rail_width<688.0).unwrap_or(false) {
                 inspector_panel::panel_with_tabs(s, &p, true)
             } else {inspector_panel::panel(s,&p)}).flatten();
     // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
