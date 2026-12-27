@@ -14,8 +14,8 @@ fn window(liquid:bool,dark:bool)->Box<Runtime<State>>{
     s.demo=true;
     s.browser.initialized=true;
     // Exercise the real titlebar with more than a short "Locust" title.
-    s.page=crate::pages::Page::Home;
     s.home.folder_path=Some("example-project-with-a-very-long-workspace-name-for-a-narrow-titlebar".into());
+    crate::pages::show(&mut s,crate::pages::Page::Home);
     let mut rt=Box::new(Runtime::with_text(s,crate::view,(1120.,720.),Env::new(dark,1.),
         rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
     rt.on_key=Some(crate::on_key);
