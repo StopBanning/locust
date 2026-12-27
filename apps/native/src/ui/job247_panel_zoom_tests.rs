@@ -115,7 +115,11 @@ fn job247_d_sweep_panel_geometry_and_tab() {
                 }
              }}
           }
-          let want:BTreeSet<_>=els.iter().filter(|e|visible(e)&&e.focusable&&matches!(e.role,"button"|"tab"|"textbox")
+          let tab_paths:BTreeSet<_>=rt.keyboard_audit().into_iter().filter(|v|v.get("tab").is_some_and(|v|!v.is_null()))
+              .filter_map(|v|v["path"].as_str().map(str::to_owned)).collect();
+          // A selected tab is the tab-group's only stop; sibling tabs are reached by
+          // arrows (Electron's roving groups). Count actual Tab stops, not every tab.
+          let want:BTreeSet<_>=els.iter().filter(|e|tab_paths.contains(&e.path)&&visible(e)&&e.focusable&&matches!(e.role,"button"|"tab"|"textbox")
                && GROUPS.iter().any(|key|els.iter().find(|p|p.key.as_deref()==Some(key)&&!p.exiting).is_some_and(|p|inside(e,p))))
               .map(|e|e.path.clone()).collect();
           let mut visited=BTreeSet::new();
