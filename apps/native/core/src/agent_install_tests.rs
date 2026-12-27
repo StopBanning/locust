@@ -355,3 +355,60 @@ mod makers {
         }
     }
 }
+
+// runtime-installer.ts:313–354: npm.cmd is a checked shell invocation,
+// not a bare Command that splits the path at Program Files.
+#[test]
+fn job249_windows_npm_command_keeps_a_discovered_spaced_path_whole() {
+    use crate::runtime::discovery::{self, Look};
+    let env = |key: &str| match key {
+        "PATH" => Some(r".;C:\Program Files\nodejs".to_owned()),
+        "SystemRoot" => Some(r"C:\Windows".to_owned()),
+        _ => None,
+    };
+    let exists = |p: &str| matches!(p, r"C:\Program Files\nodejs\npm.cmd" | r"C:\Windows\System32\cmd.exe" | "npm.cmd");
+    let look = Look { windows: true, env: &env, is_executable: &exists, read_dir: &|_| vec![],
+        read_file: &|_| None, npm_bin: &|| None };
+    let found = discovery::locate("npm", &look).unwrap();
+    assert_eq!(found.discovered, r"C:\Program Files\nodejs\npm.cmd");
+    let args = strings(&["install", "-g", "@openai/codex"]);
+    let plan = windows_npm_plan(found.program().unwrap(), &args, r"C:\Windows").unwrap();
+    assert_eq!(plan.file, r"C:\Windows\System32\cmd.exe");
+    assert!(plan.verbatim);
+    assert_eq!(plan.args, vec![r#"/d /v:off /s /c ""C:\Program Files\nodejs\npm.cmd" install -g @openai/codex""#.to_owned()]);
+    let native = windows_npm_plan(r"C:\Tools With Space\npm.exe", &args, r"C:\Windows").unwrap();
+    assert_eq!(native.file, r"C:\Tools With Space\npm.exe");
+    assert_eq!(native.args, args);
+    assert!(!native.verbatim);
+}
+
+#[test]
+fn job249_windows_npm_command_rejects_shell_tokens_and_untrusted_launcher_shapes() {
+    let launcher = r"C:\Program Files\nodejs\npm.cmd";
+    for bad in ["", "pkg & echo other", "pkg\nnext", "pkg\r", "pkg%PATH%", "pkg!PATH!", "pkg; other", "pkg quoted", "pkg|other", "pkg>out", "pkg\"quoted\""] {
+        let err = windows_npm_plan(launcher, &strings(&["install", "-g", bad]), r"C:\Windows").unwrap_err();
+        assert!(err.contains("contains characters a shell reads as syntax"), "{err}");
+    }
+    let args = strings(&["install", "-g", "@openai/codex"]);
+    for bad in ["npm.cmd", r"relative\npm.cmd", r"C:relative\npm.cmd", r"C:\%PATH%\npm.cmd", r"C:\!TEMP!\npm.cmd", r"C:\tools\npm.ps1", "C:\\new\nline\\npm.cmd", "C:\\quoted\"\\npm.cmd"] {
+        assert!(windows_npm_plan(bad, &args, r"C:\Windows").is_err(), "{bad}");
+    }
+    assert!(windows_npm_plan(launcher, &args, "relative").is_err());
+}
+
+// The actual OS parser can only be witnessed on Windows, and the shim is
+// a local echo file, not npm and never a network install.
+#[cfg(windows)]
+#[test]
+fn job249_windows_npm_cmd_in_a_spaced_folder_receives_the_tokens_whole() {
+    let root = std::env::temp_dir().join(format!("locust npm fixture {}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("npm.cmd");
+    std::fs::write(&file, "@echo off\r\necho %1^|%2^|%3\r\n").unwrap();
+    let system = std::env::var("SystemRoot").unwrap();
+    let plan = windows_npm_plan(file.to_str().unwrap(), &strings(&["install", "-g", "@openai/codex"]), &system).unwrap();
+    let out = windows_npm_command(&plan).output().unwrap();
+    let _ = std::fs::remove_dir_all(root);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "install|-g|@openai/codex");
+}
