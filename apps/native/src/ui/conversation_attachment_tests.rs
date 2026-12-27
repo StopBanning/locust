@@ -560,3 +560,44 @@ fn job237_b_notes_only_and_many_files_share_one_wrapping_tray() {
     assert!((shell[1]-tray[1]-tray[3]-4.0).abs() < 0.7);
     assert!((tile[0]-tray[0]-4.0).abs() < 0.7);
 }
+
+// Composer.tsx:633–644, 1509–1530: two real recent conversations,
+// same teammate, distinct typed drafts and a file picked with @ by Tab.
+#[test]
+fn job250_actual_composer_drafts_follow_recent_conversation_keys() {
+    #[inline(never)]
+    fn make_window() -> Box<rune::Runtime<State>> {
+        let mut s=attachment_state(Some(CA),"",&[]);
+        s.project_files=vec!["README.md".into()];
+        s.recent=[CA,CB].into_iter().map(|id|crate::ConversationRow{
+            id:id.into(),teammate:"Codec".into(),title:format!("Read {id}"),state:"completed".into(),
+            started_by:"the person".into(),updated:"2026-11-12T00:00:00Z".into(),
+        }).collect();
+        let mut rt=Box::new(rune::Runtime::new(s,crate::view,(1215.,800.),rune::Env::new(true,1.0)));
+        rt.frame(0.15);rt
+    }
+    fn click(rt:&mut rune::Runtime<State>,key:&str) {
+        let (x,y)=rt.find(key).expect(key);rt.pointer_down(x,y);rt.pointer_up(x,y);
+        for _ in 0..5 {rt.frame(0.1);}
+    }
+    let mut rt=make_window();
+    click(&mut rt,"composer");
+    rt.paste("First draft @README");rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e|!e.exiting && e.help.as_deref()==Some("README.md")));
+    rt.key(rune::Key::Tab.into());rt.frame(0.016);
+    assert_eq!(rt.state.draft.text,"First draft ");
+    assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some("composer") && e.focused));
+    rt.paste("please");rt.frame(0.016);
+    shows(&rt,"First draft please",&["README.md"]);
+    click(&mut rt,&format!("conversation-open-{CB}"));
+    shows(&rt,"",&[]);
+    click(&mut rt,"composer");rt.paste("Second draft");rt.frame(0.016);
+    click(&mut rt,&format!("conversation-open-{CA}"));
+    shows(&rt,"First draft please",&["README.md"]);
+    click(&mut rt,"remove-attachment-README.md");
+    shows(&rt,"First draft please",&[]);
+    click(&mut rt,&format!("conversation-open-{CB}"));
+    shows(&rt,"Second draft",&[]);
+    click(&mut rt,&format!("conversation-open-{CA}"));
+    shows(&rt,"First draft please",&[]);
+}
