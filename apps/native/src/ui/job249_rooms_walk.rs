@@ -276,9 +276,12 @@ fn job249_room_enter_retires_the_editor_before_the_held_save_answers(){
     assert_eq!(room_read(&store).name,NAME);
     assert!(has_in(&rt,"room-header",NAME));
     // Focus another control while that same write is still pending.
-    let (x,y)=rt.find("room-composer").unwrap();
-    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    // Use the ordinary mounted pointer helper, which lets the replacement
+    // header's layout and input focus land before/after the press.
+    click(&mut rt,"room-composer");
     assert!(node(&rt,"room-composer").focused);
+    assert!(rt.state.rooms.change_job.is_pending(),"the composer is usable while the same writer is still held");
+    assert_eq!(room_read(&store).name,NAME);
     drop(gate);
     read_after(&mut rt,&store,RENAMED);
 }
