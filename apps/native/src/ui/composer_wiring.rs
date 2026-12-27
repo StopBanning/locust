@@ -299,7 +299,7 @@ pub(super) fn load_composer_store(s: &mut State) {
 // The app and its first-frame tests enter through the same persisted preference path.
 pub(super) fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
     let prefs = crate::workspace_settings::load_appearance_for_platform(store, platform);
-    s.settings_panel.view_zoom_level = crate::workspace_settings::load_view_zoom(store);
+    s.settings_panel.view_zoom.set(crate::workspace_settings::load_view_zoom(store));
     crate::settings_panel::apply_theme(s, prefs.theme);
     s.settings_panel.look = prefs.look;
     s.settings_panel.glass_ground = prefs.glass_ground;

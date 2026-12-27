@@ -49,7 +49,7 @@ pub(super) struct Panel {
     code_font_refresh: bool,
     pub theme: ThemeChoice,
     /// Browser-style workroom zoom, independent of reply text size.
-    pub(super) view_zoom_level: f64,
+    pub(super) view_zoom: crate::workroom_zoom::Scale,
     /// Where the theme segment's sliding thumb last came to rest, in window points (`components::sliding_segmented`).
     pub theme_thumb_rest: Option<[f32; 4]>,
     pub look: LookChoice,

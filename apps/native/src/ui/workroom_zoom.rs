@@ -5,15 +5,35 @@ use super::*;
 
 const STEP: f64 = 0.5;
 
+/// Hold the factor beside the persisted level, updating them only together.
+/// A normal window and every settled zoom perform only a factor comparison
+/// per poll: logarithms/powers belong to a real change, never paint.
+pub(super) struct Scale {
+    level: f64,
+    factor: f32,
+}
+impl Default for Scale {
+    fn default() -> Self { Self { level: 0.0, factor: 1.0 } }
+}
+impl Scale {
+    pub(super) fn level(&self) -> f64 { self.level }
+    pub(super) fn set(&mut self, level: f64) {
+        if self.level == level { return; }
+        self.level = level;
+        self.factor = if level == 0.0 { 1.0 } else { workspace_settings::view_zoom_factor(level) };
+    }
+}
+
+
 fn change(s: &mut State, tx: &mut Tx, step: Option<f64>) {
     let level = workspace_settings::clamp_view_zoom(
-        step.map_or(0.0, |delta| s.settings_panel.view_zoom_level + delta));
+        step.map_or(0.0, |delta| s.settings_panel.view_zoom.level() + delta));
     crate::settings_panel::change_view_zoom(s, level);
     sync(s, tx);
 }
 
 pub(super) fn sync(s: &State, tx: &mut Tx) {
-    let factor = workspace_settings::view_zoom_factor(s.settings_panel.view_zoom_level);
+    let factor = s.settings_panel.view_zoom.factor;
     if tx.view_zoom() != factor { tx.set_view_zoom(factor); }
 }
 

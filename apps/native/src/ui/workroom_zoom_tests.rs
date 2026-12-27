@@ -129,7 +129,7 @@ fn job245_b_zoom_bounds_half_steps_and_menu_callbacks_survive_restart() {
     // a chosen view scale to the next runtime.
     crate::settings_panel::finish_io_test(&mut rt.state);
     let expected=rt.view_zoom();
-    let level=rt.state.settings_panel.view_zoom_level;
+    let level=rt.state.settings_panel.view_zoom.level();
     assert!((workspace_settings::load_view_zoom(&p.store)-level).abs()<1e-12);
     assert_eq!(workspace_settings::load(&p.store).unwrap().reply_size,"standard");
     drop(rt);

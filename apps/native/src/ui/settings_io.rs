@@ -210,8 +210,8 @@ pub(super) fn appearance_then(s:&mut State,wanted:AppearanceChange,told:Option<T
 }
 
 pub(super) fn view_zoom(s: &mut State, level: f64) {
-    if s.settings_panel.io.closing || s.settings_panel.view_zoom_level == level { return; }
-    s.settings_panel.view_zoom_level = level;
+    if s.settings_panel.io.closing || s.settings_panel.view_zoom.level() == level { return; }
+    s.settings_panel.view_zoom.set(level);
     // Page zoom is applied immediately, even if a preference cannot be kept.
     // Like Electron's host zoom, a save failure must not undo the layout mid-read.
     if s.data.is_some() {
