@@ -109,6 +109,7 @@ pub(super) fn choose_layout(s: &mut State, preference: &str) {
     } else {
         preference.to_owned()
     };
+    crate::settings_panel::local_focus_choice(s,"layout");
     s.layout_pref = accepted.clone();
     s.settings_panel.settings.layout = accepted;
 }

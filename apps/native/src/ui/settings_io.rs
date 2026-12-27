@@ -24,6 +24,7 @@ pub(super) type Told = std::sync::Arc<dyn Fn(&State, Result<(),String>) + Send +
 
 #[derive(Clone)]
 enum Work {
+    Focus { known: Option<FocusStamp>, seen:Value, people:Value, revision:u64, local:std::collections::BTreeMap<&'static str,u64> },
     Read { folder: Option<String>, check_at_press: String, revision: u64, seen: Value, keep: bool, stay: bool },
     Workspace { wanted: Value, before: Value, relay_guard: bool },
     Appearance { wanted: AppearanceChange, before: AppearanceChange, told: Option<Told> },
@@ -32,7 +33,7 @@ enum Work {
     Login { before: LoginItemState },
 }
 impl Work {
-    fn writes(&self) -> bool { !matches!(self, Self::Read{..} | Self::Login{..}) }
+    fn writes(&self) -> bool { !matches!(self, Self::Focus{..} | Self::Read{..} | Self::Login{..}) }
 }
 #[derive(Clone)]
 struct Job { store: Option<Store>, work: Work }
@@ -40,6 +41,7 @@ impl Job { fn root(&self)->Option<&std::path::Path>{self.store.as_ref().map(|s|s
 
 struct Reading {
     settings: Result<workspace_settings::WorkspaceSettings, String>,
+    focus: Option<FocusSnapshot>,
     plan: Result<Option<PlanRunsOut>, String>,
     choices: Vec<String>,
     appearance: Result<AppearancePrefs, String>,
@@ -48,7 +50,7 @@ struct Reading {
 }
 
 enum Answer {
-    Read(Reading), Workspace(Result<workspace_settings::WorkspaceSettings,String>),
+    Focus(Result<Option<FocusSnapshot>,String>), Read(Reading), Workspace(Result<workspace_settings::WorkspaceSettings,String>,Option<FocusSnapshot>),
     Appearance(Result<AppearancePrefs,String>), ViewZoom(Result<(),String>), Plan(Result<(),String>), Login(LoginItemState), Lost,
 }
 
@@ -58,6 +60,10 @@ pub(super) struct SettingsIo {
     queued: VecDeque<Job>,
     answer: Latest<Answer>,
     revision: u64,
+    focus_stamp: Option<(PathBuf,FocusStamp)>,
+    focus_local: std::collections::BTreeMap<&'static str,u64>,
+    #[cfg(test)]
+    pub(super) after_focus: Option<std::sync::Arc<dyn Fn(bool) + Send + Sync>>,
     closing: bool,
     failed_write: Option<String>,
     #[cfg(test)]
@@ -80,10 +86,60 @@ fn checked_flag(path: PathBuf, key: &str) -> Result<bool, String> {
     Ok(value[key].as_bool()==Some(true))
 }
 
+// App.tsx:1841–1861 only reads these fields on focus, not the
+// rest of Settings. The code face uses the existing native override.
+const FOCUS_FIELDS:&[&str]=&["keepATodoList","replySize","codeFont","layout","tube","memoryMode",
+    "aboutYou","aboutYouSuggestions","terminalFaces","plush","accountOnChip","metal","metalStrength","metalMotion","metalBend"];
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct FileStamp {
+    bytes:u64, modified:std::time::SystemTime,
+    #[cfg(unix)] identity:(u64,u64,i64,i64),
+    #[cfg(windows)] created:std::time::SystemTime,
+}
+fn stamp_file(path:&std::path::Path)->Result<Option<FileStamp>,String>{
+    let meta=match std::fs::symlink_metadata(path){
+        Ok(meta)=>meta,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(e.to_string())
+    };
+    if !meta.is_file(){return Err("The saved settings could not be read.".into());}
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(Some(FileStamp{bytes:meta.len(),modified:meta.modified().map_err(|e|e.to_string())?,
+        #[cfg(unix)] identity:(meta.dev(),meta.ino(),meta.ctime(),meta.ctime_nsec()),
+        #[cfg(windows)] created:meta.created().map_err(|e|e.to_string())?}))
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct FocusStamp{team:FileStamp,fonts:Option<FileStamp>}
+fn focus_stamp(store:&Store)->Result<FocusStamp,String>{
+    Ok(FocusStamp{team:stamp_file(&store.root().join("teammates.json"))?.ok_or("The saved settings could not be read.")?,
+        fonts:stamp_file(&store.root().join(workspace_settings::READING_FONTS_FILE))?})
+}
+struct FocusSnapshot{stamp:FocusStamp, values:Value}
+fn focus_values(settings:&workspace_settings::WorkspaceSettings,raw:&Value)->Value{
+    let mut all=workspace_value(settings);
+    all["aboutYou"]=settings.about_you.clone().unwrap_or_default().into();
+    all["aboutYouSuggestions"]=json!(locust_core::about_you::suggestions(&raw["aboutYouSuggestions"]));
+    Value::Object(FOCUS_FIELDS.iter().map(|key|((*key).to_owned(),all[*key].clone())).collect())
+}
+fn focus_read(store:&Store,known:Option<&FocusStamp>)->Result<Option<FocusSnapshot>,String>{
+    let stamp=focus_stamp(store)?;
+    if known==Some(&stamp){return Ok(None);}
+    let (settings,raw)=workspace_settings::read_saved_focus(store)?;
+    if focus_stamp(store)?!=stamp{return Err("The saved settings changed while they were being read.".into());}
+    Ok(Some(FocusSnapshot{stamp,values:focus_values(&settings,&raw)}))
+}
 fn read(store: &Store) -> Reading {
+    let before=focus_stamp(store).ok();
+    let full=workspace_settings::load_with_raw(store);
+    let focus=full.as_ref().ok().and_then(|(settings,raw)|{
+        let stamp=before.filter(|stamp|focus_stamp(store).as_ref()==Ok(stamp))?;
+        Some(FocusSnapshot{stamp,values:focus_values(settings,raw)})
+    });
+    let plan=full.as_ref().map(|(_,raw)|locust_core::carry_on::parse_plan_runs_out(&raw["planRunsOut"])).map_err(Clone::clone);
     Reading {
-        settings: workspace_settings::load(store),
-        plan: locust_core::people::team(store).map(|team|locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"])),
+        settings: full.map(|(settings,_)|settings), focus, plan,
         choices: locust_core::carry_on::installed_runtimes(),
         appearance: workspace_settings::load_appearance_checked(store),
         keep_running: checked_flag(store.root().join(locust_core::keep_awake::BACKGROUND_FILE),"keepRunning"),
@@ -95,7 +151,9 @@ fn run(job: Job) -> Answer {
     let store = job.store.as_ref().ok_or_else(||NO_STORE.to_owned());
     match job.work {
         Work::Read{..}=>match store { Ok(store)=>Answer::Read(read(store)),Err(_)=>Answer::Lost },
-        Work::Workspace { wanted, relay_guard,.. }=>Answer::Workspace(store.and_then(|store|{
+        Work::Focus{known,..}=>Answer::Focus(store.and_then(|store|focus_read(store,known.as_ref()))),
+        Work::Workspace { wanted, relay_guard,.. }=>{
+            let saved=store.as_ref().map_err(Clone::clone).and_then(|store|{
             if relay_guard {
                 let stored=workspace_settings::load(store)?;
                 if !stored.relay {return Ok(stored);}
@@ -106,7 +164,13 @@ fn run(job: Job) -> Answer {
                 }
             }
             workspace_settings::write_settings(store,&wanted)
-        })),
+            });
+            // A separate writer may have merged an unrelated preference
+            // during this save. Remember a stamp only with an actual stable
+            // complete projection, checked again against what lands below.
+            let focus=saved.as_ref().ok().and_then(|_|store.ok()).and_then(|store|focus_read(store,None).ok().flatten());
+            Answer::Workspace(saved,focus)
+        },
         Work::Appearance { wanted,.. }=>Answer::Appearance(store.and_then(|store|
             workspace_settings::change_appearance(store,|reading|wanted.apply(reading)))),
         Work::ViewZoom { level }=>Answer::ViewZoom(store.and_then(|store|workspace_settings::save_view_zoom(store,level))),
@@ -117,14 +181,21 @@ fn run(job: Job) -> Answer {
 
 fn start_next(io: &mut SettingsIo) {
     if io.active.is_some(){ return; }
-    let Some(job)=io.queued.pop_front() else{return};
+    let Some(mut job)=io.queued.pop_front() else{return};
+    let known=io.focus_stamp.as_ref().filter(|(root,_)|Some(root.as_path())==job.root()).map(|(_,stamp)|stamp.clone());
+    if let Work::Focus{known:asked,..}=&mut job.work{*asked=known;}
     io.active=Some(job.clone());
     #[cfg(test)]
     let hook=io.before_io.clone();
+    #[cfg(test)]
+    let after_focus=io.after_focus.clone();
     io.answer.request(job,move|job|{
         #[cfg(test)]
         if let Some(hook)=hook{hook(job.work.writes());}
-        run(job)
+        let answer=run(job);
+        #[cfg(test)]
+        if let (Some(hook),Answer::Focus(result))=(after_focus,&answer){hook(matches!(result,Ok(Some(_))));}
+        answer
     });
 }
 fn queue(s:&mut State, work:Work){
@@ -140,6 +211,24 @@ pub(super) fn reload(s:&mut State){
         revision:s.settings_panel.io.revision,seen:workspace_value(&s.settings_panel.settings),
         keep:s.settings_panel.keep_running,stay:s.settings_panel.stay_awake};
     queue(s,work);
+}
+pub(super) fn focus(s:&mut State){
+    let Some(root)=s.data.as_ref().map(|store|store.root().to_owned()) else{return};
+    if s.settings_panel.io.closing{return;}
+    // One active request and at most the last focus behind it. Do not
+    // make a secondary reader race this window's write lane.
+    s.settings_panel.io.queued.retain(|job|job.root()!=Some(root.as_path())||!matches!(&job.work,Work::Focus{..}));
+    let work=Work::Focus{known:None,seen:workspace_value(&s.settings_panel.settings),
+        people:s.people_panel.team["settings"].clone(),revision:s.settings_panel.io.revision,
+        local:s.settings_panel.io.focus_local.clone()};
+    queue(s,work);
+}
+/// A direct writer outside the ordered settings lane owns this field
+/// before any later-arriving focus receipt is allowed to draw it.
+pub(super) fn local_choice(s:&mut State,key:&'static str){
+    let generation=s.settings_panel.io.focus_local.entry(key).or_default();
+    *generation=generation.wrapping_add(1);
+    s.settings_panel.io.focus_stamp=None;
 }
 pub(super) fn login(s:&mut State) {let before=s.settings_panel.login_item.clone();queue(s,Work::Login{before});}
 
@@ -286,6 +375,57 @@ fn plan_receipt(s:&mut State, confirmed:Option<PlanRunsOut>){
     if shown!=s.settings_panel.plan_runs_out {s.settings_panel.plan_runs_out=shown;crate::refresh_carry_offer(s);}
 }
 
+fn keep_focus_stamp(s:&mut State, snapshot:FocusSnapshot){
+    let raw=&s.people_panel.team["settings"];
+    let shown=s.people_panel.team.is_object();
+    // A not-yet-opened Team/Memory panel takes its own read on opening;
+    // it does not require a new foreground parse on every idle focus.
+    let current=focus_values(&s.settings_panel.settings,if shown{raw}else{&snapshot.values});
+    let memory=s.people_panel.memory_mode.as_str();
+    let note=raw["aboutYou"].as_str().unwrap_or("");
+    if current==snapshot.values && (!shown || (snapshot.values["memoryMode"]==memory
+        && snapshot.values["aboutYou"]==note))
+    {
+        if let Some(store)=&s.data{s.settings_panel.io.focus_stamp=Some((store.root().to_owned(),snapshot.stamp));}
+    }else{s.settings_panel.io.focus_stamp=None;}
+}
+fn apply_focus(s:&mut State,work:&Work,snapshot:FocusSnapshot){
+    let Work::Focus{seen,people,revision,local,..}=work else{return};
+    // A newer browser receipt is already authoritative for the whole
+    // workspace read, even if some of its choices happen to be equal.
+    if *revision!=s.settings_panel.io.revision{return;}
+    let current=workspace_value(&s.settings_panel.settings);
+    let root=s.data.as_ref().map(|store|store.root());
+    let mut accepted=snapshot.values.clone();
+    let current_people=s.people_panel.team["settings"].clone();
+    if let Some(fields)=accepted.as_object_mut(){
+        fields.retain(|key,_|{
+            if local.get(key.as_str())!=s.settings_panel.io.focus_local.get(key.as_str()) {return false;}
+            if key=="accountOnChip"&&crate::agent_accounts_card::chip_write_pending(s){return false;}
+            // Memory/About you have a separate presentation owner. Its
+            // saved note is checked as well as the Settings copy.
+            if matches!(key.as_str(),"memoryMode"|"aboutYou"|"aboutYouSuggestions") && current_people[key]!=people[key]{return false;}
+            // Writes queued behind the reader keep their optimistic value.
+            current[key]==seen[key] || s.settings_panel.io.queued.iter().any(|job|
+                job.root()==root && matches!(&job.work,Work::Workspace{wanted,..} if wanted.get(key).is_some()))
+        });
+    }
+    workspace_receipt(s,&accepted);
+    let mut held=current_people;
+    if !held.is_object(){held=json!({});}
+    let mut memory_changed=false;
+    for key in ["memoryMode","aboutYou","aboutYouSuggestions"]{
+        if let Some(value)=accepted.get(key){
+            // Use the rebased shown memory choice, not a queued write's
+            // earlier confirmed value. Leave a typed note to its editor.
+            held[key]=if key=="memoryMode"{s.settings_panel.settings.memory_mode.clone().into()}else{value.clone()};
+            memory_changed=true;
+        }
+    }
+    if memory_changed{crate::people_panel::settings_changed_elsewhere(s,&held);}
+    keep_focus_stamp(s,snapshot);
+}
+
 fn apply_read(s:&mut State,work:&Work, reading:Reading){
     let Work::Read{folder,check_at_press,revision,seen,keep,stay}=work else{return};
     match reading.settings {
@@ -315,6 +455,7 @@ fn apply_read(s:&mut State,work:&Work, reading:Reading){
     match reading.appearance{Ok(p)=>appearance_receipt(s,p,None),Err(e)=>s.settings_panel.error=e}
     match reading.keep_running{Ok(on) if s.settings_panel.keep_running==*keep=>s.settings_panel.keep_running=on,Ok(_)=>{},Err(e)=>s.settings_panel.error=e}
     match reading.stay_awake{Ok(on) if s.settings_panel.stay_awake==*stay=>s.settings_panel.stay_awake=on,Ok(_)=>{},Err(e)=>s.settings_panel.error=e}
+    if let Some(focus)=reading.focus{keep_focus_stamp(s,focus);}
 }
 
 pub(super) fn poll(s:&mut State)->bool{
@@ -323,24 +464,33 @@ pub(super) fn poll(s:&mut State)->bool{
     let answer=s.settings_panel.io.answer.take().unwrap_or(Answer::Lost);
     let here=same_root(s,&job);
     let mut failure=None;
+    let mut changed=true;
     if here {
         // An in-flight write for a different profile still saves to that
         // profile. Its receipt may never mutate the new window.
         match (&job.work,answer){
+            (work@Work::Focus{..},Answer::Focus(Ok(Some(snapshot))))=>apply_focus(s,work,snapshot),
+            (Work::Focus{..},Answer::Focus(Ok(None)))=>{changed=false;},
+            (Work::Focus{..},_)=>{
+                // App.tsx:1859 ignores a failed focus reread. Keep what
+                // is known, never clear a field or install an empty answer.
+                s.settings_panel.io.focus_stamp=None;changed=false;
+            }
             (work@Work::Read{..},Answer::Read(reading))=>{s.settings_panel.error.clear();apply_read(s,work,reading);},
             (Work::Login{before},Answer::Login(reading))=>{if s.settings_panel.login_item==*before{s.settings_panel.login_item=reading;}},
             (Work::Workspace{wanted,before,relay_guard},answer)=>{
-                let value=match answer {
-                    Answer::Workspace(Ok(reading))=>{
+                let (value,focus)=match answer {
+                    Answer::Workspace(Ok(reading),focus)=>{
                         let keys=if *relay_guard{json!({"relay":true,"interrupt":true,"relayHopCap":true})}else{wanted.clone()};
-                        select_keys(&workspace_value(&reading),&keys)
+                        (select_keys(&workspace_value(&reading),&keys),focus)
                     },
                     answer=>{
-                        failure=Some(match answer{Answer::Workspace(Err(e))=>e,_=>LOST.into()});
-                        if holds_unsaved(wanted){wanted.clone()}else{before.clone()}
+                        failure=Some(match answer{Answer::Workspace(Err(e),_)=>e,_=>LOST.into()});
+                        (if holds_unsaved(wanted){wanted.clone()}else{before.clone()},None)
                     }
                 };
                 workspace_receipt(s,&value);
+                if let Some(focus)=focus{keep_focus_stamp(s,focus);}else{s.settings_panel.io.focus_stamp=None;}
             }
             (Work::Appearance{wanted,told,..},Answer::Appearance(Ok(p)))=>{
                 appearance_receipt(s,p,Some(wanted));
@@ -367,17 +517,18 @@ pub(super) fn poll(s:&mut State)->bool{
     } else if job.work.writes() {
         // Never hide a failed write merely because the user navigated.
         failure=match answer {
-            Answer::Workspace(Err(e))|Answer::Appearance(Err(e))|Answer::ViewZoom(Err(e))|Answer::Plan(Err(e))=>Some(e),
+            Answer::Workspace(Err(e),_)|Answer::Appearance(Err(e))|Answer::ViewZoom(Err(e))|Answer::Plan(Err(e))=>Some(e),
             Answer::Lost=>Some(LOST.into()),_=>None
         };
     }
     if s.settings_panel.io.closing {if let Some(why)=failure{s.settings_panel.io.failed_write=Some(why);}}
     start_next(&mut s.settings_panel.io);
-    true
+    changed
 }
 
 pub(super) fn external_settings(s:&mut State, settings:workspace_settings::WorkspaceSettings){
     s.settings_panel.io.revision=s.settings_panel.io.revision.wrapping_add(1);
+    s.settings_panel.io.focus_stamp=None;
     // Preserve the in-flight optimistic patch until its real answer.
     let mut held=workspace_value(&settings);
     let root=s.data.as_ref().map(|s|s.root());

@@ -240,7 +240,26 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
 }
 
 pub fn load(store: &Store) -> Result<WorkspaceSettings, String> {
+    load_with_raw(store).map(|(settings, _)| settings)
+}
+
+/// The checked settings and their raw companion fields (About you suggestions)
+/// from the same team read, not a second copy that may already have changed.
+pub fn load_with_raw(store: &Store) -> Result<(WorkspaceSettings, Value), String> {
     let file = crate::people::team(store)?;
+    Ok(from_file(store, file))
+}
+
+/// Focus is a read, not a request to re-import a missing or damaged profile.
+pub fn read_saved_focus(store: &Store) -> Result<(WorkspaceSettings, Value), String> {
+    let path = store.root().join("teammates.json");
+    let file = crate::scout::store::checked_receipt(&path, 2 * 1024 * 1024)
+        .ok().flatten().filter(|file|file["schemaVersion"]==1 && file["teammates"].is_array())
+        .ok_or("The teammates file could not be read, so nothing was changed.")?;
+    Ok(from_file(store,file))
+}
+
+fn from_file(store: &Store, file: Value) -> (WorkspaceSettings, Value) {
     let mut settings = parse_settings(&file["settings"]);
     // teammate-store.ts:677 (managedSettings): an older preference for Auto reads as off where the organization does not
     // allow it.
@@ -248,7 +267,7 @@ pub fn load(store: &Store) -> Result<WorkspaceSettings, String> {
         settings.auto_mode = false;
     }
     apply_native_fonts(store, &mut settings);
-    Ok(settings)
+    (settings,file["settings"].clone())
 }
 
 /// Whether the organization's policy allows Auto (organization-policy.ts `policyModeAllowed(state, 'auto')`).

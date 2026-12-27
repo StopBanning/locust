@@ -595,11 +595,14 @@ fn poll_chip(s: &mut State) -> bool {
     true
 }
 
+pub(super) fn chip_write_pending(s:&State)->bool{s.agent_accounts.chip.is_some()}
+
 fn choose_account_on_chip(s: &mut State, agent: Agent, shown: bool) {
     if s.agent_accounts.chip.is_some() || !active(s, agent) || s.settings_panel.settings.account_on_chip != shown
         || !s.agent_accounts.accounts.iter().any(|a| a.agent == agent) { return; }
     let Some(store) = s.data.clone() else { return; };
     let (send, answer) = mpsc::channel();
+    crate::settings_panel::local_focus_choice(s,"accountOnChip");
     s.agent_accounts.chip = Some(ChipChange { root: store.root().to_path_buf(), shown, agent, answer });
     let wake = s.agent_accounts.waker.clone();
     let _ = std::thread::Builder::new().name("locust-account-chip".into()).spawn(move || {

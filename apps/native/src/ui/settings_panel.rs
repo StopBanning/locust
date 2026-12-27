@@ -341,6 +341,8 @@ pub(super) fn change_view_zoom(s: &mut State, level: f64) {
     settings_io::view_zoom(s, level);
 }
 
+pub(super) fn window_focused(s:&mut State){ settings_io::focus(s); }
+pub(super) fn local_focus_choice(s:&mut State,key:&'static str){ settings_io::local_choice(s,key); }
 pub(super) fn set_io_waker(s:&State,waker:rune::Waker){ settings_io::set_waker(s,waker); }
 pub(super) fn flush_for_quit(s:&mut State,deadline:std::time::Instant)->Result<(),String>{settings_io::flush(s,deadline)}
 #[cfg(test)]
