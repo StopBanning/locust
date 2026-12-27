@@ -146,10 +146,10 @@ fn a_teammates_handover_reaches_the_mounted_sidebar() {
         }, native::Origin::default()).unwrap();
         let mut pip = None;
         assert!(until(Duration::from_secs(10), || {
-            pip = locust_core::people::hub_of(store, "tm_pip");
             // A hub may win the file gate before either deferred owner write.
             // Wait for these two actual receipts of this exact mission together.
-            pip.as_deref().is_some_and(|id| locust_core::people::owner_of(store, id).as_deref() == Some("tm_pip"))
+            pip = native::hooks::relay_owner_receipt(store, "tm_pip");
+            pip.is_some()
         }), "the real relay started and recorded work for Pip: {}", root.conversation_id);
         let pip = pip.unwrap();
         let handover = Instant::now();
