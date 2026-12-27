@@ -263,6 +263,9 @@ pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
                 &[],
                 None,
             )?;
+            if let Some(why)=crate::runtime::copilot::command_length_refusal(&command) {
+                return Err(std::io::Error::other(why).into());
+            }
             let args: Vec<String> = command
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())

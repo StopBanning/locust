@@ -427,6 +427,15 @@ fn uses_acp(command: &Command) -> bool {
     command.get_args().any(|arg| arg == "--acp")
 }
 
+/// Check the actual final print command (including the guard and browser
+/// flags), before the engine writes its admission. ACP sends the prompt
+/// through its input protocol and is exempt.
+pub(crate) fn command_length_refusal(command:&Command)->Option<String>{
+    super::command_length::windows_for_check().then(||
+        super::command_length::command_too_long(command,uses_acp(command))
+    ).flatten()
+}
+
 /// ACP receives the browser through the session request. Print receives its config path on argv.
 pub(crate) fn add_browser_config(command: &mut Command, config: &Path) {
     if !uses_acp(command) {

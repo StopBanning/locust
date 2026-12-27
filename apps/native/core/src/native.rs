@@ -4652,6 +4652,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     } else if runtime_name == "codex" {
         crate::auto_compact::codex_flag(&mut command, auto_compact);
     }
+    if runtime_name=="copilot" && let Some(why)=crate::runtime::copilot::command_length_refusal(&command) {
+        return Err(why);
+    }
     let args: Vec<String> = command
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
