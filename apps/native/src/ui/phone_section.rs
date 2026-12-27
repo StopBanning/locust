@@ -2541,6 +2541,9 @@ mod phone_settings_port_tests;
 
 #[cfg(test)]
 mod tests {
+    #[path = "job242_b3_phone.rs"]
+    mod job242_b3_phone;
+
     use super::*;
     use locust_core::phone_anywhere::PairingCode;
 

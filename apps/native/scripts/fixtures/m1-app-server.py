@@ -9,7 +9,7 @@ if os.environ.get("M1_PID_FILE"):
 scenario = sys.argv[1] if len(sys.argv) > 1 else 'success'
 # Compare has genuinely distinct ordinary models; the rest of the fake's callers still require its single original ID.
 compare_sessions = sys.argv[2:] == ['--compare-models']
-synthetic_models = ('synthetic-model', 'synthetic-model-beta') if compare_sessions else ('synthetic-model',)
+synthetic_models = ('synthetic-model', 'synthetic-model-beta') if compare_sessions or scenario == 'resume-model-effort' else ('synthetic-model',)
 # A new compare column owns its own Codex thread. The original fixed
 # id remains for all ordinary fixtures. A process's new thread is distinct
 # from the other compare children; a resume must read back that earlier id.
@@ -29,23 +29,25 @@ is_forked_turn = False
 base = scenario[len('resume-'):] if scenario.startswith('resume-') else ('success' if scenario == 'resume' else scenario)
 # `rewind`: an edited earlier message starts again COLD from the turn before it (thread/start, never thread/resume),
 # told what was said up to there.
-rewinding = scenario == 'rewind'
+rewinding = scenario in ('rewind', 'rewind-edited')
 # `cold`: a follow-up whose session is not on this computer starts again (thread/start), told what was said.
 cold = scenario == 'cold'
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
 no_model = scenario in ('no-model', 'cards-carry-default')
 first_hour = scenario in ('first-hour', 'resume-first-hour')
-if approving or scenario == 'resume-undone' or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
+if approving or scenario in ('resume-undone', 'resume-model-effort') or rewinding or cold or sealed_mode or no_model or scenario == 'auto' or first_hour:
     base = 'success'
-SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached', 'cards-carry-default')) else 'read-only'
+SANDBOX = 'workspace-write' if (approving or qa_mode or first_hour or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-point-walk', 'cards-attached', 'cards-carry-default')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
-if scenario == 'auto':
+if scenario in ('auto', 'cards-job242-page'):
     SANDBOX = 'danger-full-access'
 thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
 APPROVE_DECISION = 'accept' if scenario in ('approve-allow', 'approve-edit-allow') else ('reject' if scenario == 'approve-deny' else 'decline')
 PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Synthetic prompt'
+if scenario == 'rewind-edited':
+    PROMPT = 'Synthetic edited follow-up'
 # Electron main/index.ts:8128–8135 retries the failed column's own last ask.
 # This scenario deliberately differs from the comparison's opening prompt.
 if scenario == 'compare-retry':
@@ -165,6 +167,8 @@ for line in sys.stdin:
         if cold:
             assert 'Asked: "Synthetic prompt"' in text and 'Hello world' in text and 'went back to an earlier point' not in text, text
         assert ('model' not in p) if no_model else p['model'] in synthetic_models, p
+        if scenario == 'resume-model-effort':
+            assert p['model'] == 'synthetic-model-beta' and p['effort'] == 'high', p
         send(dict(id=msg['id'], result={'turn':{'id':'turn_fake'}}))
         notify('turn/started', turn={'id':'turn_fake'})
         send(dict(method='turn/completed', params={'threadId':'other_thread'}))
@@ -222,6 +226,20 @@ for line in sys.stdin:
                     reply = 'Got the note about the port.'
                 else:
                     reply = 'Checked the server.\n\n<locust-share to="Pip">The dev server listens on port 3001, set in vite.config.ts.</locust-share>'
+            elif scenario == 'cards-job242-page':
+                # This test's two isolated compare copies each receive a
+                # different page. Never write a real project even if asked.
+                assert compare_sessions and any(part.startswith('locust-compare-drive-') for part in os.getcwd().split(os.sep)), os.getcwd()
+                assert os.path.basename(os.getcwd()).endswith(('-a', '-b')), os.getcwd()
+                model = p['model']
+                html = '<h1>Made by ' + model + '</h1>\n'
+                assert not os.path.exists('index.html')
+                changes = [{'path':'index.html','kind':{'type':'add'},'diff':'@@ -0,0 +1 @@\n+' + html}]
+                item(False, id='page-write', type='fileChange', changes=changes)
+                with open('index.html', 'x') as f:
+                    f.write(html)
+                item(True, id='page-write', type='fileChange', changes=changes, status='completed')
+                reply = 'I made a sample page in index.html.'
             elif scenario == 'cards-file':
                 reply = 'Here is the rollup.\n\n<locust-file>\ndocs/report.md :: the rollup you asked for\n\\\\server\\share\\bad.md\n</locust-file>'
             elif scenario == 'cards-streaming':
@@ -240,6 +258,29 @@ for line in sys.stdin:
                 with open('sent.txt', 'w') as f:
                     f.write(words)
                 reply = 'Read them.'
+            elif scenario == 'cards-point-walk':
+                if is_resumed_turn:
+                    assert 'About this part of fixture.html:' in words and '<h1>Fixture heading</h1>' in words and 'Keep the heading.' in words, words
+                    reply = 'I kept the heading.'
+                else:
+                    assert words.endswith('Make a fixture page.'), words
+                    os.makedirs('docs', exist_ok=True)
+                    source = '<!doctype html>\n<h1>Fixture heading</h1>\n'
+                    with open('docs/fixture.html','w') as made:
+                        made.write(source)
+                    changes = [{'path':'docs/fixture.html','kind':{'type':'add'},'diff':'@@ -0,0 +1,2 @@\n+<!doctype html>\n+<h1>Fixture heading</h1>\n'}]
+                    item(False,id='point-file',type='fileChange',changes=changes)
+                    item(True,id='point-file',type='fileChange',changes=changes,status='completed')
+                    reply = 'The fixture page is ready.'
+            elif scenario == 'cards-reference-walk':
+                folder = os.path.realpath(os.path.join(os.path.dirname(os.getcwd()), 'reference-notes'))
+                if words.endswith('Read the second folder.'):
+                    assert json.dumps(folder) in text, text
+                    with open(os.path.join(folder, 'notes.txt'), encoding='utf-8') as attached:
+                        reply = attached.read().strip()
+                else:
+                    assert words.endswith('Check the detached reference.') and json.dumps(folder) not in text, text
+                    reply = 'The second folder was not sent.'
             elif scenario == 'cards-text-attachment':
                 # Resolve the reference exactly where this app-server ran. Do not
                 # accept an absolute path or open the original picked file.

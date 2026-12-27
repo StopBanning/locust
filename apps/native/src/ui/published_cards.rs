@@ -5,10 +5,15 @@
 
 use super::*;
 use locust_core::published_links::{NO_BROWSER, NOT_OPENED, Published, is_web_link, published_in};
-use std::collections::HashMap;
+use locust_core::recent_cache::RecentCache;
 use std::sync::Mutex;
 
-static FOUND: Mutex<Option<HashMap<u64, Vec<Published>>>> = Mutex::new(None);
+static FOUND: Mutex<Option<RecentCache<u64, Vec<Published>>>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    static FINDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn found_in(body: &str) -> Vec<Published> {
     use std::hash::{Hash, Hasher};
@@ -16,11 +21,15 @@ fn found_in(body: &str) -> Vec<Published> {
     body.hash(&mut hasher);
     let key = hasher.finish();
     let mut held = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-    let map = held.get_or_insert_with(HashMap::new);
-    if map.len() > 256 {
-        map.clear();
+    let map = held.get_or_insert_with(|| RecentCache::new(256));
+    if let Some(known) = map.get(&key) {
+        return known.clone();
     }
-    map.entry(key).or_insert_with(|| published_in(body)).clone()
+    #[cfg(test)]
+    FINDS.with(|n| n.set(n.get()+1));
+    let items = published_in(body);
+    map.insert(key, items.clone());
+    items
 }
 
 /// Open a reply's web address in the person's browser, or say why not (Electron's openLink).
