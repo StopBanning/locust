@@ -389,7 +389,10 @@ impl Renderer {
                 }
             }
             let [mt, mb] = match (flow, b) {
-                (Some(f), b) => flow_margins(b, &f),
+                (Some(f), b) => {
+                    let [t, b] = flow_margins(b, &f);
+                    [if f.trim && i == 0 { 0.0 } else { t }, if f.trim && i + 1 == blocks.len() { 0.0 } else { b }]
+                }
                 (None, Block::Para(_)) if self.s.flow.is_some() => [0.0, 0.0],
                 (None, Block::Para(_)) if in_item => if i == 0 { [0.0, 0.0] } else { [8.0, 12.0] },
                 (None, Block::List { .. }) if in_item => [4.0, 4.0],
@@ -665,7 +668,7 @@ impl Renderer {
                 // Locust patch: the marker stands in the item's own font, where `list_font` sets one.
                 let item_font = s.list_body.unwrap_or(s.body);
                 let marker_font = s.marker_font.unwrap_or(item_font);
-                let space = if s.list_outside { rune::text::measure("x x", &[], marker_font, None).0 - rune::text::measure("xx", &[], marker_font, None).0 } else { 0.0 };
+                let space = if let (true, Some(gap)) = (s.list_outside, s.marker_gap) { gap } else if s.list_outside { rune::text::measure("x x", &[], marker_font, None).0 - rune::text::measure("xx", &[], marker_font, None).0 } else { 0.0 };
                 // An ordered list has one marker column, large enough for the widest
                 // number in the actual marker face. An outside marker may stand to
                 // the left of that column, like CSS ::marker: do not move the item
@@ -676,6 +679,7 @@ impl Renderer {
                 }));
                 let indent = if s.list_outside { indent } else { marker_width };
                 self.flow.set(Flow { lists: flow.lists + 1, inset: flow.inset + indent, ..flow });
+                let marker_ink = s.marker_ink.unwrap_or(s.muted);
                 let mut c = col().role("list").w_full().gap(s.list_gap);
                 let n = items.len();
                 for (k, item) in items.iter().enumerate() {
@@ -692,9 +696,9 @@ impl Renderer {
                             let base = rune::text::ink("H", item_font).map_or(item_font.line_px() * 0.78, |i| i.bounds[1] + i.bounds[3]);
                             let dot = el().key("bullet").w(d).h(d);
                             let dot = match (s.nested_bullet_stroke, flow.lists) {
-                                (Some(stroke), 1) => dot.radius(d / 2.0).border(stroke, s.muted),
-                                (Some(_), depth) if depth > 1 => dot.fill(s.muted),
-                                _ => dot.radius(d / 2.0).fill(s.muted),
+                                (Some(stroke), 1) => dot.radius(d / 2.0).border(stroke, marker_ink),
+                                (Some(_), depth) if depth > 1 => dot.fill(marker_ink),
+                                _ => dot.radius(d / 2.0).fill(marker_ink),
                             };
                             let m = row().w(indent).pt((base - lift - d).max(0.0)).child(dot);
                             if s.list_outside { m.justify_end().pr(space) } else { m.justify_center() }
@@ -704,7 +708,7 @@ impl Renderer {
                                 Some(n) => format!("{}.", n + k as u64),
                                 None => "•".into(),
                             };
-                            let marker = text(marker).font(marker_font).color(s.muted).exact_lines().w(marker_width);
+                            let marker = text(marker).font(marker_font).color(marker_ink).exact_lines().w(marker_width);
                             if s.list_outside {
                                 let marker = marker.align(Align::End).pr(space);
                                 if marker_width > indent {

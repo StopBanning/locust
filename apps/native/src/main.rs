@@ -4406,7 +4406,7 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .link(reply_link_ink(p).0)
         .link_underline(reply_link_ink(p).1)
         .inline_code_bg(p.text.alpha(if p.dark { 0.09 } else { 0.06 }))
-        .inline_code_text(t.color("text-secondary"))
+        .inline_code_text(p.text)
         .inline_code_pad(type_::INLINE_CODE_PAD)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
         .code_block(p.raised, p.hairline)

@@ -1142,7 +1142,7 @@ pub(super) fn inline_markdown_spans(
                     .iter()
                     .find(|l| (l.0, l.1) == (a, b))
                     .map(|l| l.2.as_str());
-                if let Some(own) = url.and_then(|u| file_label(u, font.size, p.secondary)
+                if let Some(own) = url.and_then(|u| file_label(u, font.size, p.text)
                     .or_else(|| crate::markdown_prep::reply_link_look(u, p.dark).map(|(span, _)| span)))
                 {
                     sp = rune::Span {
@@ -1271,9 +1271,9 @@ fn file_label_path(url: &str) -> Option<&str> {
     url.strip_prefix("file://").filter(|path| path.starts_with('/'))
 }
 
-pub(super) fn file_label(url: &str, base: f32, secondary: Color) -> Option<rune::Span> {
+pub(super) fn file_label(url: &str, base: f32, ink: Color) -> Option<rune::Span> {
     file_label_path(url)?;
-    Some(rune::Span::new(0, 0).mono().size(base * FILE_LABEL_EM).color(secondary))
+    Some(rune::Span::new(0, 0).mono().size(base * FILE_LABEL_EM).color(ink))
 }
 
 fn file_label_menu(s: &mut State, owner: Option<&inline_file_menu::Owner>, id: &str, at: rune::PointerPress) {
@@ -1351,7 +1351,7 @@ pub(super) fn walkthrough_prose(words: &str, p: &Palette, font: rune::TextStyle,
     for (a, b, url) in &inline.links {
         if !locust_core::published_links::is_web_link(url) {
             if let Some(span) = spans.iter_mut().find(|span| span.start == *a as u32 && span.end == *b as u32) {
-                *span = rune::Span::new(*a, *b).mono().size(font.size * FILE_LABEL_EM).color(p.secondary);
+                *span = rune::Span::new(*a, *b).mono().size(font.size * FILE_LABEL_EM).color(p.text);
             }
         }
     }
@@ -1655,15 +1655,18 @@ fn without_bare_header(body: &str) -> &str {
 /// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
 /// Nov look): the app's Markdown colours (`markdown_style`), with
 /// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;
-/// - headings 1.15em, 1.05em and 1em of 13.5 at 600 on a 1.3 line (`.lc-heading--1/2/3`);
+/// - headings at `REPLY_TITLE_EMS` of the words, at 600 on a 1.3 line, all in the reply's own ink;
 /// - fenced code in mono 11.5 on a 1.6 line, 12 by 10 inside its frame (`.lc-code`), inline code 0.92em of its words
 ///   (`.lc-code--inline`, set in `markdown_style`);
-/// - lists 20 in with their markers outside, 4 between items, a nested list 12 in (`.lc-list`, `.lc-list--nested`);
+/// - lists two of the reply's ems in, their markers in the words' own ink and face half an em before them, 4 between
+///   items (Claude's: 2.5em, .5em and 4), so a two-figure number still stands inside the column;
 /// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`);
 /// - list words and marker lines use the chosen paragraph line, and headings scale with it.
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     let t = crate::look::tokens(p.dark);
+    let [bullet, lift] = type_::reply_bullet(reply_size);
+    let size = type_::prose_px(reply_size);
     reply_ink(p)
         .body_font(type_::prose(reply_size))
         // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).
@@ -1675,9 +1678,9 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .table_header_text(p.secondary)
         .table_rules(p.hairline)
         .table_tabular_figures(true)
-        .heading_font(1, type_::reply_heading(reply_size, 1.15))
-        .heading_font(2, type_::reply_heading(reply_size, 1.05))
-        .heading_font(3, type_::reply_heading(reply_size, 1.0))
+        .heading_font(1, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[0]))
+        .heading_font(2, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[1]))
+        .heading_font(3, type_::reply_heading(reply_size, type_::REPLY_TITLE_EMS[2]))
         .code_block_font(type_::REPLY_CODE)
         .code_block(
             color(if p.dark { "#16191a" } else { "#f7f7f4" }),
@@ -1703,17 +1706,18 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         })
         // `.lc-code`'s 10 by 12 plus its 1px border: Rune measures the padding from the card's outer edge, CSS inside the border.
         .code_block_padding(13.0, 11.0)
-        .list(20.0, 4.0)
+        .list(size * 2.0, 4.0)
+        .list_marker_gap(size * 0.5)
         .list_markers_outside(true)
-        .list_nested_indent(12.0, 12.0)
+        .list_nested_indent(size * 1.5, size * 2.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
         .list_font(type_::prose(reply_size))
-        .list_marker_font(type_::REPLY_LIST_MARKER.lh(type_::prose(reply_size).line_px()))
-        .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
+        .list_marker_font(type_::prose(reply_size))
+        .list_marker_text(p.text)
+        .list_bullet_dot(bullet, lift)
         // ThreadItems.tsx:385–407, shell.css:16327–16343,19224–19227: nested <ul>s
         // keep Chromium's own circle/square shapes. Blink paints the circle with a 1px stroke.
         .browser_nested_bullets(1.0)
-        .small_heading(p.secondary)
         .rule_width(1.0)
         // What a drawing backs its edge labels with: the raised ground its frame stands on (`.lc-replypage`).
         .diagram_surface(t.color("bg-raised"), t.color("border-card"), p.text.alpha(if p.dark { 0.04 } else { 0.025 }))
@@ -1726,19 +1730,20 @@ fn reply_ink(p: &Palette) -> MarkdownStyle {
     markdown_style(p).inline_code_font_box(type_::REPLY_INLINE_CODE_PAD_Y)
 }
 
-/// How a reply's blocks sit: `.lc-agentline__body` is a flex column with `gap: var(--lc-space-4)` (8), and its blocks'
-/// own margins add to that: a paragraph and a list none (`.lc-agentline p`, `.lc-list`), a heading 4 above
-/// (`.lc-heading`), a code block 2 on each side (`.lc-code`), a quote 4 on each side (`.lc-quote`).
+/// How a reply's blocks sit, on Claude's own rhythm at 16 points (its `.prose` rules, 27 Dec 2026): 12 between two
+/// paragraphs, 24 over a title and 10 under it, more after a list than between its items, a rule well clear of both
+/// sides. Electron sets everything 8 apart, a title 4 more. The first and last block keep no outer margin.
 pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown::BlockFlow {
     gap: 8.0,
-    para: [0.0, 0.0],
-    heading: [4.0, 0.0],
-    code: [2.0, 2.0],
-    list: [0.0, 0.0],
-    quote: [4.0, 4.0],
-    table: [4.0, 4.0],
-    rule: [6.0, 6.0],
-    media: [0.0, 0.0],
+    trim: true,
+    para: [2.0, 2.0],
+    heading: [14.0, 0.0],
+    code: [2.0, 6.0],
+    list: [2.0, 6.0],
+    quote: [4.0, 6.0],
+    table: [4.0, 8.0],
+    rule: [12.0, 12.0],
+    media: [2.0, 6.0],
 };
 
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette) -> El {
@@ -1778,7 +1783,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let display_math_scale = type_::prose_px(&s.settings_panel.settings.reply_size) / type_::prose_px("standard");
     let dark = p.dark;
     let page = *p;
-    let secondary = p.secondary;
+    let ink = p.text;
 
     let file_menu_owner = if side.is_some(){None}else{inline_file_menu::owner(s)};
     let standings=crate::pull_request_chip::reply_statuses(s,body,p);
@@ -1822,7 +1827,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             .on_inline_code_secondary(inline_file_menu::span_id, move |s: &mut State, id, at, _| {
                 file_label_menu(s, file_menu_owner.as_ref(), id, at);
             })
-            .passive_links(move |url, base| file_label(url, base, secondary))
+            .passive_links(move |url, base| file_label(url, base, ink))
             .on_link_tx(move |s: &mut State, url, tx| handle_scoped_reply_link(s,url,can_draft,chip_reply,tx,link_side.as_ref()))
             // Where a web link really goes, under the pointer, so its label cannot lie about it (linkHost).
             // A link to a local picture the host would not draw says why (1 Dec 2026, step_pictures::link_picture).

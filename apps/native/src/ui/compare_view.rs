@@ -5651,13 +5651,13 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
                         any = true;
                         // CompareView.tsx:443–444 resolves paths in the column's own workspace. Do not
                         // give this cell the main thread's file controls until it has that authority.
-                        let (dark, secondary) = (p.dark, p.secondary);
+                        let (dark, ink) = (p.dark, p.text);
                         let live = snap.running && !*r#final;
                         let style = crate::reply_actions::reply_style(p, &s.settings_panel.settings.reply_size);
                         reply = reply.child(rune_kit::Markdown::new(shown.as_ref())
                             .prose_lines().prose_paragraph_gaps()
                             .streaming(live).selectable(true)
-                            .passive_links(move |url, base| crate::reply_actions::file_label(url, base, secondary))
+                            .passive_links(move |url, base| crate::reply_actions::file_label(url, base, ink))
                             .on_link(|s: &mut State, url| {
                                 if url.starts_with("https://") || url.starts_with("http://") {
                                     crate::published_cards::open_web_link(s, url);
