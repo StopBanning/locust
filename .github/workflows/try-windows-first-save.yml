@@ -31,6 +31,7 @@ jobs:
           Get-Volume | Format-Table DriveLetter,FileSystem,DriveType
       - name: Build core's tests
         run: cargo test -p locust-core --lib --no-run
+      # Git Bash sets HOME, which a person's Windows does not: the tests run without it.
       # Each group runs even when an earlier one fails, and says its own result.
       - name: Run them
         run: |
@@ -38,10 +39,10 @@ jobs:
           bad=0
           for group in store_windows_tests:: store_windows::receipt_tests:: store_windows_rules:: test_isolation:: \
             shared_write_tests:: mission_store_ledger_tests:: stores_fail_closed_tests:: secure_random:: store::tests:: \
-            store::reseed_tests:: job250_windows_ terminal:: own_command::; do
+            store::reseed_tests:: job250_ home_folder:: npm_check:: page_preview:: terminal:: own_command::; do
             echo "=== $group"
             status=0
-            timeout 300 cargo test -p locust-core --lib "$group" -- --nocapture --test-threads=1 > group.log 2>&1 || status=$?
+            timeout 300 env -u HOME cargo test -p locust-core --lib "$group" -- --nocapture --test-threads=1 > group.log 2>&1 || status=$?
             cat group.log
             echo "- \`$group\` exit $status: $(grep -E '^test result' group.log | tail -1)" >> "$GITHUB_STEP_SUMMARY"
             grep -E '^test .*FAILED' group.log | sort -u | sed 's/^/  - /' >> "$GITHUB_STEP_SUMMARY" || true
@@ -55,7 +56,7 @@ jobs:
         run: |
           export LOCUST_TEST_TMP="$RUNNER_TEMP" RUST_MIN_STACK=1700000
           status=0
-          timeout 2400 cargo test -p locust-core --lib -- --test-threads=4 --skip a_started_process_whose_pipes_cannot_be_carried > all.log 2>&1 || status=$?
+          timeout 2400 env -u HOME cargo test -p locust-core --lib -- --test-threads=4 --skip a_started_process_whose_pipes_cannot_be_carried > all.log 2>&1 || status=$?
           echo "exit $status"
           grep -E '^test result' all.log | tail -1
           grep -cE '^test .* ok$' all.log || true
