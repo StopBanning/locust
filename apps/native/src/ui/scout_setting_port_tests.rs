@@ -351,6 +351,27 @@ fn job247_scout_press(rt: &mut rune::Runtime<State>, key: &str) {
     click_key(rt, key);
 }
 
+// The portalled list is anchored after the trigger's new frame. Wait
+// for the real layout/transition, then prove the pointer is over the
+// option before clicking it, rather than treating find() as hit testing.
+fn job247_scout_choose(rt: &mut rune::Runtime<State>, key: &str) {
+    job247_scout_press(rt, "scout-every");
+    rt.settle_all();
+    for _ in 0..10 { rt.frame(0.05); }
+    let option = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .expect("cadence option is mounted");
+    let (x, y) = rt.find(key).unwrap();
+    let picked = rt.element_at(x, y).expect("cadence option is visible");
+    assert!(picked.path() == option.path || picked.path().starts_with(&(option.path.clone()+"/")),
+        "cadence hit {:?} instead of {:?} at ({x},{y})", picked.path(), option.path);
+    rt.pointer_move(x, y);
+    rt.frame(0.016);
+    click_key(rt, key);
+    rt.frame(0.016);
+    assert!(!rt.state.settings_panel.select.is_open("scout-every"), "a real choice closed the menu");
+    assert!(rt.state.scout.setting_busy, "the different cadence actually started its worker");
+}
+
 // ScoutSetting.tsx:227–279, 316–348. Use a real host with fake time,
 // no advancing its timers or looking at a repository. The next scheduled
 // look's interval is owned by the same saved setting read on reopening.
@@ -394,8 +415,7 @@ fn job247_scout_goal_notes_watch_and_cadence_survive_reopen_and_switch_off_clear
     job247_scout_press(&mut rt, "scout-watch-github");
     job247_scout_answer(&mut rt, &wake);
     assert_eq!(disk()["settings"]["watches"]["github"], false);
-    job247_scout_press(&mut rt, "scout-every");
-    click_key(&mut rt, "scout-every-60");
+    job247_scout_choose(&mut rt, "scout-every-60");
     job247_scout_answer(&mut rt, &wake);
     assert_eq!(disk()["settings"]["everyMinutes"], 60);
     assert_eq!(timer.pending_count(), 1, "the actual Scout timer owner scheduled the selected cadence");
@@ -409,8 +429,7 @@ fn job247_scout_goal_notes_watch_and_cadence_survive_reopen_and_switch_off_clear
 
     let (mut fresh, timer, wake) = job247_scout_window(&store);
     assert!(collect_rt_text(&fresh).contains("Every hour"));
-    job247_scout_press(&mut fresh, "scout-every");
-    click_key(&mut fresh, "scout-every-30");
+    job247_scout_choose(&mut fresh, "scout-every-30");
     job247_scout_answer(&mut fresh, &wake);
     assert_eq!(timer.pending_count(), 1);
     job247_scout_press(&mut fresh, "scout-setting-switch");
