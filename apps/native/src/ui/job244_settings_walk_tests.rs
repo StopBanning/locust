@@ -645,3 +645,51 @@ fn job247_a_newer_browser_workspace_receipt_supersedes_a_held_focus_read(){
     chosen(&rt,"settings-sidebar-wide");
     assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
 }
+
+#[test]
+fn job247_focus_updates_memory_s_saved_note_without_erasing_the_person_s_edit(){
+    let p=Profile::new();
+    locust_core::people::settings(&p.store,"Old saved note",None).unwrap();
+    let mut rt=window(&p,SettingsPageId::Memory);
+    press(&mut rt,"open-memory-from-settings");
+    crate::people_panel::wait_for_profile_test(&mut rt.state);
+    rt.invalidate();settle(&mut rt);
+    let (x,y)=rt.find("about-you").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    rt.key(rune::Key::Command('a').into());rt.paste("Half typed local note");settle(&mut rt);
+    fn value(tree:&serde_json::Value)->Option<&serde_json::Value>{
+        if tree["key"]=="about-you"{return Some(&tree["value"]);}
+        tree["children"].as_array()?.iter().find_map(value)
+    }
+    assert_eq!(value(&rt.accessibility_json()).unwrap(),"Half typed local note");
+    locust_core::people::settings(&p.store,"New saved note",Some(vec![serde_json::json!({
+        "id":"ays_fixture","text":"Keep the change small","by":"Fixture","at":"2026-11-01T00:00:00Z"
+    })])).unwrap();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"memoryMode":"off"})).unwrap();
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    assert_eq!(value(&rt.accessibility_json()).unwrap(),"Half typed local note");
+    assert!(rt.find("memory-suggestion-ays_fixture").is_some(),"fresh suggestion is drawn in Memory itself");
+    assert!(node(&rt,"about-you-save").focusable,"the unfinished words still need Save");
+    assert_eq!(workspace_settings::load(&p.store).unwrap().about_you.as_deref(),Some("New saved note"));
+}
+
+#[test]
+fn job247_a_focus_receipt_for_a_replaced_profile_does_not_move_the_new_sidebar(){
+    let p=Profile::new();let replacement=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide"})).unwrap();
+    workspace_settings::write_settings(&replacement.store,&serde_json::json!({"layout":"wide"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"compact"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{
+        assert!(parsed);let _=entered.send(());let _=held.lock().unwrap().recv();
+    }));
+    focus_turn(&mut rt);seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // Replace the fixture's profile as startup/restore can. The new
+    // window's saved choice equals the old one before its held read.
+    rt.update(|s,_|s.data=Some(replacement.store.clone()));
+    release.send(()).unwrap();finish_focus(&mut rt);
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
+}
