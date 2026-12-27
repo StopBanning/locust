@@ -307,3 +307,27 @@ fn job225_update_banner_holds_one_install_request_while_the_engine_is_unknown(){
     assert_eq!(text_of(&rt,"update-banner-refusal").as_deref(),Some(locust_core::updates::UNKNOWN_MISSIONS_MESSAGE));
     assert!(rt.elements().into_iter().any(|e|!e.exiting && e.key.as_deref()==Some("update-banner-install") && e.focusable));
 }
+
+
+#[test]
+fn job247_a_cancelled_quit_restores_the_real_restart_button(){
+    let quits=Arc::new(AtomicUsize::new(0));
+    let mut rt=Box::new(window(ready_service(Arc::new(AtomicUsize::new(0)),quits.clone())));
+    tick(&mut rt);
+    let point=rt.find("update-banner-install").unwrap();
+    rt.pointer_down(point.0,point.1);rt.pointer_up(point.0,point.1);
+    tick(&mut rt);
+    assert_eq!(rt.shell_request.take(),Some(rune::Shell::Quit));
+    assert_eq!(quits.load(Ordering::SeqCst),1);
+    // The test host has consumed but declined the real shell request.
+    rt.update(|s,_|crate::quit_to_install::cancelled(s));
+    rt.frame(0.0);
+    assert_eq!(text_of(&rt,"update-banner-line").as_deref(),
+        Some("Locust 0.406.0 is downloaded and ready. Locust closes while it installs and opens again by itself in a minute or two."));
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("update-banner-install") && e.focusable && !e.exiting));
+    let point=rt.find("update-banner-install").unwrap();
+    rt.pointer_down(point.0,point.1);rt.pointer_up(point.0,point.1);
+    tick(&mut rt);
+    assert_eq!(quits.load(Ordering::SeqCst),2);
+    assert_eq!(rt.shell_request,Some(rune::Shell::Quit));
+}

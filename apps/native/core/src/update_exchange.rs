@@ -247,3 +247,7 @@ fn take_notice(app:&Path)->Option<String>{
     paths.sync_parent().ok()?;
     (!completed).then(||INTERRUPTED.into())
 }
+
+#[cfg(test)]
+#[path="update_exchange_tests.rs"]
+mod tests;

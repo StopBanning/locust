@@ -40,6 +40,16 @@ fn a_quit_that_could_not_write_its_checkpoint_installs_nothing_and_says_why() {
     assert_eq!(*order.lock().unwrap(), ["waited"]);
 }
 
+#[test]
+fn job247_a_failed_flush_does_not_leave_an_installer_for_a_later_quit() {
+    let (order,step)=told();
+    let last=LastStep::new();
+    last.hold(Some(step("unsafe install")));
+    assert!(last.end(||{},||Some("Could not save.".into())).is_err());
+    assert!(last.end(step("ordinary quit"),||None).is_ok());
+    assert_eq!(*order.lock().unwrap(),["ordinary quit"]);
+}
+
 /// `main` ends in it, after the window has gone and the door is closed: nothing of the quit is left to do when the
 /// installer starts, since that ends the process.
 #[test]

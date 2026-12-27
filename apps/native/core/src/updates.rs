@@ -1958,6 +1958,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn job247_a_cancelled_quit_releases_the_install_but_not_the_old_finaliser(){
+        let finalisers=Arc::new(Mutex::new(Vec::<Box<dyn FnOnce()+Send>>::new()));
+        let slot=finalisers.clone();
+        let updater=FakeUpdater::new();
+        let mut opts=default_options(updater.clone(),"0.5.0",true);
+        opts.request_quit=Arc::new(move|then|slot.lock().unwrap().push(then.unwrap()));
+        let service=create_update_service(opts);
+        updater.emit("update-downloaded",None);
+        assert!(service.install().is_ok());
+        assert!(service.install().error().is_some());
+        service.cancel_install();
+        assert!(service.install().is_ok(),"a real new press is admitted");
+        let mut held=std::mem::take(&mut *finalisers.lock().unwrap()).into_iter();
+        held.next().unwrap()();
+        assert!(updater.installs().is_empty(),"the cancelled quit cannot install later");
+        held.next().unwrap()();
+        assert_eq!(updater.installs().len(),1);
+        assert!(held.next().is_none());
+    }
+
     // case: refuses to install what it has not downloaded
     #[test]
     fn refuses_to_install_what_it_has_not_downloaded() {
