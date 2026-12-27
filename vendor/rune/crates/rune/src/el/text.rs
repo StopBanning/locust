@@ -457,6 +457,14 @@ impl El {
         }
         self
     }
+    /// While this multi-line field is empty, make it as tall as its placeholder wraps, as a browser's
+    /// `field-sizing: content` does. Otherwise a narrow field shows only the placeholder's first line.
+    pub fn fits_placeholder(mut self) -> Self {
+        if let Some(i) = &mut self.input {
+            i.fits_placeholder = true;
+        }
+        self
+    }
     pub fn caret(mut self, caret: Color, selection: Color) -> Self {
         if let Some(i) = &mut self.input {
             i.caret = caret;

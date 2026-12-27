@@ -5043,6 +5043,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .key("compare-judge-criteria")
                 .label("What a good answer does, one point a line")
                 .placeholder("What a good answer does, one point a line (optional)", p.muted)
+                .fits_placeholder() // shell.css:14596 `field-sizing: content`
                 // shell.css:14583–14601: 220px basis, at least one 34px line, seven lines at most.
                 .grow(1.0).flex_basis(220.0).min_w(0.0)
                 .min_h(34.0).max_h(7.0 * 18.0 + 16.0)

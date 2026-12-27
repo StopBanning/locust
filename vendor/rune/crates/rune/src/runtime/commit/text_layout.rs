@@ -369,9 +369,17 @@ pub(super) fn compute_layout(taffy: &mut LayoutEngine, root: SlotId, room: Size<
             {
                 lw = lw.min(a);
             }
+            let mut height = clamped_height(&l, spec, scale);
+            if known.height.is_none()
+                && let Some(w) = w
+                && let Some(words) = nodes[i].input.as_ref().and_then(|input| input.measured_placeholder())
+            {
+                let hint = text.layout_rich(words, &[], spec.style, scale, Some(w * scale));
+                height = height.max(crate::text::spec_height(&hint, spec.style, scale, spec.exact_lines));
+            }
             Size {
                 width: known.width.unwrap_or(lw),
-                height: known.height.unwrap_or(clamped_height(&l, spec, scale) / scale),
+                height: known.height.unwrap_or(height / scale),
             }
         });
         if let Some(first) = first

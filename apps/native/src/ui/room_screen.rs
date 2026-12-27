@@ -2839,6 +2839,7 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .key("room-composer")
                 .label(composer_name)
                 .placeholder(placeholder, p.muted)
+                .fits_placeholder() // the same box as a conversation's: shell.css:8765
                 .color(p.text)
                 .grow(1.0)
                 .on_edit(|s: &mut State| &mut s.rooms.draft)
