@@ -240,7 +240,7 @@ fn open_windows_plan_root(plans: &Path) -> io::Result<(PathBuf, std::fs::File)> 
 }
 
 #[cfg(windows)]
-pub(crate) fn checked_windows_plan_root(plans: &Path) -> bool {
+fn checked_windows_plan_root(plans: &Path) -> bool {
     open_windows_plan_root(plans).is_ok()
 }
 

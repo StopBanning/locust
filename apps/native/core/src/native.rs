@@ -4591,7 +4591,6 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         #[cfg(windows)]
         let plans = if mode == Mode::Plan {
             Some(crate::runtime::permission_bridge::claude_plans_dir_for_home(&launch_env, home.as_deref())
-                .filter(|path| crate::runtime::permission_bridge::checked_windows_plan_root(path))
                 .ok_or("Claude Code's plans folder could not be determined. Nothing was started.")?)
         } else { None };
         Some(
