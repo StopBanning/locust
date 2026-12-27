@@ -101,8 +101,8 @@ mod live_boundary {
         let _cleanup = Temp(root.clone());
         let shell = root.join("fixture-shell");
         fs::write(&shell, r#"#!/bin/sh
-if [ "$2" = "-c" ]; then
-    printf '%s\n' "$3" > command-receipt
+if [ "$1" = "-lc" ]; then
+    printf '%s\n' "$2" > command-receipt
     printf 'hello\n'
 else
     printf '%s\n' "$TERM" "$PTY_PERSON" "$@" > terminal-receipt
