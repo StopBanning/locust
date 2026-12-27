@@ -746,19 +746,39 @@ impl Updates {
 
 // ---- the real effects ----
 
-/// One command, no shell, its output, and a time limit. Refuses under test.
-fn capture(command: &str, args: &[&str], limit: std::time::Duration) -> Result<Vec<u8>, String> {
+/// One command, no shell, its output, optional stdin, and a time limit. Refuses under test.
+fn capture_with_input(
+    command: &str,
+    args: &[&str],
+    input: Option<&[u8]>,
+    limit: std::time::Duration,
+) -> Result<Vec<u8>, String> {
     use std::io::Read;
     if cfg!(test) {
         return Err("no process runs in a test".into());
     }
-    let mut child = std::process::Command::new(command)
-        .args(args)
-        .stdin(std::process::Stdio::null())
+    let mut cmd = std::process::Command::new(command);
+    cmd.args(args)
+        .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("{command} could not be started: {e}"))?;
+    if let Some(bytes) = input
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let owned = bytes.to_vec();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&owned);
+        });
+    }
     let mut out = child.stdout.take().ok_or("no output")?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -778,6 +798,29 @@ fn capture(command: &str, args: &[&str], limit: std::time::Duration) -> Result<V
             Err(format!("{command} took longer than {} s", limit.as_secs()))
         }
     }
+}
+
+/// One command, no shell, its output, and a time limit. Refuses under test.
+fn capture(command: &str, args: &[&str], limit: std::time::Duration) -> Result<Vec<u8>, String> {
+    capture_with_input(command, args, None, limit)
+}
+
+/// Command, arguments, and stdin config for fetching the canary verdicts: System32's full-path `curl.exe` on Windows,
+/// and the URL on standard input (`-K -`) rather than on the command line.
+pub fn canary_curl_invocation(
+    platform: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+) -> (String, Vec<String>, String) {
+    let program = if platform == "win32" {
+        crate::endpoint_test::curl_path_for("win32", env, exists)
+    } else if exists("/usr/bin/curl") {
+        "/usr/bin/curl".into()
+    } else {
+        "curl".into()
+    };
+    let stdin = format!("url = \"{}\"\nsilent\nfail\nmax-time = 10\n", CANARY_VERDICTS_URL);
+    (program, vec!["-K".into(), "-".into()], stdin)
 }
 
 /// This machine: discovery, npm, the network, the process table, the installer, one file, the clock.
@@ -823,9 +866,15 @@ impl Effects for Machine {
     }
 
     fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
-        // curl with the one address and no credential: nothing about this person is sent.
-        let curl = if std::path::Path::new("/usr/bin/curl").exists() { "/usr/bin/curl" } else { "curl" };
-        let text = capture(curl, &["--silent", "--fail", "--max-time", "10", CANARY_VERDICTS_URL], std::time::Duration::from_secs(12)).ok()?;
+        // curl with the one address on stdin and no credential: nothing about this person is sent.
+        let platform = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+        let (curl, args, config) = canary_curl_invocation(
+            platform,
+            &|k| std::env::var(k).ok(),
+            &|p| std::path::Path::new(p).exists(),
+        );
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let text = capture_with_input(&curl, &arg_refs, Some(config.as_bytes()), std::time::Duration::from_secs(12)).ok()?;
         Some(held_from(&serde_json::from_slice(&text).ok()?))
     }
 

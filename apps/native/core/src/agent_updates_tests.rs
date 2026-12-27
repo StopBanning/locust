@@ -1087,3 +1087,28 @@ fn press_update_survives_panicking_final_changed_and_allows_next_update() {
     assert_eq!(*fx.installs.lock().unwrap(), vec!["codex@0.156.1", "copilot@1.1.0"]);
     assert_eq!(fx.changed_calls.load(Ordering::SeqCst), 4);
 }
+
+#[test]
+fn canary_curl_uses_system32_on_windows_and_keeps_url_on_stdin() {
+    let (win_prog, win_args, win_stdin) = canary_curl_invocation(
+        "win32",
+        &|k| (k == "SystemRoot").then(|| "D:\\Win".into()),
+        &|p| p == "C:\\Windows\\System32\\curl.exe",
+    );
+    assert_eq!(win_prog, "C:\\Windows\\System32\\curl.exe");
+    assert_eq!(win_args, vec!["-K", "-"]);
+    assert!(!win_args.iter().any(|a| a.contains(CANARY_VERDICTS_URL)));
+    assert!(win_stdin.contains(&format!("url = \"{CANARY_VERDICTS_URL}\"")));
+    assert!(win_stdin.contains("silent\nfail\nmax-time = 10\n"));
+
+    let (win_alt, _, _) = canary_curl_invocation(
+        "win32",
+        &|k| (k == "SystemRoot").then(|| "D:\\Windows".into()),
+        &|_| false,
+    );
+    assert_eq!(win_alt, "D:\\Windows\\System32\\curl.exe");
+
+    let (mac_prog, mac_args, _) = canary_curl_invocation("darwin", &|_| None, &|p| p == "/usr/bin/curl");
+    assert_eq!(mac_prog, "/usr/bin/curl");
+    assert_eq!(mac_args, vec!["-K", "-"]);
+}
