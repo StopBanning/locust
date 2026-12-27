@@ -1107,3 +1107,40 @@ fn queued_connect_cannot_raise_an_app_card_after_its_phone_session_stops() {
     assert_eq!((refused.status, body(&refused)), (403, json!({"error":"denied"})));
     assert!(w.said.lock().unwrap().is_empty(), "a closed phone session cannot raise a new card");
 }
+
+// Electron remote-mcp.ts:324–328 swallowed a failed write. Native-only:
+// the old grant must stay refused for this owner, and the failed removal
+// must be visible/retryable until the remaining grants actually reach disk.
+#[test]
+fn job248_failed_remote_removal_refuses_this_run_warns_and_retries_the_durable_revoke() {
+    let room = world("failed-revoke");
+    room.remote.set_enabled(&json!(true));
+    let (keys, _) = room.connected();
+    let access = keys["access_token"].as_str().unwrap();
+    let refresh = keys["refresh_token"].as_str().unwrap();
+    let id = room.remote.settings().apps[0].id.clone();
+    let original = room.file();
+    let temp = room.folder.join(format!("{REMOTE_MCP_FILE}.tmp"));
+    std::fs::create_dir(&temp).unwrap();
+    let failed = room.remote.remove(&id);
+    assert!(failed.apps.is_empty());
+    assert_eq!(failed.message.as_deref(), Some("This app is blocked for now, but its removal could not be saved. It may return when Locust restarts. Try Remove again."));
+    assert_eq!(room.file(), original, "the saved grant still exists because the write was refused");
+    assert_eq!(room.rpc(access, "tools/list", None, Some(1)).0, 401);
+    assert_eq!(room.token(&form(&[("grant_type", "refresh_token"), ("refresh_token", refresh)])).status, 400);
+    assert_eq!(room.relay.shared.lock().unwrap().last(), Some(&json!([])), "the relay gets no revoked grant");
+    // A real process restart would still find the older, saved grant. The
+    // warning is honest; this separate fake owner is not used by the UI.
+    let fresh = || {
+        let mut options = Options::new(room.folder.join(REMOTE_MCP_FILE), room.relay.clone(), room.tools.clone());
+        let now = room.now.clone();
+        options.now = Arc::new(move || now.load(Ordering::SeqCst));
+        RemoteMcp::new(options)
+    };
+    assert_eq!(fresh().load().apps.len(), 1);
+    std::fs::remove_dir(&temp).unwrap();
+    let retried = room.remote.remove(&id);
+    assert!(retried.apps.is_empty() && retried.message.is_none());
+    assert!(fresh().load().apps.is_empty(), "a new owner sees the durable revoke");
+    assert_eq!(room.rpc(access, "tools/list", None, Some(2)).0, 401);
+}
