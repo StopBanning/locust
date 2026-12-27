@@ -464,11 +464,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         } else {
             placeholder_for_target(s, Some(&target))
         };
+        let composer_disabled = composer_running(s) && has_queued;
         let field = apart(|| text_input(&s.draft, type_::COMPOSER_INPUT)
             .key("composer")
             .label("Message")
             .tab_index(1)
-            .disabled(composer_running(s) && has_queued)
+            .disabled(composer_disabled)
             .placeholder(placeholder, p.muted)
             // shell.css:8765 `field-sizing: content`: a hint that wraps in a narrow box is shown whole.
             .fits_placeholder()
@@ -476,7 +477,6 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .w_full()
             // One line is as tall as the send circle (Electron: a 16-point line and 12 above and below, the send's 40).
             .py(12.0)
-            .on_edit_field(|s: &mut State| &mut s.draft)
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             .on_input_key(|s: &mut State, event, tx| {
                 let text_key = event.mods == rune::Mods::default()
@@ -508,6 +508,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 // An oversized clipboard file was handled even when not attached.
                 !files.is_empty()
             }));
+        // Composer.tsx:2242 disables the textarea while a run has a queued
+        // message. Rune's can_focus also checks an input's editable accessor:
+        // the disabled text field must not publish one.
+        let field = if composer_disabled { field } else {
+            field.on_edit_field(|s: &mut State| &mut s.draft)
+        };
         // Composer.tsx:715–719: editing a recalled message leaves the history.
         // Keep the ordinary typing path's certified memo edit unchanged while
         // there is no recall; the callback observes actual edits (including

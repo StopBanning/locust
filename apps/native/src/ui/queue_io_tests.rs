@@ -795,6 +795,11 @@ fn job250_busy_queue_edit_clear_requeue_and_discard_survive_a_fresh_window() {
     assert!(words(&rt,"Sends when Wren finishes"));
     assert!(rt.find("queued-stop-and-send").is_some(),"Stop and send now is offered on the busy turn");
     assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some("composer") && !e.focusable));
+    click(&mut rt,"composer");
+    rt.paste("This press must not type.");rt.frame(0.016);
+    assert!(rt.state.draft.text.is_empty(),"the actual disabled textarea cannot accept text");
+    assert!(!rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some("composer") && e.focused));
+    assert_eq!(pairs(&disk.rows()),[("run_other","Other words."),("run_one","New words.")]);
     press_edit(&mut rt);
     no_pending(&mut rt,&ready);
     assert_eq!(pairs(&disk.rows()),[("run_other","Other words.")]);
