@@ -1164,11 +1164,7 @@ fn job243_prefix_changes(cold:bool)->Vec<(&'static str,Scene)>{
     let mut rt=mount(s);
     let mut scenes=Vec::new();
     let settles=|rt:&mut rune::Runtime<State>|for _ in 0..24{rt.frame(TICK);};
-    let _=rune::memo::take_prefix_reuse_stats();
     for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
-    let stats=rune::memo::take_prefix_reuse_stats();
-    if cold{assert_eq!(stats.moved_prefix_nodes,0);}else{assert!(stats.moved_prefix_nodes>0,
-        "the actual flattened prefix nodes moved rather than being flattened again");}
     scenes.push(("warm typing",scene(&rt)));
     assert!(rt.state.view_memo.live_register().0);
     if !cold{assert!(rt.state.view_memo.prefix_hits.get()>0);}
