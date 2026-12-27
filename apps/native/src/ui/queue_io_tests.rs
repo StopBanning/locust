@@ -756,3 +756,77 @@ fn job224_old_edit_button_cannot_remove_the_row_that_replaced_it(){
     assert!(rt.state.draft.text.is_empty());
     assert_eq!(disk.rows()[0].id,"new");
 }
+
+// Composer.tsx:1077–1081, 1267–1279, 1904–1980.
+// Real Queue, Edit, a changed draft, Queue again and Discard; each saved
+// acknowledgement reaches the mounted strip, not just a state transition.
+#[test]
+fn job250_busy_queue_edit_clear_requeue_and_discard_survive_a_fresh_window() {
+    let disk=Disk::new(json!([{"id":"other","key":"run_other","text":"Other words."}]));
+    #[inline(never)]
+    fn open(disk:&Disk) -> (Box<Runtime<State>>,mpsc::Receiver<()>) {
+        let mut s=disk.state();busy_here(&mut s);
+        // The mounted thread has the same provisional active turn the
+        // engine has reported. A queue-only seen_live fixture is insufficient
+        // for the actual composer-disabled and off-queue caption branches.
+        s.flight=Some(Flight{teammate_id:"tm_wren".into(),conversation_id:Some("run_one".into()),
+            header:Some(s.teammates[0].clone()),after_tip:None,message:Some("Already working.".into())});
+        job222_window(s)
+    }
+    fn no_pending(rt:&mut Runtime<State>,ready:&mpsc::Receiver<()>) {
+        let until=std::time::Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx|poll_queue_io(s,tx));rt.frame(0.016);
+            if !rt.state.queue_io.blocked() {return;}
+            ready.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).unwrap();
+        }
+    }
+    fn words(rt:&Runtime<State>,part:&str)->bool {
+        rt.elements().iter().any(|e|!e.exiting && e.text.as_deref().is_some_and(|text|text.contains(part)))
+    }
+    fn click(rt:&mut Runtime<State>,key:&str) {
+        let (x,y)=rt.find(key).expect(key);rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    }
+    let (mut rt,ready)=open(&disk);
+    no_pending(&mut rt,&ready);
+    type_and_queue(&mut rt);
+    no_pending(&mut rt,&ready);
+    assert_eq!(pairs(&disk.rows()),[("run_other","Other words."),("run_one","New words.")]);
+    assert!(words(&rt,"Sends when Wren finishes"));
+    assert!(rt.find("queued-stop-and-send").is_some(),"Stop and send now is offered on the busy turn");
+    assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some("composer") && !e.focusable));
+    click(&mut rt,"composer");
+    rt.paste("This press must not type.");rt.frame(0.016);
+    assert!(rt.state.draft.text.is_empty(),"the actual disabled textarea cannot accept text");
+    assert!(!rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some("composer") && e.focused));
+    assert_eq!(pairs(&disk.rows()),[("run_other","Other words."),("run_one","New words.")]);
+    press_edit(&mut rt);
+    no_pending(&mut rt,&ready);
+    assert_eq!(pairs(&disk.rows()),[("run_other","Other words.")]);
+    assert_eq!(rt.state.draft.text,"New words.");
+    assert!(words(&rt,"Off the queue while you edit"));
+    click(&mut rt,"composer");
+    rt.key(rune::KeyEvent{key:Key::Command('a'),mods:rune::Mods{cmd:true,ctrl:!cfg!(target_os="macos"),..Default::default()}});
+    rt.frame(0.016);
+    rt.key(Key::Backspace.into());rt.frame(0.016);
+    assert!(rt.state.draft.text.is_empty());
+    assert!(!words(&rt,"Off the queue"),"clearing the edit leaves a fresh box, as Electron says");
+    rt.paste("Replacement words.");rt.frame(0.016);
+    assert!(!words(&rt,"Off the queue"),"a later message is not an edit of the discarded one");
+    rt.key(Key::Enter.into());rt.frame(0.016);
+    no_pending(&mut rt,&ready);
+    assert_eq!(pairs(&disk.rows()),[("run_other","Other words."),("run_one","Replacement words.")]);
+    drop(rt);
+    let (mut reopened,ready)=open(&disk);
+    no_pending(&mut reopened,&ready);
+    assert!(words(&reopened,"Replacement words."));
+    click(&mut reopened,"queued-discard");
+    no_pending(&mut reopened,&ready);
+    assert_eq!(pairs(&disk.rows()),[("run_other","Other words.")]);
+    assert!(reopened.find("queued").is_none());
+    drop(reopened);
+    let (mut fresh,ready)=open(&disk);
+    no_pending(&mut fresh,&ready);
+    assert!(fresh.find("queued").is_none());
+    assert_eq!(pairs(&disk.rows()),[("run_other","Other words.")]);
+}

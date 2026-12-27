@@ -1,16 +1,13 @@
 use super::*;
 
-fn short_child() -> Child {
-    Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap()
+fn short_child() -> OwnedChild {
+    spawn(Command::new("sh").args(["-c","exit 0"]),Stdio::null(),Stdio::null()).unwrap()
 }
 
 // case: packages/runtime-adapters/src/process-runner.ts:968-988
 #[test]
 fn a_live_child_remains_watchable_when_a_nonblocking_reap_has_no_status() {
-    let mut child = Command::new("sh")
-        .args(["-c", "read -r _ || :"])
-        .stdin(Stdio::piped())
-        .spawn().unwrap();
+    let mut child=spawn(Command::new("sh").args(["-c","read -r _ || :"]),Stdio::piped(),Stdio::null()).unwrap();
     let control = Arc::new(Control::default());
     assert!(control.try_wait(&mut child).unwrap().is_none());
     // The callback records one force without sending any signal, even under mutation.

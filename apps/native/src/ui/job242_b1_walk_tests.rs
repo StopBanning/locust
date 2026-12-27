@@ -271,6 +271,14 @@ fn job242_b1_reference_keyboard() { if !in_child("job242_b1_reference_keyboard")
 fn job242_b1_picture_paste_drop_and_refusal() {
     if in_child("job242_b1_picture_paste_drop_and_refusal") { return; }
     let (dirs, store, _hook, mut rt) = fixture("ask", "success");
+    // OS window startup installs the renderer's image cache in
+    // setup_presentation (main.rs:1429). This headless fixture did not
+    // have one: draw real decoded images, not the old file-icon fallback.
+    rt.update(|s,_| {
+        let wake: rune::Waker = Arc::new(|| {});
+        s.image_cache=Some(Arc::new(rune::ImageCache::new(wake.clone())));
+        crate::step_pictures::set_waker(s,wake);
+    });
     let picture = dirs.0.join("red.png");
     ::image::RgbaImage::from_pixel(4, 3, ::image::Rgba([210, 20, 60, 255])).save(&picture).unwrap();
     let bytes = std::fs::read(&picture).unwrap();
@@ -285,6 +293,8 @@ fn job242_b1_picture_paste_drop_and_refusal() {
     let pasted = rt.state.attached[0].clone();
     assert!(rt.find(&format!("attachment-tile-{pasted}")).is_some());
     let work = dirs.0.join("work");
+    assert!(!Path::new(&pasted).is_absolute() && pasted.starts_with(".locust/attachments/"),
+        "a pasted picture is copied into its actual workspace, not held as an outside path: {pasted}");
     assert_eq!(std::fs::read(work.join(&pasted)).unwrap(), bytes);
     assert_eq!(rt.state.draft.text, "Keep my picture note.");
     assert!(focused(&rt, "composer"));
@@ -295,7 +305,25 @@ fn job242_b1_picture_paste_drop_and_refusal() {
     let dropped = rt.state.attached[1].clone();
     assert!(rt.find(&format!("attachment-tile-{dropped}")).is_some());
     assert_ne!(pasted, dropped);
+    assert!(!Path::new(&dropped).is_absolute() && dropped.starts_with(".locust/attachments/"),
+        "the outside drop is copied before the picture is drawn: {dropped}");
     assert_eq!(std::fs::read(work.join(&dropped)).unwrap(), bytes);
+    let draft_workspace=crate::composer_wiring::attachment_workspace(&rt.state).expect("the draft has its project");
+    assert_eq!(draft_workspace.canonicalize().unwrap(),work.canonicalize().unwrap());
+    let picture_workspace=crate::activity_drawers::foot_workspace(&rt.state).map(PathBuf::from);
+    assert_eq!(picture_workspace.as_ref(),Some(&draft_workspace),
+        "the actual mounted thumbnail reader must address its draft's workspace");
+    // Composer.tsx:2205–2209 uses an actual picture rather than the
+    // document glyph when decoding succeeds. Wait for the existing reader,
+    // not a sleep or a scene image standing in for the selected file.
+    pump(&mut rt, "both actual composer pictures decoded", |s|
+        [&pasted,&dropped].iter().all(|path| crate::step_pictures::thread_picture(s,path).is_some()));
+    settle(&mut rt);
+    for path in [&pasted,&dropped] {
+        let key=format!("attachment-image-{path}");
+        let image=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key.as_str())).expect("the decoded preview is mounted");
+        assert!(image.rect[2]>0.0 && image.rect[3]>0.0,"decoded preview {key} is drawn");
+    }
     let mut large = bytes.clone();
     large.resize(crate::composer::MAX_PASTED_BYTES+1, 0);
     let too_large = rune::clipboard::ClipboardImage::from_png(large).expect("Rune's larger limit admits this app-level refusal");

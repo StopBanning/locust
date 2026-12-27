@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -34,7 +34,7 @@ struct CloudWire {
 }
 
 pub struct Claude {
-    child: Child,
+    child: super::process::OwnedChild,
     cloud: Option<CloudWire>,
     input: SyncSender<StdinMsg>,
     control: Arc<Control>,
@@ -591,8 +591,7 @@ impl Claude {
             limits.max_stderr_bytes,
         ) };
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         let (input, writes) = mpsc::sync_channel::<StdinMsg>(256);
         let input_failed = Arc::new(AtomicBool::new(false));
         let writer_failed = input_failed.clone();
@@ -830,7 +829,7 @@ impl Claude {
                 self.close_stdin();
             }
         } else {
-            self.control.interrupt(self.child.id());
+            self.control.interrupt(&self.child);
             self.close_stdin();
         }
     }

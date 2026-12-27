@@ -108,6 +108,18 @@ pub fn choose_voice(store: &Store, voice: &str) -> Result<(), String> {
     keep(store, "voice", json!(voice))
 }
 
+/// How the keys stand where none are taken (main/index.ts:4969-4975 `refusedHere`): the saved choice, and why a press
+/// does nothing.
+pub fn status_with_no_keys_taken(store: &Store) -> Status {
+    struct Nothing;
+    impl Registration for Nothing {
+        fn register(&mut self, _: &str, _: Box<dyn Fn() + Send + Sync>) -> bool { false }
+        fn unregister(&mut self, _: &str) {}
+    }
+    let why = if cfg!(windows) { "Talk from any app is not in this Locust yet." } else { "Talk from any app is on Windows for now." };
+    Shortcut::new(Nothing, store.clone(), || {}).in_drive(why.into(), None).status()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Status {
     pub keys: Option<String>,

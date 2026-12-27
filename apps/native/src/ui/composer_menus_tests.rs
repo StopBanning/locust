@@ -488,3 +488,48 @@ fn job232_completions_use_the_shared_bounded_baseline_menu(){
     completion_press(&mut rt,item.rect);
     assert!(rt.find("at-menu").is_none(),"the real completion still closes the list");
 }
+
+// Composer.tsx:1483–1530 and 2039–2126: real Tab picks the
+// teammate, Escape dismisses a match, Return picks the runtime's
+// slash command and hands the keyboard to its argument field.
+#[test]
+fn job250_the_at_and_slash_lists_take_the_real_field_keys_without_sending() {
+    #[inline(never)]
+    fn ready_window()->Box<Runtime<State>> {
+        let mut s=State::default();
+        crate::scenes::composer_base_scene(&mut s,false);
+        s.browser.initialized=true;
+        s.runtime_commands.by_runtime.insert("codex".into(),vec![
+            locust_core::runtime_commands::CommandInfo{name:"review".into(),description:"Review a change".into(),argument_hint:"what to review".into()}]);
+        let mut rt=Box::new(Runtime::new(s,crate::view,(1200.,1200.),Env::new(true,1.)));
+        rt.on_key=Some(crate::on_key);rt.frame(0.);rt
+    }
+    let mut rt=ready_window();
+    completion_type(&mut rt,"Ask @Arg");
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some("tag-choice-argon")));
+    rt.key(rune::Key::Tab.into());rt.frame(0.016);
+    assert_eq!(rt.state.tagged,["argon"]);
+    still_typing_after_completion(&mut rt,"Ask ");
+    let untag=find(&rt.elements(),"untag-argon").clone();
+    assert_eq!(untag.label.as_deref(),Some("Untag Argon"));
+    completion_press(&mut rt,untag.rect);
+    assert!(rt.state.tagged.is_empty());
+    assert!(rt.find("untag-argon").is_none());
+    let field=find(&rt.elements(),"composer").rect;
+    completion_press(&mut rt,field);
+    rt.key(rune::KeyEvent{key:rune::Key::Command('a'),mods:rune::Mods{cmd:true,ctrl:!cfg!(target_os="macos"),..Default::default()}});
+    rt.frame(0.016);rt.key(rune::Key::Backspace.into());rt.frame(0.016);
+    completion_type(&mut rt,"@README");
+    assert!(rt.find("at-menu").is_some());
+    rt.key(rune::Key::Escape.into());rt.frame(0.016);
+    assert_eq!(rt.state.draft.text,"@README");assert!(rt.find("at-menu").is_none());
+    rt.key(rune::KeyEvent{key:rune::Key::Command('a'),mods:rune::Mods{cmd:true,ctrl:!cfg!(target_os="macos"),..Default::default()}});
+    rt.frame(0.016);rt.key(rune::Key::Backspace.into());rt.frame(0.016);
+    completion_type(&mut rt,"/rev");
+    let chosen=crate::composer_wiring::slash_choices_now(&rt.state);
+    assert_eq!(chosen.len(),1,"the typed prefix matches this stand-in's command only");
+    assert_eq!(chosen[0].name,"review");
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    still_typing_after_completion(&mut rt,"/review ");
+    assert!(!rt.state.sending.is_pending());
+}

@@ -100,11 +100,88 @@ pub fn test_with(base_url: &str, model: &str, key: Option<&str>, fetch: &dyn Fet
     }
 }
 
-/// Apple's curl, its request on standard input (`-K -`): the key never reaches its arguments.
+/// The system's `curl`, its request on standard input (`-K -`): the address, headers and key never reach its arguments.
 pub struct Curl;
 
+/// Full path to `curl` for each platform: System32's own `curl.exe` on Windows (preferring `C:\Windows\System32` so a
+/// per-process `SystemRoot` cannot swap in a look-alike), `/usr/bin/curl` on macOS and Linux.
+pub fn curl_path_for(
+    platform: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+) -> String {
+    if platform == "win32" {
+        let fixed = "C:\\Windows\\System32\\curl.exe";
+        if exists(fixed) {
+            return fixed.to_owned();
+        }
+        let root = env("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        return format!("{}\\System32\\curl.exe", root.trim_end_matches(['\\', '/']));
+    }
+    "/usr/bin/curl".into()
+}
+
+pub(crate) fn curl_path() -> String {
+    let platform = if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    curl_path_for(platform, &|k| std::env::var(k).ok(), &|p| std::path::Path::new(p).exists())
+}
+
 fn quoted(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+    format!(
+        "\"{}\"",
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\r', "\\r")
+            .replace('\n', "\\n")
+    )
+}
+
+/// Config written to `curl -K -` stdin so address, headers, key and body never appear on the command line.
+pub fn curl_config(
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    body: Option<&str>,
+    timeout: Duration,
+) -> String {
+    let mut config = format!(
+        "url = {}\nrequest = {}\nmax-time = {}\nsilent\nshow-error\nwrite-out = \"\\n%{{http_code}}\"\n",
+        quoted(url),
+        quoted(method),
+        timeout.as_secs().max(1)
+    );
+    for (name, value) in headers {
+        config.push_str(&format!("header = {}\n", quoted(&format!("{name}: {value}"))));
+    }
+    if let Some(body) = body {
+        config.push_str(&format!("data = {}\n", quoted(body)));
+    }
+    config
+}
+
+/// The command, arguments, and stdin config `Curl::request` uses for a given platform.
+pub fn curl_invocation(
+    platform: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    body: Option<&str>,
+    timeout: Duration,
+) -> (String, Vec<String>, String) {
+    (
+        curl_path_for(platform, env, exists),
+        vec!["-K".into(), "-".into()],
+        curl_config(method, url, headers, body, timeout),
+    )
 }
 
 impl Fetch for Curl {
@@ -113,19 +190,19 @@ impl Fetch for Curl {
         if cfg!(test) {
             return Outcome::Failed("no network in a test".into());
         }
-        let mut config = format!("url = {}\nrequest = {}\nmax-time = {}\nsilent\nshow-error\nwrite-out = \"\\n%{{http_code}}\"\n", quoted(url), quoted(method), timeout.as_secs().max(1));
-        for (name, value) in headers {
-            config.push_str(&format!("header = {}\n", quoted(&format!("{name}: {value}"))));
-        }
-        if let Some(body) = body {
-            config.push_str(&format!("data = {}\n", quoted(body)));
-        }
-        let child = std::process::Command::new("/usr/bin/curl")
+        let config = curl_config(method, url, headers, body, timeout);
+        let mut command = std::process::Command::new(curl_path());
+        command
             .args(["-K", "-"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn();
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let child = command.spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => return Outcome::Failed(e.to_string()),

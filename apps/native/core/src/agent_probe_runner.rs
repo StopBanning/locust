@@ -2,7 +2,7 @@
 use std::{
     collections::BTreeMap,
     io::{self, Read},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -15,15 +15,15 @@ pub(super) struct Runner(Mutex<State>);
 #[derive(Default)]
 struct State {
     disposed: bool,
-    live: BTreeMap<u32, Child>,
+    live: BTreeMap<u32, crate::runtime::process::OwnedChild>,
 }
 
 /// The Windows probe is neither detached nor given a fresh console (node-runner.ts:206–216).
-#[cfg(any(windows, test))]
+#[cfg(test)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn windows_probe_flags() -> u32 {
-    CREATE_NO_WINDOW
+    crate::runtime::process::WINDOWS_NO_WINDOW
 }
 
 impl Runner {
@@ -31,11 +31,6 @@ impl Runner {
         let mut state = crate::invariants::lock(&self.0);
         if state.disposed {
             return Err(io::Error::other("The runtime probe runner was disposed."));
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(windows_probe_flags());
         }
         let mut child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped())?;
         let (pid, stdout, stderr) = (
@@ -111,21 +106,13 @@ fn drain(mut pipe: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Stri
     recv
 }
 
-fn end(child: &mut Child) {
+fn end(child: &mut crate::runtime::process::OwnedChild) {
     // While we still own the child, end the descendants before taking away their parent.
     #[cfg(unix)]
     crate::runtime::process::end_terminal_tree(child.id());
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // Electron process-runner.ts:444–447: never resolve taskkill through an agent's working folder.
-        let system_root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from)
-            .filter(|root| root.is_absolute()).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        let _ = Command::new(system_root.join("System32").join("taskkill.exe")).creation_flags(windows_probe_flags())
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
-    crate::runtime::process::kill_reap(child);
+    crate::runtime::process::signal(child).force();
+    crate::runtime::process::kill_owned_reap(child);
 }
 
 #[cfg(test)]

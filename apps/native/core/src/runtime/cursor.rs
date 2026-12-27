@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     io::{self, BufReader, Write},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -25,7 +25,7 @@ enum StdinMsg {
 }
 
 pub struct Cursor {
-    child: Child,
+    child: super::process::OwnedChild,
     input: SyncSender<StdinMsg>,
     control: Arc<Control>,
     lines: Receiver<io::Result<Line>>,
@@ -398,8 +398,7 @@ impl Cursor {
             // Invariant: spawn configured this pipe and it has not been taken.
             .expect("spawn configured this pipe and it has not been taken");
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         let (input, writes) = mpsc::sync_channel::<StdinMsg>(256);
         let writer_control = control.clone();
         std::thread::spawn(move || {
@@ -625,7 +624,7 @@ impl Runtime for Cursor {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            self.control.force(self.child.id());
+            self.control.force(&self.child);
             return Ok(Some(self.normal.finish(true, self.exit_code)));
         }
         if let Some(e) = self.queued.pop_front() {
@@ -668,7 +667,7 @@ impl Runtime for Cursor {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        self.control.interrupt(self.child.id());
+        self.control.interrupt(&self.child);
         self.close_stdin();
         Ok(())
     }

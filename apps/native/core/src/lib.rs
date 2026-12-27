@@ -655,6 +655,7 @@ pub mod voice_audio;
 pub mod voice_capture;
 pub mod voice_assets;
 pub mod voice_preview;
+pub mod voice_greeting;
 pub mod talk_shortcut;
 #[cfg(test)]
 mod window_bounds_tests;

@@ -35,6 +35,8 @@ struct Media {
     offered: AtomicUsize,
     answered: AtomicUsize,
     released: AtomicUsize,
+    /// What the connection says of itself; a fixture that is not asked to say anything is connected.
+    link: std::sync::Mutex<Option<voice_audio::CallLink>>,
 }
 
 struct MediaFixture(Arc<Media>, bool);
@@ -76,6 +78,10 @@ impl AudioPeer for MediaPeer {
             return Err("The call could not start. Try again.".into());
         }
         Ok(())
+    }
+
+    fn link(&self) -> voice_audio::CallLink {
+        self.0.link.lock().unwrap().unwrap_or(voice_audio::CallLink::Connected)
     }
 
     fn set_muted(&mut self, _: bool) {}
@@ -201,4 +207,45 @@ fn job185_call_end_reaches_codex_before_the_held_answer() {
     assert_eq!(media.offered.load(Ordering::SeqCst), 1);
     assert_eq!(media.answered.load(Ordering::SeqCst), 0);
     assert!(rt.find("voice-call-mute").is_none());
+}
+
+// Electron voiceCall.ts:147-164. The answer is not the connection: the window goes on calling until it is up.
+// case: gives up in words when the connection never comes up (#10)
+#[test]
+fn job185_call_that_never_connects_says_so_and_stops_codex() {
+    let (mut rt, host, media) = window("", false);
+    *media.link.lock().unwrap() = Some(voice_audio::CallLink::Connecting);
+    press_strip(&mut rt, "talk");
+    drive_until(&mut rt, "the answer never reached the media", |_| media.answered.load(Ordering::SeqCst) == 1);
+    for now in [2., 3., 4.] {
+        rt.update(|s, tx| { tick(s, now, tx); });
+        rt.frame(0.05);
+    }
+    assert!(words(&rt).contains("Calling Ada…"));
+    assert!(rt.find("voice-call-mute").is_none());
+    assert_eq!(media.released.load(Ordering::SeqCst), 0);
+
+    let why = "The call did not connect. Check your internet connection and try again.";
+    *media.link.lock().unwrap() = Some(voice_audio::CallLink::Ended(why));
+    drive_until(&mut rt, "a call that never connected did not stop Codex", |rt| {
+        rt.state.voice.call.is_none() && requests(&host.0, "thread/realtime/stop") == 1
+    });
+    assert!(words(&rt).contains(why));
+    assert_eq!(media.released.load(Ordering::SeqCst), 1);
+}
+
+// Electron voiceCall.ts:166-187. A connection that is gone for good closes the call as End does, in its own words.
+// case: says a dropped call dropped, after a disconnection that does not come back (#10)
+#[test]
+fn job185_call_that_drops_says_so_and_stops_codex() {
+    let (mut rt, host, media) = window("", false);
+    press_strip(&mut rt, "talk");
+    drive_until(&mut rt, "the call never connected", |rt| rt.find("voice-call-mute").is_some());
+    let why = "The connection to the voice service dropped.";
+    *media.link.lock().unwrap() = Some(voice_audio::CallLink::Ended(why));
+    drive_until(&mut rt, "a dropped call did not stop Codex", |rt| {
+        rt.state.voice.call.is_none() && requests(&host.0, "thread/realtime/stop") == 1
+    });
+    assert!(words(&rt).contains(why));
+    assert_eq!(media.released.load(Ordering::SeqCst), 1);
 }

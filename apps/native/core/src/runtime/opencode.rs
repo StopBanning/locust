@@ -216,6 +216,9 @@ impl OpenCode {
         }
         self.queued
             .extend(normal.finish("", Value::Null, self.cancelled(), Some(message), false));
+        if code=="termination-unconfirmed" && let Some(end)=self.queued.back_mut(){
+            end.payload["process"]["terminationUnconfirmed"]=json!(true);
+        }
         // opencode-acp-run.ts:139: a run that overflowed says so in its completion, whatever its words.
         if code == "output-limit"
             && let Some(last) = self.queued.back_mut()
@@ -339,8 +342,10 @@ impl Runtime for OpenCode {
                     };
                     rt
                 }
-                Err(_) => {
+                Err(error) => {
                     self.failure("OpenCode's ACP process could not start. Check its installed command; no prompt was sent.","process-start-failed",attempts,"startup");
+                    if super::process::startup_exit_unconfirmed(&error)
+                        && let Some(end)=self.queued.back_mut(){end.payload["process"]["terminationUnconfirmed"]=json!(true);}
                     break;
                 }
             };

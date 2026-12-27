@@ -3255,7 +3255,7 @@ apps/desktop/src/main/talk-runs-on-a-mac.test.ts	runs on Windows and a Mac, and 
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	gives the window the microphone on a Mac, and still only Locust's own audio	yes
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	asks the Mac's own say for the preview's hello, and PowerShell on Windows	yes
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	gets a WAV from the Mac's say, as the preview checks it	yes
-apps/desktop/src/main/talk-runs-on-a-mac.test.ts	leaves no Windows-only gate on a call, a preview or the microphone; Talk's keys stay Windows' for now	no
+apps/desktop/src/main/talk-runs-on-a-mac.test.ts	leaves no Windows-only gate on a call, a preview or the microphone; Talk's keys stay Windows' for now	yes
 apps/desktop/src/main/teammate-knows-its-connectors.test.ts	names them when the machine has any	yes
 apps/desktop/src/main/teammate-knows-its-connectors.test.ts	says nothing when there are none, rather than an empty heading	yes
 apps/desktop/src/main/teammate-knows-its-connectors.test.ts	keeps the person words last, so the ask still reads closest to the asking	yes
@@ -5163,10 +5163,10 @@ apps/desktop/src/renderer/src/a-verbose-transcript-opens-every-step.test.tsx	tim
 apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	opens, and hangs up everything: microphone, connection, and Codex	yes
 apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	turns the microphone off when the audio cannot be built (#8)	yes
 apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	stops Codex’s call when its answer is refused here (#9)	yes
-apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	gives up in words when the connection never comes up (#10)	no
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	gives up in words when the connection never comes up (#10)	yes
 apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	is reached by End while Codex is still placing it (#5)	yes
-apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	says a dropped call dropped, after a disconnection that does not come back (#10)	no
-apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	keeps a call whose connection comes back in time	no
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	says a dropped call dropped, after a disconnection that does not come back (#10)	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	keeps a call whose connection comes back in time	yes
 apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	names the voice it plays, and says it is a play	yes
 apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	waits for a voice to be picked, and is not there without a way to play one	yes
 apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	sits beside Talk's voice in Settings	yes

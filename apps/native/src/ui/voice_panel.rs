@@ -253,6 +253,8 @@ pub(super) struct Panel {
     questions: Vec<PendingAsk>,
     call_name: Option<String>,
     call_clock: Option<RecordingClock>,
+    /// Codex's answer is in and the connection is coming up, or has: `AudioPeer::link` says which.
+    call_answered: bool,
     call_working: bool,
     call_muted: bool,
     orb_frame: OrbFrame,
@@ -266,6 +268,16 @@ impl Panel {
     #[cfg(test)]
     pub(crate) fn stated_platform(&self) -> Option<&'static str> {
         self.platform
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runs_on(&mut self, platform: &'static str) {
+        self.platform = Some(platform);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn calls_through(&mut self, service: VoiceCalls) {
+        self.service = Some(Arc::new(service));
     }
 
     /// A panel on `platform` with a stand-in service and keychain, and no audio.
@@ -642,18 +654,37 @@ fn call_refusal(s: &State) -> Option<String> {
     if let Some(managed) = codex_voice::call_policy_refusal(false) {
         return Some(managed);
     }
-    if crate::thread_view::conversation_folder(s).is_none() && s.ledger.as_ref().is_none_or(|pane| pane.header.folder.is_none()) && s.home.folder_path.is_none() {
+    if !call_has_a_folder(s) {
         return Some("Pick a folder first.".into());
     }
     // Still being checked, or not asked yet, is not ready: Electron draws nothing until the answer is in.
-    let codex_ready = s.settings_panel.agents.as_ref()
-        .is_some_and(|found| found.iter().any(|agent| agent.id == "codex" && composer_wiring::usable(agent)));
-    (!codex_ready).then(|| codex_voice::MISSING_CODEX.into())
+    (codex_ready(s) != Some(true)).then(|| codex_voice::MISSING_CODEX.into())
+}
+
+fn call_has_a_folder(s: &State) -> bool {
+    crate::thread_view::conversation_folder(s).is_some()
+        || s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
+        || s.home.folder_path.is_some()
+}
+
+/// Whether Codex can carry a call; None until the look for agents has said.
+fn codex_ready(s: &State) -> Option<bool> {
+    s.settings_panel.agents.as_ref()
+        .map(|found| found.iter().any(|agent| agent.id == "codex" && composer_wiring::usable(agent)))
+}
+
+/// The window's part of `call_refusal`, for a paired browser that asks whether Talk is ready.
+pub(crate) fn talk_facts(s: &State) -> crate::phone_section::TalkFacts {
+    crate::phone_section::TalkFacts {
+        carries: locust_core::voice_audio::talk_runs_on(platform(s)) && s.voice.audio.as_ref().is_some_and(|audio| audio.can_call()),
+        folder: call_has_a_folder(s),
+        codex: codex_ready(s),
+    }
 }
 
 /// What the last look for agents said of Codex, for a test.
 #[cfg(test)]
-fn codex_answered(s: &mut State, ready: bool) {
+pub(crate) fn codex_answered(s: &mut State, ready: bool) {
     use locust_core::agents::{Auth, Found, Probe};
     s.settings_panel.agents = Some(vec![Found {
         id: "codex".into(), display_name: "Codex CLI".into(), installed: true, version: Some("1.0.0".into()),
@@ -661,6 +692,22 @@ fn codex_answered(s: &mut State, ready: bool) {
         status: if ready { Probe::Ready } else { Probe::AuthRequired },
         unsupported_note: None, through_cli: false, checking: false,
     }]);
+}
+
+/// The window's one owner of calls, a voice's first hello among them: it holds a hello back while a call is on.
+fn calls(s: &mut State) -> Option<Arc<VoiceCalls>> {
+    if s.voice.service.is_none() {
+        let host = NativeHost::new(s.data.clone()?, std::env::current_exe().ok()?);
+        s.voice.service = Some(Arc::new(VoiceCalls::new(Arc::new(host))));
+    }
+    s.voice.service.clone()
+}
+
+/// What places a voice's first hello (voice-call.ts:241-259): the calls' owner, and the folder Codex starts in.
+pub(super) fn hello_calls(s: &mut State) -> Option<(Arc<VoiceCalls>, std::path::PathBuf)> {
+    let folder = crate::thread_view::conversation_folder(s)
+        .or_else(|| s.home.folder_path.clone().map(Into::into)).unwrap_or_default();
+    Some((calls(s)?, folder))
 }
 
 fn talk(s: &mut State, tx: &mut Tx) {
@@ -695,13 +742,8 @@ fn talk(s: &mut State, tx: &mut Tx) {
         s.voice.call_note = Some("Pick a folder first.".into());
         return;
     };
-    if s.voice.service.is_none() {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        s.voice.service = Some(Arc::new(VoiceCalls::new(Arc::new(NativeHost::new(
-            store, exe,
-        )))));
+    if calls(s).is_none() {
+        return;
     }
     s.voice.call_note = None;
     let (send, receive) = mpsc::channel();
@@ -764,6 +806,7 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                             teammate.target.teammate_id.clone(), teammate.name.clone(), options.anchor_turn.clone(),
                             chrono::Utc::now().timestamp_millis().max(1) as u64,
                         ));
+                        s.voice.call_answered = false;
                         call.state = TalkState::Connected(peer, window, false);
                     }
                     Err(why) => {
@@ -784,13 +827,10 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Err(TryRecvError::Empty) => {}
         },
         TalkState::Connected(peer, window, connected) => {
-            if !*connected {
+            if !*connected && !s.voice.call_answered {
                 match window.started.try_recv() {
                     Ok(Ok(sdp)) => match peer.accept(&sdp) {
-                        Ok(()) => {
-                            *connected = true;
-                            s.voice.call_clock = Some(RecordingClock { started: now, seconds: 0 });
-                        },
+                        Ok(()) => s.voice.call_answered = true,
                         Err(why) => {
                             s.voice.call_note = Some(why);
                             ended = true;
@@ -806,7 +846,22 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                     Err(TryRecvError::Empty) => {}
                 }
-                changed |= *connected;
+            }
+            if s.voice.call_answered {
+                // voiceCall.ts:147-187. "Calling…" stays until the connection is up, and a lost one ends the call.
+                match peer.link() {
+                    voice_audio::CallLink::Connecting => {}
+                    voice_audio::CallLink::Connected if !*connected => {
+                        *connected = true;
+                        changed = true;
+                        s.voice.call_clock = Some(RecordingClock { started: now, seconds: 0 });
+                    }
+                    voice_audio::CallLink::Connected => {}
+                    voice_audio::CallLink::Ended(why) => {
+                        s.voice.call_note = Some(why.into());
+                        ended = true;
+                    }
+                }
             }
             if *connected {
                 let levels = peer.take_levels();

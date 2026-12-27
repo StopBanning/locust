@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     io::{self, BufReader},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -19,7 +19,7 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 pub const EXCLUDED_TOOLS: &str = "--excluded-tools=session_store_sql";
 
 pub struct PrintCopilot {
-    child: Child,
+    child: super::process::OwnedChild,
     control: Arc<Control>,
     /// Each line the CLI printed, as text: the normalizer reads it, and says so when it cannot (copilot-events.ts).
     lines: Receiver<io::Result<String>>,
@@ -195,8 +195,7 @@ impl PrintCopilot {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         // Capture stderr for policy/model refusals.
         // Successful spawn configured stderr and no previous take occurs.
         let (stderr_buf, stderr_read) =
@@ -345,7 +344,7 @@ impl Runtime for PrintCopilot {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            self.control.force(self.child.id());
+            self.control.force(&self.child);
             return Ok(Some(self.normal.finish(true, self.exit_code)));
         }
         if let Some(e) = self.queued.pop_front() {
@@ -382,7 +381,7 @@ impl Runtime for PrintCopilot {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        self.control.interrupt(self.child.id());
+        self.control.interrupt(&self.child);
         Ok(())
     }
 }

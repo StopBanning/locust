@@ -45,7 +45,8 @@ fn job248_c_native_buttons_stay_on_actual_titlebar_at_every_zoom(){
             let bar=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("titlebar")).unwrap();
             let rect=rt.logical_to_window(bar.rect);
             let base=if liquid {50.0}else{38.0};
-            let origin=if liquid {(20.0,18.0)}else{(14.0,13.0)};
+            // In Liquid glass the first light stays 12 points inside the panel, whose own 8-point inset grows with the view.
+            let origin=if liquid {(12.0+8.0*zoom.max(1.0),18.0)}else{(14.0,13.0)};
             assert!(near(rect[3],base*zoom.max(1.0)),"drawn bar has wrong physical height: {liquid} {zoom} {rect:?}");
             // Same Runtime receipt consumed by --chrome for each captured frame.
             let lights=rt.traffic_light_rects(crate::WINDOW_CHROME,Some(standard_titlebar())).unwrap();
@@ -54,7 +55,7 @@ fn job248_c_native_buttons_stay_on_actual_titlebar_at_every_zoom(){
                 assert!(near(light[1],origin.1+(rect[3]-base)*0.5),"light outside approved centre at {zoom}: {light:?} vs {rect:?}");
                 assert_eq!((light[2],light[3]),(14.0,14.0));
                 assert!(light[1]>=rect[1]&&light[1]+light[3]<=rect[1]+rect[3],"native button outside actual titlebar");
-                if zoom==1.0 {assert_eq!(light[1],origin.1);assert_eq!(light[0],origin.0+i as f32*23.0);}
+                if zoom==1.0 {assert_eq!(light[1],origin.1);assert_eq!(light[0],if liquid {20.0}else{14.0}+i as f32*23.0);}
             }
             // Check actual clipped bounds of visible content, not the old
             // unscaled static chrome inset or a guessed sidebar width.
@@ -90,4 +91,36 @@ fn job248_c_measured_native_inset_wins_over_projected_button_metrics(){
         let actual=rt.logical_to_window(e.visible);
         assert!(!intersects(measured_zone,actual),"drawn control crosses the actual native clearance: {}",e.path);
     }
+}
+
+#[test]
+fn job248_c_zoomed_header_controls_never_paint_outside_their_own_lane(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=window(false,true);
+    let mut saw_overflow=false;
+    for zoom in [1.728,2.0736,2.48832,2.985984,3.5831808,4.299817,5.0] {
+        rt.set_view_zoom(zoom);
+        land(&mut rt);
+        let all=rt.elements();
+        let bar=all.iter().position(|e|!e.exiting&&e.key.as_deref()==Some("titlebar")).unwrap();
+        let children:Vec<_>=all.iter().filter(|e|!e.exiting&&e.parent==Some(bar)).collect();
+        let lane=children.last().expect("actual right controls lane");
+        assert!(children.len()==3,"the existing three titlebar seats");
+        let contents=all.iter().filter(|e|!e.exiting&&!e.inert&&e.opacity>0.01&&
+            e.path.starts_with(&(lane.path.clone()+"/"))&&matches!(e.role,"button"|"icon"|"textbox")).collect::<Vec<_>>();
+        assert!(contents.iter().any(|e|e.key.as_deref()==Some("browser-toggle")),"the real Browser button belongs to this lane");
+        let within=|a:[f32;4],b:[f32;4]| b[0]>=a[0]-0.6&&b[1]>=a[1]-0.6&&
+            b[0]+b[2]<=a[0]+a[2]+0.6&&b[1]+b[3]<=a[1]+a[3]+0.6;
+        for e in contents {
+            if !within(lane.rect,e.rect){saw_overflow=true;}
+            if e.visible[2]>0.5&&e.visible[3]>0.5 {
+                assert!(within(lane.visible,e.visible),
+                    "visible {} leaves its actual right lane at {zoom}: {:?} vs {:?}",
+                    e.key.as_deref().unwrap_or(&e.path),e.visible,lane.visible);
+            }
+        }
+    }
+    // If the whole row fit at every level this would be a vacuous test of
+    // clipping. There must be genuine authored overflow in this fixture.
+    assert!(saw_overflow,"long workspace fixture did not exercise right-lane overflow");
 }

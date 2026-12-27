@@ -391,12 +391,12 @@ fn talk_is_not_drawn_where_no_call_can_be_placed() {
 }
 
 // case: is not there where no call can be placed
-// The live app's own audio, which records and plays but has nothing to place a call with.
+// The live app's own audio as it is on Linux, which records and plays but has nothing to place a call with.
 #[test]
 fn the_live_app_does_not_draw_talk_until_its_audio_can_carry_a_call() {
     let (mut s, _profile, _) = state("darwin", false, false);
     let live = State::default();
-    s.voice.audio = live.voice.audio.clone();
+    s.voice.audio = Some(Arc::new(crate::voice_hw::NativeAudio::without_calls()));
     s.voice.transcriber = live.voice.transcriber.clone();
     assert!(!s.voice.audio.as_ref().unwrap().can_call(), "the live audio says so itself");
     let mut rt = window(s);

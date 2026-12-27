@@ -349,3 +349,43 @@ fn a_conversation_keeps_one_kilo_folder_in_the_profile_named_for_it() {
         assert!(std::path::Path::new(v).starts_with(store.check(store.root()).unwrap()));
     }
 }
+
+#[test]
+fn job250_kilo_unknown_listener_and_startup_exit_are_not_confirmed_or_retried(){
+    for listener in [true,false]{
+        struct Restore;
+        impl Drop for Restore{
+            fn drop(&mut self){
+                super::super::acp::LISTENING_FAILS.with(|v|v.set(false));
+                super::super::acp::LISTEN_CONFIRM_UNKNOWN.with(|v|v.set(false));
+                super::super::acp::EXIT_CONFIRM_UNKNOWN.with(|v|v.set(false));
+            }
+        }
+        let _restore=Restore;
+        let temp=Temp::new();
+        let flag=temp.0.join("crash-once");
+        let mut command=Command::new("python3");
+        command.arg(fixture()).arg("acp").arg("crash-once").env("LOCUST_KILO_CRASH_FLAG",&flag).current_dir(&temp.0);
+        let mut rt=Kilo::spawn(&mut command).unwrap();
+        let turn=Turn{prompt:"Synthetic Kilo prompt".into(),folder:temp.0.clone(),model:None,effort:None,resume:None,
+            mode:Mode::Ask,approvals:None,mission_id:"fixture-kilo".into(),run_id:"fixture-kilo-run".into()};
+        let store=Store::new(temp.0.join("native"),temp.0.join("electron")).unwrap();
+        let mut writer=LedgerWriter::create_runtime(&store,&turn.mission_id,&turn.prompt,AUTO_FREE_MODEL,"fake-kilo","kilo",&[],None).unwrap();
+        super::super::acp::LISTEN_STOPPED.with(|v|v.set(None));
+        super::super::acp::EXIT_CONFIRMED.with(|v|v.set(None));
+        super::super::acp::LISTENING_FAILS.with(|v|v.set(listener));
+        super::super::acp::LISTEN_CONFIRM_UNKNOWN.with(|v|v.set(listener));
+        super::super::acp::EXIT_CONFIRM_UNKNOWN.with(|v|v.set(!listener));
+        rt.start(&turn).unwrap();
+        let events=drive(&mut rt,&mut writer);
+        let end=events.last().unwrap();
+        assert_eq!(end.kind,"run.failed");
+        assert_eq!(end.payload["process"]["terminationUnconfirmed"],true);
+        let code=if listener{"kilo.process-start-failed"}else{"kilo.termination-unconfirmed"};
+        let note=events.iter().find(|e|e.payload["code"]==code).unwrap();
+        assert_eq!(note.payload["attempts"],1);
+        assert_eq!(flag.exists(),!listener);
+        if listener {assert_eq!(super::super::acp::LISTEN_STOPPED.with(std::cell::Cell::get),Some(true));}
+        else {assert_eq!(super::super::acp::EXIT_CONFIRMED.with(std::cell::Cell::get),Some(true));}
+    }
+}
