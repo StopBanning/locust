@@ -186,3 +186,84 @@ fn terminal_input_and_geometry_only_reach_the_live_pty() {
     assert_eq!(*crate::invariants::lock(&sent), b"\x03", "no input is forwarded after the reader ends");
     assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (std::num::NonZero::new(30).unwrap(), std::num::NonZero::new(90).unwrap()), "no resize is forwarded after the reader ends");
 }
+
+// Electron: apps/desktop/src/main/terminal-host.ts:14-52 and the-terminal-lists-wsl-by-distribution.test.ts:14-35.
+#[test]
+fn windows_shells_match_electron_names_order_arguments_and_wsl_distributions() {
+    let reg = |names: &[&str]| -> String {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                format!(
+                    "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{{guid-{i}}}\r\n    DistributionName    REG_SZ    {name}\r\n    BasePath    REG_SZ    C:\\Users\\person\\AppData\\Local\\Packages\\distro"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n\r\n")
+    };
+    let present = [
+        "C:\\Windows\\System32",
+        "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "C:\\Windows\\System32\\cmd.exe",
+        "C:\\Tools\\Git\\cmd\\git.exe",
+        "C:\\Tools\\Git\\bin\\bash.exe",
+    ];
+    let env = |key: &str| match key {
+        "Path" => Some("relative;C:\\Tools\\Git\\cmd".to_owned()),
+        "ProgramFiles" => Some("C:\\Program Files".to_owned()),
+        _ => None,
+    };
+    let reg_out = reg(&["Ubuntu", "Debian", "My Distro 22.04", "Ubuntu"]);
+    let shells = terminal_shells_with(
+        "win32",
+        &env,
+        &|p| present.contains(&p),
+        &|reg_exe| {
+            assert_eq!(reg_exe, "C:\\Windows\\System32\\reg.exe");
+            Ok(reg_out.clone())
+        },
+    );
+    let summary: Vec<(&str, &str, String, Vec<String>)> = shells
+        .iter()
+        .map(|s| (s.id.as_str(), s.name.as_str(), s.file.to_string_lossy().into_owned(), s.args.clone()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("pwsh", "PowerShell 7", "C:\\Program Files\\PowerShell\\7\\pwsh.exe".into(), vec!["-NoLogo".into()]),
+            ("powershell", "Windows PowerShell", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe".into(), vec!["-NoLogo".into()]),
+            ("cmd", "Command Prompt", "C:\\Windows\\System32\\cmd.exe".into(), vec![]),
+            ("git-bash", "Git Bash", "C:\\Tools\\Git\\bin\\bash.exe".into(), vec!["--login".into(), "-i".into()]),
+            ("wsl:Ubuntu", "Ubuntu (WSL)", "C:\\Windows\\System32\\wsl.exe".into(), vec!["-d".into(), "Ubuntu".into()]),
+            ("wsl:Debian", "Debian (WSL)", "C:\\Windows\\System32\\wsl.exe".into(), vec!["-d".into(), "Debian".into()]),
+            ("wsl:My Distro 22.04", "My Distro 22.04 (WSL)", "C:\\Windows\\System32\\wsl.exe".into(), vec!["-d".into(), "My Distro 22.04".into()]),
+        ]
+    );
+    // Failed registry read or empty output lists no WSL distributions and never a bare `wsl` id.
+    assert!(parse_wsl_distributions("").is_empty());
+    let no_wsl = terminal_shells_with("win32", &|_| None, &|p| p == "C:\\Windows\\System32" || p == "C:\\Windows\\System32\\cmd.exe", &|_| Err("no such key".into()));
+    assert_eq!(no_wsl.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["cmd"]);
+    // When C:\Windows\System32 is absent, SystemRoot supplies the Windows folder; pwsh on PATH wins over ProgramFiles.
+    let alt_env = |key: &str| match key {
+        "SystemRoot" => Some("D:\\Win".to_owned()),
+        "PATH" => Some("D:\\bin".to_owned()),
+        _ => None,
+    };
+    let alt_present = ["D:\\bin\\pwsh.exe", "D:\\Win\\System32\\cmd.exe"];
+    let alt = terminal_shells_with("win32", &alt_env, &|p| alt_present.contains(&p), &|reg_exe| {
+        assert_eq!(reg_exe, "D:\\Win\\System32\\reg.exe");
+        Ok(String::new())
+    });
+    assert_eq!(alt[0].file.to_string_lossy(), "D:\\bin\\pwsh.exe");
+    assert_eq!(alt[1].file.to_string_lossy(), "D:\\Win\\System32\\cmd.exe");
+}
+
+#[test]
+fn non_windows_shells_keep_login_shell_or_bin_sh_fallback() {
+    let mac = terminal_shells_with("darwin", &|k| (k == "SHELL").then(|| "/bin/zsh".into()), &|p| p == "/bin/zsh", &|_| panic!("no registry on mac"));
+    assert_eq!(mac, vec![TerminalShell { id: "login".into(), name: "zsh".into(), file: PathBuf::from("/bin/zsh"), args: vec!["-l".into()] }]);
+    let fallback = terminal_shells_with("darwin", &|k| (k == "SHELL").then(|| "relative/zsh".into()), &|_| true, &|_| panic!("no registry on mac"));
+    assert_eq!(fallback, vec![TerminalShell { id: "login".into(), name: "sh".into(), file: PathBuf::from("/bin/sh"), args: vec!["-l".into()] }]);
+}
