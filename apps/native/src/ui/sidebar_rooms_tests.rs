@@ -211,6 +211,38 @@ fn release_sidebar(wren_state: &str) -> Runtime<State> {
     rt
 }
 
+/// The open room is a `.lc-conv.is-active` row: it shows on a light Mac's glass as a conversation does, and the pointer
+/// on it changes nothing (shell.css:19933-19941, the open rule after the hover's).
+#[test]
+fn the_open_room_shows_on_a_light_macs_glass_and_keeps_its_ground_under_the_pointer() {
+    let mut s = State::default();
+    s.demo = true;
+    s.mac_glass = true;
+    s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_booty", "Booty")];
+    s.recent = vec![listed("mission_wren", POST_TITLE, "Wren", "2026-09-23T04:32:00.000Z", "completed")];
+    s.rooms.rooms = vec![release(), empty_room("room_fresh", "Fresh", "2026-09-22T00:00:00.000Z")];
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
+    s.rooms.active = crate::room_screen::RoomView::Room("room_release".into());
+    let mut rt = Runtime::new(s, |s, _| sidebar(s, &Palette::new(false)), (crate::window_glass::SIDEBAR_WIDTH, 1400.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let fill = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+    assert_eq!(fill(&rt, "sidebar-room-room_release").fill, color("#1c1e1d").alpha(0.07));
+    assert_eq!(fill(&rt, "sidebar-room-room_fresh").fill.a, 0.0);
+    // What is painted on the row's own rectangle, before the pointer and under it.
+    let painted = |rt: &Runtime<State>, key: &str| {
+        let at = rect(rt, key);
+        rt.instances.iter().filter(|i| i.rect.iter().zip(at).all(|(a, b)| (a - b).abs() <= 1.0)).map(|i| (i.fill, i.border)).collect::<Vec<_>>()
+    };
+    for (key, changes) in [("sidebar-room-room_release", false), ("sidebar-room-room_fresh", true)] {
+        let before = painted(&rt, key);
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(painted(&rt, key) != before, changes, "{key} under the pointer: {before:?} then {:?}", painted(&rt, key));
+    }
+}
+
 #[test]
 fn the_sidebar_draws_a_room_as_one_row_among_its_conversations_and_opens_it() {
     let mut rt = release_sidebar("completed");

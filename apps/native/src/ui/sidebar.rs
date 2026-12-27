@@ -899,7 +899,7 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .key(row_key)
         .w_full()
         .radius(ROW_RADIUS)
-        .fill(if picked { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
+        .fill(if picked { crate::window_glass::sidebar_open_row(s, p, &l) } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover_group_focus_within()
         .help(hover)
         .child(title)
@@ -2490,7 +2490,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         let filtering = s.sidebar_face_filter.as_deref() == Some(teammate.id.as_str());
         let view = views.get(&teammate.id);
         let (id, hover_id) = (teammate.id.clone(), teammate.id.clone());
-        let selected = l.c("bg-selected");
+        let selected = crate::window_glass::sidebar_open_row(s, p, l);
         let pointed = s.rail_over_face.as_deref() == Some(teammate.id.as_str());
         let mut face = el()
             .key(format!("teammate-{}", teammate.id))
@@ -2548,7 +2548,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
     let team_ink = if on_team { l.c("text-primary") } else { l.c("text-muted") };
     let mut team = row().key("sidebar-faces-team").py(TEAM_PAD).px(TEAM_PAD).gap(TEAM_GAP).center_y().radius(TEAM_RADIUS);
     team = if on_team {
-        team.fill(l.c("bg-selected"))
+        team.fill(crate::window_glass::sidebar_open_row(s, p, l))
     } else {
         team.hover(l.c("hover-surface")).hover_group()
     };

@@ -68,6 +68,14 @@ pub(crate) fn sidebar_row_ground(s: &State, p: &Palette) -> Color {
     if s.mac_glass { Color::TRANSPARENT } else { p.sidebar }
 }
 
+/// What an open row, face, page button or rail tile paints on the sidebar: `--lc-bg-selected`, except on a light Mac's
+/// glass. There the glass turns the sidebar to about the token's own grey and the open row was fainter (1.03 to 1) than
+/// one under the pointer (1.10), so it takes the wash Electron's light Liquid glass gives the same token (shell.css
+/// 25424-25433), which darkens whatever shows through. A KNOWN DIFFERENCE, decided 27 Dec 2026.
+pub(crate) fn sidebar_open_row(s: &State, p: &Palette, l: &Look) -> Color {
+    if s.mac_glass && !p.dark && !liquid(s) { color("#1c1e1d").alpha(0.07) } else { l.c("bg-selected") }
+}
+
 /// The title bar's ground: the glass wash on glass, else the chrome's.
 pub(crate) fn title_bar_ground(s: &State, p: &Palette, l: &crate::look::controls::Look) -> Color {
     if liquid(s) {
