@@ -180,9 +180,9 @@ Native status evidence: each cell names its module or round notes; the engine is
 
 | Feature | Where in TS | Built | Alone | Live | Depends on engine |
 | :--- | :--- | :--- | :--- | :--- | :---: |
-| Voice dictation in composer | `renderer/src/components/VoiceButton.tsx`, `main/voice-host.ts`, `renderer/src/voiceCapture.ts` | **partial** — Rune capture and cancellation, consent-checked settings, real HTTPS transcription (`core/src/voice_http.rs` via `ureq`+`rustls`), and `cpal`+`rubato` 16 kHz mono microphone recording (`src/voice_hw.rs`) wired into `voice_panel::Panel::live()`. Windows checked local whisper files and browser setup remain; WebRTC for Talk calls remains for the next lane. | yes | no | yes |
-| Realtime ChatGPT voice through Codex and teammate calls | `renderer/src/components/VoiceCall.tsx`, `main/voice-call.ts`, `main/voice-openai.ts` | **partial** — Realtime v3 through the existing Codex client, read-only with scoped private tools, explicit connector cards and a fake window media boundary. A cpal adapter is still needed for native microphone capture and playback, and webrtc for the call’s SDP and media peer. | yes | no | yes |
-| Saved call transcript, teammate handoffs and summary | `renderer/src/components/CallWords.tsx`, `main/call-log.ts`, `renderer/src/callTodos.ts` | **partial** — Calls are saved beside mission ledgers in Electron's calls.json format. Rune reads the ledger on open and places saved words and hand-offs around the turns. The live transcript and live summary remain. | yes | no | yes |
+| Voice dictation in composer | `renderer/src/components/VoiceButton.tsx`, `main/voice-host.ts`, `renderer/src/voiceCapture.ts` | **partial** — Rune capture and cancellation, consent-checked settings, real HTTPS transcription (`core/src/voice_http.rs` via `ureq`+`rustls`), and `cpal`+`rubato` 16 kHz mono microphone recording (`src/voice_hw.rs`) wired into `voice_panel::Panel::live()`. Windows checked local whisper files and browser setup remain. | yes | no | yes |
+| Realtime ChatGPT voice through Codex and teammate calls | `renderer/src/components/VoiceCall.tsx`, `main/voice-call.ts`, `main/voice-openai.ts` | **done** — Realtime v3 through the existing Codex client, read-only with scoped private tools and explicit connector cards. The window carries the call itself: the microphone and speaker through `cpal` (`src/voice_hw.rs`), the media peer through WebRTC (`src/voice_rtc.rs`), with echo removal (`src/voice_echo.rs`). Linux has no calls, as in Electron. | yes | 2026-12-27 — a real 27-second call with a teammate from a release build on a Mac: both sides' words came back and were saved, it ended when asked, the microphone was let go. Not yet: a long silence, mute, talking over it, a dropped network | yes |
+| Saved call transcript, teammate handoffs and summary | `renderer/src/components/CallWords.tsx`, `main/call-log.ts`, `renderer/src/callTodos.ts` | **done** — Calls are saved beside mission ledgers in Electron's calls.json format. Rune reads the ledger on open and places saved words and hand-offs around the turns; the live call's words, and the summary of what it handed over, are drawn in the thread. Not yet seen for real: the words in the window, a hand-off, the summary (27 Dec: a real call's four lines were read back from the file). | yes | no | yes |
 | Windows global Talk shortcut, voice settings and greeting preview | `renderer/src/components/TalkShortcutSetting.tsx`, `renderer/src/components/TalkVoice.tsx`, `renderer/src/components/VoicePlay.tsx`, `renderer/src/components/VoiceSettings.tsx`, `main/talk-shortcut.ts`, `main/voice-preview.ts` | **partial** — Shortcut parsing, preferences, registration lifecycle with a fake, isolated realtime greeting calls, checked greeting cache with serialized local speech trigger, and WAV + WebM/Opus preview playback (`src/voice_hw_play.rs`, `NativeAudio::play`), played from Settings and the teammate dialog; a voice's first play makes its greeting (`src/voice_hello.rs`). The Windows global shortcut and its setting remain. | yes | no | yes |
 | Call folder and connector context | `main/voice-call-folder.ts`, `main/voice-call.ts` | **partial** — Call-scoped door exposes bounded read-only folder tools, the call can use addressed remote connectors, and approval questions carry the action, bounded strip detail, and separate fields. Windows anchored folder reads and the thread card's placement remain. | yes | no | yes |
 
@@ -292,13 +292,13 @@ Computed from Section 1 only; removed claims, engine inventory and native-only u
 | 7 | Terminal & Own Commands | 3 | 0 | 0 | 3 | 3 | 0 |
 | 8 | Built-in Browser & Page Previews | 6 | 0 | 0 | 6 | 6 | 0 |
 | 9 | Routines, Compare & Benchmarks | 10 | 0 | 0 | 10 | 10 | 0 |
-| 10 | Calls & Voice Typing | 0 | 5 | 0 | 5 | 5 | 0 |
+| 10 | Calls & Voice Typing | 2 | 3 | 0 | 5 | 5 | 1 |
 | 11 | Settings, Usage, Privacy & Backup | 7 | 1 | 0 | 8 | 8 | 0 |
 | 12 | Cloud, Remote, Phone & Chat Apps | 8 | 1 | 0 | 9 | 9 | 0 |
 | 13 | Onboarding, Home, Updates & CLI | 12 | 1 | 0 | 13 | 13 | 2 |
 | 14 | Pets, Bots & Look / Window Chrome | 6 | 1 | 0 | 7 | 7 | 1 |
 | 15 | Documents, Diagrams & File Viewer | 4 | 3 | 0 | 7 | 7 | 1 |
-| | **TOTAL** | **146** | **12** | **0** | **158** | **158** | **16** |
+| | **TOTAL** | **148** | **10** | **0** | **158** | **158** | **17** |
 
 Source-size context: physical lines including blanks/comments; TypeScript excludes test/spec/declaration files. Rust production lines stop before each trailing cfg(test) module. Files serve multiple areas, so the draft's exact per-area allocations and additive engine counts have been withdrawn.
 
