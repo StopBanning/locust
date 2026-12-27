@@ -465,7 +465,15 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             placeholder_for_target(s, Some(&target))
         };
         let composer_disabled = composer_running(s) && has_queued;
-        let field = apart(|| text_input(&s.draft, type_::COMPOSER_INPUT)
+        // Rune's focus reconciliation also honors a mounted input's own
+        // TextEdit::focused request. A disabled textarea cannot retain that
+        // request from the last frame, even with its accessor removed.
+        let disabled_edit = composer_disabled.then(|| {
+            let mut edit = s.draft.clone();
+            edit.focused = false;
+            edit
+        });
+        let field = apart(|| text_input(disabled_edit.as_ref().unwrap_or(&s.draft), type_::COMPOSER_INPUT)
             .key("composer")
             .label("Message")
             .tab_index(1)
