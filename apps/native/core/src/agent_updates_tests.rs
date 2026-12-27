@@ -1112,3 +1112,43 @@ fn canary_curl_uses_system32_on_windows_and_keeps_url_on_stdin() {
     assert_eq!(mac_prog, "/usr/bin/curl");
     assert_eq!(mac_args, vec!["-K", "-"]);
 }
+
+// Electron: apps/desktop/src/main/runtime-updates.ts:534-547 and the-in-use-check-reads-any-path.test.ts.
+#[test]
+fn windows_in_use_asks_powershell_with_utf8_normalizes_slashes_and_fails_closed() {
+    let (win_prog, win_args, win_timeout) = in_use_command_for(
+        "win32",
+        &|k| (k == "SystemRoot").then(|| "D:\\Win".into()),
+        &|p| p == "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    assert_eq!(win_prog, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert_eq!(&win_args[..3], ["-NoProfile", "-NonInteractive", "-Command"]);
+    assert!(win_args[3].contains("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8"));
+    assert!(win_args[3].contains("Get-CimInstance Win32_Process"));
+    assert!(win_args[3].contains("$($_.ExecutablePath)|$($_.CommandLine)"));
+    assert_eq!(win_timeout, std::time::Duration::from_secs(30));
+
+    let (win_alt, _, _) = in_use_command_for(
+        "win32",
+        &|k| (k == "SystemRoot").then(|| "D:\\Win".into()),
+        &|_| false,
+    );
+    assert_eq!(win_alt, "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+
+    // macOS and Linux keep `ps -eo command` with a 20 s bound.
+    let (mac_prog, mac_args, mac_timeout) = in_use_command_for("darwin", &|_| None, &|_| false);
+    assert_eq!(mac_prog, "ps");
+    assert_eq!(mac_args, vec!["-eo", "command"]);
+    assert_eq!(mac_timeout, std::time::Duration::from_secs(20));
+
+    // Matches non-ASCII UTF-8 paths (L13) and mixed/repeated slashes regardless of case.
+    let folder = "C:\\Users\\Jos\u{00e9}\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex";
+    let table = "C:\\Program Files\\nodejs\\node.exe|node \"C:/USERS/JOS\u{00c9}//AppData/Roaming/npm/node_modules/@openai/codex/bin/codex.js\"\r\n";
+    assert_eq!(in_use_from("win32", folder, Ok(table.as_bytes())), Ok(true));
+    assert_eq!(in_use_from("win32", folder, Ok(b"C:\\Windows\\explorer.exe|explorer.exe\r\n")), Ok(false));
+
+    // Unanswerable probe (command error or empty output) returns Err, never Ok(false).
+    assert!(in_use_from("win32", folder, Err("powershell exited 1")).is_err());
+    assert!(in_use_from("win32", folder, Ok(b"   \r\n")).is_err());
+    assert!(in_use_from("darwin", "/opt/homebrew/lib/node_modules/@openai/codex", Ok(b"")).is_err());
+}

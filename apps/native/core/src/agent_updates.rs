@@ -408,6 +408,78 @@ pub fn processes_using_bytes(dir: &str, process_table: &[u8]) -> bool {
     String::from_utf8_lossy(process_table).to_lowercase().contains(&dir.to_lowercase())
 }
 
+fn normalize_windows_slashes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut slash = false;
+    for ch in text.to_lowercase().chars() {
+        if ch == '/' || ch == '\\' {
+            if !slash {
+                out.push('\\');
+                slash = true;
+            }
+        } else {
+            out.push(ch);
+            slash = false;
+        }
+    }
+    out
+}
+
+/// Platform-aware substring check matching Electron `main/runtime-updates.ts:534-548`: normalizes runs of `/` and `\`
+/// to `\` on Windows before matching, and leaves macOS/Linux matching unchanged.
+pub fn processes_using_for(platform: &str, dir: &str, process_table: &[u8]) -> bool {
+    if platform == "win32" {
+        let needle = normalize_windows_slashes(dir);
+        let haystack = normalize_windows_slashes(&String::from_utf8_lossy(process_table));
+        haystack.contains(&needle)
+    } else {
+        processes_using_bytes(dir, process_table)
+    }
+}
+
+/// Process-list probe command, arguments, and timeout for each platform (Electron `main/runtime-updates.ts:534-547`).
+pub fn in_use_command_for(
+    platform: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+) -> (String, Vec<String>, std::time::Duration) {
+    if platform == "win32" {
+        let fixed = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+        let program = if exists(fixed) {
+            fixed.to_owned()
+        } else {
+            let root = env("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            format!(
+                "{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                root.trim_end_matches(['\\', '/'])
+            )
+        };
+        // UTF-8 out (L13) and terminating errors so a failed WMI/CIM query never reads as "nobody is using it".
+        let script = "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ExecutablePath)|$($_.CommandLine)\" }";
+        return (
+            program,
+            ["-NoProfile", "-NonInteractive", "-Command", script]
+                .map(str::to_owned)
+                .to_vec(),
+            std::time::Duration::from_secs(30),
+        );
+    }
+    (
+        "ps".into(),
+        vec!["-eo".into(), "command".into()],
+        std::time::Duration::from_secs(20),
+    )
+}
+
+/// Interprets a process-list probe result: any probe error or empty output fails closed (`Err`), never `Ok(false)`.
+pub fn in_use_from(platform: &str, dir: &str, captured: Result<&[u8], &str>) -> Result<bool, String> {
+    let bytes = captured.map_err(str::to_owned)?;
+    if String::from_utf8_lossy(bytes).trim().is_empty() {
+        return Err("Process list was empty.".into());
+    }
+    Ok(processes_using_for(platform, dir, bytes))
+}
+
 /// One view of one agent's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
@@ -879,8 +951,21 @@ impl Effects for Machine {
     }
 
     fn in_use(&self, dir: &str) -> Result<bool, String> {
-        let table = capture("ps", &["-eo", "command"], std::time::Duration::from_secs(20))?;
-        Ok(processes_using_bytes(dir, &table))
+        let platform = if cfg!(windows) {
+            "win32"
+        } else if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let (program, args, timeout) = in_use_command_for(
+            platform,
+            &|k| std::env::var(k).ok(),
+            &|p| std::path::Path::new(p).exists(),
+        );
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let table = capture(&program, &arg_refs, timeout);
+        in_use_from(platform, dir, table.as_deref().map_err(String::as_str))
     }
 
     fn install(&self, runtime: &str, version: &str) -> Result<(), String> {
