@@ -255,7 +255,11 @@ pub(crate) fn note_handoff_failure(cache:&Path)->io::Result<()>{
     file.sync_all()?;
     File::open(cache)?.sync_all()
 }
-fn take_profile_failure(cache:&Path)->Option<String>{
+pub fn note_abandoned_install()->io::Result<()>{
+    let store=crate::store::Store::local()?;
+    note_handoff_failure(&store.root().join("mac-updates"))
+}
+pub(crate) fn take_profile_failure(cache:&Path)->Option<String>{
     let path=cache.join(PROFILE_FAILURE);
     match fs::symlink_metadata(&path){
         Ok(m) if m.is_file()=>{},

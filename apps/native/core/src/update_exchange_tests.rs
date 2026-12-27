@@ -185,8 +185,31 @@ fn job247_exchange_uses_the_kernel_swap_or_only_the_unsupported_fallback(){
     fs::write(&backup,"made-up unrelated backup").unwrap();
     assert!(exchange_with(&paths,|_|Err(io::Error::from_raw_os_error(libc::ENOSYS))).is_err());
     assert_eq!(fs::read_to_string(&backup).unwrap(),"made-up unrelated backup");
-    fs::remove_file(backup).unwrap();
+    fs::remove_file(&backup).unwrap();
+    fs::create_dir(&backup).unwrap();
+    assert!(exchange_with(&paths,|_|Err(io::Error::from_raw_os_error(libc::ENOSYS))).is_err());
+    assert!(backup.is_dir(),"an existing empty directory is also unknown");
+    fs::remove_dir(backup).unwrap();
     assert_eq!(exchange_with(&paths,|_|Err(io::Error::from_raw_os_error(libc::ENOSYS))).unwrap(),ExchangeKind::Legacy);
     assert_eq!(launch(&paths.app),"new");
     assert_eq!(launch(&paths.stage),"old");
+}
+
+
+#[test]
+fn job247_exchange_only_exact_pending_app_and_stage_are_admitted(){
+    for change in ["phase","app","stage"]{
+        let (_fixture,paths)=Fixture::new();let held=lease(&paths);
+        begin(&paths,&held,prepared(&paths.app).unwrap()).unwrap();
+        let mut receipt=paths.read().unwrap();
+        if change=="phase"{receipt.phase=Phase::Failed;paths.write(&receipt).unwrap();}
+        else{
+            let moved=if change=="app"{&paths.app}else{&paths.stage};
+            fs::rename(moved,paths.parent().join("original")).unwrap();
+            write_app(moved,"other");
+        }
+        assert!(finish(&paths,paths.read().unwrap(),|_|Ok(()),|_|panic!("unproved swap")).is_err());
+        assert_eq!(launch(&paths.app),if change=="app"{"other"}else{"old"});
+        assert_eq!(launch(&paths.stage),if change=="stage"{"other"}else{"new"});
+    }
 }

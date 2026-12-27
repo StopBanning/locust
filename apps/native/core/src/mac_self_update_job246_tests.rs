@@ -626,3 +626,22 @@ fn job247_native_signed_fixture_found_to_running_via_helper(){
     assert_eq!(crate::update_exchange::take_notice(&root.join("Locust.app")),None);
     assert!(!root.join(".Locust-update.outcome").exists(),"the successful install is consumed once");
 }
+
+
+#[cfg(any(target_os="macos",target_os="linux"))]
+#[test]
+fn job247_native_handoff_refused_before_spawn_leaves_a_profile_notice(){
+    let f=Fixture::new();
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    updater.native_exchange=true;
+    check_direct(&mut updater).unwrap();
+    let receipt=f.root.join(".Locust-update.outcome");
+    std::fs::write(&receipt,b"earlier unreadable outcome").unwrap();
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.quits.load(Ordering::Relaxed),0);
+    assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+    assert_eq!(std::fs::read(receipt).unwrap(),b"earlier unreadable outcome");
+    assert_eq!(launch(&f.app()),OLD);
+    assert_eq!(crate::update_exchange::take_profile_failure(&f.root.join("cache")).as_deref(),Some(crate::update_exchange::INTERRUPTED));
+    assert_eq!(crate::update_exchange::take_profile_failure(&f.root.join("cache")),None);
+}

@@ -38,6 +38,18 @@ impl LastStep {
     }
 }
 
+/// A failed final flush still exits the app without running the installer.
+/// Preserve that failed intent for the next launch, including the earlier
+/// on_quit receipt failure that can exit before main reaches LastStep::end.
+pub(super) fn record_failed_quit() {
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if LAST_STEP.0.lock().unwrap_or_else(|e|e.into_inner()).is_some() {
+        if locust_core::update_exchange::note_abandoned_install().is_err() {
+            eprintln!("{}",locust_core::update_exchange::INTERRUPTED);
+        }
+    }
+}
+
 /// A press of Restart and install, in the banner or in Settings: `install` asks the service, and when the service agreed,
 /// the app quits as from Quit (`app.quit()`, main/index.ts:9615). A quit under way is not asked about again
 /// (quit_guard_dialog.rs `request_close`).

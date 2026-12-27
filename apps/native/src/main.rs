@@ -4293,6 +4293,7 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
         engine.shut_down();
         // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
         if let Err(why) = engine.shutdown_receipt() {
+            quit_to_install::record_failed_quit();
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -5890,6 +5891,7 @@ fn main() {
         engine.shutdown_receipt().err()
     };
     let failed = failed.or_else(|| QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take());
+    if failed.is_some() {quit_to_install::record_failed_quit();}
     if let Err(why) = quit_to_install::LAST_STEP.end(|| {}, || failed) {
         eprintln!("{why}");
         std::process::exit(1);
