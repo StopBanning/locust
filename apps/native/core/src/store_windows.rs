@@ -176,9 +176,21 @@ fn parse(path:&Path)->io::Result<(u8,Vec<OsString>)>{
     }
     Ok((drive.to_ascii_uppercase(),names))
 }
-struct LocalMemory(*mut c_void);
+pub(crate) struct LocalMemory(*mut c_void);
+impl LocalMemory { pub(crate) fn as_ptr(&self)->*mut c_void { self.0 } }
 impl Drop for LocalMemory{fn drop(&mut self){if !self.0.is_null(){unsafe{LocalFree(self.0);}}}}
 fn private_descriptor()->io::Result<LocalMemory>{
+    private_descriptor_for("", "FA")
+}
+// For a pipe, a client may read/write bytes, never create additional pipe
+// instances. For the random config directory, inherit the owner's file ACE.
+pub(crate) fn permission_pipe_descriptor()->io::Result<LocalMemory>{
+    private_descriptor_for("", "0x00120003")
+}
+pub(crate) fn permission_directory_descriptor()->io::Result<LocalMemory>{
+    private_descriptor_for("OICI", "FA")
+}
+fn private_descriptor_for(inherit:&str, owner_rights:&str)->io::Result<LocalMemory>{
     // Current process user SID, never an account name or inherited public DACL.
     let mut token=ptr::null_mut();
     os(unsafe{OpenProcessToken(GetCurrentProcess(),8,&mut token)})?;
@@ -199,7 +211,7 @@ fn private_descriptor()->io::Result<LocalMemory>{
     if len==256{return Err(refused());}
     let sid=String::from_utf16(unsafe{std::slice::from_raw_parts(sid_text,len)}).map_err(|_|refused())?;
     if !sid.starts_with("S-1-")||!sid.chars().all(|c|c=='S'||c=='-'||c.is_ascii_digit()){return Err(refused());}
-    let sddl=terminated(OsStr::new(&format!("O:{sid}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})")));
+    let sddl=terminated(OsStr::new(&format!("O:{sid}D:P(A;{inherit};FA;;;SY)(A;{inherit};FA;;;BA)(A;{inherit};{owner_rights};;;{sid})")));
     let mut descriptor=ptr::null_mut();
     os(unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut descriptor,ptr::null_mut())})?;
     Ok(LocalMemory(descriptor))

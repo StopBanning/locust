@@ -221,3 +221,6 @@ pub use discovery::find_named as find_executable;
 
 #[cfg(test)]
 mod termination_receipts_tests;
+
+#[cfg(windows)]
+mod windows_pipe;
