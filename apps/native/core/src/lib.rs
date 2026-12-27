@@ -343,6 +343,8 @@ pub mod store;
 pub(crate) mod store_windows;
 #[cfg(any(windows,test))]
 mod store_windows_rules;
+#[cfg(all(test, windows))]
+mod store_windows_tests;
 mod shared_write;
 #[cfg(test)]
 mod shared_write_tests;

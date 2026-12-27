@@ -1,0 +1,406 @@
+//! Real Windows-only first-save witnesses. Every file is disposable; no provider, actual profile or network.
+use crate::{ledger_write::LedgerWriter, store::Store};
+use serde_json::json;
+use std::{
+    ffi::c_void,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+static NEXT: AtomicU64 = AtomicU64::new(0);
+const SHARE_READ: u32 = 1;
+const SHARE_WRITE: u32 = 2;
+const SHARE_DELETE: u32 = 4;
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xa000_0003;
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn DeviceIoControl(handle: *mut c_void, code: u32, input: *const c_void, input_size: u32,
+        output: *mut c_void, output_size: u32, returned: *mut u32, overlapped: *mut c_void) -> i32;
+    fn GetShortPathNameW(long: *const u16, short: *mut u16, length: u32) -> u32;
+    fn GetVolumePathNameW(file: *const u16, volume: *mut u16, length: u32) -> i32;
+    fn GetVolumeInformationW(root: *const u16, name: *mut u16, name_size: u32, serial: *mut u32,
+        max_component: *mut u32, flags: *mut u32, filesystem: *mut u16, filesystem_size: u32) -> i32;
+}
+fn wide(path: &Path) -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() }
+fn local_ntfs(path: &Path) {
+    let mut volume = [0u16; 1024];
+    assert_ne!(unsafe { GetVolumePathNameW(wide(path).as_ptr(), volume.as_mut_ptr(), volume.len() as u32) }, 0, "{}", io::Error::last_os_error());
+    let mut filesystem = [0u16; 64];
+    assert_ne!(unsafe {
+        GetVolumeInformationW(volume.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(),
+            std::ptr::null_mut(), std::ptr::null_mut(), filesystem.as_mut_ptr(), filesystem.len() as u32)
+    }, 0, "{}", io::Error::last_os_error());
+    let len = filesystem.iter().position(|c| *c == 0).unwrap();
+    assert_eq!(String::from_utf16_lossy(&filesystem[..len]), "NTFS",
+        "Run these Windows safety tests on a real disposable local NTFS volume.");
+}
+struct Fixture { root: PathBuf, electron: PathBuf, codex: PathBuf }
+impl Fixture {
+    fn new() -> Self {
+        let test_root = PathBuf::from(std::env::var_os("LOCUST_TEST_ROOT").expect("isolated runner")).canonicalize().unwrap();
+        let path = test_root.join(format!("windows-store-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        local_ntfs(&path);
+        let electron = path.join("Electron protected folder");
+        let codex = path.join("Codex protected folder");
+        fs::create_dir(&electron).unwrap();
+        fs::create_dir(&codex).unwrap();
+        fs::write(electron.join("kept"), b"Electron stays").unwrap();
+        fs::write(codex.join("kept"), b"Codex stays").unwrap();
+        Self { root: path, electron, codex }
+    }
+    fn store(&self) -> Store {
+        Store::with_codex(self.root.join("native"), self.electron.clone(), vec![self.codex.clone()]).unwrap()
+    }
+    fn protected_unchanged(&self) {
+        for (path, expected) in [(&self.electron, b"Electron stays".as_slice()), (&self.codex, b"Codex stays".as_slice())] {
+            assert_eq!(fs::read(path.join("kept")).unwrap(), expected);
+            assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
+}
+
+// A junction is an ordinary local NTFS reparse point and does not need Developer
+// Mode or the symbolic-link privilege. Use a real DeviceIoControl, no command shell.
+fn set_junction(dir: &Path, target: &Path) -> io::Result<()> {
+    let target = target.canonicalize()?;
+    let text = target.to_str().ok_or_else(|| io::Error::other("fixture target is not Unicode"))?;
+    let normal = text.strip_prefix(r"\\?\").ok_or_else(|| io::Error::other("fixture target is not absolute NTFS"))?;
+    let substitute: Vec<u16> = format!(r"\??\{normal}").encode_utf16().collect();
+    let print: Vec<u16> = normal.encode_utf16().collect();
+    let print_offset = (substitute.len() + 1) * 2;
+    let path_bytes = (substitute.len() + 1 + print.len() + 1) * 2;
+    let mut data = Vec::<u8>::new();
+    data.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    data.extend(u16::try_from(8 + path_bytes).unwrap().to_le_bytes());
+    data.extend(0u16.to_le_bytes());
+    for value in [0, substitute.len() * 2, print_offset, print.len() * 2] {
+        data.extend(u16::try_from(value).unwrap().to_le_bytes());
+    }
+    for unit in substitute.into_iter().chain([0]).chain(print).chain([0]) {
+        data.extend(unit.to_le_bytes());
+    }
+    let handle = OpenOptions::new().write(true).share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
+        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS).open(dir)?;
+    let mut returned = 0;
+    if unsafe { DeviceIoControl(handle.as_raw_handle(), FSCTL_SET_REPARSE_POINT,
+        data.as_ptr().cast(), data.len() as u32, std::ptr::null_mut(), 0, &mut returned,
+        std::ptr::null_mut()) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+fn junction(dir: &Path, target: &Path) {
+    fs::create_dir(dir).unwrap();
+    set_junction(dir, target).expect("actual NTFS junction creation, no privilege skip");
+    assert_eq!(dir.canonicalize().unwrap(), target.canonicalize().unwrap());
+}
+fn deny_without_effect(result: io::Result<File>) {
+    assert!(result.is_err(), "the untrusted directory/file could not be opened for creation");
+}
+
+#[test]
+fn job249_windows_new_profile_first_ledger_and_exclusive_leaf() {
+    let f = Fixture::new();
+    let store = f.store();
+    assert!(!store.root().exists());
+    let mut w = LedgerWriter::create_runtime(&store, "mission_first", "A made-up turn.", "account-default",
+        "codex", "codex", &[], None).unwrap();
+    w.append("run.started", json!({"runtimeThreadId":"fixture"}), Some("fixture")).unwrap();
+    w.append("run.completed", json!({"runtimeThreadId":"fixture"}), Some("fixture")).unwrap();
+    let path = w.path.clone();
+    drop(w);
+    let body = fs::read(&path).unwrap();
+    let records: Vec<_> = String::from_utf8(body.clone()).unwrap().lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect();
+    assert_eq!(records[0]["recordType"], "mission.created");
+    assert_eq!(records[0]["metadata"]["missionId"], "mission_first");
+    assert_eq!(records.len(), 3);
+    deny_without_effect(store.create_new_file_in(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap()));
+    assert_eq!(fs::read(&path).unwrap(), body);
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_checked_protected_identity_case_and_short_alias() {
+    let f = Fixture::new();
+    let store = f.store();
+    for path in [&f.electron, &f.codex] {
+        let folded = path.with_file_name(path.file_name().unwrap().to_str().unwrap().to_ascii_uppercase());
+        assert!(folded.exists(), "fixture must be case-insensitive on ordinary NTFS");
+        assert!(store.check(&folded.join("never")).is_err());
+        deny_without_effect(store.create_new_file_in(&folded, "never"));
+        let mut short = [0u16; 32768];
+        let len = unsafe { GetShortPathNameW(wide(path).as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+        assert!(len > 0 && (len as usize) < short.len(), "GetShortPathNameW: {}", io::Error::last_os_error());
+        use std::os::windows::ffi::OsStringExt;
+        let alias = PathBuf::from(std::ffi::OsString::from_wide(&short[..len as usize]));
+        if alias.file_name() != path.file_name() {
+            assert!(alias.exists());
+            assert!(store.check(&alias.join("never")).is_err());
+            deny_without_effect(store.create_new_file_in(&alias, "never"));
+        } else {
+            eprintln!("NTFS 8.3 alias not assigned for this fixture; case alias exercised, short-name subcase not run.");
+        }
+    }
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_checked_ancestor_and_final_junction_refuse_before_create() {
+    let f = Fixture::new();
+    let store = f.store();
+    fs::create_dir_all(store.root().join("ancestor").join("leaf")).unwrap();
+    let dir = store.check(&store.root().join("ancestor").join("leaf")).unwrap();
+    fs::rename(store.root().join("ancestor"), store.root().join("old")).unwrap();
+    junction(&store.root().join("ancestor"), &f.electron);
+    deny_without_effect(store.create_new_file_in(&dir, "never"));
+    fs::remove_dir(store.root().join("ancestor")).unwrap();
+    // Final directory, including a name checked before the junction existed.
+    let dir = store.check(&store.root().join("final")).unwrap();
+    junction(&dir, &f.codex);
+    deny_without_effect(store.create_new_file_in(&dir, "never"));
+    fs::remove_dir(&dir).unwrap();
+    // Final name as a junction. Exclusive create must not follow or replace it.
+    let dir = store.root();
+    junction(&dir.join("final"), &f.electron);
+    deny_without_effect(store.create_new_file_in(dir, "final"));
+    assert_eq!(dir.join("final").canonicalize().unwrap(), f.electron.canonicalize().unwrap());
+    fs::remove_dir(dir.join("final")).unwrap();
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_held_temp_and_plain_lock_cannot_name_a_protected_file() {
+    let f = Fixture::new();
+    let store = f.store();
+    fs::create_dir_all(store.root()).unwrap();
+    let protected = f.electron.join("kept");
+    let opened = File::open(&protected).unwrap();
+    assert!(store.check_open_file(&opened).is_err());
+    drop(opened);
+    let lock = store.root().join("index.json.lock");
+    fs::hard_link(&protected, &lock).unwrap();
+    assert!(crate::shared_write::try_lock(&store, "index.json").is_err(), "existing lock hardlink must refuse");
+    deny_without_effect(store.create_new_file_in(store.root(), "index.json.lock"));
+    fs::remove_file(&lock).unwrap();
+    junction(&lock, &f.codex);
+    assert!(crate::shared_write::try_lock(&store, "index.json").is_err(), "existing lock junction must refuse");
+    fs::remove_dir(&lock).unwrap();
+    let file = store.create_new_file_in(store.root(), "genuine").unwrap();
+    store.check_open_file(&file).unwrap();
+    drop(file);
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_replacement_held_without_share_delete_preserves_then_saves() {
+    let f = Fixture::new();
+    let store = f.store();
+    let old = json!({"fixture":"old"});
+    store.save_json("index.json", &old).unwrap();
+    let path = store.root().join("index.json");
+    let before = fs::read(&path).unwrap();
+    let held = OpenOptions::new().read(true).share_mode(SHARE_READ | SHARE_WRITE).open(&path).unwrap();
+    let next = json!({"fixture":"new"});
+    assert!(store.save_json("index.json", &next).is_err(), "an actual held target that denies delete must refuse");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1, "only owned temporary file may be cleaned");
+    drop(held);
+    store.save_json("index.json", &next).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap(), next);
+    assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_first_seed_keeps_existing_and_never_writes_electron() {
+    let f = Fixture::new();
+    let store = f.store();
+    let source = f.electron.join("seed.json");
+    let first = json!({"fixture":"first"});
+    let later = json!({"fixture":"later"});
+    fs::write(&source, first.to_string()).unwrap();
+    assert_eq!(store.seeded_json("seed.json", json!({})).unwrap(), first);
+    fs::write(&source, later.to_string()).unwrap();
+    assert_eq!(store.seeded_json("seed.json", json!({})).unwrap(), first);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(source).unwrap()).unwrap(), later);
+    assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
+    // Genuine first write owns its handle and keeps the proper file.
+    let mut plain = store.create_new_file_in(store.root(), "plain").unwrap();
+    plain.write_all(b"kept").unwrap();
+    drop(plain);
+    deny_without_effect(store.create_new_file_in(store.root(), "plain"));
+    assert_eq!(fs::read(store.root().join("plain")).unwrap(), b"kept");
+}
+
+#[test]
+fn job249_windows_parent_conversion_at_the_actual_create_boundary_is_refused_or_blocked() {
+    let f = Fixture::new();
+    let store = f.store();
+    fs::create_dir_all(store.root().join("empty")).unwrap();
+    let dir = store.check(&store.root().join("empty")).unwrap();
+    let attempt = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = attempt.clone();
+    let parent = dir.clone();
+    let target = f.electron.clone();
+    crate::store_windows::before_create_for_test(move || {
+        seen.set(Some(set_junction(&parent, &target).is_ok()));
+    });
+    let result = store.create_new_file_in(&dir, "new");
+    let succeeded = attempt.get().expect("actual final create reached the race witness");
+    if succeeded {
+        deny_without_effect(result);
+        assert_eq!(dir.canonicalize().unwrap(), f.electron.canonicalize().unwrap());
+        fs::remove_dir(&dir).unwrap();
+    } else {
+        // A sharing/access denial by the kernel is a successful prevention. If
+        // creation also refuses, that is safe; if it succeeds it must stay local.
+        if let Ok(mut file) = result {
+            file.write_all(b"local").unwrap();
+            drop(file);
+            assert_eq!(fs::read(dir.join("new")).unwrap(), b"local");
+        }
+    }
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_target_substitution_at_actual_publish_boundary_never_replaces_the_other_object() {
+    let f = Fixture::new();
+    let store = f.store();
+    let old = json!({"fixture":"old"});
+    let new = json!({"fixture":"new"});
+    store.save_json("index.json", &old).unwrap();
+    let path = store.root().join("index.json");
+    let old_path = store.root().join("old.json");
+    let before = fs::read(&path).unwrap();
+    let protected = f.electron.join("kept");
+    let attempt = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = attempt.clone();
+    let dest = path.clone();
+    let displaced = old_path.clone();
+    crate::store_windows::before_publish_for_test(move || {
+        if fs::rename(&dest, &displaced).is_err() {
+            seen.set(Some(false));
+        } else {
+            // Existing protected object under the same destination spelling.
+            fs::hard_link(&protected, &dest).expect("fixture substitution");
+            seen.set(Some(true));
+        }
+    });
+    let result = store.save_json("index.json", &new);
+    if attempt.get().expect("actual final publish reached the race witness") {
+        assert!(result.is_err(), "a different target identity must refuse replacement");
+        assert_eq!(fs::read(&old_path).unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), b"Electron stays");
+        fs::remove_file(&path).unwrap();
+    } else if result.is_ok() {
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(), new);
+    } else {
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_seed_publication_cannot_replace_the_first_winner() {
+    let f = Fixture::new();
+    let store = f.store();
+    let first = json!({"fixture":"source"});
+    let winner = json!({"fixture":"first writer"});
+    fs::write(f.electron.join("seed.json"), first.to_string()).unwrap();
+    let target = store.root().join("seed.json");
+    let attempt = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = attempt.clone();
+    let expected = winner.clone();
+    let dest = target.clone();
+    crate::store_windows::before_publish_for_test(move || {
+        let mut file = OpenOptions::new().create_new(true).write(true).open(dest).unwrap();
+        file.write_all(expected.to_string().as_bytes()).unwrap();
+        file.sync_all().unwrap();
+        seen.set(true);
+    });
+    let received = store.seeded_json("seed.json", json!({})).unwrap();
+    assert!(attempt.get(), "the other writer won at the final publication boundary");
+    assert_eq!(received, winner);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(target).unwrap()).unwrap(), winner);
+    assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
+}
+
+#[repr(C)]
+struct Acl { revision: u8, reserved: u8, size: u16, ace_count: u16, reserved2: u16 }
+#[repr(C)]
+struct AceHeader { kind: u8, flags: u8, size: u16 }
+#[repr(C)]
+struct AllowAce { header: AceHeader, mask: u32, sid_start: u32 }
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn GetSecurityInfo(handle: *mut c_void, object_type: i32, information: u32, owner: *mut *mut c_void,
+        group: *mut *mut c_void, dacl: *mut *mut Acl, sacl: *mut *mut Acl, descriptor: *mut *mut c_void) -> u32;
+    fn GetAce(acl: *const Acl, index: u32, ace: *mut *mut c_void) -> i32;
+    fn EqualSid(a: *const c_void, b: *const c_void) -> i32;
+    fn IsWellKnownSid(sid: *const c_void, kind: i32) -> i32;
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LocalFree(mem: *mut c_void) -> *mut c_void;
+}
+struct SecurityDescriptor(*mut c_void);
+impl Drop for SecurityDescriptor { fn drop(&mut self) { unsafe { LocalFree(self.0); } } }
+
+fn private_acl(path: &Path) {
+    const READ_CONTROL: u32 = 0x0002_0000;
+    let handle = OpenOptions::new().access_mode(READ_CONTROL)
+        .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
+        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS).open(path).unwrap();
+    let mut owner = std::ptr::null_mut();
+    let mut dacl: *mut Acl = std::ptr::null_mut();
+    let mut descriptor = std::ptr::null_mut();
+    let result = unsafe { GetSecurityInfo(handle.as_raw_handle(), 1, 0x1 | 0x4, &mut owner,
+        std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut descriptor) };
+    assert_eq!(result, 0, "GetSecurityInfo Windows error code");
+    let _descriptor = SecurityDescriptor(descriptor);
+    assert!(!owner.is_null() && !dacl.is_null(), "missing ACL grants broad access");
+    let count = unsafe { (*dacl).ace_count };
+    assert!(count > 0);
+    let mut owner_allow = false;
+    for i in 0..count {
+        let mut ace = std::ptr::null_mut();
+        assert_ne!(unsafe { GetAce(dacl, u32::from(i), &mut ace) }, 0);
+        let header = unsafe { &*ace.cast::<AceHeader>() };
+        if header.kind == 1 { continue; } // ACCESS_DENIED_ACE_TYPE
+        assert_eq!(header.kind, 0, "unexpected ACL entry on newly private native-created object");
+        assert!(usize::from(header.size) >= std::mem::size_of::<AllowAce>());
+        let allowed = unsafe { &*ace.cast::<AllowAce>() };
+        let sid = std::ptr::addr_of!(allowed.sid_start).cast::<c_void>();
+        let is_owner = unsafe { EqualSid(sid, owner) } != 0;
+        // System and builtin administrators are OS-managed principals. The
+        // Creator Owner inherited template is not an effective ACE here.
+        let trusted = is_owner || unsafe { IsWellKnownSid(sid, 22) } != 0 // LocalSystem
+            || unsafe { IsWellKnownSid(sid, 26) } != 0; // Builtin Administrators
+        let inherit_only = header.flags & 0x08 != 0;
+        assert!(trusted || inherit_only, "new object allows an unexpected principal");
+        if is_owner && !inherit_only { owner_allow = true; }
+    }
+    assert!(owner_allow, "actual file owner must have an effective allow entry");
+}
+
+#[test]
+fn job249_windows_new_native_directory_and_leaf_have_private_security_descriptors() {
+    let f = Fixture::new();
+    let store = f.store();
+    let dir = store.root().join("secured");
+    let file = store.create_new_file_in(&dir, "plain").unwrap();
+    drop(file);
+    private_acl(store.root());
+    private_acl(&dir);
+    private_acl(&dir.join("plain"));
+    f.protected_unchanged();
+}
