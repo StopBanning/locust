@@ -371,3 +371,84 @@ fn tab_compare_footer(retry:bool){
 fn job248_e_tab_reveals_the_next_compare_footer_button(){tab_compare_footer(false);}
 #[test]
 fn job248_e_tab_reveals_the_retry_footer_button(){tab_compare_footer(true);}
+
+// Job248 E: the four previously surviving guards need different content
+// and a more extreme whole-window scale, not assertions on their flags.
+// This reports actual geometry/hits and the result of scrolling a blank
+// browser's own placeholder, for clean and one-hot mutated builds.
+#[inline(never)]
+fn extreme_state(kind:&str)->State{
+    let mut s=seeded(if kind=="terminal"{"terminal-held"}else{"browser-held"});
+    if kind!="terminal" {
+        let mut h=crate::invariants::lock(&s.browser.host);
+        h.profiles[0].1="Made up teammate with a deliberately much longer session name for layout".into();
+        if kind=="empty" {
+            for tab in &mut h.tabs {tab.url.clear();tab.title="New tab".into();}
+            s.browser.address.text.clear();
+            s.demo=false; // mount the actual blank-page words instead of the picture stand-in
+        } else {
+            s.browser.address.text="https://example.invalid/synthetic/long/address/with/many/segments/never-opened".into();
+        }
+    }
+    s
+}
+#[inline(never)]
+fn extreme_window(kind:&str,zoom:f32,size:(f32,f32))->Box<Runtime<State>>{
+    let mut rt=Box::new(Runtime::with_text(extreme_state(kind),crate::view,size,Env::new(true,1.),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.on_key=Some(crate::on_key);
+    rt.set_view_zoom(zoom);
+    rt.set_system_reduced_motion(true);
+    rt.set_full_keyboard_access(true);
+    land(&mut rt);
+    rt
+}
+fn extreme_read(rt:&Runtime<State>,kind:&str,zoom:f32,size:(f32,f32),stage:&str){
+    const KEYS:&[&str]=&["app-panes","conversation-column","thread-header","composer-box","composer",
+        "browser-panel","browser-head","browser-partition","browser-new-tab","browser-hide","browser-bar",
+        "browser-form","browser-address","browser-go","browser-viewport","browser-empty","browser-empty-open",
+        "browser-empty-apart","terminal-panel"];
+    let els=rt.elements();
+    for key in KEYS{
+        if let Some(e)=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(*key)){
+            eprintln!("JOB248_E_EXTREME {kind} {zoom} {:?} {stage} {key} rect={:?} visible={:?} hit={} focused={} caret={:?} scrolled={:?}",
+                size,rt.logical_to_window(e.rect),rt.logical_to_window(e.visible),visible(e)&&picked(rt,e),e.focused,e.caret,e.scrolled);
+            if *key=="browser-partition" {
+                for word in els.iter().filter(|w|!w.exiting&&w.text.is_some()&&inside(w,e)){
+                    eprintln!("JOB248_E_EXTREME {kind} {zoom} {:?} {stage} partition-word rect={:?} visible={:?}",
+                        size,rt.logical_to_window(word.rect),rt.logical_to_window(word.visible));
+                }
+            }
+        } else {
+            eprintln!("JOB248_E_EXTREME {kind} {zoom} {:?} {stage} {key} absent",size);
+        }
+    }
+}
+#[test]
+#[ignore="Job248 E high-zoom geometry comparison of previously unproved guards"]
+fn job248_e_extreme_drawer_guard_census(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    for kind in ["terminal","long-browser","empty"] {
+        for size in [(1120.,720.),(1920.,1080.),(2560.,1600.)]{
+            for zoom in [3.,5.]{
+                let mut rt=extreme_window(kind,zoom,size);
+                extreme_read(&rt,kind,zoom,size,"at-rest");
+                if kind=="long-browser" {
+                    if let Some(address)=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("browser-address")&&visible(e)&&picked(&rt,e)){
+                        let [x,y,w,h]=address.visible;
+                        rt.pointer_down(x+w/2.,y+h/2.);rt.pointer_up(x+w/2.,y+h/2.);
+                        rt.key(Key::End.into());land(&mut rt);
+                        extreme_read(&rt,kind,zoom,size,"address-focused");
+                    }
+                } else if kind=="empty" {
+                    if let Some(port)=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("browser-viewport")&&visible(e)){
+                        let [x,y,w,h]=port.visible;
+                        rt.wheel(x+w/2.,y+h/2.,-100_000.);
+                        land(&mut rt);
+                        extreme_read(&rt,kind,zoom,size,"placeholder-wheel");
+                    }
+                }
+            }
+        }
+    }
+}
