@@ -43,9 +43,27 @@ pub(crate) fn reservation_step(names:&[String],expected:Option<Identity>,found:I
 }
 pub(crate) fn same_target(before:Option<Identity>,after:Option<Identity>)->bool{before==after}
 
+// Only called after the operating system reported a successful rename.
+// Any later failure describes an unconfirmed receipt, not a refused move.
+pub(crate) fn confirm_publication(inspect:impl FnOnce()->std::io::Result<bool>)->std::io::Result<()>{
+    match inspect(){
+        Ok(true)=>Ok(()),
+        Ok(false)|Err(_)=>Err(std::io::Error::other("The data replacement could not be confirmed. Nothing was retried.")),
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn job249_reported_success_with_an_unreadable_receipt_is_never_a_refusal_or_confirmation(){
+        use std::io;
+        assert!(confirm_publication(||Ok(true)).is_ok());
+        let expected="The data replacement could not be confirmed. Nothing was retried.";
+        for observed in [Ok(false),Err(io::Error::other("Nothing was changed.")),Err(io::Error::from_raw_os_error(2)),Err(io::Error::from_raw_os_error(32))]{
+            assert_eq!(confirm_publication(||observed).unwrap_err().to_string(),expected);
+        }
+    }
     fn fixture_equal(a:&str,b:&str)->Option<bool>{Some(a.eq_ignore_ascii_case(b))}
     #[test]
     fn job249_windows_name_and_volume_refuse_every_nonordinary_spelling(){

@@ -9,7 +9,7 @@
 //! refuses the operation rather than falling back to a path-based mkdir.
 use std::{ffi::{c_void, OsStr, OsString}, fs::File, io, mem::{size_of, MaybeUninit}, os::windows::{ffi::{OsStrExt, OsStringExt}, io::{AsRawHandle, FromRawHandle, RawHandle, OwnedHandle}}, path::{Component, Path, PathBuf, Prefix}, ptr};
 use crate::store::Store;
-use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordinary_volume_root,reserved_parent,reservation_step,Reservation,same_target};
+use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordinary_volume_root,reserved_parent,reservation_step,Reservation,same_target,confirm_publication};
 
 type Handle = *mut c_void;
 const READ_ATTR:u32=0x80;
@@ -443,11 +443,13 @@ pub(crate) fn publish(held:&Held,name:&OsStr,replace:bool)->io::Result<()>{
     }
     os(unsafe{SetFileInformationByHandle(handle(&held.file),FILE_RENAME_INFO,buffer.as_ptr().cast(),total as u32)})?;
     held.published.store(true,std::sync::atomic::Ordering::Release);
-    // A successful rename is not replayed, even if the final identity cannot be read.
-    held.verify()?;
-    let named=open_relative(Some(chain.top()),name,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,FILE_OPEN,OPEN_REPARSE,false)?;
-    if Some(checked_kind(&named,false)?)!=held.id{return Err(io::Error::other("The data replacement could not be confirmed. Nothing was retried."));}
-    Ok(())
+    // A successful rename is not replayed. All errors in its receipt
+    // inspection must now say unknown, never that nothing changed.
+    confirm_publication(||{
+        held.verify()?;
+        let named=open_relative(Some(chain.top()),name,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,FILE_OPEN,OPEN_REPARSE,false)?;
+        Ok(Some(checked_kind(&named,false)?)==held.id)
+    })
 }
 pub(crate) fn cleanup(held:&Held){
     if held.published.load(std::sync::atomic::Ordering::Acquire){return;}
