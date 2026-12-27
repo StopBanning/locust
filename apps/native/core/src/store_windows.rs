@@ -390,10 +390,21 @@ pub(crate) fn create(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<
 pub(crate) fn write_new(
     store:&Store, dir:&Path, name:&str, write:impl FnOnce(&mut File)->io::Result<()>,
 )->io::Result<()>{
-    let mut held=create(store,dir,name,true)?;
-    let answer=write(&mut held).and_then(|()|held.verify().map(|_|()));
-    if answer.is_err(){cleanup(&held);}
-    answer
+    // This direct write has no recoverable pending journal. On every
+    // unsuccessful exit, including unwinding the writer, withdraw only
+    // the exact file held here. Held itself must not have this behavior:
+    // interrupted imports deliberately keep their staged source.
+    struct DirectWrite{held:Held,complete:bool}
+    impl Drop for DirectWrite{
+        fn drop(&mut self){
+            if !self.complete{cleanup(&self.held);}
+        }
+    }
+    let mut pending=DirectWrite{held:create(store,dir,name,true)?,complete:false};
+    write(&mut pending.held)?;
+    pending.held.verify()?;
+    pending.complete=true;
+    Ok(())
 }
 
 #[cfg(test)]

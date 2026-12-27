@@ -559,6 +559,27 @@ fn job250_direct_checked_write_cleans_only_its_failure_and_never_overwrites_a_na
 }
 
 #[test]
+fn job250_direct_checked_write_withdraws_its_own_incomplete_file_on_unwind() {
+    let f=Fixture::new();
+    let store=f.store();
+    let dir=store.root().join("direct-panic");
+    store.write_new_file_in(&dir,"other",|file|file.write_all(b"complete neighbor")).unwrap();
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        store.write_new_file_in(&dir,"prompt",|file|{
+            file.write_all(b"incomplete fixture")?;
+            panic!("fixture writer unwound");
+        })
+    }));
+    assert!(result.is_err(),"the direct writer really unwound");
+    assert!(!dir.join("prompt").exists(),"the failed writer left no partial file");
+    assert_eq!(fs::read(dir.join("other")).unwrap(),b"complete neighbor");
+    // A deliberate second attempt can acquire the same exclusive name.
+    store.write_new_file_in(&dir,"prompt",|file|file.write_all(b"complete fixture")).unwrap();
+    assert_eq!(fs::read(dir.join("prompt")).unwrap(),b"complete fixture");
+    f.protected_unchanged();
+}
+
+#[test]
 fn job250_opencode_guards_are_created_and_their_windows_urls_and_policy_name_the_actual_plugin() {
     use crate::{approval::Mode,runtime::opencode_config};
     let f=Fixture::new();
