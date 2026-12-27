@@ -61,24 +61,45 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     // runtimes retain the shell request for their explicit host to consume.
     let cancelled=!cfg!(test) && s.settings_panel.update_installing && !rune::quitting();
     if cancelled {crate::quit_to_install::cancelled(s);}
-    let changed = cancelled | poll_install(s,tx) | s.settings_panel.by_hand.poll(Instant::now(), tx);
+    let changed = cancelled | poll_install(s,tx) | s.settings_panel.by_hand.poll(Instant::now(), tx)
+        | poll_restart_notice(s);
     let Some(svc) = s.settings_panel.update_service.as_ref() else {
         return changed;
     };
-    let notice=svc.take_startup_notice();
-    let told=notice.is_some();
-    if let Some(notice)=notice {
-        s.settings_panel.update_refusal=Some(notice.clone());
-        s.status=notice;
-        s.status_tone=StatusTone::Amber;
-    }
     let now = svc.state();
     if now == s.settings_panel.update {
-        return changed || told;
+        return changed;
     }
     s.settings_panel.update = now;
     true
 }
+
+// Recovery of an existing install outcome is independent of enabling new
+// updates. Finder may reopen the app without its original feed environment.
+// No update service, lock-file creation or feed is touched by this worker.
+#[cfg(any(test,target_os="macos"))]
+fn poll_restart_notice(s:&mut State)->bool{
+    let p=&mut s.settings_panel;
+    #[cfg(target_os="macos")]
+    if !p.restart_notice_started && s.send_waker.is_some(){
+        p.restart_notice_started=true;
+        if !crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && locust_core::update_exchange::packaged_app(){
+            if let Some(wake)=&s.send_waker {p.restart_notice_job.set_waker(wake.clone());}
+            p.restart_notice_job.request((),|()|locust_core::update_exchange::startup_notice());
+        }
+    }
+    #[cfg(not(target_os="macos"))]
+    {let _=p.restart_notice_started;}
+    if let Some(Some(notice))=p.restart_notice_job.take(){
+        p.update_refusal=Some(notice.clone());
+        s.status=notice;
+        s.status_tone=StatusTone::Amber;
+        return true;
+    }
+    false
+}
+#[cfg(not(any(test,target_os="macos")))]
+fn poll_restart_notice(_: &mut State)->bool{false}
 
 pub(super) fn request_install(s:&mut State){
     let p=&mut s.settings_panel;

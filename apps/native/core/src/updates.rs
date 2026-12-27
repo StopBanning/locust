@@ -706,7 +706,7 @@ pub fn this_copys_update_service(
     request_quit: RequestQuitFn,
     on_state_change: OnStateChangeFn,
 ) -> UpdateService<Box<dyn UpdaterLike>> {
-    let service=app_update_service_telling(
+    app_update_service_telling(
         feed,
         |feed| crate::mac_self_update::this_mac(feed, current_version),
         this_launch(feed, lane_file, &std::env::args().collect::<Vec<_>>(), &|name| std::env::var(name).ok()),
@@ -714,13 +714,7 @@ pub fn this_copys_update_service(
         live_mission_count,
         request_quit,
         Some(on_state_change),
-    );
-    #[cfg(any(target_os="macos",target_os="linux"))]
-    if feed.is_some() && service.supported {
-        let notice=crate::update_exchange::startup_notice();
-        service.inner.lock().unwrap_or_else(|e| e.into_inner()).startup_notice=notice;
-    }
-    service
+    )
 }
 
 /// Whether a periodic look should happen now (`periodicCheckDue` in `main/updates.ts`): never while a teammate is
@@ -1041,7 +1035,6 @@ struct ServiceInner {
     downloading: bool,
     install_requested: bool,
     install_generation: u64,
-    startup_notice: Option<String>,
 }
 
 pub struct UpdateService<U: UpdaterLike> {
@@ -1108,7 +1101,6 @@ pub fn create_update_service<U: UpdaterLike + 'static>(
         downloading: false,
         install_requested: false,
         install_generation: 0,
-        startup_notice: None,
     }));
 
     let may_install = options.supported && !options.check_only && options.package_url.is_none();
@@ -1580,10 +1572,6 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
         let mut guard=self.inner.lock().unwrap_or_else(|e|e.into_inner());
         guard.install_requested=false;
         guard.install_generation=guard.install_generation.wrapping_add(1);
-    }
-
-    pub fn take_startup_notice(&self)->Option<String>{
-        self.inner.lock().unwrap_or_else(|e|e.into_inner()).startup_notice.take()
     }
 
     pub fn install(&self) -> AppUpdateResponse {

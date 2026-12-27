@@ -7,6 +7,7 @@ use std::os::unix::{ffi::OsStrExt,fs::{MetadataExt,OpenOptionsExt},io::{AsRawFd,
 
 pub const FLAG:&str="--update-swap";
 pub const INTERRUPTED:&str="Locust's last update did not finish. Open Check for updates to try again.";
+pub const UNREADABLE:&str="Locust could not read its last update's outcome. Nothing was repeated.";
 const RECEIPT:&str=".Locust-update.outcome";
 const LOCK:&str=".Locust-update.lock";
 const STAGE:&str=".Locust-update.app";
@@ -220,31 +221,47 @@ pub fn helper_main()->io::Result<()>{
 /// Once at startup, under the same gate. If a helper is still finishing,
 /// wait briefly on the service worker, not the window. Never reuse a
 /// receipt as permission to swap or discard a directory.
-pub(crate) fn startup_notice()->Option<String>{take_notice(&running_app().ok()?)}
+pub fn packaged_app()->bool{running_app().is_ok()}
+pub fn startup_notice()->Option<String>{take_notice(&running_app().ok()?)}
 
 fn take_notice(app:&Path)->Option<String>{
     let paths=Paths::new(app).ok()?;
     match fs::symlink_metadata(&paths.receipt){
         Err(e) if e.kind()==io::ErrorKind::NotFound=>return None,
-        Err(_)=>return Some(INTERRUPTED.into()),
+        Err(_)=>return Some(UNREADABLE.into()),
         Ok(_)=>{},
     }
-    let file=OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&paths.lock).ok()?;
-    paths.validate_lease(&file).ok()?;
+    let file=match OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&paths.lock){
+        Ok(file)=>file,Err(_)=>return Some(UNREADABLE.into()),
+    };
+    if paths.validate_lease(&file).is_err(){return Some(UNREADABLE.into());}
     let until=Instant::now()+Duration::from_secs(5);
     loop{
         match file.try_lock(){
             Ok(())=>break,
             Err(std::fs::TryLockError::WouldBlock) if Instant::now()<until=>std::thread::sleep(Duration::from_millis(20)),
-            Err(_)=>return None,
+            Err(_)=>return Some(UNREADABLE.into()),
         }
     }
     let _lease=crate::shared_write::Locked::new(file);
-    let receipt=paths.read().ok()?;
+    let receipt=match paths.read(){
+        Ok(receipt)=>receipt,
+        Err(error) if error.kind()==io::ErrorKind::NotFound=>return None,
+        Err(_)=>{
+            // Keep unreadable evidence, never interpret it as a completed
+            // swap. Reserve one archive name; never overwrite either record.
+            let archive=paths.parent().join(".Locust-update.outcome.unreadable");
+            if fs::symlink_metadata(&paths.receipt).is_ok_and(|m|m.is_file())
+                && fs::symlink_metadata(&archive).is_err_and(|e|e.kind()==io::ErrorKind::NotFound){
+                let _=fs::rename(&paths.receipt,&archive).and_then(|()|paths.sync_parent());
+            }
+            return Some(UNREADABLE.into());
+        }
+    };
     let completed=receipt.phase==Phase::Opened && identity(&paths.app).ok()==Some(receipt.new);
     // Do not claim a notice was consumed if deleting it failed.
-    fs::remove_file(&paths.receipt).ok()?;
-    paths.sync_parent().ok()?;
+    if fs::remove_file(&paths.receipt).is_err(){return Some(UNREADABLE.into());}
+    let _=paths.sync_parent();
     (!completed).then(||INTERRUPTED.into())
 }
 
