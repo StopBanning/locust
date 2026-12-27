@@ -214,7 +214,9 @@ fn set_check(s: &mut State, folder: &str, ws: &str, before: &str) {
     match result {
         Ok(settings) => {
             let saved = settings.check_commands.get(ws).cloned().unwrap_or_default();
-            s.settings_panel.settings = settings;
+            // App.tsx:1764–1780: a check receipt owns its own map, not
+            // another Settings control's possibly pending choice.
+            s.settings_panel.settings.check_commands = settings.check_commands;
             s.settings_panel.check_command.replace_text(saved);
             s.settings_panel.error.clear();
         }
@@ -239,7 +241,8 @@ fn set_fixes(s: &mut State, folder: &str, ws: &str, before: Option<u32>, next: O
 
     match result {
         Ok(settings) => {
-            s.settings_panel.settings = settings;
+            // A fix-count receipt must not roll back another control.
+            s.settings_panel.settings.check_fixes = settings.check_fixes;
             s.settings_panel.error.clear();
         }
         Err(reason) => s.settings_panel.error = reason,

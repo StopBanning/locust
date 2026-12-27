@@ -167,6 +167,10 @@ fn merged(settings:&workspace_settings::WorkspaceSettings, patch:&Value)->worksp
 fn apply_patch(s:&mut State, patch:&Value){
     let settings=merged(&s.settings_panel.settings,patch);
     s.settings_panel.code_font_refresh|=settings.code_font!=s.settings_panel.settings.code_font || settings.reply_font!=s.settings_panel.settings.reply_font;
+    // App.tsx:1845–1848 updates the actual sidebar as well as its row
+    // when workspace settings are read back. Keep the live layout and
+    // the saved settings together, but never change it on unrelated patches.
+    if patch.get("layout").is_some() { s.layout_pref=settings.layout.clone(); }
     s.settings_panel.settings=settings;
 }
 

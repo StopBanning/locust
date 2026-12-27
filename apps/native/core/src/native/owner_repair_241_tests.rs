@@ -156,8 +156,17 @@ fn job241_relay_assign_owner_itself_retries_the_held_gate_from_the_admitted_rece
     NativeRelayHost.assign_owner("tm_codec",&id);
     relay.waiting();
     drop(gate);
+    // Relay::start_recipient writes its hub after assign_owner returns. Both
+    // genuine owner workers are paused, and the hub writer can now take the
+    // process-shared gate. The hub is not an ownership receipt.
+    NativeRelayHost.remember_hub("tm_codec", &id, true);
+    assert_eq!(crate::people::hub_of(&t.store(), "tm_codec").as_deref(), Some(id.as_str()));
+    assert_eq!(crate::people::owner_of(&t.store(), &id), None);
+    assert_eq!(hooks::relay_owner_receipt(&t.store(), "tm_codec"), None,
+        "the mounted witness must not finish its receipt wait at the earlier hub write");
     relay.land(); // before the original pending start can write anything
     assert_eq!(crate::people::owner_of(&t.store(),&id).as_deref(),Some("tm_codec"));
+    assert_eq!(hooks::relay_owner_receipt(&t.store(), "tm_codec").as_deref(), Some(id.as_str()));
     native.land();
     assert_eq!(ledgers(&t).len(),1);
     finished(&id);
