@@ -351,6 +351,22 @@ fn closing_the_panel_ends_its_rows_and_their_watches() {
 #[cfg(unix)]
 #[test]
 fn a_follow_up_on_this_computer_runs_claude_code_for_its_receipt() {
+    // The real CLI resolver reads the process PATH. Keep its stand-in in
+    // an exact child; a lock among this file's writers cannot isolate
+    // unrelated readers of PATH in the same test executable.
+    const CHILD: &str = "LOCUST_JOB244_CLAUDE_PATH_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let path = std::env::var_os("PATH");
+        let name = format!("{}::a_follow_up_on_this_computer_runs_claude_code_for_its_receipt", module_path!());
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::env::var_os("PATH"), path, "the receipt stand-in never changes its parent's CLI resolver");
+        return;
+    }
+
     use std::os::unix::fs::PermissionsExt;
     let (w, mut rt) = window(false);
     let bin = w.root.join("bin");
@@ -359,7 +375,7 @@ fn a_follow_up_on_this_computer_runs_claude_code_for_its_receipt() {
     std::fs::write(&claude, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\necho '{\"ok\":true}'\n").unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    // nextest runs each test in a process of its own; nothing else here reads PATH meanwhile.
+    // The exact child runs no unrelated test or callback.
     unsafe { std::env::set_var("PATH", path) };
     open_cloud(&mut rt);
     click(&mut rt, &key("more", ID));
