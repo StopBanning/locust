@@ -119,6 +119,7 @@ pub(super) struct Panel {
     pub(super) restart_notice_job: Latest<Option<String>>,
     #[cfg(any(test,target_os="macos"))]
     pub(super) restart_notice_started: bool,
+    pub(super) restart_notice: Option<String>,
     pub update_service: Option<AppUpdates>,
     /// The service of a copy with a feed, being made away from the window's thread.
     update_making: Latest<AppUpdates>,
@@ -275,6 +276,7 @@ pub(super) fn keep_update_service(from: &mut State, to: &mut State) {
     to.install_job=std::mem::take(&mut from.install_job);
     to.update_installing=from.update_installing;
     to.update_refusal=from.update_refusal.take();
+    to.restart_notice=from.restart_notice.take();
     #[cfg(any(test,target_os="macos"))]
     {
         to.restart_notice_job=std::mem::take(&mut from.restart_notice_job);

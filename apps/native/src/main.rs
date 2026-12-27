@@ -4700,6 +4700,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(rail::title_bar(s, &p, running))
         .children(restored_folders_card::card(s, &p))
         .children(backup_section::restore_notice_banner(s, &p))
+        .children(update_banner::restart_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
         .child(body)

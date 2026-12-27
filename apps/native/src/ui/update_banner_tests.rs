@@ -331,3 +331,28 @@ fn job247_a_cancelled_quit_restores_the_real_restart_button(){
     assert_eq!(quits.load(Ordering::SeqCst),2);
     assert_eq!(rt.shell_request,Some(rune::Shell::Quit));
 }
+
+
+#[test]
+fn job247_an_interrupted_update_notice_lands_once_and_can_be_dismissed(){
+    let mut rt=Box::new(window(ready_service(Arc::new(AtomicUsize::new(0)),Arc::new(AtomicUsize::new(0)))));
+    let words="Locust's last update did not finish. Open Check for updates to try again.";
+    rt.update(|s,_|{
+        s.settings_panel.restart_notice_started=true;
+        s.settings_panel.restart_notice_job.request((),move|()|Some(words.to_owned()));
+    });
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(15);
+    loop{
+        tick(&mut rt);
+        if rt.find("update-restart-notice-ok").is_some(){break;}
+        assert!(std::time::Instant::now()<deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(text_of(&rt,"update-restart-notice-words").as_deref(),Some(words));
+    let point=rt.find("update-restart-notice-ok").unwrap();
+    rt.pointer_down(point.0,point.1);rt.pointer_up(point.0,point.1);
+    tick(&mut rt);
+    assert!(rt.find("update-restart-notice-ok").is_none());
+    tick(&mut rt);
+    assert!(rt.find("update-restart-notice-ok").is_none());
+}

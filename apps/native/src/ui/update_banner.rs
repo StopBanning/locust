@@ -91,15 +91,25 @@ fn poll_restart_notice(s:&mut State)->bool{
     #[cfg(not(target_os="macos"))]
     {let _=p.restart_notice_started;}
     if let Some(Some(notice))=p.restart_notice_job.take(){
-        p.update_refusal=Some(notice.clone());
-        s.status=notice;
-        s.status_tone=StatusTone::Amber;
+        p.restart_notice=Some(notice);
         return true;
     }
     false
 }
 #[cfg(not(any(test,target_os="macos")))]
 fn poll_restart_notice(_: &mut State)->bool{false}
+
+/// Our own interrupted-restore sentence; Electron only reports updater
+/// preparation trouble while it is running. Draw once across pages and
+/// let the person acknowledge it, like the existing restore notice.
+pub(super) fn restart_notice_banner(s:&State,p:&Palette)->Option<El>{
+    let notice=s.settings_panel.restart_notice.as_ref()?;
+    let l=Look::of(p);
+    Some(row().key("update-restart-notice").role("status").live_region(rune::LiveRegion::Polite)
+        .w_full().center_y().gap(l.t.px("space-3")).px(l.t.px("space-5")).py(l.t.px("space-2"))
+        .child(text(notice.clone()).key("update-restart-notice-words").font(l.ty.body).color(l.c("amber-text")).grow(1.0).shrink().wrap())
+        .child(button(&l,"OK",Tone::Neutral,false).key("update-restart-notice-ok").on_press(|s:&mut State|s.settings_panel.restart_notice=None)))
+}
 
 pub(super) fn request_install(s:&mut State){
     let p=&mut s.settings_panel;
