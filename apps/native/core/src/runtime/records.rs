@@ -472,17 +472,23 @@ mod planted_executable_tests {
     #[test]
     fn job249_windows_search_switch_reaches_a_real_reduced_environment_child() {
         const CHILD: &str = "LOCUST_JOB249_SEARCH_SWITCH_CHILD";
-        if std::env::var_os(CHILD).is_some() {
+        let stage = std::env::var(CHILD).ok();
+        if stage.is_some() {
             assert_eq!(std::env::var("NoDefaultCurrentDirectoryInExePath").as_deref(), Ok("1"));
-            return;
+            if stage.as_deref() == Some("inner") { return; }
         }
-        assert!(cwd_search_switch(false).is_none(), "Unix startup changes nothing");
-        let (k, v) = cwd_search_switch(true).expect("Windows' switch");
-        // Exercise the actual reduced runner environment and an actual child,
-        // without mutating the test suite's global environment on Unix.
         let mut c = Command::new(std::env::current_exe().unwrap());
-        c.env(k, v).env(CHILD, "1");
-        keep_allowlisted_environment(&mut c);
+        if stage.is_none() {
+            assert!(cwd_search_switch(false).is_none(), "Unix startup changes nothing");
+            let (k, v) = cwd_search_switch(true).expect("Windows' switch");
+            c.env(k, v).env(CHILD, "outer");
+        } else {
+            // This child inherits the switch from the machine environment;
+            // it is not in the child's own spec, so the allowlist is tested.
+            c.env(CHILD, "inner");
+            keep_allowlisted_environment(&mut c);
+        }
+        // No mutation of the test suite's global environment on Unix.
         c.args(["--exact", "runtime::records::planted_executable_tests::job249_windows_search_switch_reaches_a_real_reduced_environment_child", "--nocapture"]);
         let out = c.output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
