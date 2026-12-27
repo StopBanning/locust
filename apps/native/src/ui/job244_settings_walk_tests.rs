@@ -187,7 +187,7 @@ fn job246_project_check_and_fix_receipt_reopen_and_reach_the_turn_reader(){
     std::fs::create_dir_all(&other).unwrap();
     let other_ws=workspace_settings::workspace_id_for(&other);
     workspace_settings::write_settings(&p.store,&serde_json::json!({
-        "checkCommands":{other_ws.clone():"make check"},"checkFixes":{other_ws.clone():1},
+        "checkCommands":{(other_ws.clone()):"make check"},"checkFixes":{(other_ws.clone()):1},
         "memoryMode":"off","replySize":"large"
     })).unwrap();
     let mut rt=window(&p,SettingsPageId::Workspace);
@@ -209,7 +209,11 @@ fn job246_project_check_and_fix_receipt_reopen_and_reach_the_turn_reader(){
     finish_io_test(&mut fresh.state);fresh.invalidate();settle(&mut fresh);
     assert!(!node(&fresh,"settings-check-save").focusable,"the kept command is already in the fresh editor");
     assert_eq!(node(&fresh,"settings-check-fix-3").label.as_deref(),Some("3 fixes, chosen"));
-    assert!(pane_has(&fresh,"cargo test")||fresh.state.settings_panel.check_command.text=="cargo test");
+    fn field<'a>(tree:&'a serde_json::Value)->Option<&'a serde_json::Value>{
+        if tree["key"]=="settings-check-command"{return Some(tree)}
+        tree["children"].as_array()?.iter().find_map(field)
+    }
+    assert_eq!(field(&fresh.accessibility_json()).unwrap()["value"],"cargo test");
     press(&mut fresh,"settings-check-fix-off");
     assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&ws)),None);
     assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&other_ws)),Some(1));
