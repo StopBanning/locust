@@ -187,6 +187,9 @@ fn job249_windows_held_temp_and_plain_lock_cannot_name_a_protected_file() {
     drop(opened);
     let lock = store.root().join("index.json.lock");
     fs::hard_link(&protected, &lock).unwrap();
+    let opened_alias = File::open(&lock).unwrap();
+    assert!(store.check_open_file(&opened_alias).is_err(), "opened hardlink must not acquire authority over the protected object");
+    drop(opened_alias);
     assert!(crate::shared_write::try_lock(&store, "index.json").is_err(), "existing lock hardlink must refuse");
     deny_without_effect(store.create_new_file_in(store.root(), "index.json.lock"));
     fs::remove_file(&lock).unwrap();
@@ -402,5 +405,26 @@ fn job249_windows_new_native_directory_and_leaf_have_private_security_descriptor
     private_acl(store.root());
     private_acl(&dir);
     private_acl(&dir.join("plain"));
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_dangling_file_symlink_never_creates_its_protected_target() {
+    let f = Fixture::new();
+    let store = f.store();
+    fs::create_dir_all(store.root()).unwrap();
+    let link = store.root().join("dangling.jsonl");
+    let target = f.electron.join("never_created.jsonl");
+    match std::os::windows::fs::symlink_file(&target, &link) {
+        Ok(()) => {}
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("Windows symbolic-link privilege unavailable (1314). This subcase was not run; mandatory junction tests are separate.");
+            return;
+        }
+        Err(e) => panic!("actual dangling symbolic-link fixture: {e}"),
+    }
+    deny_without_effect(store.create_new_file_in(store.root(), "dangling.jsonl"));
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(!target.exists());
     f.protected_unchanged();
 }
