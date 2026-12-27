@@ -556,3 +556,86 @@ fn job225_a_held_model_list_keeps_the_old_model_and_does_not_land_in_another_pro
     assert!(rt.find(&format!("own-model-remove-{}",new.own_id)).is_some());
     assert!(rt.find(&format!("own-model-remove-{id}")).is_none());
 }
+
+// OwnModels.tsx:124–145,148–225 (Add), 69–82 (tools), 104–116
+// (Remove): the next run's provider and model catalog must see the same
+// durable row that a brand-new Settings window does.
+#[inline(never)]
+fn job247_model_window(data: &crate::store::Store) -> (Box<Runtime<State>>, Receiver<()>) {
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("models");
+    s.data = Some(data.clone());
+    reload(&mut s);
+    finish_list_test(&mut s);
+    let (tx, rx) = mpsc::channel();
+    s.own_models.set_waker(Arc::new(move || { let _ = tx.send(()); }));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Box::new(Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (1215.0, 1500.0), Env::new(true, 1.0), fonts));
+    settle(&mut rt);
+    (rt, rx)
+}
+
+#[test]
+fn job247_add_tools_and_confirm_remove_reach_the_next_runs_provider_and_fresh_window() {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = Temp(std::env::temp_dir().join(format!("locust-job247-model-{}-{}", std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+    let data = crate::store::Store::new(root.0.join("native"), root.0.join("electron")).unwrap();
+    let (mut rt, wake) = job247_model_window(&data);
+    for (key, value) in [
+        ("own-model-name", "Fixture model"),
+        ("own-model-model", "fixture-model"),
+        ("own-model-address", "https://fixture.example.invalid/v1"),
+    ] {
+        press(&mut rt, key);
+        rt.paste(value);
+        settle(&mut rt);
+    }
+    press(&mut rt, "own-model-add");
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < until, "add receipt did not land");
+            let _ = wake.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    finish_list_test(&mut rt.state);
+    rt.invalidate(); settle(&mut rt);
+    let reader = locust_core::own_models::OwnModels::new(data.root(), Arc::new(locust_core::own_models::NoBox));
+    let [row]: [PublicOwnModel; 1] = reader.list().unwrap().try_into().unwrap();
+    assert_eq!(row.name, "Fixture model");
+    let route = locust_core::own_models::own_route_model(&row.own_id, &row.model);
+    let tools = format!("own-model-tools-{}", row.own_id);
+    let remove = format!("own-model-remove-{}", row.own_id);
+    assert!(rt.find(&tools).is_some());
+    assert_eq!(reader.catalog().unwrap()[0]["id"], route);
+    assert!(reader.provider_for(&route).unwrap().unwrap().1.tool_calls);
+    press(&mut rt, &tools);
+    assert!(reader.list().unwrap()[0].chat_only);
+    assert!(!reader.provider_for(&route).unwrap().unwrap().1.tool_calls);
+    assert_eq!(reader.catalog().unwrap()[0]["chatOnly"], true);
+    drop(rt);
+    let (mut fresh, _) = job247_model_window(&data);
+    assert_eq!(element(&fresh, &tools).help.as_deref(), Some("Chat only: its runs get no tools"));
+    // Cancel the first confirmation; it cannot remove the real provider.
+    press(&mut fresh, &remove);
+    assert_eq!(element(&fresh, &remove).label.as_deref(), Some("Remove Fixture model?"));
+    fresh.key(rune::Key::Escape.into());
+    settle(&mut fresh);
+    assert_eq!(element(&fresh, &remove).label.as_deref(), Some("Remove Fixture model"));
+    assert!(reader.provider_for(&route).unwrap().is_some());
+    press(&mut fresh, &remove);
+    fresh.state.own_models.remove_milliseconds = 400;
+    press(&mut fresh, &remove);
+    assert!(reader.list().unwrap().is_empty());
+    assert!(reader.catalog().unwrap().is_empty());
+    assert!(reader.provider_for(&route).unwrap().is_none());
+    drop(fresh);
+    let (after, _) = job247_model_window(&data);
+    assert!(after.find(&remove).is_none());
+}
