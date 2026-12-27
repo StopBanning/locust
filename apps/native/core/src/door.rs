@@ -725,7 +725,7 @@ impl Drop for Door {
 fn common_dir(folder: &Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(folder)
+        .current_dir(crate::child_paths::ordinary(folder).ok()?)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()

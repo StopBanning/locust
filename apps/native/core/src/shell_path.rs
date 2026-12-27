@@ -135,7 +135,7 @@ pub fn shell_path(
 /// Set PATH for this process at launch, before any thread starts (Electron does it at the top of main/index.ts).
 pub fn adopt_terminal_path() {
     let current = std::env::var("PATH").ok();
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::home_folder::text().unwrap_or_default();
     let shell = std::env::var("SHELL").ok();
     if let Some(path) = shell_path(std::env::consts::OS, current.as_deref(), &home, &|fallback| {
         login_shell_path(shell.as_deref(), fallback)

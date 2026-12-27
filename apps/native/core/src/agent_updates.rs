@@ -829,8 +829,9 @@ fn capture_with_input(
     if cfg!(test) {
         return Err("no process runs in a test".into());
     }
-    let mut cmd = std::process::Command::new(command);
-    cmd.args(args)
+    let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let mut cmd = crate::agent_install::install_process(command, &owned)?;
+    cmd
         .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());

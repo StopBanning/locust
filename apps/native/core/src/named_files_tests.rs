@@ -6,8 +6,24 @@ use serde_json::json;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(not(windows))]
 const REPORT: &str = "/work/scratch/toaster-review2/Codex.md";
+#[cfg(windows)]
+const REPORT: &str = r"c:\work\scratch\toaster-review2\codex.md";
+#[cfg(not(windows))]
 const NEVER_NAMED: &str = "/home/someone/.ssh/id_rsa";
+#[cfg(windows)]
+const NEVER_NAMED: &str = r"c:\home\someone\.ssh\id_rsa";
+
+// Synthetic whole paths, not paths read from the host. Electron
+// named-files.ts:40–51 accepts a drive-rooted path on Windows, normalizes
+// separators and case; the negative network/relative examples stay as-is.
+fn host_path(unix:&str)->String{
+    #[cfg(windows)]
+    return format!("c:{}",unix.replace('/',"\\"));
+    #[cfg(not(windows))]
+    unix.to_owned()
+}
 
 fn event(sequence: u64, kind: &str, payload: Value) -> Value {
     let mut payload = payload;
@@ -53,12 +69,12 @@ fn names_the_file_its_finished_step_wrote_and_the_file_it_handed_over_as_one_fil
     assert_eq!(files_named_in(&wrote()), key(REPORT));
     // A message rewritten whole names what it says at the end, not what it said before.
     let replaced = vec![
-        said(1, "<locust-file>\n/work/scratch/draft.md\n</locust-file>", false),
+        said(1, &format!("<locust-file>\n{}\n</locust-file>",host_path("/work/scratch/draft.md")), false),
         event(2, "message.delta", json!({"itemId": "msg_1", "operation": "replace", "text": format!("<locust-file>\n{REPORT}\n</locust-file>"), "final": true})),
     ];
     assert_eq!(files_named_in(&replaced), key(REPORT));
     // One spelling per file: resolved.
-    assert_eq!(named_file_key("/work/scratch/./x/../toaster-review2/Codex.md").as_deref(), Some(REPORT));
+    assert_eq!(named_file_key(&host_path("/work/scratch/./x/../toaster-review2/Codex.md")).as_deref(), Some(REPORT));
 }
 
 // case: names nothing for a step that was declined, failed, or never finished
@@ -86,10 +102,11 @@ fn does_not_read_a_shell_command_for_paths_nor_take_a_network_path_or_a_relative
     let lines = format!("{REPORT}\nsee {NEVER_NAMED}\n");
     assert_eq!(files_named_in(&[step(1, "tool.completed", &lines, Some("completed"))]), key(REPORT));
     // Nothing past 400 characters, and nothing with a control character in it.
-    let long = format!("/{}", "a".repeat(399));
+    let root=host_path("/");
+    let long = format!("{root}{}", "a".repeat(400-root.len()));
     assert!(named_file_key(&long).is_some());
     assert_eq!(named_file_key(&format!("{long}a")), None);
-    assert_eq!(named_file_key("/work/a\u{7}b.md"), None);
+    assert_eq!(named_file_key(&host_path("/work/a\u{7}b.md")), None);
     assert_eq!(named_file_key("   "), None);
 }
 
@@ -161,9 +178,18 @@ fn stops_opening_it_once_the_conversation_is_deleted() {
 
 // ---- a file handed over by a path from the folder its turn ran in (0.868) ----------------------------------------
 
+#[cfg(not(windows))]
 const FOLDER: &str = "/work/now-coding";
+#[cfg(windows)]
+const FOLDER: &str = r"c:\work\now-coding";
+#[cfg(not(windows))]
 const ELSEWHERE_FOLDER: &str = "/work/other";
+#[cfg(windows)]
+const ELSEWHERE_FOLDER: &str = r"c:\work\other";
+#[cfg(not(windows))]
 const WORKTREE_REPORT: &str = "/work/locust-wt/spotify-artist/REPORT.md";
+#[cfg(windows)]
+const WORKTREE_REPORT: &str = r"c:\work\locust-wt\spotify-artist\report.md";
 fn handed_relative() -> Vec<Value> {
     vec![said(
         1,
@@ -194,8 +220,8 @@ fn resolves_it_against_that_folder_only_never_another_one_it_knows() {
     let ledger = relative_ledger();
     // From the other folder the same words would name /work/locust-wt/... too, so ask for a file only another folder
     // resolves to.
-    let from_other = "/locust-wt/spotify-artist/REPORT.md";
-    assert!(!named_by_a_teammate(&ledger.dirs(), from_other, &[FOLDER.into(), "/work/deep/other".into()]));
+    let from_other = host_path("/locust-wt/spotify-artist/REPORT.md");
+    assert!(!named_by_a_teammate(&ledger.dirs(), &from_other, &[FOLDER.into(), host_path("/work/deep/other")]));
     // And without the folder it ran in among the known ones, nothing counts.
     assert!(!named_by_a_teammate(&ledger.dirs(), WORKTREE_REPORT, &[ELSEWHERE_FOLDER.into()]));
     assert!(!named_by_a_teammate(&ledger.dirs(), WORKTREE_REPORT, &[]));
@@ -230,18 +256,21 @@ fn named_files_cache_stops_growing_past_electron_file_limit_and_keeps_newest_and
     std::fs::create_dir_all(&dir).unwrap();
     let _cleanup = Ledger(dir.clone());
     let base = 1_700_000_000u64;
+    let old=host_path("/work/old.md");
+    let live=host_path("/work/live.md");
+    let new=host_path("/work/new.md");
     for i in 0..2_020usize {
         let target = match i {
-            0 => Some("/work/old.md"),
-            2_015 => Some("/work/live.md"),
-            2_019 => Some("/work/new.md"),
+            0 => Some(old.as_str()),
+            2_015 => Some(live.as_str()),
+            2_019 => Some(new.as_str()),
             _ => None,
         };
         write_named_ledger(&dir, i, target, i == 2_015, base + i as u64);
     }
     let dirs = vec![dir.clone()];
-    assert!(named_by_a_teammate(&dirs, "/work/new.md", &[]));
-    assert!(named_by_a_teammate(&dirs, "/work/live.md", &[]));
+    assert!(named_by_a_teammate(&dirs, &new, &[]));
+    assert!(named_by_a_teammate(&dirs, &live, &[]));
     let in_dir = lock(cache()).keys().filter(|p| p.starts_with(&dir)).count();
     assert_eq!(in_dir, 2_000, "named_files::CACHE must stop at Electron's 2,000 newest per folder");
     assert!(!lock(cache()).contains_key(&dir.join("named_00000.jsonl")));
@@ -259,17 +288,18 @@ fn a_running_turn_that_writes_a_handover_is_found_when_folder_is_past_the_limit(
         write_named_ledger(&dir, i, None, false, base + i as u64);
     }
     let dirs = vec![dir.clone()];
-    assert!(!named_by_a_teammate(&dirs, "/work/late-handover.md", &[]));
+    let late=host_path("/work/late-handover.md");
+    assert!(!named_by_a_teammate(&dirs, &late, &[]));
 
     // An older conversation gets a new running handover, bumping its mtime to the newest.
     let path = dir.join("named_00000.jsonl");
     let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-    let ev = said(3, "<locust-file>\n/work/late-handover.md\n</locust-file>", true);
+    let ev = said(3, &format!("<locust-file>\n{late}\n</locust-file>"), true);
     writeln!(f, "{}", json!({"schemaVersion": 1, "recordType": "mission.event", "event": ev})).unwrap();
     f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(base + 5_000)).unwrap();
     drop(f);
 
-    assert!(named_by_a_teammate(&dirs, "/work/late-handover.md", &[]), "live turn handover must not be dropped");
+    assert!(named_by_a_teammate(&dirs, &late, &[]), "live turn handover must not be dropped");
 }
 
 #[test]
@@ -281,19 +311,21 @@ fn job225_named_file_cache_has_a_cross_profile_limit_without_losing_any_proof() 
     let other = dir.join("other");
     std::fs::create_dir_all(&here).unwrap();
     std::fs::create_dir_all(&other).unwrap();
-    let path = write_named_ledger(&here, 1, Some("/work/own-proof.md"), false, 1_700_000_000);
-    let remote = write_named_ledger(&other, 2, Some("/work/remote-proof.md"), false, 1_700_000_000);
+    let own=host_path("/work/own-proof.md");
+    let remote_name=host_path("/work/remote-proof.md");
+    let path = write_named_ledger(&here, 1, Some(&own), false, 1_700_000_000);
+    let remote = write_named_ledger(&other, 2, Some(&remote_name), false, 1_700_000_000);
     let entry = read_entry(&path, (0, 0));
     let remote_entry = read_entry(&remote, (0, 0));
     let mut held = HashMap::new();
     keep_entry(&mut held, remote.clone(), remote_entry, std::slice::from_ref(&other), 1);
     keep_entry(&mut held, path.clone(), entry.clone(), std::slice::from_ref(&here), 1);
     assert_eq!(held.len(), 1);
-    assert!(held.get(&path).unwrap().named.contains(&named_file_key("/work/own-proof.md").unwrap()));
+    assert!(held.get(&path).unwrap().named.contains(&named_file_key(&own).unwrap()));
     let another = here.join("another.jsonl");
     keep_entry(&mut held, another, entry, std::slice::from_ref(&here), 1);
     assert_eq!(held.len(), 1);
     // Eviction is only of the memo. The same real read still proves a file in either profile.
-    assert!(named_by_a_teammate(&[other], "/work/remote-proof.md", &[]));
-    assert!(named_by_a_teammate(&[here], "/work/own-proof.md", &[]));
+    assert!(named_by_a_teammate(&[other], &remote_name, &[]));
+    assert!(named_by_a_teammate(&[here], &own, &[]));
 }

@@ -198,6 +198,7 @@ pub mod folder_line;
 pub mod github_account;
 pub mod github_issues;
 pub mod home_cover;
+pub mod home_folder;
 pub mod cover_script;
 pub mod home_team_state;
 pub mod home_order;
@@ -519,6 +520,7 @@ pub mod buddy_moves;
 pub mod teammate_tooltip;
 
 pub mod git_quiet;
+pub mod child_paths;
 pub mod git_reads;
 
 pub mod face_status;

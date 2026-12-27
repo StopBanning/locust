@@ -919,6 +919,103 @@ mod interrupted_imports {
         assert_eq!(fs::read(&visible[0]).unwrap(), first);
     }
 
+    // The journal and exact staged bytes survive a native no-replace
+    // move whose target appeared after validation. Neither the other file
+    // nor the first published turn belongs to this rejected move.
+    #[cfg(windows)]
+    #[test]
+    fn job250_windows_interrupted_import_never_replaces_a_target_that_arrived_at_publish() {
+        let tmp=TempRoot::new("target-at-publish");
+        let mut old=spawn(KILLED,&tmp.0,"killed");
+        wait_for(&tmp.0.join("published.ready"));
+        let (store,places,session)=inputs(&tmp.0);
+        old.0.kill().unwrap();
+        assert!(!old.0.wait().unwrap().success());
+        let visible=missions(&store);
+        assert_eq!(visible.len(),1);
+        let first=fs::read(&visible[0]).unwrap();
+        let receipt=store.seeded_json("terminal-imports.json",json!({})).unwrap();
+        let missing=receipt[SESSION]["pending"]["turns"][1]["mission"].as_str().unwrap();
+        let stage=store.ledger_dir().unwrap().join(format!(".{missing}.tmp"));
+        let staged=fs::read(&stage).unwrap();
+        let final_path=store.write_path(missing).unwrap();
+        let planted=final_path.clone();
+        crate::store_windows::before_publish_for_test(move||{
+            fs::write(planted,b"another fixture's file").unwrap();
+        });
+        let refused=import_session(&store,&places,&session,Some(&|_|panic!("pending import must not read source")));
+        assert!(refused.unwrap_err().contains("nothing was imported again"));
+        assert_eq!(fs::read(&final_path).unwrap(),b"another fixture's file");
+        assert_eq!(fs::read(&stage).unwrap(),staged);
+        assert_eq!(fs::read(&visible[0]).unwrap(),first);
+        assert_eq!(store.seeded_json("terminal-imports.json",json!({})).unwrap(),receipt);
+        // The test owner withdraws the other file, not the importer. The
+        // same durable pending IDs can now complete without another read.
+        fs::remove_file(&final_path).unwrap();
+        let recovered=import_session(&store,&places,&session,Some(&|_|panic!("recovery must not start again"))).unwrap();
+        assert_eq!(recovered.mission_id,missing);
+        assert_eq!(missions(&store).len(),2);
+        assert_eq!(fs::read(final_path).unwrap(),staged);
+        assert_eq!(fs::read(&visible[0]).unwrap(),first);
+        assert!(!stage.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job250_windows_import_rechecks_the_stage_at_the_publication_open() {
+        let tmp=TempRoot::new("stage-at-open");
+        let mut old=spawn(KILLED,&tmp.0,"killed");
+        wait_for(&tmp.0.join("published.ready"));
+        let (store,places,session)=inputs(&tmp.0);
+        old.0.kill().unwrap();
+        assert!(!old.0.wait().unwrap().success());
+        let visible=missions(&store);
+        assert_eq!(visible.len(),1);
+        let first=fs::read(&visible[0]).unwrap();
+        let receipt=store.seeded_json("terminal-imports.json",json!({})).unwrap();
+        let missing=receipt[SESSION]["pending"]["turns"][1]["mission"].as_str().unwrap();
+        let stage=store.ledger_dir().unwrap().join(format!(".{missing}.tmp"));
+        let final_path=store.write_path(missing).unwrap();
+        let mut changed=fs::read(&stage).unwrap();
+        changed.extend_from_slice(b"\n");
+        let planted=stage.clone();
+        let bytes=changed.clone();
+        crate::store_windows::before_import_source_for_test(format!(".{missing}.tmp"),move||fs::write(planted,bytes).unwrap());
+        let refused=import_session(&store,&places,&session,Some(&|_|panic!("pending import must not read source")));
+        assert!(refused.unwrap_err().contains("nothing was imported again"));
+        assert!(!final_path.exists());
+        assert_eq!(fs::read(stage).unwrap(),changed);
+        assert_eq!(fs::read(&visible[0]).unwrap(),first);
+        assert_eq!(store.seeded_json("terminal-imports.json",json!({})).unwrap(),receipt);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job250_windows_import_checks_no_replace_at_the_publication_open() {
+        let tmp=TempRoot::new("target-at-open");
+        let mut old=spawn(KILLED,&tmp.0,"killed");
+        wait_for(&tmp.0.join("published.ready"));
+        let (store,places,session)=inputs(&tmp.0);
+        old.0.kill().unwrap();
+        assert!(!old.0.wait().unwrap().success());
+        let visible=missions(&store);
+        assert_eq!(visible.len(),1);
+        let first=fs::read(&visible[0]).unwrap();
+        let receipt=store.seeded_json("terminal-imports.json",json!({})).unwrap();
+        let missing=receipt[SESSION]["pending"]["turns"][1]["mission"].as_str().unwrap();
+        let stage=store.ledger_dir().unwrap().join(format!(".{missing}.tmp"));
+        let staged=fs::read(&stage).unwrap();
+        let final_path=store.write_path(missing).unwrap();
+        let planted=final_path.clone();
+        crate::store_windows::before_import_source_for_test(format!(".{missing}.tmp"),move||fs::write(planted,b"another fixture's file").unwrap());
+        let refused=import_session(&store,&places,&session,Some(&|_|panic!("pending import must not read source")));
+        assert!(refused.unwrap_err().contains("nothing was imported again"));
+        assert_eq!(fs::read(final_path).unwrap(),b"another fixture's file");
+        assert_eq!(fs::read(stage).unwrap(),staged);
+        assert_eq!(fs::read(&visible[0]).unwrap(),first);
+        assert_eq!(store.seeded_json("terminal-imports.json",json!({})).unwrap(),receipt);
+    }
+
     #[test]
     fn opening_the_import_list_finishes_the_interrupted_conversation_without_the_provider() {
         struct NoProvider;

@@ -36,7 +36,7 @@ impl Drop for Temp {
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(cwd).output().expect("git");
+    let out = Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().expect("git");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
@@ -111,7 +111,7 @@ fn teleporting<'a>(w: &'a World, runs: &'a RefCell<Vec<PseudoTerminalRun>>, opti
             return PseudoTerminalResult::Ok { drawn };
         }
         let place = w.worktree();
-        let place_s = place.to_string_lossy().into_owned();
+        let place_s=crate::child_paths::text(&place).unwrap();
         git(&w.repo.0, &["worktree", "add", "-q", "-b", &format!("worktree-{}", w.name), &place_s]);
         git(&w.repo.0, &["worktree", "lock", &place_s]);
         if options.change {

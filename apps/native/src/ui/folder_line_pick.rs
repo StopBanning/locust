@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Called each frame: true when it changed what the window shows.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = locust_core::home_folder::path();
     let Some(named) = locust_core::folder_line::named_folder(&s.draft.text, home.as_deref()) else {
         s.folder_line_tried = None;
         return false;

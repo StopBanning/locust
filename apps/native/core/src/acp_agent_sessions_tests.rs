@@ -1,6 +1,18 @@
 //! Editor protocol cases from packages/cli/test/an-editor-can-talk-to-a-locust-teammate.test.ts.
 use super::*;
 
+// The real ACP admission requires an absolute cwd in the host's syntax
+// (packages/cli/src/acp.ts:89). These are synthetic non-created paths:
+// the Door stand-in returns this exact string.
+#[cfg(not(windows))]
+const WORKSPACE:&str="/work/app";
+#[cfg(windows)]
+const WORKSPACE:&str=r"C:\work\app";
+#[cfg(not(windows))]
+const SHORT_WORKSPACE:&str="/w";
+#[cfg(windows)]
+const SHORT_WORKSPACE:&str=r"C:\w";
+
 struct Door {
     calls: Mutex<Vec<(String, Value)>>,
     replies: Mutex<Vec<Value>>,
@@ -104,7 +116,7 @@ fn names(d: &Arc<Door>) -> Vec<String> {
 
 fn open(a: &Arc<AcpAgent>, sent: &Arc<Mutex<Vec<Value>>>) -> String {
     a.accept(&rpc(1, "initialize", json!({"protocolVersion": 1})));
-    a.accept(&rpc(2, "session/new", json!({"cwd": "/work/app", "mcpServers": []})));
+    a.accept(&rpc(2, "session/new", json!({"cwd": WORKSPACE, "mcpServers": []})));
     answer(sent, 2)["result"]["sessionId"].as_str().unwrap().to_owned()
 }
 
@@ -119,7 +131,7 @@ fn offers_text_only_no_editor_files_or_terminal_and_starts_nothing_during_setup(
     assert_eq!(init["agentCapabilities"]["promptCapabilities"], json!({"image": false, "audio": false, "embeddedContext": false}));
     assert_eq!(init["agentCapabilities"]["loadSession"], false);
     assert_eq!(init["agentInfo"]["name"], "locust");
-    a.accept(&rpc(2, "session/new", json!({"cwd": "/work/app", "mcpServers": []})));
+    a.accept(&rpc(2, "session/new", json!({"cwd": WORKSPACE, "mcpServers": []})));
     assert!(answer(&sent, 2)["result"]["sessionId"].is_string());
     assert_eq!(names(&d), vec!["list_teammates", "cli/open"], "setting up started nothing");
     a.accept(&rpc(3, "fs/read_text_file", json!({})));
@@ -145,7 +157,7 @@ fn selects_a_teammate_by_flag_or_config_option_before_sending() {
     answer(&sent, 5);
     let calls = d.calls.lock().unwrap().clone();
     let selected = calls.iter().rev().find(|(n, _)| n == "cli/open").unwrap();
-    assert_eq!((selected.1["teammate"].as_str(), selected.1["cwd"].as_str()), (Some("tm_codec"), Some("/work/app")));
+    assert_eq!((selected.1["teammate"].as_str(), selected.1["cwd"].as_str()), (Some("tm_codec"), Some(WORKSPACE)));
     let started = calls.iter().find(|(n, _)| n == "cli/prompt").unwrap();
     assert_eq!(started.1["sessionId"], "fake-2");
     a.accept(&rpc(6, "session/set_config_option", json!({"sessionId": session, "configId": "teammate", "value": "tm_pip"})));
@@ -227,7 +239,7 @@ fn rejects_files_editor_mcp_programs_and_unknown_sessions_before_starting() {
     let d = door(vec![ok("Done.", json!({"status": "done"}))]);
     let (a, sent) = agent(&d, None);
     let session = open(&a, &sent);
-    a.accept(&rpc(3, "session/new", json!({"cwd": "/work/app", "mcpServers": [{"name": "x"}]})));
+    a.accept(&rpc(3, "session/new", json!({"cwd": WORKSPACE, "mcpServers": [{"name": "x"}]})));
     assert!(answer(&sent, 3)["error"]["message"].as_str().unwrap().starts_with("Use an absolute cwd and an empty mcpServers list."));
     a.accept(&rpc(4, "session/new", json!({"cwd": "relative/path", "mcpServers": []})));
     assert!(answer(&sent, 4)["error"].is_object());
@@ -249,7 +261,7 @@ fn rejects_malformed_json_and_methods_without_sending_hidden_turns() {
     assert_eq!(sent.lock().unwrap()[0]["error"]["code"], -32700);
     a.accept(&json!({"jsonrpc": "1.0", "id": 1, "method": "initialize"}).to_string());
     assert_eq!(sent.lock().unwrap()[1]["error"]["message"], "Use a JSON-RPC 2.0 object.");
-    a.accept(&rpc(2, "session/new", json!({"cwd": "/w", "mcpServers": []})));
+    a.accept(&rpc(2, "session/new", json!({"cwd": SHORT_WORKSPACE, "mcpServers": []})));
     assert_eq!(answer(&sent, 2)["error"]["message"], "Initialize this ACP connection before creating a session.");
     a.accept(&rpc(3, "initialize", json!({"protocolVersion": 2})));
     assert_eq!(answer(&sent, 3)["error"]["message"], "Locust speaks Agent Client Protocol version 1. Update the editor\u{2019}s ACP client.");
@@ -406,7 +418,7 @@ fn speaks_newline_framed_json_on_real_stdio_and_stops_its_turn_on_eof() {
     };
     writeln!(in_write, "{}", rpc(1, "initialize", json!({"protocolVersion": 1}))).unwrap();
     assert_eq!(recv(1)["result"]["protocolVersion"], 1);
-    writeln!(in_write, "{}", rpc(2, "session/new", json!({"cwd":"/work/app","mcpServers":[]}))).unwrap();
+    writeln!(in_write, "{}", rpc(2, "session/new", json!({"cwd":WORKSPACE,"mcpServers":[]}))).unwrap();
     let session = recv(2)["result"]["sessionId"].as_str().unwrap().to_owned();
     writeln!(in_write, "{}", rpc(3, "session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":"Wait"}]}))).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -448,7 +460,7 @@ fn grant_first_then_an_editor_can_answer_only_its_own_edit_once() {
             Ok(vec![CliTeammate { id: "tm_codec".into(), name: "Codec".into(), runtime: Some("codex".into()),
                 model: Some("gpt-6".into()), runs_in: "ask".into() }])
         }
-        fn workspace(&self) -> Option<String> { Some("/work/app".into()) }
+        fn workspace(&self) -> Option<String> { Some(WORKSPACE.into()) }
         fn start(&self, request: CliStart, update: CliSink) -> Result<CliBegun, String> {
             assert_eq!(request.mode, "ask");
             assert_eq!(request.teammate_id, "tm_codec");
@@ -465,7 +477,7 @@ fn grant_first_then_an_editor_can_answer_only_its_own_edit_once() {
             let own = CliCard { approval_id: format!("{mission_id}-edit"), mission_id: mission_id.clone(),
                 run_id: mission_id.replace("mission-", "run-"), kind: "file-change".into(),
                 summary: "Review generated note".into(), detail: "notes.txt".into(),
-                cwd: Some("/work/app".into()), answer_in: None };
+                cwd: Some(WORKSPACE.into()), answer_in: None };
             let foreign = CliCard { approval_id: "foreign-edit".into(), mission_id: "foreign".into(), ..own.clone() };
             vec![foreign, own]
         }
@@ -656,7 +668,7 @@ fn keepalive_keeps_beating_remaining_sessions_after_a_panicking_beat() {
     let a = Arc::new(AcpAgent::new(client, out, None).quick());
 
     let _s1 = open(&a, &sent);
-    a.accept(&rpc(3, "session/new", json!({"cwd": "/work/app", "mcpServers": []})));
+    a.accept(&rpc(3, "session/new", json!({"cwd": WORKSPACE, "mcpServers": []})));
     let _s2 = answer(&sent, 3)["result"]["sessionId"].as_str().unwrap().to_owned();
 
     // One direct keepalive pass must catch the panic on the first session and still beat the second.

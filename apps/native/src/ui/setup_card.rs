@@ -27,9 +27,7 @@ fn home_dir() -> std::path::PathBuf {
 
 #[cfg(not(test))]
 fn home_dir() -> std::path::PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(std::path::PathBuf::from)
+    locust_core::home_folder::path()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 

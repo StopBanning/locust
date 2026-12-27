@@ -83,7 +83,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 fn folder_caution(folder: &Path) -> Option<String> {
     let real = |value: String| Path::new(&value).canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or(value);
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().map(real);
+    let home = crate::home_folder::text().map(real);
     let system = std::env::var("SystemRoot").ok().map(real);
     crate::thread_view::folder_caution(&folder.to_string_lossy(), home.as_deref(), cfg!(windows), system.as_deref())
 }

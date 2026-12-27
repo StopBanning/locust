@@ -125,7 +125,11 @@ pub(crate) fn open_beneath(dir: &File, path: &Path) -> std::io::Result<File> {
     }
     Ok(held)
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn open_beneath(dir: &File, path: &Path) -> std::io::Result<File> {
+    crate::store_windows::open_preview_beneath(dir, path)
+}
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn open_beneath(_dir: &File, _path: &Path) -> std::io::Result<File> {
     Err(std::io::Error::other(
         "Page previews are unavailable on this platform.",
@@ -147,8 +151,12 @@ impl Pages {
         if relative.components().any(|c| !matches!(c, Component::Normal(_))) {
             return Err("That page is outside the folder your teammates work in, so Locust will not open it.".into());
         }
+        #[cfg(not(windows))]
         let base = open_beneath(&File::open("/").map_err(|_| "No conversation folder.")?,
             canonical.strip_prefix("/").map_err(|_| "No conversation folder.")?)
+            .map_err(|_| "No conversation folder.")?;
+        #[cfg(windows)]
+        let base = crate::store_windows::open_preview_root(&canonical)
             .map_err(|_| "No conversation folder.")?;
         let mut relative = relative.to_path_buf();
         if let Err(why) = open_beneath(&base, &relative) {
@@ -291,6 +299,10 @@ fn open_refusal(why: std::io::Error) -> Response {
         // ENOTDIR includes a non-final symlink opened with O_DIRECTORY|O_NOFOLLOW.
         return refused(403, "Outside the page's folder.");
     }
+    #[cfg(windows)]
+    if why.kind() != std::io::ErrorKind::NotFound {
+        return refused(403, "Outside the page's folder.");
+    }
     let _ = why;
     refused(404, "Not found.")
 }
@@ -355,7 +367,9 @@ impl Root {
             let Ok(held) = self.directory.metadata() else { return false; };
             now.is_dir() && now.dev() == held.dev() && now.ino() == held.ino()
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        { crate::store_windows::preview_root_matches(&self.path, &self.directory) }
+        #[cfg(not(any(unix, windows)))]
         { false }
     }
 }

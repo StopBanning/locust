@@ -89,9 +89,7 @@ pub struct SessionPlaces {
 impl SessionPlaces {
     /// Real user home folders for the live window launch. Never called in tests.
     pub fn from_env() -> Option<Self> {
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)?;
+        let home = crate::home_folder::path()?;
         let claude_home = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -1716,14 +1714,12 @@ pub fn import_session_with_id(
 
         let dir = store.ledger_dir().map_err(|e| e.to_string())?;
         let pending = format!(".{mission_id}.tmp");
-        let mut f = store
-            .create_new_file_in(&dir, &pending)
-            .map_err(|e| e.to_string())?;
-        for record in records {
-            writeln!(f, "{record}").map_err(|e| e.to_string())?;
-        }
-        f.sync_all().map_err(|e| e.to_string())?;
-        drop(f);
+        store.write_new_file_in(&dir, &pending, |file| {
+            for record in records {
+                writeln!(file, "{record}")?;
+            }
+            file.sync_all()
+        }).map_err(|e|e.to_string())?;
         let sha = transaction::digest_file(store, &dir.join(&pending))?;
         staged.push(transaction::StagedTurn { mission: mission_id.clone(), digest: sha });
         last_finished = exchange.finished;

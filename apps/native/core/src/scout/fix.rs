@@ -30,7 +30,7 @@ pub fn scout_fix_root_from(home: Option<&Path>, env_val: Option<&str>) -> PathBu
 /// Where fixes are prepared: `~/.locust/scout-fixes`, or `LOCUST_SCOUT_FIX_ROOT` for a drive's own profile.
 pub fn scout_fix_root() -> PathBuf {
     let env_val = std::env::var(SCOUT_FIX_ROOT_ENV).ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::home_folder::path();
     scout_fix_root_from(home.as_deref(), env_val.as_deref())
 }
 
@@ -159,7 +159,7 @@ pub fn default_fix_git(args: &[&str], cwd: &Path) -> Result<String, String> {
     let (lock_key, lock_value) = crate::git_quiet::NO_OPTIONAL_LOCKS;
     let out = Command::new("git")
         .args(args)
-        .current_dir(cwd)
+        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env(lock_key, lock_value)
         .output()

@@ -1113,7 +1113,7 @@ impl TranscriptReader {
 
     /// The person's own homes, as the terminal that ran the session used them.
     pub fn from_env() -> Self {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = crate::home_folder::path();
         let codex = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".codex")));
         Self::new(home.map(|h| h.join(".claude")), codex)
     }

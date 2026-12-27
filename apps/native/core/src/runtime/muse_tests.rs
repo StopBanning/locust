@@ -474,7 +474,7 @@ fn muse_prompt_is_unique_native_owned_and_preserves_launch_environment() {
         crate::runtime::muse::prepare_prompt_file(&mut Command::new("muse"), "second", &store)
             .unwrap();
     assert_ne!(first, second);
-    assert!(first.starts_with(temp.0.join("native")));
+    assert!(first.canonicalize().unwrap().starts_with(temp.0.join("native").canonicalize().unwrap()));
     assert_eq!(std::fs::read_to_string(&first).unwrap(), "private prompt");
     assert!(c.get_args().any(|a| a == first.as_os_str()));
     assert!(

@@ -109,7 +109,7 @@ pub fn on_this_computer(store: &crate::store::Store) -> CloudTaskService<'static
     let git = |args: &[&str], cwd: &Path| {
         let out = std::process::Command::new("git")
             .args(args)
-            .current_dir(cwd)
+            .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
             .output()
             .map_err(|e| e.to_string())?;
         Ok(Ran::new(

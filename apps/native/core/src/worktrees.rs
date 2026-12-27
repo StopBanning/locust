@@ -104,13 +104,15 @@ fn windows_git_spelling(text: &str) -> String {
     slashed
 }
 
-fn git_path_argument(path: &Path) -> String {
-    git_path_argument_for_platform(path, cfg!(windows))
+fn git_path_argument(path: &Path) -> Result<String,String> {
+    let ordinary=crate::child_paths::text(path).map_err(|e|e.to_string())?;
+    Ok(if cfg!(windows){ordinary.replace('\\',"/")}else{ordinary})
 }
 
+#[cfg(test)]
 fn git_path_argument_for_platform(path: &Path, windows: bool) -> String {
     let text=path.to_string_lossy();
-    if windows { windows_git_spelling(&text) } else { text.into_owned() }
+    if windows {crate::child_paths::ordinary_windows(&text).unwrap().replace('\\',"/")}else{text.into_owned()}
 }
 
 /// parseWorktreeList: only the trees Locust made under the folder, out of `git worktree list --porcelain`.
@@ -293,7 +295,7 @@ pub fn run_git_with(program: &str, args: &[&str], cwd: &Path, limit: Duration) -
         .args(OWN_GIT_CONFIG)
         .args(args)
         .env(lock_key, lock_value)
-        .current_dir(cwd)
+        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|fail(e.to_string()))?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -581,7 +583,7 @@ impl Manager {
         if !missing.trim().is_empty() {
             return Err("This teammate's own branch was left half-made, and Locust could not finish it. Remove it on the Worktrees screen and it will be made again.".into());
         }
-        self.git(&["worktree", "unlock", &git_path_argument(path)], &self.root).map(|_| ())
+        self.git(&["worktree", "unlock", &git_path_argument(path)?], &self.root).map(|_| ())
     }
 
     fn locked_initializing(admin: &Path) -> bool {
@@ -606,6 +608,7 @@ impl Manager {
         if !ready.repository {
             return Err(ready.reason.unwrap_or_else(|| "Own copies are not available in this folder.".into()));
         }
+        let path_text=git_path_argument(&path)?;
         std::fs::create_dir_all(self.root.join(&self.trees)).map_err(|e| e.to_string())?;
         self.exclude_locust_directory()?;
         let named = branch_name_for(name, Some(teammate_id));
@@ -615,7 +618,6 @@ impl Manager {
             .unwrap_or_default();
         let branch = if checked_out.contains(&named) { distinct_branch_name_for(name, teammate_id) } else { named };
         let branch_exists = self.git(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")], &self.root).is_ok();
-        let path_text = git_path_argument(&path);
         let args = worktree_add_args(&path_text, &branch, branch_exists, from.unwrap_or("HEAD"))?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         if let Err(error) = run_git_with(&self.git_program, &args, &self.root, self.checkout_timeout) {
@@ -655,7 +657,7 @@ impl Manager {
     pub fn remove(&self, teammate_id: &str, discard: Option<&[String]>) -> Result<(), String> {
         let path = self.tree_path(teammate_id)?;
         let changes = changed_paths_of(&self.git(&["status", "--porcelain", "--untracked-files=all"], &path)?);
-        let path_text = git_path_argument(&path);
+        let path_text = git_path_argument(&path)?;
         if changes.is_empty() {
             return self.git(&["worktree", "remove", &path_text], &self.root).map(|_| ());
         }

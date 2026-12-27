@@ -6,6 +6,9 @@ use super::*;
 use crate::approval_rules::{ApprovalRuleDraft, RuleEffect, RuleKind};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+const FOLDER: &str = "C:/work/shop";
+#[cfg(not(windows))]
 const FOLDER: &str = "/work/shop";
 const SENTENCE: &str = "Any teammate may not run commands starting \"git push\" in shop.";
 

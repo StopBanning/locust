@@ -191,9 +191,7 @@ impl CursorDefaultModel {
 }
 
 fn home_cursor_cli_config() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| PathBuf::from(h).join(".cursor").join("cli-config.json"))
+    crate::home_folder::path().map(|h| h.join(".cursor").join("cli-config.json"))
 }
 
 fn shared_default_model(store_root: &std::path::Path) -> Option<&'static CursorDefaultModel> {

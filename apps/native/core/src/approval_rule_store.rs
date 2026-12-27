@@ -305,6 +305,31 @@ mod tests {
         }
     }
 
+    // Electron approval-rule-store.ts:49–59 validates the folder's
+    // absolute scope before writing. Windows also needs a drive/UNC
+    // address, not a path rooted on whichever drive happens to be current.
+    #[test]
+    fn job250_saved_rule_keeps_its_actual_absolute_folder_and_refuses_an_ambiguous_scope() {
+        let (dir,store)=fixture();
+        let folder=dir.0.join("workspace");
+        fs::create_dir(&folder).unwrap();
+        let folder=folder.canonicalize().unwrap().to_string_lossy().into_owned();
+        let mut rule=draft(RuleEffect::Allow,RuleKind::Command,"git status",Some("tm_fixture"));
+        rule.folder=Some(folder.clone());
+        let kept=add(&store,rule).unwrap();
+        assert_eq!(kept.folder.as_deref(),Some(folder.as_str()));
+        assert_eq!(list(&store).unwrap(),vec![kept]);
+        let before=fs::read(store.root().join(FILE_NAME)).unwrap();
+        let ambiguous=if cfg!(windows) {"/workspace"} else {"workspace"};
+        for path in [ambiguous,"C:workspace"] {
+            let mut rule=draft(RuleEffect::Deny,RuleKind::Command,"git status",Some("tm_fixture"));
+            rule.folder=Some(path.into());
+            assert_eq!(add(&store,rule).unwrap_err(),"That rule could not be saved.");
+            assert_eq!(fs::read(store.root().join(FILE_NAME)).unwrap(),before);
+        }
+        assert!(!store.electron().join(FILE_NAME).exists());
+    }
+
     /// Built from pieces so this file holds no key-shaped literal (0.870).
     fn anthropic_key() -> String {
         ["sk", "ant", "api03", "Zq9xR2mT7vLp4WcN8bYd3KfH6sJ1gQe5"].join("-")

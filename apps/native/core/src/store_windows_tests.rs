@@ -536,3 +536,115 @@ fn job249_windows_legacy_generic_create_and_reseed_remain_refused_without_effect
     assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
     assert_eq!(fs::read(source).unwrap(), value.to_string().as_bytes());
 }
+
+#[test]
+fn job250_direct_checked_write_cleans_only_its_failure_and_never_overwrites_a_name() {
+    let f=Fixture::new();
+    let store=f.store();
+    let dir=store.root().join("direct");
+    let failed=store.write_new_file_in(&dir,"prompt",|file|{
+        file.write_all(b"incomplete fixture")?;
+        Err(io::Error::other("fixture write failed"))
+    });
+    assert!(failed.is_err());
+    assert!(!dir.join("prompt").exists(),"only the held incomplete source may be cleaned");
+    store.write_new_file_in(&dir,"prompt",|file|file.write_all(b"complete fixture")).unwrap();
+    assert!(store.write_new_file_in(&dir,"prompt",|_|panic!("exclusive create must refuse before write")).is_err());
+    assert_eq!(fs::read(dir.join("prompt")).unwrap(),b"complete fixture");
+    let wrong=store.root().join("wrong");
+    junction(&wrong,&f.electron);
+    assert!(store.write_new_file_in(&wrong,"prompt",|_|panic!("no protected write")).is_err());
+    fs::remove_dir(&wrong).unwrap();
+    f.protected_unchanged();
+}
+
+#[test]
+fn job250_direct_checked_write_withdraws_its_own_incomplete_file_on_unwind() {
+    let f=Fixture::new();
+    let store=f.store();
+    let dir=store.root().join("direct-panic");
+    store.write_new_file_in(&dir,"other",|file|file.write_all(b"complete neighbor")).unwrap();
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        store.write_new_file_in(&dir,"prompt",|file|{
+            file.write_all(b"incomplete fixture")?;
+            panic!("fixture writer unwound");
+        })
+    }));
+    assert!(result.is_err(),"the direct writer really unwound");
+    assert!(!dir.join("prompt").exists(),"the failed writer left no partial file");
+    assert_eq!(fs::read(dir.join("other")).unwrap(),b"complete neighbor");
+    // A deliberate second attempt can acquire the same exclusive name.
+    store.write_new_file_in(&dir,"prompt",|file|file.write_all(b"complete fixture")).unwrap();
+    assert_eq!(fs::read(dir.join("prompt")).unwrap(),b"complete fixture");
+    f.protected_unchanged();
+}
+
+#[test]
+fn job250_opencode_guards_are_created_and_their_windows_urls_and_policy_name_the_actual_plugin() {
+    use crate::{approval::Mode,runtime::opencode_config};
+    let f=Fixture::new();
+    let store=f.store();
+    for v2 in [false,true] {
+        // Configure the launch command but do not launch anything.
+        let mut command=std::process::Command::new("fixture");
+        let plugin=opencode_config::configure(&mut command,Mode::Ask,&store,v2).unwrap();
+        let uri=opencode_config::file_url(&plugin);
+        assert!(uri.starts_with("file:///"),"local drive file URL");
+        assert!(!uri.contains("%5C"),"not a percent-encoded verbatim prefix");
+        let decoded=url::Url::parse(&uri).unwrap().to_file_path().unwrap();
+        assert_eq!(decoded.canonicalize().unwrap(),plugin.canonicalize().unwrap());
+        assert!(decoded.canonicalize().unwrap().starts_with(store.root()));
+        let dir=if v2 { plugin.as_path() } else { plugin.parent().unwrap() };
+        assert!(fs::read_to_string(dir.join("guard.mjs")).unwrap().contains("stoppedBecause"));
+        assert!(fs::read_to_string(dir.join("index.js")).unwrap().contains("./guard.mjs"));
+        assert!(dir.join("config").join(".keep").is_file());
+        if v2 { opencode_config::finish_v2(&mut command); }
+        let raw=command.get_envs().find(|(k,_)|*k=="OPENCODE_CONFIG_CONTENT").unwrap().1.unwrap().to_str().unwrap();
+        let conf:serde_json::Value=serde_json::from_str(raw).unwrap();
+        if v2 {
+            assert_eq!(conf["plugins"],json!([uri]));
+            assert!(conf["policies"].as_array().unwrap().iter().any(|p|p["resource"]==format!("plugin:{}",decoded.display())&&p["effect"]=="allow"));
+            let got=command.get_envs().find(|(k,_)|*k=="OPENCODE_CONFIG_DIR").unwrap().1.unwrap();
+            assert_eq!(Path::new(got).canonicalize().unwrap(),dir.join("config").canonicalize().unwrap());
+        } else {
+            assert_eq!(conf["plugin"],json!([uri]));
+        }
+    }
+    f.protected_unchanged();
+}
+
+/// Page preview has its own read capability, not Store's write authority.
+/// Run on a real local NTFS volume with the same mandatory junction helper.
+#[test]
+fn job250_windows_page_reads_only_ordinary_members_of_its_held_folder() {
+    let f=Fixture::new();
+    let folder=f.root.join("sample-work");
+    let site=folder.join("site");
+    fs::create_dir_all(site.join("nested")).unwrap();
+    fs::write(site.join("index.html"),b"<h1>Sample page</h1>").unwrap();
+    fs::write(site.join("nested/index.html"),b"<h1>Nested</h1>").unwrap();
+    fs::write(site.join("color.css"),b"body{}").unwrap();
+    fs::write(folder.join("outside.txt"),b"outside the page").unwrap();
+    fs::write(site.join(".env"),b"made up hidden material").unwrap();
+    junction(&site.join("escape"),&f.electron);
+    fs::hard_link(f.codex.join("kept"),site.join("ordinary.txt")).unwrap();
+    fs::write(site.join("color.css:alternate"),b"not the ordinary stream").unwrap();
+    let mut pages=crate::page_preview::Pages::default();
+    let url=pages.url_for(&site.join("index.html"),Some(&folder)).expect("the chosen local NTFS folder can open its ordinary page");
+    let read=|name:&str|pages.read(&url.replace("index.html",name),Some(&folder));
+    assert_eq!(read("index.html").body,b"<h1>Sample page</h1>");
+    assert_eq!(read("nested/").body,b"<h1>Nested</h1>");
+    assert_eq!(read("COLOR.CSS").body,b"body{}");
+    for name in ["../outside.txt","%2e%2e/outside.txt","escape/kept",".env","ordinary.txt","color.css%3Aalternate"] {
+        let response=read(name);
+        assert_ne!(response.status,200,"{name} would disclose a path other than the ordinary resource");
+        assert!(response.body!=b"Electron stays" && response.body!=b"Codex stays" && response.body!=b"not the ordinary stream");
+    }
+    assert_ne!(pages.read(&url,Some(&f.electron)).status,200,"another workspace is no authority for this host");
+    assert_eq!(pages.stamp(&url),fs::metadata(site.join("index.html")).ok().and_then(|m|m.modified().ok().map(|t|(m.len(),t))));
+    assert!(pages.stamp(&url.replace("index.html","escape/kept")).is_none());
+    drop(pages);
+    fs::remove_file(site.join("ordinary.txt")).unwrap();
+    fs::remove_dir(site.join("escape")).unwrap();
+    f.protected_unchanged();
+}
