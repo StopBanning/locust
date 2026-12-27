@@ -87,6 +87,11 @@ impl Stop {
     pub(super) fn stopped(&self) -> bool { unsafe { WaitForSingleObject(shared(&self.0), 0) != 258 } }
 }
 
+#[cfg(test)]
+thread_local! {
+    static PENDING_IO: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(super) struct Pipe(OwnedHandle);
 impl Pipe {
     pub(super) fn listen(name: &str) -> io::Result<Self> {
@@ -141,6 +146,8 @@ impl Pipe {
         };
         let mut transferred = 0;
         if waiting {
+            #[cfg(test)]
+            PENDING_IO.with(|hook| if let Some(tell) = hook.borrow_mut().take() { tell(); });
             let handles = [shared(&event), shared(&stop.0)];
             let timeout = deadline.map_or(INFINITE, |end| end.checked_duration_since(Instant::now()).map_or(0, millis));
             let event = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) };
@@ -222,5 +229,101 @@ impl Drop for Config {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct Acl { revision: u8, reserved: u8, size: u16, ace_count: u16, reserved2: u16 }
+    #[repr(C)]
+    struct Ace { kind:u8, flags:u8, size:u16, mask:u32, sid:u32 }
+    #[link(name="advapi32")]
+    unsafe extern "system" {
+        fn GetSecurityInfo(handle: Handle, object_type:i32, information:u32, owner:*mut *mut c_void,
+            group:*mut *mut c_void,dacl:*mut *mut Acl,sacl:*mut *mut Acl,descriptor:*mut *mut c_void)->u32;
+        fn GetSecurityDescriptorControl(descriptor:*const c_void,control:*mut u16,revision:*mut u32)->i32;
+        fn GetAce(acl:*const Acl,index:u32,ace:*mut *mut c_void)->i32;
+        fn EqualSid(a:*const c_void,b:*const c_void)->i32;
+        fn IsWellKnownSid(sid:*const c_void,kind:i32)->i32;
+    }
+    #[link(name="kernel32")]
+    unsafe extern "system" { fn LocalFree(memory:*mut c_void)->*mut c_void; }
+    struct Descriptor(*mut c_void);
+    impl Drop for Descriptor {
+        fn drop(&mut self){unsafe{LocalFree(self.0);}}
+    }
+
+    #[test]
+    fn job250_windows_permission_pipe_and_config_have_private_os_security_descriptors() {
+        let name = name().unwrap();
+        let pipe = Pipe::listen(&name).unwrap();
+        let mut owner = ptr::null_mut();
+        let mut acl: *mut Acl = ptr::null_mut();
+        let mut descriptor = ptr::null_mut();
+        // Named pipes are file-system kernel objects, queried by their real handle.
+        let result = unsafe { GetSecurityInfo(pipe.0.as_raw_handle(),1,1|4,&mut owner,ptr::null_mut(),
+            &mut acl,ptr::null_mut(),&mut descriptor) };
+        assert_eq!(result,0,"Windows pipe security descriptor could not be read");
+        let _descriptor = Descriptor(descriptor);
+        assert!(!owner.is_null()&&!acl.is_null());
+        let mut control=0;
+        let mut version=0;
+        assert_ne!(unsafe{GetSecurityDescriptorControl(descriptor,&mut control,&mut version)},0);
+        assert_ne!(control&0x1000,0,"a pipe's ACL must not inherit a public allow");
+        let mut restricted_owner=false;
+        for i in 0..unsafe{(*acl).ace_count} {
+            let mut address=ptr::null_mut();
+            assert_ne!(unsafe{GetAce(acl,u32::from(i),&mut address)},0);
+            let ace=unsafe{&*address.cast::<Ace>()};
+            assert_eq!(ace.kind,0);
+            assert!(usize::from(ace.size)>=size_of::<Ace>());
+            let sid=ptr::addr_of!(ace.sid).cast::<c_void>();
+            let own=unsafe{EqualSid(sid,owner)}!=0;
+            let system=unsafe{IsWellKnownSid(sid,22)}!=0;
+            let admin=unsafe{IsWellKnownSid(sid,26)}!=0;
+            assert!(own||system||admin,"unexpected principal can open the permission pipe");
+            if own && ace.mask==ACCESS {restricted_owner=true;}
+            if own&&!system&&!admin { assert_eq!(ace.mask&4,0,"client may create another pipe instance"); }
+        }
+        assert!(restricted_owner,"no exact client ACE");
+        let root=std::env::temp_dir().join(format!("locust-permission-security-{}", name.strip_prefix(PIPE_PREFIX).unwrap()));
+        std::fs::create_dir(&root).unwrap();
+        crate::store_windows_tests::broad_fixture_parent(&root);
+        let config=Config::new(&root,&name,b"{}").unwrap();
+        crate::store_windows_tests::private_acl(config.path().parent().unwrap());
+        crate::store_windows_tests::private_acl(config.path());
+        drop(config);
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn job250_windows_permission_pending_accept_is_cancelled_and_a_frame_read_is_bounded() {
+        let endpoint=name().unwrap();
+        let pipe=Pipe::listen(&endpoint).unwrap();
+        let stop=Stop::new().unwrap();
+        let cancel=stop.clone();
+        let (pending, arrived)=std::sync::mpsc::sync_channel(1);
+        let task=std::thread::spawn(move||{
+            PENDING_IO.with(|hook| *hook.borrow_mut()=Some(Box::new(move||pending.send(()).unwrap())));
+            pipe.accept(&stop)
+        });
+        arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+        cancel.signal();
+        assert!(task.join().unwrap().is_err());
+
+        let endpoint=name().unwrap();
+        let pipe=Pipe::listen(&endpoint).unwrap();
+        let stop=Stop::new().unwrap();
+        let host=std::thread::spawn(move||{
+            pipe.accept(&stop).unwrap();
+            let result=pipe.read_frame(&stop,Instant::now()+Duration::from_secs(5),4);
+            assert!(result.is_err());
+        });
+        let client=Pipe::connect(&endpoint,Instant::now()+Duration::from_secs(5)).unwrap();
+        client.write_frame(&Stop::new().unwrap(),Instant::now()+Duration::from_secs(5),b"12345\n").unwrap();
+        host.join().unwrap();
     }
 }

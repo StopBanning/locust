@@ -95,7 +95,7 @@ fn set_junction(dir: &Path, target: &Path) -> io::Result<()> {
         data.as_ptr().cast(), data.len() as u32, std::ptr::null_mut(), 0, &mut returned,
         std::ptr::null_mut()) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
-fn junction(dir: &Path, target: &Path) {
+pub(crate) fn junction(dir: &Path, target: &Path) {
     fs::create_dir(dir).unwrap();
     set_junction(dir, target).expect("actual NTFS junction creation, no privilege skip");
     assert_eq!(dir.canonicalize().unwrap(), target.canonicalize().unwrap());
@@ -366,7 +366,7 @@ impl Drop for SecurityDescriptor { fn drop(&mut self) { unsafe { LocalFree(self.
 // Only the disposable fixture's parent, with no secrets in it. A removed
 // private-descriptor guard must inherit this deliberately broad ACL, even
 // when the environment's ordinary temporary directory happens to be private.
-fn broad_fixture_parent(path: &Path) {
+pub(crate) fn broad_fixture_parent(path: &Path) {
     const DACL_SECURITY_INFORMATION: u32 = 4;
     const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
     let sddl: Vec<u16> = "D:P(A;OICI;FA;;;WD)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)".encode_utf16().chain([0]).collect();
@@ -379,7 +379,7 @@ fn broad_fixture_parent(path: &Path) {
         "the disposable fixture's deliberately broad inherited ACL: {}", io::Error::last_os_error());
 }
 
-fn private_acl(path: &Path) {
+pub(crate) fn private_acl(path: &Path) {
     const READ_CONTROL: u32 = 0x0002_0000;
     let handle = OpenOptions::new().access_mode(READ_CONTROL)
         .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)

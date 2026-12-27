@@ -336,3 +336,34 @@ mod tests {
         assert!(ask_with_token(&new_name, &token, &request()).is_err());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn job250_windows_plan_rejects_junction_escape_and_device_names_through_the_same_bridge() {
+    let _hook = crate::native::hooks::no_saved_rules();
+    let root = std::env::temp_dir().join(format!("locust-plan-pipe-{}", windows_pipe::token().unwrap()));
+    let plans=root.join("config").join("plans");
+    let project=root.join("project");
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    crate::store_windows_tests::junction(&plans.join("escape"),&project);
+    let ch=Channel::new();
+    let bridge=Bridge::prepare_in(ch.clone(),"fixture_plan","run_fixture_plan",&project.to_string_lossy(),
+        Arc::new(AtomicBool::new(false)),Some(plans.clone())).unwrap();
+    let config:Value=serde_json::from_slice(&std::fs::read(bridge.config()).unwrap()).unwrap();
+    let spec=&config["mcpServers"]["locust"];
+    let name=spec["args"][1].as_str().unwrap();
+    let token=spec["env"][TOKEN_ENV].as_str().unwrap();
+    let write=|target:PathBuf|ask_with_token(name,token,&json!({"tool_name":"Write","input":{"file_path":target,"content":"Plan"}})).unwrap();
+    assert_eq!(write(plans.join("inside.md"))["behavior"],"allow");
+    for path in [plans.join("escape").join("outside.md"),plans.join("NUL"),plans.join("plan.md:other")] {
+        let said=write(path);
+        assert_eq!(said["behavior"],"deny");
+        assert_eq!(said["message"],super::PLAN_WRITE_REFUSED);
+    }
+    assert!(ch.waiting().is_empty());
+    drop(bridge);
+    // Remove the test junction itself, not its target.
+    std::fs::remove_dir(plans.join("escape")).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
