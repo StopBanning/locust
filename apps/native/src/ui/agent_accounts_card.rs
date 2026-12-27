@@ -43,6 +43,8 @@ pub(super) struct Card {
     reading: Option<(Option<std::path::PathBuf>, mpsc::Receiver<Result<Snapshot, String>>)>,
     chip: Option<ChipChange>,
     #[cfg(test)]
+    pub(super) hold_chip: Option<Box<dyn FnOnce()+Send>>,
+    #[cfg(test)]
     hold_read: Option<mpsc::Receiver<()>>,
     #[cfg(test)]
     jobs_started: usize,
@@ -605,8 +607,12 @@ fn choose_account_on_chip(s: &mut State, agent: Agent, shown: bool) {
     crate::settings_panel::local_focus_choice(s,"accountOnChip");
     s.agent_accounts.chip = Some(ChipChange { root: store.root().to_path_buf(), shown, agent, answer });
     let wake = s.agent_accounts.waker.clone();
+    #[cfg(test)]
+    let hold=s.agent_accounts.hold_chip.take();
     let _ = std::thread::Builder::new().name("locust-account-chip".into()).spawn(move || {
         let _wake = CompletionWake(wake);
+        #[cfg(test)]
+        if let Some(hold)=hold{hold();}
         let send = send;
         let result = locust_core::workspace_settings::write_settings(&store, &serde_json::json!({ "accountOnChip": !shown }))
             .map(|kept| kept.account_on_chip);

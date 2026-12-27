@@ -118,10 +118,20 @@ fn focus_stamp(store:&Store)->Result<FocusStamp,String>{
 }
 struct FocusSnapshot{stamp:FocusStamp, values:Value}
 fn focus_values(settings:&workspace_settings::WorkspaceSettings,raw:&Value)->Value{
-    let mut all=workspace_value(settings);
-    all["aboutYou"]=settings.about_you.clone().unwrap_or_default().into();
-    all["aboutYouSuggestions"]=json!(locust_core::about_you::suggestions(&raw["aboutYouSuggestions"]));
+    // Do not serialize check-command maps or the rest of the team from
+    // the window on focus. Only these small, bounded fields cross.
+    let all=json!({"keepATodoList":settings.keep_a_todo_list,"replySize":settings.reply_size,
+        "codeFont":settings.code_font,"layout":settings.layout,"tube":settings.tube,
+        "memoryMode":settings.memory_mode,"aboutYou":settings.about_you.as_deref().unwrap_or(""),
+        "aboutYouSuggestions":locust_core::about_you::suggestions(&raw["aboutYouSuggestions"]),
+        "terminalFaces":settings.terminal_faces,"plush":settings.plush,"accountOnChip":settings.account_on_chip,
+        "metal":settings.metal,"metalStrength":settings.metal_strength,"metalMotion":settings.metal_motion,"metalBend":settings.metal_bend});
     Value::Object(FOCUS_FIELDS.iter().map(|key|((*key).to_owned(),all[*key].clone())).collect())
+}
+fn focus_people(s:&State)->Value{
+    let raw=&s.people_panel.team["settings"];
+    json!({"memoryMode":raw["memoryMode"].as_str().unwrap_or(""),"aboutYou":locust_core::about_you::note(&raw["aboutYou"]).unwrap_or_default(),
+        "aboutYouSuggestions":locust_core::about_you::suggestions(&raw["aboutYouSuggestions"])})
 }
 fn focus_read(store:&Store,known:Option<&FocusStamp>)->Result<Option<FocusSnapshot>,String>{
     let stamp=focus_stamp(store)?;
@@ -218,8 +228,8 @@ pub(super) fn focus(s:&mut State){
     // One active request and at most the last focus behind it. Do not
     // make a secondary reader race this window's write lane.
     s.settings_panel.io.queued.retain(|job|job.root()!=Some(root.as_path())||!matches!(&job.work,Work::Focus{..}));
-    let work=Work::Focus{known:None,seen:workspace_value(&s.settings_panel.settings),
-        people:s.people_panel.team["settings"].clone(),revision:s.settings_panel.io.revision,
+    let work=Work::Focus{known:None,seen:focus_values(&s.settings_panel.settings,&s.people_panel.team["settings"]),
+        people:focus_people(s),revision:s.settings_panel.io.revision,
         local:s.settings_panel.io.focus_local.clone()};
     queue(s,work);
 }
@@ -394,10 +404,10 @@ fn apply_focus(s:&mut State,work:&Work,snapshot:FocusSnapshot){
     // A newer browser receipt is already authoritative for the whole
     // workspace read, even if some of its choices happen to be equal.
     if *revision!=s.settings_panel.io.revision{return;}
-    let current=workspace_value(&s.settings_panel.settings);
+    let current=focus_values(&s.settings_panel.settings,&s.people_panel.team["settings"]);
     let root=s.data.as_ref().map(|store|store.root());
     let mut accepted=snapshot.values.clone();
-    let current_people=s.people_panel.team["settings"].clone();
+    let current_people=focus_people(s);
     if let Some(fields)=accepted.as_object_mut(){
         fields.retain(|key,_|{
             if local.get(key.as_str())!=s.settings_panel.io.focus_local.get(key.as_str()) {return false;}
@@ -411,7 +421,7 @@ fn apply_focus(s:&mut State,work:&Work,snapshot:FocusSnapshot){
         });
     }
     workspace_receipt(s,&accepted);
-    let mut held=current_people;
+    let mut held=s.people_panel.team["settings"].clone();
     if !held.is_object(){held=json!({});}
     let mut memory_changed=false;
     for key in ["memoryMode","aboutYou","aboutYouSuggestions"]{

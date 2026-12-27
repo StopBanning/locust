@@ -577,3 +577,71 @@ fn job247_a_held_focus_read_rebases_queued_local_choices_without_erasing_them(){
     assert!(pane_has(&rt,PLANS_ON));assert!(workspace_settings::load(&p.store).unwrap().keep_a_todo_list);
     page(&mut rt,"appearance");chosen(&rt,"settings-reply-size-largest");
 }
+
+#[test]
+fn job247_a_focus_taken_after_the_account_chip_press_waits_for_its_own_receipt(){
+    use locust_core::agent_accounts::{Account,AccountState,Agent};
+    let p=Profile::new();
+    let mut rt=window(&p,SettingsPageId::Runtimes);
+    // The ordinary added-account card, with a stand-in ready account;
+    // this preference does not start an agent or sign in.
+    rt.update(|s,_|{
+        let mut scene=State::default();
+        crate::agents_section::scene(&mut scene);
+        s.settings_panel.agents=scene.settings_panel.agents.take();
+        s.agent_accounts.accounts.push(Account{
+            id:"account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),agent:Agent::Claude,
+            name:"Fixture".into(),state:AccountState::Ready});
+    });
+    settle(&mut rt);
+    fn chip(tree:&serde_json::Value)->Option<bool>{
+        if tree["key"]=="account-on-chip-claude"{
+            return Some(tree["states"].as_array().is_some_and(|states|states.iter().any(|state|state=="checked")))
+        }
+        tree["children"].as_array()?.iter().find_map(chip)
+    }
+    assert_eq!(chip(&rt.accessibility_json()),Some(false));
+    // Another window wrote On but this window still offers the old Off switch.
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"accountOnChip":true})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.agent_accounts.hold_chip=Some(Box::new(move||{
+        let _=entered.send(());let _=held.recv();
+    }));
+    let (x,y)=rt.find("account-on-chip-claude").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert_eq!(chip(&rt.accessibility_json()),Some(false));
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    assert_eq!(chip(&rt.accessibility_json()),Some(false),"a read is not the held chip request's acknowledgement");
+    release.send(()).unwrap();
+    let limit=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while crate::agent_accounts_card::chip_write_pending(&rt.state){
+        rt.update(|s,_|{crate::agent_accounts_card::poll(s);});rt.frame(0.0);
+        assert!(std::time::Instant::now()<limit,"chip receipt did not arrive");std::thread::yield_now();
+    }
+    rt.invalidate();settle(&mut rt);
+    assert_eq!(chip(&rt.accessibility_json()),Some(true));
+    assert!(workspace_settings::load(&p.store).unwrap().account_on_chip);
+}
+
+#[test]
+fn job247_a_newer_browser_workspace_receipt_supersedes_a_held_focus_read(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"compact"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{
+        assert!(parsed);let _=entered.send(());let _=held.lock().unwrap().recv();
+    }));
+    focus_turn(&mut rt);seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // The existing browser receipt road accepts its checked write.
+    // The newer value equals the original one; value comparison alone
+    // would let the older Compact receipt replace it.
+    let fresh=workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide"})).unwrap();
+    rt.update(|s,_|settings_io::external_settings(s,fresh));rt.frame(0.0);
+    release.send(()).unwrap();finish_focus(&mut rt);
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
+}
