@@ -383,6 +383,18 @@ pub(crate) fn create(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<
     Ok(Held{file,chain:Some(chain),protected,id:Some(id),temporary:publish.then(||OsString::from(name)),published:std::sync::atomic::AtomicBool::new(false)})
 }
 
+/// Direct, exclusively created file. Retain the same checked source and
+/// ancestor handles as a publisher. DELETE permits cleaning only this
+/// actual incomplete file if the callback fails; no pathname removal.
+pub(crate) fn write_new(
+    store:&Store, dir:&Path, name:&str, write:impl FnOnce(&mut File)->io::Result<()>,
+)->io::Result<()>{
+    let mut held=create(store,dir,name,true)?;
+    let answer=write(&mut held).and_then(|()|held.verify().map(|_|()));
+    if answer.is_err(){cleanup(&held);}
+    answer
+}
+
 pub(crate) fn open_lock(store:&Store,dir:&Path,name:&str)->io::Result<Held>{
     if !valid_leaf(OsStr::new(name)){return Err(refused());}
     let (ids,reserved,protected)=protected(store,dir)?;

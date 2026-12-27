@@ -536,3 +536,58 @@ fn job249_windows_legacy_generic_create_and_reseed_remain_refused_without_effect
     assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
     assert_eq!(fs::read(source).unwrap(), value.to_string().as_bytes());
 }
+
+#[test]
+fn job250_direct_checked_write_cleans_only_its_failure_and_never_overwrites_a_name() {
+    let f=Fixture::new();
+    let store=f.store();
+    let dir=store.root().join("direct");
+    let failed=store.write_new_file_in(&dir,"prompt",|file|{
+        file.write_all(b"incomplete fixture")?;
+        Err(io::Error::other("fixture write failed"))
+    });
+    assert!(failed.is_err());
+    assert!(!dir.join("prompt").exists(),"only the held incomplete source may be cleaned");
+    store.write_new_file_in(&dir,"prompt",|file|file.write_all(b"complete fixture")).unwrap();
+    assert!(store.write_new_file_in(&dir,"prompt",|_|panic!("exclusive create must refuse before write")).is_err());
+    assert_eq!(fs::read(dir.join("prompt")).unwrap(),b"complete fixture");
+    let wrong=store.root().join("wrong");
+    junction(&wrong,&f.electron);
+    assert!(store.write_new_file_in(&wrong,"prompt",|_|panic!("no protected write")).is_err());
+    fs::remove_dir(&wrong).unwrap();
+    f.protected_unchanged();
+}
+
+#[test]
+fn job250_opencode_guards_are_created_and_their_windows_urls_and_policy_name_the_actual_plugin() {
+    use crate::{approval::Mode,runtime::opencode_config};
+    let f=Fixture::new();
+    let store=f.store();
+    for v2 in [false,true] {
+        // Configure the launch command but do not launch anything.
+        let mut command=std::process::Command::new("fixture");
+        let plugin=opencode_config::configure(&mut command,Mode::Ask,&store,v2).unwrap();
+        let uri=opencode_config::file_url(&plugin);
+        assert!(uri.starts_with("file:///"),"local drive file URL");
+        assert!(!uri.contains("%5C"),"not a percent-encoded verbatim prefix");
+        let decoded=url::Url::parse(&uri).unwrap().to_file_path().unwrap();
+        assert_eq!(decoded.canonicalize().unwrap(),plugin.canonicalize().unwrap());
+        assert!(decoded.canonicalize().unwrap().starts_with(store.root()));
+        let dir=if v2 { plugin.as_path() } else { plugin.parent().unwrap() };
+        assert!(fs::read_to_string(dir.join("guard.mjs")).unwrap().contains("stoppedBecause"));
+        assert!(fs::read_to_string(dir.join("index.js")).unwrap().contains("./guard.mjs"));
+        assert!(dir.join("config").join(".keep").is_file());
+        if v2 { opencode_config::finish_v2(&mut command); }
+        let raw=command.get_envs().find(|(k,_)|*k=="OPENCODE_CONFIG_CONTENT").unwrap().1.unwrap().to_str().unwrap();
+        let conf:serde_json::Value=serde_json::from_str(raw).unwrap();
+        if v2 {
+            assert_eq!(conf["plugins"],json!([uri]));
+            assert!(conf["policies"].as_array().unwrap().iter().any(|p|p["resource"]==format!("plugin:{}",decoded.display())&&p["effect"]=="allow"));
+            let got=command.get_envs().find(|(k,_)|*k=="OPENCODE_CONFIG_DIR").unwrap().1.unwrap();
+            assert_eq!(Path::new(got).canonicalize().unwrap(),dir.join("config").canonicalize().unwrap());
+        } else {
+            assert_eq!(conf["plugin"],json!([uri]));
+        }
+    }
+    f.protected_unchanged();
+}

@@ -239,6 +239,20 @@ impl Store {
         outcome
     }
 
+    /// An exclusive, direct file write. Unlike the legacy File-only
+    /// creator, the Windows path retains all checked parent and protected
+    /// identities throughout the callback. The result is not a handle that
+    /// callers can use for a later unchecked publication.
+    pub(crate) fn write_new_file_in(
+        &self, dir: &Path, name: &str,
+        write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        #[cfg(windows)]
+        { crate::store_windows::write_new(self, dir, name, write) }
+        #[cfg(not(windows))]
+        { write(&mut self.create_new_file_in(dir, name)?) }
+    }
+
     pub fn electron(&self) -> &Path {
         &self.electron
     }

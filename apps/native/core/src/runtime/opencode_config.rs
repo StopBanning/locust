@@ -321,6 +321,12 @@ fn acp_from_legacy(old: &Value, approve_each: bool, readonly: bool, sealed: bool
     config
 }
 pub fn file_url(p: &Path) -> String {
+    // Windows drive and verbatim paths are not an authority component in a
+    // file URL. write_guard validates the actual path before returning it.
+    #[cfg(windows)]
+    { url::Url::from_file_path(p).map(|u|u.to_string()).unwrap_or_default() }
+    #[cfg(not(windows))]
+    {
     let mut s = String::from("file://");
     for b in p.to_string_lossy().bytes() {
         if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) {
@@ -330,6 +336,7 @@ pub fn file_url(p: &Path) -> String {
         }
     }
     s
+    }
 }
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
@@ -353,9 +360,8 @@ pub fn write_guard(store: &Store, v2: bool) -> io::Result<PathBuf> {
         crate::invariants::unique_nanos()
     );
     let dir = store.check(&root.join(id))?;
-    store
-        .create_new_file_in(&dir, "guard.mjs")?
-        .write_all(include_bytes!("resources/locust-command-guard.mjs"))?;
+    store.write_new_file_in(&dir, "guard.mjs", |file|
+        file.write_all(include_bytes!("resources/locust-command-guard.mjs")))?;
     // command-guard.ts fails open (an-opencode-2-teammate-keeps-the-command-guard.test.ts:105-114): a guard that
     // cannot be loaded or that fails, or an answer with no reason, lets the command through; only a reason refuses.
     let shared = r#"const guard = await import('./guard.mjs').catch(() => undefined);
@@ -376,12 +382,24 @@ const check = (command,cwd,workdir) => {
             "{shared}\nexport const LocustCommandGuard = async (ctx) => ({{'tool.execute.before':async(input,output)=>{{if(input?.tool==='bash')check(output?.args?.command,ctx?.directory,output?.args?.workdir);}}}});\n"
         )
     };
-    store
-        .create_new_file_in(&dir, "index.js")?
-        .write_all(plugin.as_bytes())?;
-    store.create_new_file_in(&dir,"package.json")?.write_all(br#"{"name":"locust-command-guard","private":true,"type":"module","main":"./index.js","exports":"./index.js"}"#)?;
-    store.create_new_file_in(&dir.join("config"), ".keep")?;
-    Ok(if v2 { dir } else { dir.join("index.js") })
+    store.write_new_file_in(&dir, "index.js", |file|file.write_all(plugin.as_bytes()))?;
+    store.write_new_file_in(&dir,"package.json", |file|file.write_all(br#"{"name":"locust-command-guard","private":true,"type":"module","main":"./index.js","exports":"./index.js"}"#))?;
+    store.write_new_file_in(&dir.join("config"), ".keep", |_|Ok(()))?;
+    let path=if v2 { dir } else { dir.join("index.js") };
+    #[cfg(windows)]
+    {
+        // Electron's read-only V2 permission and OPENCODE_CONFIG_DIR take
+        // fileURLToPath(guardPlugin). Use the same spelling as the URI, but
+        // require it to resolve to the exact native file/directory we made.
+        let decoded=url::Url::from_file_path(&path).ok().and_then(|url|url.to_file_path().ok())
+            .ok_or_else(||io::Error::other("OpenCode's command guard could not be named."))?;
+        if store.check(&decoded)?!=path {
+            return Err(io::Error::other("OpenCode's command guard could not be named."));
+        }
+        return Ok(decoded);
+    }
+    #[cfg(not(windows))]
+    Ok(path)
 }
 pub fn configure(
     c: &mut Command,
@@ -404,12 +422,13 @@ pub fn configure_with_seal(
         .parent()
         .ok_or_else(|| io::Error::other("Native ledger has no parent directory"))?
         .join("opencode-home");
-    store.create_new_file_in(
+    store.write_new_file_in(
         &home,
         &format!(
             ".run-{}",
             crate::invariants::unique_nanos()
         ),
+        |_|Ok(()),
     )?;
     for key in [
         "XDG_CONFIG_HOME",
