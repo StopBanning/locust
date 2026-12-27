@@ -147,6 +147,7 @@ fn patch_from_detailed(detailed: &str) -> Option<Value> {
 
 #[derive(Default)]
 pub struct CopilotNormalizer {
+    pub(super) termination_unconfirmed: bool,
     /// The line being read, sanitized, for its events' evidence (Electron's evidenceFor); cleared at finish.
     raw: Option<(Value, bool)>,
     /// The type of the record being read (its `type` or `event`), for a diagnostic's evidence.
@@ -193,9 +194,8 @@ impl CopilotNormalizer {
             "signal": null, "stderr": text(&self.stderr, 16384), "stderrTruncated": false,
             "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": false,
             "oversizedRecordsDropped": 0, "forcedTerminationAttempted": cancelled,
-            // Electron passes the runner's own word, true only when stopping the process could not be confirmed; a run that
-            // failed is not that, and these drivers confirm every stop they make.
-            "terminationUnconfirmed": false,
+            // The owned driver supplies observed whole-tree termination evidence.
+            "terminationUnconfirmed": self.termination_unconfirmed,
             "startedAt": crate::ledger_write::now(), "finishedAt": crate::ledger_write::now()
         })
     }

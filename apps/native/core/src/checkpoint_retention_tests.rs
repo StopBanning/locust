@@ -196,6 +196,15 @@ fn job226_checkpoint_child(){
         }
         "reader-held"=>{let _=checkpoints::turn_diffs(&store,&work,"old_before").unwrap();}
         "undo-claimed"|"undo-written"=>{let _=checkpoints::undo_here(&store,&work,"old_before").unwrap();}
+        #[cfg(windows)]
+        "job250-undo-file-written"=>{let _=checkpoints::undo_here(&store,&work,"partial_undo").unwrap();}
+        #[cfg(windows)]
+        "job250-undo-file-held"=>{
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked=OpenOptions::new().read(true).share_mode(0).open(work.join("busy")).unwrap();
+            pause_at("job250-undo-file-held");
+            drop(locked);
+        }
         "put-back-written"=>{let _=checkpoints::put_back_here(&store,&work,&["old_before".into()]).unwrap();}
         _=>{
             let turn=Turn::begin(&store,&work);
@@ -585,4 +594,48 @@ fn an_interrupted_copy_keeps_the_turn_it_names(){
     f.collect().unwrap();
     assert!(f.row_path("old_before").exists(),"the copy names it");
     assert!(!f.row_path("old_after").exists(),"its neighbour, as old, goes");
+}
+
+#[cfg(windows)]
+#[test]
+fn job250_windows_kill_between_undo_files_leaves_unknown_and_never_repeats(){
+    let f=Fixture::new();
+    let turn=Turn::begin(&f.store,&f.work);
+    fs::write(f.work.join("a-made"),b"first fixture").unwrap();
+    fs::write(f.work.join("z-made"),b"second fixture").unwrap();
+    turn.finish(&f.store,"partial_undo").unwrap();
+    let child=HeldChild::spawn(&f,"job250-undo-file-written");
+    assert!(!f.work.join("a-made").exists());
+    assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"second fixture");
+    assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"partial_undo"),UndoState::Unknown(_)));
+    child.kill();
+    assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"partial_undo"),UndoState::Unknown(why) if why==CLAIMED));
+    let result=checkpoints::undo_here(&f.store,&f.work,"partial_undo");
+    assert!(result.unwrap_err().to_string().contains("not confirmed"));
+    assert!(!f.work.join("a-made").exists());
+    assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"second fixture");
+}
+
+#[cfg(windows)]
+#[test]
+fn job250_windows_undo_refuses_a_file_held_by_another_process(){
+    let f=Fixture::new();
+    fs::write(f.work.join("gone"),b"fixture before").unwrap();
+    let turn=Turn::begin(&f.store,&f.work);
+    fs::remove_file(f.work.join("gone")).unwrap();
+    fs::write(f.work.join("busy"),b"fixture made").unwrap();
+    turn.finish(&f.store,"busy_undo").unwrap();
+    let child=HeldChild::spawn(&f,"job250-undo-file-held");
+    assert!(fs::read(f.work.join("busy")).is_err(),"the second process really excludes other opens");
+    let receipt=checkpoints::undo_here(&f.store,&f.work,"busy_undo").unwrap();
+    assert_eq!(receipt["restored"],json!(["gone"]));
+    let left=receipt["leftAlone"].as_array().unwrap();
+    assert_eq!(left.len(),1);
+    assert_eq!(left[0]["path"],"busy");
+    assert!(!left[0]["why"].as_str().unwrap().is_empty());
+    assert_eq!(fs::read(f.work.join("gone")).unwrap(),b"fixture before");
+    child.kill();
+    assert_eq!(fs::read(f.work.join("busy")).unwrap(),b"fixture made");
+    assert_eq!(checkpoints::undo_here(&f.store,&f.work,"busy_undo").unwrap(),receipt);
+    assert_eq!(fs::read(f.work.join("busy")).unwrap(),b"fixture made","opening the old receipt does not try the file again");
 }

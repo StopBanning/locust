@@ -355,23 +355,16 @@ pub fn decide_pdf_pages(
         return Err(pages_refusal("not-local"));
     }
     let path = Path::new(folder).join(requested);
-    let Ok(canon_folder) = fs::canonicalize(folder) else {
-        return Err(pages_refusal("outside"));
-    };
-    let Ok(canon_path) = fs::canonicalize(&path) else {
-        return Err(pages_refusal("outside"));
-    };
-    if !canon_path.starts_with(&canon_folder) {
-        return Err(pages_refusal("outside"));
-    }
-    let meta = fs::metadata(&canon_path).map_err(|_| pages_refusal("could-not"))?;
+    let checked=crate::file_authority::rooted_file(&path,&[PathBuf::from(folder)])
+        .map_err(|_|pages_refusal("outside"))?;
+    let meta=checked.file.metadata().map_err(|_|pages_refusal("could-not"))?;
     if !meta.is_file() {
         return Err(pages_refusal("not-file"));
     }
     if meta.len() > MAX_PDF_BYTES {
         return Err(pages_refusal("too-large"));
     }
-    Ok(canon_path)
+    Ok(checked.path)
 }
 
 /// Read an attached PDF's page pictures for the window (`main/pdf-pages.ts` `readPdfPages`),
@@ -402,14 +395,12 @@ where
     if folder.is_empty() || !Path::new(folder).is_absolute() {
         return Err(pages_refusal("no-workspace").into());
     }
-    let canon_folder = fs::canonicalize(folder).map_err(|_| pages_refusal("no-workspace").to_string())?;
-    let in_roots = roots
-        .iter()
-        .filter_map(|r| fs::canonicalize(r).ok())
-        .any(|canon_root| canon_folder.starts_with(&canon_root));
-    if !in_roots {
+    let checked_folder=crate::file_authority::rooted_file(Path::new(folder),roots)
+        .map_err(|_|pages_refusal("no-workspace").to_string())?;
+    if !checked_folder.file.metadata().is_ok_and(|meta|meta.is_dir()){
         return Err(pages_refusal("no-workspace").into());
     }
+    let canon_folder=checked_folder.path;
     let canon_path = decide_pdf_pages(requested, folder).map_err(str::to_owned)?;
     let rel = canon_path
         .strip_prefix(&canon_folder)
@@ -671,6 +662,22 @@ mod tests {
             pages_refusal("not-pdf")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job250_a_pdf_link_is_refused_even_when_the_target_is_inside() {
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        let dir=std::env::temp_dir().join(format!("pdf-links-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        fs::create_dir_all(dir.join("real")).unwrap();
+        fs::write(dir.join("real/a.pdf"),b"%PDF").unwrap();
+        std::os::unix::fs::symlink(dir.join("real"),dir.join("alias")).unwrap();
+        assert_eq!(decide_pdf_pages("alias/a.pdf",&dir.to_string_lossy()).unwrap_err(),pages_refusal("outside"));
+        assert!(decide_pdf_pages("real/a.pdf",&dir.to_string_lossy()).is_ok());
     }
 
     /// A one-page PDF (612 x 792) drawing `content` in Helvetica, its cross-reference table counted.

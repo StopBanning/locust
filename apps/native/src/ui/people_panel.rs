@@ -2053,7 +2053,22 @@ fn limit_field(s: &State, l: &crate::look::controls::Look, creating: bool, name_
         .border(1.0, l.c(if invalid { "amber-border" } else { "border-control" }))
         .fill(l.c("bg-field"))
         .color(l.c("text-primary"))
-        .on_edit(|s: &mut State| &mut s.people_panel.limit);
+        .on_edit(|s: &mut State| &mut s.people_panel.limit)
+        // NewTeammateDialog.tsx:967–969: keep the spelling while the
+        // person types, then show two decimals only for a numeric limit.
+        // Early focus changes run before the next input; a removed
+        // field receives no blur. Cancellation discards this local
+        // draft, and opening any editor initializes it from that entry.
+        // This formats only the draft, never a separate save.
+        .on_focus_change_before_next_input(|s: &mut State, focused, _| {
+            if focused { return; }
+            if let Ok(Some(amount)) = locust_core::teammate_month::parsed_limit(&s.people_panel.limit.text) {
+                let shown = format!("{amount:.2}");
+                if s.people_panel.limit.text != shown {
+                    s.people_panel.limit.replace_text(shown);
+                }
+            }
+        });
     out = out.child(
         row()
             .key("team-limit-box")

@@ -205,8 +205,7 @@ fn local_file(request: &Request) -> Option<PathBuf> {
     let roots = [PathBuf::from(request.owner.folder.as_deref()?)];
     if request.path.starts_with("//") || request.path.starts_with(r"\\") { return None; }
     let file_menu::RevealDecision::Ok { path, .. } = file_menu::decide_reveal(&request.path, &roots) else { return None };
-    let real = path.canonicalize().ok()?;
-    (real.is_file() && file_menu::inside_on_disk(&real, &roots)).then_some(real)
+    locust_core::file_authority::checked_regular_file(&path, &roots).ok()
 }
 
 #[cfg(test)]

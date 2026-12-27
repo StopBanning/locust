@@ -1,5 +1,5 @@
 //! Agent Client Protocol over stdio: acp-run.ts, with no filesystem or terminal offer.
-use super::process::{signal,kill_owned_reap,confirm_owned_exit};
+use super::process::{signal,kill_owned_reap,await_owned_tree};
 use super::{Event, Runtime, Turn, acp_events::AcpNormalizer};
 use serde_json::{Value, json};
 use std::{
@@ -403,19 +403,16 @@ impl Acp {
     pub fn confirm_exit(&mut self, timeout: Duration) -> bool {
         let _guard = crate::invariants::gate(&self.reap_lock);
         self.closed.store(true, Ordering::Relaxed);
-        if self.reaped {
-            #[cfg(test)]
-            {EXIT_CONFIRMED.with(|v|v.set(Some(true)));return !EXIT_CONFIRM_UNKNOWN.with(std::cell::Cell::get);}
-            #[cfg(not(test))]
-            return true;
+        if !self.reaped {
+            signal(&self.child).group();
+            let _ = self.child.kill();
         }
-        signal(&self.child).group();
-        let _ = self.child.kill();
-        self.reaped = confirm_owned_exit(&mut self.child, timeout);
+        let result=await_owned_tree(&mut self.child,timeout);
+        self.reaped|=result.root.is_some();
         #[cfg(test)]
-        {EXIT_CONFIRMED.with(|v|v.set(Some(self.reaped)));self.reaped&&!EXIT_CONFIRM_UNKNOWN.with(std::cell::Cell::get)}
+        {EXIT_CONFIRMED.with(|v|v.set(Some(result.confirmed)));result.confirmed&&!EXIT_CONFIRM_UNKNOWN.with(std::cell::Cell::get)}
         #[cfg(not(test))]
-        self.reaped
+        result.confirmed
     }
     #[cfg(all(test,windows))]
     pub(super) fn owned_exited_for_test(&mut self)->bool{
@@ -709,6 +706,10 @@ impl Acp {
         }
     }
     fn finish(&mut self, stop: &str, usage: Value, failure: Option<&str>) {
+        // This final receipt follows (not precedes) the bounded owned-tree
+        // check. The reap lock closes the old watchdog before releasing the
+        // root PID, including when descendants remain.
+        self.normal.termination_unconfirmed=!self.confirm_exit(super::process::TERMINAL_CONFIRM_BUDGET);
         self.queued.extend(self.normal.finish(
             stop,
             usage,
@@ -716,12 +717,6 @@ impl Acp {
             failure,
             self.declined,
         ));
-        self.closed.store(true, Ordering::Relaxed);
-        if !self.reaped {
-            signal(&self.child).group();
-            let _ = self.child.kill();
-        }
-        // Keep the child unreaped until Drop: its PID cannot be reused by the stop watchdog.
         if let Some(t) = &self.turn
             && let Some(ch) = &t.approvals
         {

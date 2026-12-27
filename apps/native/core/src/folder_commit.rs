@@ -8,7 +8,7 @@
 
 use std::{
     collections::HashMap,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
@@ -25,6 +25,7 @@ pub const CHECKPOINT_MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 const SLOW_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_GIT_OUTPUT: usize = 64 * 1024 * 1024;
 
 /// A branch name Locust hands to git: never one that starts with a dash or carries anything unusual (SAFE_BRANCH).
 pub fn safe_branch(name: &str) -> bool {
@@ -281,13 +282,69 @@ pub fn status_entries(porcelain_z: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Porcelain's -z paths are literal names, not Git pathspecs. Never guess a
+/// damaged or non-UTF-8 name (the window's file-list wire is UTF-8).
+fn private_path(path: &str) -> bool {
+    let first = if cfg!(windows) { path.split(['/', '\\']).next() } else { path.split('/').next() }.unwrap_or("");
+    // A default Mac or Windows volume may see these as the same directory.
+    // Reserve the spelling on a case-sensitive Mac too: never guess the
+    // volume's case mode from a string. Linux preserves its distinct names.
+    first == ".locust" || (cfg!(any(windows,target_os="macos")) && first.eq_ignore_ascii_case(".locust"))
+}
+
+fn valid_commit_name(name:&str)->bool {
+    !name.is_empty() && Path::new(name).components().all(|part| matches!(part,std::path::Component::Normal(_)))
+}
+
+fn commit_status(porcelain: &str) -> Option<(Vec<(String,String)>,Vec<String>)> {
+    if !porcelain.is_empty() && !porcelain.ends_with('\0') { return None; }
+    if porcelain.is_empty() { return Some((Vec::new(),Vec::new())); }
+    let mut records = porcelain.split_terminator('\0');
+    let mut shown = Vec::new();
+    let mut stage = Vec::new();
+    while let Some(row) = records.next() {
+        let bytes = row.as_bytes();
+        if bytes.len() < 4 || bytes[2] != b' ' ||
+            !bytes[..2].iter().all(|c| b" MADRCUT?!".contains(c)) { return None; }
+        let code = &row[..2];
+        let path = &row[3..];
+        if !valid_commit_name(path) { return None; }
+        // In -z porcelain a rename/copy's destination comes first, then
+        // its source. A staged rename's old path is already removed in
+        // the index, so adding it again may fail with no matching path.
+        let source = if bytes[..2].iter().any(|c| matches!(*c,b'R'|b'C')) {
+            let source = records.next()?;
+            if !valid_commit_name(source) { return None; }
+            Some(source)
+        } else { None };
+        if private_path(path) { continue; }
+        shown.push((code.to_owned(),path.to_owned()));
+        // Only worktree changes need staging. A staged-only deletion has
+        // neither a file nor an index entry, so add would reject its name.
+        // Staged-only changes already have precisely the bytes to commit.
+        if bytes[1] != b' ' {
+            stage.push(path.to_owned());
+            if bytes[1] == b'R' && let Some(source) = source && !private_path(source) {
+                stage.push(source.to_owned());
+            }
+        }
+    }
+    Some((shown,stage))
+}
+
 /// One program run to its end: stdout on success, stderr (or stdout) as the error otherwise. Never succeeds on a
 /// non-zero exit (unlike changes::git, which keeps a diff's output): a refused commit must read as refused.
 fn run(program: &str, args: &[String], cwd: &Path, timeout: Duration, quiet_network: bool) -> Result<String, String> {
+    run_io(program,args,cwd,timeout,quiet_network,None,false)
+}
+fn run_io(program: &str, args: &[String], cwd: &Path, timeout: Duration, quiet_network: bool,
+    input: Option<Vec<u8>>, complete_names: bool) -> Result<String,String> {
     let ordinary=if program=="git"{Some(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)}else{None};
     let cwd=ordinary.as_deref().unwrap_or(cwd);
     let mut command = Command::new(program);
-    command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.args(args).current_dir(cwd)
+        .stdin(if input.is_some() {Stdio::piped()} else {Stdio::null()})
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
     if program == "git" {
         let (lock_key, lock_value) = crate::git_quiet::NO_OPTIONAL_LOCKS;
         command.env(lock_key, lock_value);
@@ -299,9 +356,14 @@ fn run(program: &str, args: &[String], cwd: &Path, timeout: Duration, quiet_netw
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let stdout = child.stdout.take().ok_or("No output")?;
     let stderr = child.stderr.take().ok_or("No error output")?;
+    let writer = if let Some(input) = input {
+        let mut pipe = child.stdin.take().ok_or("No input pipe")?;
+        Some(std::thread::spawn(move || pipe.write_all(&input)))
+    } else { None };
     let out = std::thread::spawn(move || {
         let mut b = Vec::new();
-        stdout.take(64 * 1024 * 1024).read_to_end(&mut b).map(|_| b)
+        let limit = MAX_GIT_OUTPUT + usize::from(complete_names);
+        stdout.take(limit as u64).read_to_end(&mut b).map(|_| b)
     });
     let err = std::thread::spawn(move || {
         let mut b = Vec::new();
@@ -319,10 +381,22 @@ fn run(program: &str, args: &[String], cwd: &Path, timeout: Duration, quiet_netw
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    while writer.as_ref().is_some_and(|job|!job.is_finished()) {
+        if start.elapsed() > timeout {
+            return Err(format!("{program} did not finish taking its file list."));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let output = out.join().map_err(|_| "output reader failed")?.map_err(|e| e.to_string())?;
     let error = err.join().map_err(|_| "error reader failed")?.map_err(|e| e.to_string())?;
+    let written = if let Some(job)=writer {
+        job.join().map_err(|_| "input writer failed".to_owned())?.map_err(|e|e.to_string())
+    } else { Ok(()) };
     if status.success() {
-        Ok(String::from_utf8_lossy(&output).into_owned())
+        written?;
+        if complete_names {
+            complete_name_output(output,MAX_GIT_OUTPUT)
+        } else { Ok(String::from_utf8_lossy(&output).into_owned()) }
     } else {
         let said = String::from_utf8_lossy(&error).trim().to_owned();
         let said = if said.is_empty() { String::from_utf8_lossy(&output).trim().to_owned() } else { said };
@@ -361,6 +435,44 @@ fn git_with(folder: &Path, args: &[&str], timeout: Duration) -> Result<String, S
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
     git_with(folder, args, LOCAL_TIMEOUT)
 }
+
+fn complete_name_output(output:Vec<u8>,limit:usize)->Result<String,String>{
+    if output.len()>limit { return Err("The folder's file list is too large to read.".into()); }
+    String::from_utf8(output).map_err(|_|"The folder's file names could not be read.".into())
+}
+
+fn git_names(folder: &Path, args: &[&str]) -> Result<String,String> {
+    let mut all=strs(&OWN_GIT_CONFIG);
+    all.extend(strs(args));
+    run_io("git",&all,folder,LOCAL_TIMEOUT,false,None,true)
+}
+
+// Git's NUL stdin form avoids the Windows/Unix command-line length limit.
+// --literal-pathspecs also prevents a name containing glob or magic colons
+// from selecting a different file. The caller admits only the shown paths.
+fn pathspec_bytes(paths:&[String], limit:usize, private:bool)->Result<Vec<u8>,String> {
+    let mut input=Vec::new();
+    for path in paths {
+        if private_path(path)!=private || !valid_commit_name(path) || path.contains('\0')
+            || input.len().saturating_add(path.len()).saturating_add(1)>limit {
+            return Err("The folder's file list could not be used.".into());
+        }
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    Ok(input)
+}
+
+fn git_paths(folder: &Path, args: &[&str], paths:&[String], timeout:Duration, private:bool)->Result<(),String> {
+    if paths.is_empty() { return Ok(()); }
+    let input=pathspec_bytes(paths,MAX_GIT_OUTPUT,private)?;
+    let mut all=strs(&OWN_GIT_CONFIG);
+    all.push("--literal-pathspecs".into());
+    all.extend(strs(args));
+    all.extend(strs(&["--pathspec-from-file=-","--pathspec-file-nul"]));
+    run_io("git",&all,folder,timeout,false,Some(input),false).map(|_|())
+}
+
 
 fn norm(path: &str) -> String {
     let joined = path.replace('\\', "/");
@@ -511,16 +623,22 @@ impl FolderCommits {
 
     /// What a commit would take now (`changes`).
     pub fn changes(&self, folder: &Path) -> FolderChanges {
+        self.changes_for_commit(folder,&mut Vec::new())
+    }
+
+    fn changes_for_commit(&self, folder:&Path, stage_paths:&mut Vec<String>) -> FolderChanges {
         // The folder must be the repository's top, or a commit would take changes the person never saw here.
         if !is_top(folder) {
             return FolderChanges::None(Nothing::NotARepository);
         }
         let mut status_args = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all"];
         status_args.extend(NOT_LOCUST);
-        let Ok(porcelain) = git(folder, &status_args) else {
+        let Ok(porcelain) = git_names(folder, &status_args) else {
             return FolderChanges::None(Nothing::NotARepository);
         };
-        let entries = status_entries(&porcelain);
+        let Some((entries,stage)) = commit_status(&porcelain) else {
+            return FolderChanges::None(Nothing::NotARepository);
+        };
         let git_dir = git(folder, &["rev-parse", "--absolute-git-dir"]).map(|s| s.trim().to_owned()).unwrap_or_default();
         let has = |name: &str| !git_dir.is_empty() && Path::new(&git_dir).join(name).exists();
         let conflicted: Vec<String> = entries
@@ -548,6 +666,7 @@ impl FolderCommits {
             return FolderChanges::Blocked { why: Blocked::BranchName, files: Vec::new() };
         }
         let remote = self.remote_of(folder, &branch);
+        *stage_paths = stage;
         FolderChanges::Changes {
             files: entries.into_iter().map(|(code, path)| ChangedFile { status: ChangeStatus::of(&code), path }).collect(),
             branch,
@@ -558,7 +677,8 @@ impl FolderCommits {
     /// Commit what was shown, then push or open a pull request if asked (`commit`). `shown` binds the commit to the
     /// list the person saw: a file that changed or appeared since is not taken unseen.
     pub fn commit(&self, folder: &Path, message: &str, then: Then, shown: Option<&[String]>, fixes: Option<u32>) -> CommitResult {
-        let (branch_now, files_now, remote) = match self.changes(folder) {
+        let mut stage_paths=Vec::new();
+        let (branch_now, files_now, remote) = match self.changes_for_commit(folder,&mut stage_paths) {
             FolderChanges::Changes { branch, files, remote } => (branch, files, remote),
             FolderChanges::None(_) => return CommitResult::Refused("There is nothing to commit in this folder now.".into()),
             FolderChanges::Blocked { why, .. } => return CommitResult::Refused(blocked_sentence(why).into()),
@@ -623,13 +743,17 @@ impl FolderCommits {
         let mut staged: Option<String> = None;
         let attempt = (|| -> Result<(), String> {
             // Already staged under .locust/: taken off the index, never committed.
-            let locust_staged = git(folder, &["diff", "--cached", "--name-only", "-z", "--", ".locust"])?;
-            if locust_staged.split('\0').any(|f| !f.is_empty()) {
-                git(folder, &["reset", "-q", "--", ".locust"])?;
+            let staged_names = git_names(folder,&["diff","--cached","--no-renames","--name-only","-z"])?;
+            if !staged_names.is_empty() && !staged_names.ends_with('\0') {
+                return Err("The staged file list could not be read.".into());
             }
-            let mut add = vec!["add", "-A"];
-            add.extend(NOT_LOCUST);
-            git_with(folder, &add, SLOW_TIMEOUT)?;
+            let locust_staged:Vec<String>=staged_names.split_terminator('\0')
+                .filter(|path|private_path(path)).map(str::to_owned).collect();
+            git_paths(folder,&["reset","-q"],&locust_staged,LOCAL_TIMEOUT,true)?;
+            // Broad add -A -- . :(exclude).locust fails on Git if
+            // .locust is ignored, even when status excluded it. Use the
+            // reviewed worktree paths from the same status receipt.
+            git_paths(folder,&["add","-A"],&stage_paths,SLOW_TIMEOUT,false)?;
             for file in files_now.iter().filter(|f| f.status == ChangeStatus::Added) {
                 let bytes = std::fs::metadata(folder.join(&file.path)).map(|m| m.len()).unwrap_or(0);
                 if bytes > CHECKPOINT_MAX_FILE_BYTES {
@@ -637,9 +761,7 @@ impl FolderCommits {
                 }
             }
             if !left_out.is_empty() {
-                let mut reset = vec!["reset", "-q", "--"];
-                reset.extend(left_out.iter().map(String::as_str));
-                git(folder, &reset)?;
+                git_paths(folder,&["reset","-q"],&left_out,LOCAL_TIMEOUT,false)?;
             }
             staged = Some(git(folder, &["write-tree"])?.trim().to_owned());
             git_with(folder, &["commit", "-q", "-m", text], SLOW_TIMEOUT)?;

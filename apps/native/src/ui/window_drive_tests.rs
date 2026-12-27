@@ -8280,3 +8280,6 @@ mod job249_rooms_walk;
 
 #[path = "job249_board_walk_tests.rs"]
 mod job249_board_walk;
+
+#[path = "job250_people_walk_tests.rs"]
+mod job250_people_walk_tests;

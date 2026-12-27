@@ -218,3 +218,12 @@ pub mod permission_bridge;
 mod test_support;
 
 pub use discovery::find_named as find_executable;
+
+#[cfg(test)]
+mod termination_receipts_tests;
+
+#[cfg(windows)]
+mod windows_pipe;
+
+#[cfg(any(windows, test))]
+mod permission_wire;

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub struct AcpNormalizer {
+    pub(super) termination_unconfirmed: bool,
     pub thread: Option<String>,
     pub ended: bool,
     pub started_at: String,
@@ -368,7 +369,7 @@ impl AcpNormalizer {
         let mut out = vec![];
         self.close_thought(&mut out);
         self.close_message(&mut out);
-        let process = json!({"exitCode":if failure.is_none() && !cancelled {json!(0)} else {Value::Null},"signal":null,"stderr":failure.map(|f|text(f,16384)).unwrap_or_default(),"stderrTruncated":false,"recordCount":self.records,"cancelled":cancelled,"inputDeliveryFailed":false,"outputLimitExceeded":failure.is_some_and(output_limit),"oversizedRecordsDropped":0,"forcedTerminationAttempted":false,"terminationUnconfirmed":false,"startedAt":self.started_at,"finishedAt":crate::ledger_write::now()});
+        let process = json!({"exitCode":if failure.is_none() && !cancelled {json!(0)} else {Value::Null},"signal":null,"stderr":failure.map(|f|text(f,16384)).unwrap_or_default(),"stderrTruncated":false,"recordCount":self.records,"cancelled":cancelled,"inputDeliveryFailed":false,"outputLimitExceeded":failure.is_some_and(output_limit),"oversizedRecordsDropped":0,"forcedTerminationAttempted":false,"terminationUnconfirmed":self.termination_unconfirmed,"startedAt":self.started_at,"finishedAt":crate::ledger_write::now()});
         let mut p = json!({"process":process});
         if let Some(thread) = &self.thread {
             p["runtimeThreadId"] = json!(thread);

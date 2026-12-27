@@ -159,9 +159,30 @@ pub fn reveal(path: &Path, completion: Completion) -> io::Result<()> {
 // not turn that resolved name into a different canonical target while preparing
 // the OS launch. This is a pathname recheck, not a hostile ancestor CAS.
 fn checked_target(kind: Kind, path: &Path) -> io::Result<PathBuf> {
-    let real = path_target(kind, path)?;
-    if real != path { return Err(io::Error::other("That item changed before it could be opened.")); }
-    Ok(real)
+    // This name has already been authorized and resolved by its caller.
+    // A second full-path canonicalize could follow a replacement link
+    // before refusing, including one pointing to a Windows network share.
+    #[cfg(windows)]
+    let local=crate::store_windows::preview_local_spelling(path)?;
+    #[cfg(not(windows))]
+    let local=path.to_path_buf();
+    let changed=||io::Error::other("That item changed before it could be opened.");
+    let root=local.ancestors().last().filter(|root|root.is_absolute()).ok_or_else(changed)?;
+    let held=crate::file_authority::rooted_file(&local,&[root.to_path_buf()]).map_err(|_|changed())?;
+    #[cfg(windows)]
+    let actual=crate::store_windows::preview_local_spelling(&held.path)?;
+    #[cfg(not(windows))]
+    let actual=&held.path;
+    if actual.as_path()!=local.as_path() { return Err(changed()); }
+    let meta=held.file.metadata()?;
+    let valid=match kind {
+        Kind::Folder=>meta.is_dir(),
+        Kind::Document=>meta.is_file() && default_app_may_open(&local.to_string_lossy()),
+        Kind::Reveal=>meta.is_file()||meta.is_dir(),
+        Kind::External=>false,
+    };
+    if !valid{return Err(io::Error::new(io::ErrorKind::InvalidInput,"That item is not the expected kind."));}
+    Ok(path.to_path_buf())
 }
 pub fn folder_checked(path: &Path, completion: Completion) -> io::Result<()> {
     let target = checked_target(Kind::Folder, path)?;

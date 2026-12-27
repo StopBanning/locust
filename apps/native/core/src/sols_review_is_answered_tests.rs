@@ -180,3 +180,161 @@ fn a_url_that_only_mentions_github_com_is_not_github() {
     let FolderChanges::Changes { remote: Some(remote), .. } = c.changes(&folder.0) else { panic!("changes with a remote") };
     assert!(remote.pull_requests);
 }
+
+// The mounted Job250 Write it from the changes journey starts a hidden
+// panel which creates an ignored .locust folder. A literal staging list
+// must commit the same ordinary files that status showed, never that folder.
+#[test]
+fn job250_ignored_private_folder_does_not_refuse_the_reviewed_commit(){
+    let folder=repository();
+    let root=&folder.0;
+    fs::write(root.join(".gitignore"),".locust/\n").unwrap();
+    for path in ["rename.txt","staged-delete.txt","worktree-delete.txt"] {
+        fs::write(root.join(path),path).unwrap();
+    }
+    sh(&["add","-A"],root);
+    sh(&["commit","-qm","Initial review files"],root);
+    fs::create_dir_all(root.join(".locust")).unwrap();
+    fs::write(root.join(".locust/private.json"),"private fixture").unwrap();
+    fs::write(root.join(".locust/other.json"),"other fixture").unwrap();
+    sh(&["add","-f",".locust/private.json"],root);
+    sh(&["mv","rename.txt","renamed.txt"],root);
+    sh(&["rm","staged-delete.txt"],root);
+    fs::remove_file(root.join("worktree-delete.txt")).unwrap();
+    fs::write(root.join("renamed.txt"),"renamed and changed").unwrap();
+    fs::write(root.join("cart.py"),"x = 2\n").unwrap();
+    for path in ["-flag.txt","with spaces.txt","café.txt","[literal].txt"]{
+        fs::write(root.join(path),path).unwrap();
+    }
+    fs::write(root.join("staged-only.txt"),"staged").unwrap();
+    sh(&["add","staged-only.txt"],root);
+    let (c,calls)=commits(false);
+    let FolderChanges::Changes{files,..}=c.changes(root) else {panic!("the real ignored-folder list")};
+    let mut paths=files.into_iter().map(|f|f.path).collect::<Vec<_>>();paths.sort();
+    let expected=shown(&["-flag.txt","[literal].txt","café.txt","cart.py","renamed.txt","staged-delete.txt","staged-only.txt","with spaces.txt","worktree-delete.txt"]);
+    let mut sorted=expected.clone();sorted.sort();
+    assert_eq!(paths,sorted);
+    let answer=c.commit(root,"Review exact files",Then::Commit,Some(&paths),None);
+    assert!(matches!(&answer,CommitResult::Done{files:9,..}),"{answer:?}");
+    assert_eq!(sh(&["show","HEAD:cart.py"],root),"x = 2\n");
+    assert_eq!(sh(&["show","HEAD:renamed.txt"],root),"renamed and changed");
+    let tree=sh(&["ls-tree","-r","--name-only","-z","HEAD"],root);
+    let names=tree.split_terminator('\0').collect::<Vec<_>>();
+    for path in ["-flag.txt","[literal].txt","café.txt","staged-only.txt","with spaces.txt"]{
+        assert!(names.contains(&path),"{names:?}");
+        assert_eq!(sh(&["show",&format!("HEAD:{path}")],root),fs::read_to_string(root.join(path)).unwrap());
+    }
+    for path in ["rename.txt","staged-delete.txt","worktree-delete.txt",".locust/private.json",".locust/other.json"]{
+        assert!(!names.contains(&path),"{names:?}");
+    }
+    assert_eq!(fs::read_to_string(root.join(".locust/private.json")).unwrap(),"private fixture");
+    assert_eq!(fs::read_to_string(root.join(".locust/other.json")).unwrap(),"other fixture");
+    assert!(sh(&["diff","--cached","--name-only"],root).is_empty());
+    assert!(sh(&["status","--porcelain"],root).is_empty());
+    assert!(calls.lock().unwrap().is_empty(),"no remote call");
+}
+
+// This is deliberately not an argv-size test using a smaller limit: the
+// names really exceed Windows' whole command line limit, Git receives them
+// from NUL stdin, and the committed tree is exact.
+#[test]
+fn job250_a_real_large_reviewed_path_list_is_committed_without_argv_expansion(){
+    let folder=repository();let root=&folder.0;
+    let mut paths=Vec::new();
+    for i in 0..300 {
+        let path=format!("file-{i:03}-{}.txt","a".repeat(112));
+        fs::write(root.join(&path),i.to_string()).unwrap();
+        paths.push(path);
+    }
+    assert!(paths.iter().map(|p|p.len()+1).sum::<usize>()>32767);
+    let (c,_)=commits(false);
+    let answer=c.commit(root,"Review a large list",Then::Commit,Some(&paths),None);
+    assert!(matches!(&answer,CommitResult::Done{files:300,..}),"{answer:?}");
+    let tree=sh(&["ls-tree","-r","--name-only","-z","HEAD"],root);
+    assert_eq!(tree.split_terminator('\0').count(),301);
+    for path in paths {assert!(tree.split_terminator('\0').any(|n|n==path));}
+    assert!(sh(&["status","--porcelain"],root).is_empty());
+}
+
+// Unix permits a literal colon-magic name and control characters in
+// filenames. Git must not parse the former as its own selection syntax.
+#[cfg(unix)]
+#[test]
+fn job250_literal_magic_and_newline_file_names_are_reviewed_and_committed(){
+    let folder=repository();let root=&folder.0;
+    let paths=shown(&[":(literal)ghost","line\nbreak.txt","tab\tname.txt"]);
+    for path in &paths {fs::write(root.join(path),path).unwrap();}
+    let (c,_)=commits(false);
+    let answer=c.commit(root,"Review literal names",Then::Commit,Some(&paths),None);
+    assert!(matches!(&answer,CommitResult::Done{files:3,..}),"{answer:?}");
+    let tree=sh(&["ls-tree","-r","--name-only","-z","HEAD"],root);
+    for path in paths {assert!(tree.split_terminator('\0').any(|n|n==path));}
+    assert!(sh(&["status","--porcelain"],root).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn job250_invalid_utf8_name_cannot_select_a_different_utf8_file(){
+    use std::os::unix::ffi::OsStringExt;
+    let folder=repository();let root=&folder.0;
+    let malformed=std::ffi::OsString::from_vec(b"unknown-\xff.txt".to_vec());
+    fs::write(root.join(&malformed),"wrong name").unwrap();
+    fs::write(root.join("unknown-\u{fffd}.txt"),"different real file").unwrap();
+    let (c,_)=commits(false);
+    let before=sh(&["rev-parse","HEAD"],root);
+    let answer=c.commit(root,"Do not guess",Then::Commit,None,None);
+    assert!(matches!(answer,CommitResult::Refused(_)),"{answer:?}");
+    assert_eq!(sh(&["rev-parse","HEAD"],root),before);
+    assert!(sh(&["diff","--cached","--name-only"],root).is_empty());
+    assert_eq!(fs::read_to_string(root.join(&malformed)).unwrap(),"wrong name");
+    assert_eq!(fs::read_to_string(root.join("unknown-\u{fffd}.txt")).unwrap(),"different real file");
+}
+
+// Defensive boundaries, including the empty stdin list: an empty
+// pathspec would broaden git add -A, never let it reach Git.
+#[test]
+fn job250_commit_path_receipt_refuses_incomplete_or_private_or_unbounded_selection(){
+    assert_eq!(complete_name_output(b"a\0".to_vec(),2).unwrap(),"a\0");
+    assert!(complete_name_output(b"a\0".to_vec(),1).is_err());
+    assert!(complete_name_output(b"\xff\0".to_vec(),2).is_err());
+    assert!(commit_status(" M note.txt").is_none());
+    assert!(commit_status("X  note.txt\0").is_none());
+    assert!(commit_status("  \0").is_none());
+    assert!(commit_status("R  renamed.txt\0").is_none());
+    assert!(commit_status(" M ../outside.txt\0").is_none());
+    assert_eq!(commit_status(" M .locust/private.json\0D  old\0 R new\0source\0").unwrap(),
+        (vec![("D ".into(),"old".into()),(" R".into(),"new".into())],shown(&["new","source"])));
+    assert_eq!(commit_status(" R new\0.locust/private\0").unwrap().1,shown(&["new"]));
+    assert_eq!(pathspec_bytes(&shown(&["abc"]),4,false).unwrap(),b"abc\0");
+    assert!(pathspec_bytes(&shown(&["abc"]),3,false).is_err());
+    assert!(pathspec_bytes(&shown(&[".locust/private.json"]),100,false).is_err());
+    assert!(pathspec_bytes(&shown(&["ordinary.txt"]),100,true).is_err());
+    assert!(pathspec_bytes(&shown(&["a\0b"]),100,false).is_err());
+    assert!(pathspec_bytes(&shown(&["../elsewhere"]),100,false).is_err());
+    let folder=repository();
+    fs::write(folder.0.join("unseen.txt"),"not reviewed").unwrap();
+    git_paths(&folder.0,&["add","-A"],&[],LOCAL_TIMEOUT,false).unwrap();
+    assert!(sh(&["diff","--cached","--name-only"],&folder.0).is_empty());
+    assert!(sh(&["status","--porcelain"],&folder.0).contains("?? unseen.txt"));
+    fs::write(folder.0.join("reviewed.txt"),"reviewed").unwrap();
+    git_paths(&folder.0,&["add","-A"],&shown(&["reviewed.txt"]),LOCAL_TIMEOUT,false).unwrap();
+    assert_eq!(sh(&["diff","--cached","--name-only"],&folder.0).trim(),"reviewed.txt");
+    assert!(sh(&["status","--porcelain"],&folder.0).contains("?? unseen.txt"));
+}
+
+#[cfg(any(windows,target_os="macos"))]
+#[test]
+fn job250_private_path_case_alias_is_never_staged(){
+    let folder=repository();let root=&folder.0;
+    fs::create_dir_all(root.join(".LOCUST")).unwrap();
+    fs::write(root.join(".LOCUST/fixture.txt"),"private fixture").unwrap();
+    sh(&["add","-f",".LOCUST/fixture.txt"],root);
+    fs::write(root.join("cart.py"),"x = 1\n").unwrap();
+    let (c,_)=commits(false);
+    let answer=c.commit(root,"Commit only the note",Then::Commit,Some(&shown(&["cart.py"])),None);
+    assert!(matches!(&answer,CommitResult::Done{files:1,..}),"{answer:?}");
+    assert_eq!(sh(&["show","--name-only","--format=","HEAD"],root).trim(),"cart.py");
+    assert!(sh(&["diff","--cached","--name-only"],root).is_empty());
+    assert_eq!(fs::read_to_string(root.join(".LOCUST/fixture.txt")).unwrap(),"private fixture");
+    assert!(pathspec_bytes(&shown(&[".LOCUST/fixture.txt"]),100,false).is_err());
+}

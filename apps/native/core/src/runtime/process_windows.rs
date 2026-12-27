@@ -220,11 +220,13 @@ mod tests{
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(root.try_wait().unwrap().is_none(),"an exited root does not confirm the job while its child holds the pipe");
+        assert!(!super::super::process::await_owned_tree(&mut root,Duration::ZERO).confirmed,"the terminal receipt cannot confirm a job with a held member");
         let old=super::super::process::signal(&root);
         old.force();
         old.force();
         assert_eq!(root.job.calls.load(Ordering::Relaxed),1,"repeated stop sends exactly one real job termination");
         assert!(super::super::process::confirm_owned_exit(&mut root,crate::load_waits::UNDER_LOAD));
+        assert!(super::super::process::await_owned_tree(&mut root,Duration::ZERO).confirmed,"the actual job now confirms the receipt");
         eof(&root_lines);
         assert!(other.try_wait().unwrap().is_none(),"an unrelated sibling was stopped");
         drop(root);

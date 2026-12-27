@@ -94,6 +94,15 @@ fn walk_task8_read_real_turn_changes_then_undo_its_one_file(keyboard:bool){
     settle(&mut rt);
     assert_eq!(std::fs::read_to_string(&file).unwrap(),"before\n");
     assert!(all_words(&rt).contains("Undone: 1 file put back as it was before this turn."));
+    assert!(!work.join(".git").exists(), "this folder really has no repository");
+    drop(rt);
+    let mut fresh=job250_changes_walk::reopen(&store,&dirs.0);
+    open_saved(&mut fresh,id,keyboard);
+    pump(&mut fresh,"same Undo receipt in a fresh window",|s|crate::turn_undo::put_back(s,id));
+    settle(&mut fresh);
+    assert!(all_words(&fresh).contains("Undone: 1 file put back as it was before this turn."));
+    assert!(ending(&fresh,"/undo-ask").is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(),"before\n");
 }
 
 fn git(folder:&Path,args:&[&str])->String{
@@ -354,3 +363,6 @@ fn walk_task13_find_and_answer_the_other_conversations_waiting_approval(keyboard
     assert_eq!(receipts[0].approval_id,card.approval_id);
     assert!(channel.take_recorded_for(&here).is_empty());
 }
+
+#[path = "job250_changes_walk_tests.rs"]
+mod job250_changes_walk;

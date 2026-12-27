@@ -257,16 +257,24 @@ impl Muse {
             self.exit_code = status.code();
         }
     }
-    fn await_exit(&mut self, budget: Duration) {
-        let deadline = Instant::now() + budget;
-        while !self.exited && Instant::now() < deadline {
-            self.poll_exit();
-            if self.exited {
-                break;
+    #[cfg(test)]
+    pub(super) fn terminal_road_for_test(&mut self, road:&str) {
+        match road {
+            "force" => {
+                self.stop().unwrap();
+                self.stopping=Some(Instant::now()-Duration::from_secs(5));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            "transport" => self.control.fail("fixture transport failed"),
+            _ => {}
         }
-        self.poll_exit();
+    }
+    fn await_exit(&mut self, budget: Duration) {
+        let result=self.control.await_tree(&mut self.child,budget);
+        if let Some(status)=result.root {
+            self.exited=true;
+            self.exit_code=status.code();
+        }
+        self.normal.termination_unconfirmed=!result.confirmed;
     }
 }
 
@@ -294,6 +302,7 @@ impl Runtime for Muse {
         }
         if let Some(message) = self.control.failure() {
             self.queued.clear();
+            self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             if message == OVERFLOW {
                 self.normal.note_output_limit_exceeded();
             }
@@ -312,6 +321,7 @@ impl Runtime for Muse {
         {
             self.queued.clear();
             self.control.force(&self.child);
+            self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
             self.queued.extend(self.normal.finish(true, self.exit_code));
             return Ok(self.queued.pop_front());
         }

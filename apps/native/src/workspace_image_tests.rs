@@ -120,3 +120,14 @@ fn a_reply_picture_inside_the_folder_or_named_by_a_teammate_is_drawn() {
     assert_eq!(reply_picture(&f.root.join("gone.png").to_string_lossy(), &f.folder, |_| true), Err("No such file."));
     assert_eq!(reply_picture("//server/share/a.png", &f.folder, |_| panic!("a share is never looked up")), Err("Not a local image."));
 }
+
+#[cfg(unix)]
+#[test]
+fn job250_reply_picture_refuses_an_inside_link_before_reading_the_target(){
+    let f=folders();
+    std::fs::create_dir_all(f.folder.join("real")).unwrap();
+    std::fs::write(f.folder.join("real/chart.png"),"made-up picture bytes").unwrap();
+    std::os::unix::fs::symlink(f.folder.join("real"),f.folder.join("alias")).unwrap();
+    assert_eq!(workspace_image("alias/chart.png",&f.folder,std::slice::from_ref(&f.root)),Err("Outside the workspace."));
+    assert_eq!(reply_picture("alias/chart.png",&f.folder,|_|panic!("an inside link cannot gain named-file authority")),Err("Outside the workspace."));
+}

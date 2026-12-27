@@ -4586,6 +4586,13 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // Claude Code asks through the bridge in every mode but Auto, as Electron's host has it: a connector, a web fetch
     // or a command outside Accept edits' reach becomes a card instead of a refusal nobody sees.
     let bridge = if runtime_name == "claude" && mode != Mode::Auto {
+        #[cfg(not(windows))]
+        let plans = (mode == Mode::Plan).then(|| crate::runtime::permission_bridge::claude_plans_dir(&launch_env)).flatten();
+        #[cfg(windows)]
+        let plans = if mode == Mode::Plan {
+            Some(crate::runtime::permission_bridge::claude_plans_dir_for_home(&launch_env, home.as_deref())
+                .ok_or("Claude Code's plans folder could not be determined. Nothing was started.")?)
+        } else { None };
         Some(
             crate::runtime::permission_bridge::Bridge::prepare_in(
                 channel.clone(),
@@ -4593,7 +4600,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 &format!("run_{id}"),
                 &folder.to_string_lossy(),
                 flag.clone(),
-                (mode == Mode::Plan).then(|| crate::runtime::permission_bridge::claude_plans_dir(&launch_env)).flatten(),
+                plans,
             )
             .map_err(|e| e.to_string())?,
         )

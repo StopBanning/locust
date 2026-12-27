@@ -67,10 +67,11 @@ impl HandedRoute {
     }
     fn resolve(&self, asked: Asked) -> Result<(PathBuf, Vec<PathBuf>), String> {
         if self.side.is_some() {
-            let root=self.roots.first().and_then(|root|root.canonicalize().ok()).ok_or(CANNOT_REACH)?;
-            let path=PathBuf::from(&self.on_disk).canonicalize().map_err(|_|CANNOT_REACH)?;
-            if !path.is_file()||!path.starts_with(&root){return Err(LINKED_OUT.into());}
-            return Ok((path,vec![root]));
+            // Keep the requested spelling and its exact recorded root; the
+            // actual worker's rooted read refuses a link before descent.
+            let path=PathBuf::from(&self.on_disk);
+            if !self.roots.iter().any(|root|crate::file_menu::contains(root,&path)){return Err(LINKED_OUT.into());}
+            return Ok((path,self.roots.clone()));
         }
         let named = |file: &Path| locust_core::named_files::named_by_a_teammate(
             &locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &self.folders);
@@ -200,9 +201,15 @@ fn ask_file_action(s: &mut State, scope: &str, action: FileAction) {
             match action {
                 FileAction::Show(route) => {
                     let (file, roots) = route.resolve(Asked::Show)?;
-                    let real = file.canonicalize().map_err(|_| CANNOT_REACH.to_owned())?;
-                    if !crate::file_menu::inside_on_disk(&real, &roots) { return Err(LINKED_OUT.into()); }
-                    show(&real).map(|()| None)
+                    let checked=locust_core::file_authority::rooted_file(&file,&roots)
+                        .map_err(|why| match why {
+                            locust_core::file_authority::ReadRefusal::Outside|locust_core::file_authority::ReadRefusal::LinkedOut=>LINKED_OUT.to_owned(),
+                            _=>CANNOT_REACH.to_owned(),
+                        })?;
+                    // A handed folder can be shown as well as a regular file.
+                    let meta=checked.file.metadata().map_err(|_|CANNOT_REACH.to_owned())?;
+                    if !meta.is_file()&&!meta.is_dir(){return Err(CANNOT_REACH.into());}
+                    show(&checked.path).map(|()| None)
                 }
                 FileAction::ShowViewer(authority) => {
                     let (_, real) = authority.check()?;
@@ -217,10 +224,7 @@ fn ask_file_action(s: &mut State, scope: &str, action: FileAction) {
                     }
                     // The same checked descriptor as a paired browser:
                     // a late parent-directory link change cannot widen it.
-                    #[cfg(any(target_os="macos",target_os="linux"))]
-                    { locust_core::text_files::read_for_copy_checked(&path, &file, &roots).map(Some) }
-                    #[cfg(not(any(target_os="macos",target_os="linux")))]
-                    { locust_core::text_files::read_for_copy(&path, &file).map(Some) }
+                    locust_core::text_files::read_for_copy_checked(&path, &file, &roots).map(Some)
                 }
             }
         })).unwrap_or_else(|_| Err(CANNOT_REACH.into()))
@@ -316,18 +320,18 @@ impl SaveAuthority {
         match self {
             Self::Handed(route) => {
                 let (file, roots) = route.resolve(Asked::Save)?;
-                let real = file.canonicalize().ok();
-                if real.is_some() && !crate::file_menu::inside_on_disk(&file, &roots) {
-                    return Err(format!("{OUTSIDE} not copy it."));
+                use locust_core::file_authority::{checked_regular_file,ReadRefusal};
+                match checked_regular_file(&file,&roots) {
+                    Ok(real)=>Ok((file,Some(real))),
+                    Err(ReadRefusal::Missing)=>Ok((file,None)),
+                    Err(_)=>Err(format!("{OUTSIDE} not copy it.")),
                 }
-                Ok((file, real))
             }
             Self::Viewer { path, root } => {
                 let full = crate::file_menu::rooted_path(path, root.to_str());
                 let roots = [root.clone()];
                 if let crate::file_menu::RevealDecision::Ok { path, .. } = crate::file_menu::decide_reveal(&full, &roots)
-                    && let Ok(real) = path.canonicalize()
-                    && real.is_file() && crate::file_menu::inside_on_disk(&real, &roots)
+                    && let Ok(real)=locust_core::file_authority::checked_regular_file(&path,&roots)
                 {
                     return Ok((path, Some(real)));
                 }
