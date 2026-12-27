@@ -395,6 +395,24 @@ pub(crate) fn write_new(
     answer
 }
 
+/// Reopen a staged import through the same no-reparse directory authority
+/// after restart. No write/delete sharing; it is the exact held source
+/// whose digest is read and, if requested, whose name may be moved. Never
+/// reopen a journal's staged path with an unchecked pathname rename.
+pub(crate) fn open_import_source(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<Held>{
+    if !valid_leaf(OsStr::new(name)){return Err(refused());}
+    let (ids,reserved,protected)=protected(store,dir)?;
+    let chain=walk(dir,false,&ids,&reserved)?;
+    chain.check_leaf(OsStr::new(name))?;
+    chain.verify()?;
+    for p in &protected{p.verify()?;}
+    let access=READ_DATA|READ_ATTR|READ_CONTROL|if publish{DELETE}else{0};
+    let file=open_relative(Some(chain.top()),OsStr::new(name),access,SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false)?;
+    let id=checked_kind(&file,false)?;
+    if id.volume!=chain.held[0].1.volume{return Err(refused());}
+    Ok(Held{file,chain:Some(chain),protected,id:Some(id),temporary:publish.then(||OsString::from(name)),published:std::sync::atomic::AtomicBool::new(false)})
+}
+
 pub(crate) fn open_lock(store:&Store,dir:&Path,name:&str)->io::Result<Held>{
     if !valid_leaf(OsStr::new(name)){return Err(refused());}
     let (ids,reserved,protected)=protected(store,dir)?;
