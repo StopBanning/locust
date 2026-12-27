@@ -510,7 +510,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 if let Some(image) = content.image()
                     && let Some(path) = save_pasted_image(s, image.png())
                 {
-                    attach_files(s, &[path]);
+                    // Electron main/index.ts:7147–7168 puts clipboard
+                    // images in the project just as it does clipboard files.
+                    // The temporary input is not preview authority.
+                    crate::composer_wiring::attach_pasted_paths(s, &[std::path::PathBuf::from(path)]);
                     return true;
                 }
                 // An oversized clipboard file was handled even when not attached.

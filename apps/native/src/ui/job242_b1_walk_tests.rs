@@ -293,6 +293,8 @@ fn job242_b1_picture_paste_drop_and_refusal() {
     let pasted = rt.state.attached[0].clone();
     assert!(rt.find(&format!("attachment-tile-{pasted}")).is_some());
     let work = dirs.0.join("work");
+    assert!(!Path::new(&pasted).is_absolute() && pasted.starts_with(".locust/attachments/"),
+        "a pasted picture is copied into its actual workspace, not held as an outside path: {pasted}");
     assert_eq!(std::fs::read(work.join(&pasted)).unwrap(), bytes);
     assert_eq!(rt.state.draft.text, "Keep my picture note.");
     assert!(focused(&rt, "composer"));
@@ -303,7 +305,14 @@ fn job242_b1_picture_paste_drop_and_refusal() {
     let dropped = rt.state.attached[1].clone();
     assert!(rt.find(&format!("attachment-tile-{dropped}")).is_some());
     assert_ne!(pasted, dropped);
+    assert!(!Path::new(&dropped).is_absolute() && dropped.starts_with(".locust/attachments/"),
+        "the outside drop is copied before the picture is drawn: {dropped}");
     assert_eq!(std::fs::read(work.join(&dropped)).unwrap(), bytes);
+    let draft_workspace=crate::composer_wiring::attachment_workspace(&rt.state).expect("the draft has its project");
+    assert_eq!(draft_workspace.canonicalize().unwrap(),work.canonicalize().unwrap());
+    let picture_workspace=crate::activity_drawers::foot_workspace(&rt.state).map(PathBuf::from);
+    assert_eq!(picture_workspace.as_ref(),Some(&draft_workspace),
+        "the actual mounted thumbnail reader must address its draft's workspace");
     // Composer.tsx:2205–2209 uses an actual picture rather than the
     // document glyph when decoding succeeds. Wait for the existing reader,
     // not a sleep or a scene image standing in for the selected file.
