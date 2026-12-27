@@ -240,3 +240,65 @@ fn job247_d_zoomed_browser_keeps_address_and_held_header_actions_reachable(){
         assert!(encloses(header.rect,more.visible)&&more.visible[2]>1.0&&picked(&rt,&more),"focused More not revealed inside header");
     }
 }
+
+#[test]
+fn job247_d_zoomed_inspector_receipt_is_revealed_by_roving_keys(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=window("activity",2.0736);
+    assert_drawer_and_thread(&rt,"inspector-panel");
+    let activity=item(&rt,"inspector-tab-activity");
+    let mut reached=false;
+    for _ in 0..100 {
+        rt.key(Key::Tab.into());rt.frame(0.);
+        if rt.elements().into_iter().any(|e|e.path==activity.path&&e.focused&&!e.exiting){
+            reached=true;break;
+        }
+    }
+    assert!(reached,"selected Activity tab not reached by Tab");
+    for _ in 0..3 {rt.key(Key::Right.into());land(&mut rt);}
+    let receipt=item(&rt,"inspector-tab-receipt");
+    let tabs=item(&rt,"inspector-tabs");
+    assert_eq!(rt.state.inspector_tab,crate::inspector_panel::Tab::Receipt);
+    assert!(receipt.focused);
+    assert!(encloses(tabs.rect,receipt.rect)&&picked(&rt,&receipt),
+        "selected Receipt not entirely revealed inside tab strip: {:?} vs {:?}",receipt.rect,tabs.rect);
+}
+
+#[test]
+fn job247_d_zoomed_browser_header_keeps_its_title_partition_and_buttons_separate(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let rt=window("browser",2.0736);
+    let header=item(&rt,"browser-head");
+    let partition=item(&rt,"browser-partition");
+    let new_tab=item(&rt,"browser-new-tab");
+    let hide=item(&rt,"browser-hide");
+    for e in [&partition,&new_tab,&hide] {
+        assert!(encloses(header.rect,e.rect),"header item outside header: {:?}",e.key);
+    }
+    for (a,b) in [(&partition,&new_tab),(&partition,&hide),(&new_tab,&hide)]{
+        assert!(!intersects(a.visible,b.visible),"header controls and partition overlap");
+    }
+    let title=rt.elements().into_iter().find(|e|inside(e,&header)&&e.text.as_deref()==Some("Browser")&&!e.exiting)
+        .expect("real Browser title");
+    assert!(encloses(header.rect,title.rect)&&!intersects(title.visible,partition.visible),"title and session label overlap");
+    for words in rt.elements().iter().filter(|e|inside(e,&partition)&&e.text.is_some()&&visible(e)) {
+        assert!(encloses(partition.rect,words.visible),"session label escapes the shrinking lane");
+    }
+    assert!(picked(&rt,&new_tab)&&picked(&rt,&hide),"header buttons covered");
+}
+
+#[test]
+fn job247_d_zoomed_compare_scroll_reveals_the_clipped_keep_control(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    for zoom in [1.728,2.0736] {
+        let mut rt=window("compare-two-answers",zoom);
+        let port=item(&rt,"compare-scroll");
+        let feet=item(&rt,"compare-feet");
+        let [x,y,w,h]=port.rect;
+        rt.wheel_xy(x+w/2.0,y+h/2.0,-100_000.0,0.0);
+        land(&mut rt);
+        let keep=item(&rt,"compare-keep-b");
+        assert!(encloses(feet.rect,keep.rect)&&picked(&rt,&keep),
+            "horizontal comparison scroll did not reveal Keep B at {zoom}");
+    }
+}
