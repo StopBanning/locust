@@ -340,6 +340,16 @@ fn startup_retry_window(refuse:bool){
     RETRY_GATE.with_borrow_mut(|gate|*gate=Some(std::sync::Arc::new(std::sync::Mutex::new(held))));
     rt.update(|s,_|{
         s.model_menu=None;
+        if let Some(missing)=s.settings_panel.agents.as_mut().and_then(|agents|agents.iter_mut().find(|agent|agent.id=="cursor")){
+            missing.id="opencode".into();missing.display_name="OpenCode".into();
+        }
+        let items=vec![ledger::Item::User("Read the fixture.".into()),ledger::Item::Assistant{
+            item_id:"fixture-answer".into(),text:"The fixture is finished.".into(),r#final:true}];
+        s.ledger=Some(LedgerPane{header:s.teammates[0].clone(),conversation:Conversation{
+            conversation_id:Some("m_old_0".into()),turns:Vec::new()},items:items.clone(),
+            dir:std::path::PathBuf::new(),worker:None,snapshot:ledger::Snapshot{
+                items,tip:"m_old_0".into(),..Default::default()},cold_tip:None,due:f64::INFINITY,loading:false,
+            after_tip:None,after_tip_deadline:None,backoff:0.0});
         for n in 0..200{
             let id=format!("m_old_{n}");
             let name=format!("Named old conversation {n}");
@@ -354,6 +364,8 @@ fn startup_retry_window(refuse:bool){
     });
     rt.settle_all();rt.frame(0.0);rt.frame(0.0);
     assert!(rt.find("model-chip").is_some());
+    assert!(rt.elements().iter().filter_map(|e|e.text.as_deref()).any(|words|words.contains("The fixture is finished.")));
+    let initial_polls=crate::DATA_POLLS.with(std::cell::Cell::get);
     let (initial_commits,initial_paint)=(rt.stats.commits,startup_signature(&rt));
     let mut draws=0usize;
     for n in 1..=12{
@@ -381,7 +393,8 @@ fn startup_retry_window(refuse:bool){
     assert!(rt.state.runtime_commands.model_retry.is_none(),"no later deadline after the minute budget");
     assert_eq!(rt.stats.commits-initial_commits,0,"no rebuild for twelve unchanged model replies");
     assert_eq!(draws,0,"none of the requested checks changed this finished conversation's picture");
-    eprintln!("JOB248_MODEL_TOTAL refuse={refuse} checks=12 deadline_and_receipt_frames=24 changed_streams={draws} commits={}",rt.stats.commits-initial_commits);
+    eprintln!("JOB248_MODEL_TOTAL refuse={refuse} checks=12 deadline_and_receipt_frames=24 changed_streams={draws} commits={} data_polls={}",
+        rt.stats.commits-initial_commits,crate::DATA_POLLS.with(std::cell::Cell::get)-initial_polls);
 }
 #[test]
 fn job248_unchanged_startup_catalogues_do_not_rebuild_the_finished_thread(){
