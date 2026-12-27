@@ -100,7 +100,7 @@ fn junction(dir: &Path, target: &Path) {
     set_junction(dir, target).expect("actual NTFS junction creation, no privilege skip");
     assert_eq!(dir.canonicalize().unwrap(), target.canonicalize().unwrap());
 }
-fn deny_without_effect(result: io::Result<File>) {
+fn deny_without_effect<T>(result: io::Result<T>) {
     assert!(result.is_err(), "the untrusted directory/file could not be opened for creation");
 }
 
@@ -121,7 +121,9 @@ fn job249_windows_new_profile_first_ledger_and_exclusive_leaf() {
     assert_eq!(records[0]["recordType"], "mission.created");
     assert_eq!(records[0]["metadata"]["missionId"], "mission_first");
     assert_eq!(records.len(), 3);
-    deny_without_effect(store.create_new_file_in(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap()));
+    deny_without_effect(crate::store_windows::create(&store, path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap(), false));
+    assert!(LedgerWriter::create_runtime(&store, "mission_first", "Another made-up turn.", "account-default",
+        "codex", "codex", &[], None).is_err(), "second ordinary ledger admission must refuse");
     assert_eq!(fs::read(&path).unwrap(), body);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     f.protected_unchanged();
@@ -135,7 +137,7 @@ fn job249_windows_checked_protected_identity_case_and_short_alias() {
         let folded = path.with_file_name(path.file_name().unwrap().to_str().unwrap().to_ascii_uppercase());
         assert!(folded.exists(), "fixture must be case-insensitive on ordinary NTFS");
         assert!(store.check(&folded.join("never")).is_err());
-        deny_without_effect(store.create_new_file_in(&folded, "never"));
+        deny_without_effect(crate::store_windows::create(&store, &folded, "never", false));
         let mut short = [0u16; 32768];
         let len = unsafe { GetShortPathNameW(wide(path).as_ptr(), short.as_mut_ptr(), short.len() as u32) };
         assert!(len > 0 && (len as usize) < short.len(), "GetShortPathNameW: {}", io::Error::last_os_error());
@@ -144,7 +146,7 @@ fn job249_windows_checked_protected_identity_case_and_short_alias() {
         if alias.file_name() != path.file_name() {
             assert!(alias.exists());
             assert!(store.check(&alias.join("never")).is_err());
-            deny_without_effect(store.create_new_file_in(&alias, "never"));
+            deny_without_effect(crate::store_windows::create(&store, &alias, "never", false));
         } else {
             eprintln!("NTFS 8.3 alias not assigned for this fixture; case alias exercised, short-name subcase not run.");
         }
@@ -160,17 +162,17 @@ fn job249_windows_checked_ancestor_and_final_junction_refuse_before_create() {
     let dir = store.check(&store.root().join("ancestor").join("leaf")).unwrap();
     fs::rename(store.root().join("ancestor"), store.root().join("old")).unwrap();
     junction(&store.root().join("ancestor"), &f.electron);
-    deny_without_effect(store.create_new_file_in(&dir, "never"));
+    deny_without_effect(crate::store_windows::create(&store, &dir, "never", false));
     fs::remove_dir(store.root().join("ancestor")).unwrap();
     // Final directory, including a name checked before the junction existed.
     let dir = store.check(&store.root().join("final")).unwrap();
     junction(&dir, &f.codex);
-    deny_without_effect(store.create_new_file_in(&dir, "never"));
+    deny_without_effect(crate::store_windows::create(&store, &dir, "never", false));
     fs::remove_dir(&dir).unwrap();
     // Final name as a junction. Exclusive create must not follow or replace it.
     let dir = store.root();
     junction(&dir.join("final"), &f.electron);
-    deny_without_effect(store.create_new_file_in(dir, "final"));
+    deny_without_effect(crate::store_windows::create(&store, dir, "final", false));
     assert_eq!(dir.join("final").canonicalize().unwrap(), f.electron.canonicalize().unwrap());
     fs::remove_dir(dir.join("final")).unwrap();
     f.protected_unchanged();
@@ -191,12 +193,12 @@ fn job249_windows_held_temp_and_plain_lock_cannot_name_a_protected_file() {
     assert!(store.check_open_file(&opened_alias).is_err(), "opened hardlink must not acquire authority over the protected object");
     drop(opened_alias);
     assert!(crate::shared_write::try_lock(&store, "index.json").is_err(), "existing lock hardlink must refuse");
-    deny_without_effect(store.create_new_file_in(store.root(), "index.json.lock"));
+    deny_without_effect(crate::store_windows::create(&store, store.root(), "index.json.lock", false));
     fs::remove_file(&lock).unwrap();
     junction(&lock, &f.codex);
     assert!(crate::shared_write::try_lock(&store, "index.json").is_err(), "existing lock junction must refuse");
     fs::remove_dir(&lock).unwrap();
-    let file = store.create_new_file_in(store.root(), "genuine").unwrap();
+    let file = crate::store_windows::create(&store, store.root(), "genuine", false).unwrap();
     store.check_open_file(&file).unwrap();
     drop(file);
     f.protected_unchanged();
@@ -236,10 +238,10 @@ fn job249_windows_first_seed_keeps_existing_and_never_writes_electron() {
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(source).unwrap()).unwrap(), later);
     assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
     // Genuine first write owns its handle and keeps the proper file.
-    let mut plain = store.create_new_file_in(store.root(), "plain").unwrap();
+    let mut plain = crate::store_windows::create(&store, store.root(), "plain", false).unwrap();
     plain.write_all(b"kept").unwrap();
     drop(plain);
-    deny_without_effect(store.create_new_file_in(store.root(), "plain"));
+    deny_without_effect(crate::store_windows::create(&store, store.root(), "plain", false));
     assert_eq!(fs::read(store.root().join("plain")).unwrap(), b"kept");
 }
 
@@ -256,7 +258,7 @@ fn job249_windows_parent_conversion_at_the_actual_create_boundary_is_refused_or_
     crate::store_windows::before_create_for_test(move || {
         seen.set(Some(set_junction(&parent, &target).is_ok()));
     });
-    let result = store.create_new_file_in(&dir, "new");
+    let result = crate::store_windows::create(&store, &dir, "new", false);
     let succeeded = attempt.get().expect("actual final create reached the race witness");
     if succeeded {
         deny_without_effect(result);
@@ -420,7 +422,7 @@ fn job249_windows_new_native_directory_and_leaf_have_private_security_descriptor
     broad_fixture_parent(&f.root);
     let store = f.store();
     let dir = store.root().join("secured");
-    let file = store.create_new_file_in(&dir, "plain").unwrap();
+    let file = crate::store_windows::create(&store, &dir, "plain", false).unwrap();
     drop(file);
     private_acl(store.root());
     private_acl(&dir);
@@ -443,7 +445,7 @@ fn job249_windows_dangling_file_symlink_never_creates_its_protected_target() {
         }
         Err(e) => panic!("actual dangling symbolic-link fixture: {e}"),
     }
-    deny_without_effect(store.create_new_file_in(store.root(), "dangling.jsonl"));
+    deny_without_effect(crate::store_windows::create(&store, store.root(), "dangling.jsonl", false));
     assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     assert!(!target.exists());
     f.protected_unchanged();
@@ -486,4 +488,51 @@ fn job249_windows_another_plain_target_at_publication_does_not_get_overwritten()
         assert_eq!(fs::read(path).unwrap(), before);
     }
     f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_missing_nested_electron_reserves_only_that_subtree_and_allows_sibling_saves() {
+    let f = Fixture::new();
+    let native = f.root.join("whole profile");
+    let electron = native.join("electron");
+    assert!(!native.exists() && !electron.exists());
+    let store = Store::with_codex(native.clone(), electron.clone(), vec![f.codex.clone()]).unwrap();
+    let value = json!({"fixture":"first sibling"});
+    store.save_json("index.json", &value).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(native.join("index.json")).unwrap()).unwrap(), value);
+    assert!(!electron.exists(), "creating the sibling must not create Electron");
+    let writer = LedgerWriter::create_runtime(&store, "mission_sibling", "Made-up first turn.", "account-default",
+        "codex", "codex", &[], None).unwrap();
+    let path = writer.path.clone();
+    drop(writer);
+    assert!(fs::read(path).unwrap().starts_with(b"{"));
+    assert!(!electron.exists());
+    deny_without_effect(crate::store_windows::create(&store, &electron, "never", false));
+    deny_without_effect(crate::store_windows::create(&store, &electron.join("nested"), "never", false));
+    assert!(!electron.exists(), "refusing protected suffix must not even create its directories");
+    f.protected_unchanged();
+}
+
+#[test]
+fn job249_windows_legacy_generic_create_and_reseed_remain_refused_without_effect() {
+    let f = Fixture::new();
+    let store = f.store();
+    // Legacy callers do pathname publication; they are not opened by the
+    // supported held-handle save/seed/ledger routes.
+    let source = f.electron.join("teammates.json");
+    let value = json!({"schemaVersion":1,"teammates":[]});
+    fs::write(&source, value.to_string()).unwrap();
+    deny_without_effect(store.create_new_file_in(store.root(), "legacy"));
+    assert!(store.reseed_from_electron("fixture").is_err());
+    assert!(!store.root().exists());
+    // Existing native profile also refuses without changing bytes or creating
+    // lock/aside paths; checked normal save remains available.
+    store.save_json("teammates.json", &json!({"fixture":"native"})).unwrap();
+    let path = store.root().join("teammates.json");
+    let before = fs::read(&path).unwrap();
+    deny_without_effect(store.create_new_file_in(store.root(), "legacy"));
+    assert!(store.reseed_from_electron("fixture").is_err());
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(fs::read_dir(store.root()).unwrap().count(), 1);
+    assert_eq!(fs::read(source).unwrap(), value.to_string().as_bytes());
 }
