@@ -31,6 +31,9 @@ fn direct_uses_of_the_engines_turn_state_only_shrink() {
         ("src/ui/approval_secret_rule_tests.rs", 1),
         // A test that raises a real card on the shared channel, to see only the waiting teammate's rail flyout say so (attention_rail_tests.rs).
         ("src/ui/attention_rail_tests.rs", 1),
+        // A test that raises a real card for another conversation on the shared channel, to see the title bar name it and
+        // the answer reach it (job242_b2.rs).
+        ("src/ui/job242_b2.rs", 1),
     ];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = std::collections::BTreeMap::new();
