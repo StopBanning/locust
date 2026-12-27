@@ -17,8 +17,11 @@ pub const COMPARE_ROOT_ENV: &str = "LOCUST_COMPARE_ROOT";
 pub const COPY_DIFF_CHARS: usize = 6_000;
 pub const COPY_DIFF_CUT: &str = "[Changes cut here; the rest of this column's diff is not shown.]";
 
-/// Special case (`compare-copies.ts:291, 325`): `/dev/null` on Unix/macOS.
-const EMPTY_FILE: &str = "/dev/null";
+/// Git's empty-file operand (compare-copies.ts:291, 325), not an ordinary project path.
+const fn empty_file(windows: bool) -> &'static str {
+    if windows { "NUL" } else { "/dev/null" }
+}
+const EMPTY_FILE: &str = empty_file(cfg!(windows));
 
 pub fn compare_root_from(default_root: &Path, env_val: Option<&str>) -> PathBuf {
     match env_val.map(str::trim).filter(|s| !s.is_empty()) {
@@ -746,6 +749,34 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn job250_git_empty_operand_is_platform_specific() {
+        assert_eq!(empty_file(true), "NUL");
+        assert_eq!(empty_file(false), "/dev/null");
+        assert_eq!(EMPTY_FILE, if cfg!(windows) { "NUL" } else { "/dev/null" });
+    }
+
+    #[test]
+    fn job250_added_and_deleted_copy_files_are_read_by_real_git() {
+        let folder = temp_dir("empty-operand-src");
+        let root = temp_dir("empty-operand-copy");
+        fs::write(folder.join("gone.txt"), "first\nsecond\n").unwrap();
+        let copy = make_compare_copy(&folder, "cmp_empty1", CompareSlotId::B, &root, None).unwrap();
+        fs::remove_file(copy.join("gone.txt")).unwrap();
+        fs::write(copy.join("new.txt"), "one\ntwo\nthree\n").unwrap();
+
+        let patch = copy_diff(&folder, "cmp_empty1", CompareSlotId::B, &root, None).unwrap();
+        assert!(patch.contains("-first") && patch.contains("-second"));
+        assert!(patch.contains("+one") && patch.contains("+two") && patch.contains("+three"));
+        assert_eq!(copy_line_changes(&folder, "cmp_empty1", CompareSlotId::B, &root).unwrap(),
+                   (2, Some(3), Some(2)));
+        assert_eq!(fs::read_to_string(folder.join("gone.txt")).unwrap(), "first\nsecond\n");
+        assert!(!folder.join("new.txt").exists());
+
+        let _ = fs::remove_dir_all(&folder);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
