@@ -512,8 +512,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // Keep the ordinary typing path's certified memo edit unchanged while
         // there is no recall; the callback observes actual edits (including
         // paste/undo) only while the person is walking the history.
-        let field = if s.recall_at >= 0 {
-            field.on_input_change(|s: &mut State, _| s.recall_at = -1)
+        let field = if s.recall_at >= 0 || s.off_the_queue {
+            field.on_input_change(|s: &mut State, _| {
+                s.recall_at = -1;
+                // Composer.tsx:700–702: once emptied, it is just the box again.
+                if s.draft.text.trim().is_empty() { s.off_the_queue = false; }
+            })
         } else { field };
         let l = crate::look::controls::Look::of(p);
         let composer = apart(|| rune::auto_grow(
