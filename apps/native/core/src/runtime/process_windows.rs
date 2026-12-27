@@ -40,13 +40,17 @@ fn ok(value:i32)->io::Result<()>{
 pub(super) struct Job {
     handle:OwnedHandle,
     stopped:Mutex<bool>,
+    #[cfg(test)]
+    calls:std::sync::atomic::AtomicUsize,
 }
 impl Job {
     fn new()->io::Result<Self>{
         // Null name and security attributes: no inherited or externally named handle.
         let raw=unsafe{CreateJobObjectW(std::ptr::null(),std::ptr::null())};
         if raw.is_null(){return Err(io::Error::last_os_error());}
-        let job=Self{handle:unsafe{OwnedHandle::from_raw_handle(raw)},stopped:Mutex::new(false)};
+        let job=Self{handle:unsafe{OwnedHandle::from_raw_handle(raw)},stopped:Mutex::new(false),
+            #[cfg(test)]
+            calls:std::sync::atomic::AtomicUsize::new(0)};
         let limit=ExtendedLimit{basic:BasicLimit{flags:KILL_ON_JOB_CLOSE,..Default::default()},..Default::default()};
         ok(unsafe{SetInformationJobObject(job.handle.as_raw_handle(),EXTENDED_LIMIT_INFORMATION,(&limit as *const ExtendedLimit).cast(),size_of::<ExtendedLimit>() as u32)})?;
         Ok(job)
@@ -57,6 +61,8 @@ impl Job {
     pub(super) fn terminate(&self)->io::Result<()>{
         let mut stopped=crate::invariants::lock(&self.stopped);
         if *stopped{return Ok(());}
+        #[cfg(test)]
+        self.calls.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
         ok(unsafe{TerminateJobObject(self.handle.as_raw_handle(),1)})?;
         *stopped=true;
         Ok(())
@@ -216,6 +222,8 @@ mod tests{
         assert!(root.try_wait().unwrap().is_none(),"an exited root does not confirm the job while its child holds the pipe");
         let old=super::super::process::signal(&root);
         old.force();
+        old.force();
+        assert_eq!(root.job.calls.load(Ordering::Relaxed),1,"repeated stop sends exactly one real job termination");
         assert!(super::super::process::confirm_owned_exit(&mut root,crate::load_waits::UNDER_LOAD));
         eof(&root_lines);
         assert!(other.try_wait().unwrap().is_none(),"an unrelated sibling was stopped");
