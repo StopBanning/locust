@@ -317,3 +317,141 @@ fn job249_board_scout_dismiss_and_send_each_keep_the_exact_receipt_on_reopening(
     click(&mut fresh,&format!("board-card-{id}"));opened(&mut fresh,&id);
     assert!(words(&fresh,"Hello world"));assert_eq!(first_records(&p.store),records);
 }
+
+// BoardScreen.tsx:234–259 uses the same routine settle road as
+// RoutineChanges.tsx:45–59. The card and its copy are produced by a real
+// routine run, not a hand-built staged JSON row.
+#[inline(never)]
+fn job249_board_staged_routine(id:&str)->(Profile,native::hooks::Guard,Box<Runtime<State>>,PathBuf,PathBuf) {
+    let p=Profile::new("accept-edits");
+    let work=p.dirs.0.join("work").canonicalize().unwrap();
+    // A canonical folder also makes the saved workspace address portable
+    // when the Mac's temporary root passes through a symlink.
+    seed_routine_team(&p.store,&work,"accept-edits");
+    native::set_open_folder(&p.store,&work).unwrap();
+    let saved=seed_routine(&p.store,json!({
+        "routineId":id,"name":"Board notes","steps":["Write notes.txt."],"inCopy":true,
+        "route":{"runtime":"codex","model":"synthetic-model","mode":"accept-edits"}
+    }));
+    assert_eq!(saved,id);
+    std::fs::write(work.join("notes.txt"),"mine\n").unwrap();
+    std::fs::write(work.join("untouched.txt"),"leave me\n").unwrap();
+    let copy=locust_core::routine_copy::RoutineCopies::in_store(&p.store).path(id).unwrap();
+    let guard=native::hooks::install(p.store.clone(),fake("m1-app-server.py","cards-edit-check"));
+    let mut rt=mounted(&p);
+    rt.state.routines.cadence=crate::routines_panel::Cadence{tick:Duration::ZERO,watch:Duration::ZERO,ended:Duration::ZERO};
+    click(&mut rt,"sidebar-place-routines");
+    pump(&mut rt,"the exact routine's saved row",|s|s.routines.file["routines"].as_array().is_some_and(|rows|rows.iter().any(|r|r["routineId"]==id)));
+    settle(&mut rt);
+    click(&mut rt,&format!("routine-run-{id}"));
+    pump(&mut rt,"the real copy's staged changes and Board receipt",|s|
+        s.routines.file["routines"].as_array().is_some_and(|rows|rows.iter().any(|r|r["routineId"]==id&&r["staged"].is_object()))
+        &&s.org.routines.iter().any(|r|r.id==id&&r.staged_files==Some(1)));
+    settle(&mut rt);
+    let held=routine_now(&p.store,id);
+    assert_eq!(held["staged"]["changed"],json!(["notes.txt"]));
+    assert_eq!(held["staged"]["deleted"],json!([]));
+    assert!(held["staged"]["attemptId"].is_string());
+    assert_eq!(std::fs::read_to_string(copy.join("notes.txt")).unwrap(),"BROKEN\n");
+    assert_eq!(std::fs::read_to_string(work.join("notes.txt")).unwrap(),"mine\n","the run has not reached the original folder");
+    assert_eq!(std::fs::read_to_string(work.join("untouched.txt")).unwrap(),"leave me\n");
+    let turns=routine_turns(&p.store);
+    assert_eq!(turns.len(),1);
+    assert_eq!(turns[0]["metadata"]["startedBy"]["routineId"],id);
+    board(&mut rt);
+    let card_key=format!("board-routine-{id}");
+    let card=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(card_key.as_str())).expect("staged routine card drawn");
+    assert!(card.path.contains("board-column/needs-you"),"{}",card.path);
+    let drawn=text_in(&rt,&card_key).join("\n");
+    for word in ["Board notes","Waiting for you","Keep","Discard","Open the copy"] {
+        assert!(drawn.contains(word),"{word} is missing from {drawn}");
+    }
+    (p,guard,rt,work,copy)
+}
+
+fn job249_board_wait_for_settle(rt:&mut Runtime<State>,p:&Profile,id:&str,said:&str) {
+    pump(rt,"the settled routine's durable answer and updated Board",|s|
+        s.routines.said==said
+        &&s.routines.file["routines"].as_array().is_some_and(|rows|rows.iter().any(|r|r["routineId"]==id&&r.get("staged").is_none()))
+        &&s.org.routines.iter().any(|r|r.id==id&&r.staged_files.is_none()));
+    settle(rt);
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Board));
+    assert!(!has(rt,&format!("board-routine-{id}")));
+    let row=routine_now(&p.store,id);
+    assert!(row.get("staged").is_none());
+    assert_eq!(row["runs"],1);
+    let turns=routine_turns(&p.store);
+    assert_eq!(turns.len(),1,"settling never starts another turn");
+    // Electron's App.tsx:7032–7034 retains a routineNotice; BoardScreen
+    // receives no notice prop (9568–9571). Routines draws it (9653).
+    click(rt,"sidebar-place-routines");
+    assert_eq!(key_text(rt,"routines-said"),said);
+    assert!(!has(rt,&format!("routine-changes-{id}")));
+}
+
+fn job249_board_read_settled_again(p:&Profile,id:&str,value:&str,copy:&Path) {
+    let mut fresh=mounted(p);
+    board(&mut fresh);
+    assert!(!has(&fresh,&format!("board-routine-{id}")),"no staged card after reopening from disk");
+    click(&mut fresh,"sidebar-place-routines");
+    pump(&mut fresh,"the fresh shelf's saved settled routine",|s|s.routines.file["routines"].as_array().is_some_and(|rows|
+        rows.iter().any(|r|r["routineId"]==id&&r["runs"]==1&&r.get("staged").is_none())));
+    settle(&mut fresh);
+    assert!(key_text(&fresh,&format!("routine-chain-{id}")).contains("run 1 time"));
+    assert!(!has(&fresh,&format!("routine-changes-{id}")));
+    assert_eq!(std::fs::read_to_string(p.dirs.0.join("work/notes.txt")).unwrap(),value);
+    assert_eq!(std::fs::read_to_string(p.dirs.0.join("work/untouched.txt")).unwrap(),"leave me\n");
+    assert!(!copy.exists());
+    assert_eq!(routine_turns(&p.store).len(),1);
+}
+
+#[test]
+fn job249_board_staged_routine_keep_writes_its_own_copy_and_reopens_settled() {
+    let id="rt_job249_board_keep";
+    let (p,_guard,mut rt,work,copy)=job249_board_staged_routine(id);
+    // The Board title is the real way to inspect its exact staged files.
+    click(&mut rt,&format!("board-routine-open-{id}"));
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Routines));
+    let drawn=text_in(&rt,&format!("routine-changes-{id}")).join("\n");
+    assert!(drawn.contains("Waiting for you · its last run changed 1 file in its copy"));
+    assert!(drawn.contains("notes.txt")&&drawn.contains("Nothing has reached the folder."));
+    assert_eq!(std::fs::read_to_string(work.join("notes.txt")).unwrap(),"mine\n");
+    board(&mut rt);
+    click(&mut rt,&format!("board-routine-keep-{id}"));
+    job249_board_wait_for_settle(&mut rt,&p,id,"Kept: 1 file written into the folder.");
+    assert_eq!(std::fs::read_to_string(work.join("notes.txt")).unwrap(),"BROKEN\n");
+    assert_eq!(std::fs::read_to_string(work.join("untouched.txt")).unwrap(),"leave me\n");
+    assert!(!copy.exists());
+    drop(rt);
+    job249_board_read_settled_again(&p,id,"BROKEN\n",&copy);
+}
+
+#[test]
+fn job249_board_staged_routine_discard_asks_then_preserves_original_and_reopens() {
+    let id="rt_job249_board_discard";
+    let (p,_guard,mut rt,work,copy)=job249_board_staged_routine(id);
+    let before=routine_now(&p.store,id)["staged"].clone();
+    let key=format!("board-routine-discard-{id}");
+    let label=|rt:&Runtime<State>|rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key.as_str())).expect("Board Discard").label.unwrap();
+    assert_eq!(label(&rt),"Discard the changes from Board notes");
+    rt.state.routines.discard_test_ms=10;
+    click(&mut rt,&key);
+    assert_eq!(label(&rt),"Discard for good?");
+    assert_eq!(routine_now(&p.store,id)["staged"],before,"one press does not discard");
+    assert_eq!(std::fs::read_to_string(copy.join("notes.txt")).unwrap(),"BROKEN\n");
+    // ArmedButton.tsx:17,61–69. The existing deterministic input-clock
+    // seam is the same one older mounted routine tests use, not a sleep.
+    rt.state.routines.discard_test_ms=409;
+    click(&mut rt,&key);
+    assert_eq!(label(&rt),"Discard for good?");
+    assert_eq!(routine_now(&p.store,id)["staged"],before,"a quick press is not consent");
+    assert_eq!(std::fs::read_to_string(work.join("notes.txt")).unwrap(),"mine\n");
+    rt.state.routines.discard_test_ms=410;
+    click(&mut rt,&key);
+    job249_board_wait_for_settle(&mut rt,&p,id,"Discarded. Nothing from that run of \"Board notes\" reached the folder.");
+    assert_eq!(std::fs::read_to_string(work.join("notes.txt")).unwrap(),"mine\n");
+    assert_eq!(std::fs::read_to_string(work.join("untouched.txt")).unwrap(),"leave me\n");
+    assert!(!copy.exists());
+    drop(rt);
+    job249_board_read_settled_again(&p,id,"mine\n",&copy);
+}
