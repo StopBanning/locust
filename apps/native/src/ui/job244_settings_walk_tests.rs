@@ -61,7 +61,13 @@ fn pane_has(rt:&Runtime<State>,words:&str)->bool{
     rt.elements().iter().any(|e|!e.exiting&&e.path.starts_with(&(path.clone()+"/"))&&e.text.as_deref()==Some(words))
 }
 fn chosen(rt:&Runtime<State>,key:&str){
-    let e=node(rt,key);assert_eq!(e.checked,Some(true),"{key} isn't shown chosen");
+    fn find<'a>(root:&'a serde_json::Value,key:&str)->Option<&'a serde_json::Value>{
+        if root["key"]==key{return Some(root)}
+        root["children"].as_array()?.iter().find_map(|item|find(item,key))
+    }
+    let tree=rt.accessibility_json();
+    let e=find(&tree,key).unwrap_or_else(||panic!("not announced: {key}"));
+    assert!(e["states"].as_array().is_some_and(|states|states.iter().any(|s|s=="checked")),"{key} isn't shown chosen: {e}");
 }
 fn page(rt:&mut Runtime<State>,id:&str){
     press(rt,&format!("settings-nav-{id}"));
@@ -164,7 +170,7 @@ fn job244_b_settings_local_preferences_survive_categories_and_reopen(){
     assert_eq!(fresh.state.layout_pref,"compact");
     page(&mut fresh,"memory");chosen(&fresh,"settings-memory-mode-off");
     page(&mut fresh,"relay");chosen(&fresh,"settings-relay-cap-4");
-    assert_eq!(node(&fresh,"settings-relay-auto").checked,Some(true));assert_eq!(node(&fresh,"settings-relay-interrupt").checked,Some(true));
+    chosen(&fresh,"settings-relay-auto");chosen(&fresh,"settings-relay-interrupt");
     page(&mut fresh,"teammates");
     assert!(pane_has(&fresh,PLANS_OFF)&&pane_has(&fresh,AUTO_ON)&&pane_has(&fresh,OWN_SKILLS_ON));
     assert!(!brief().contains("KEEP A TODO LIST"));
