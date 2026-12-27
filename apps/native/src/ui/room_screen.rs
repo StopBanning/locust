@@ -913,6 +913,20 @@ pub(super) fn submit_create(s: &mut State) {
     });
 }
 
+// RoomScreen.tsx:878–909,955–959: the name button and More
+// actions both open this same editor for the room still on screen.
+fn begin_room_rename(s: &mut State, tx: &mut Tx, room_id: &str) {
+    if !matches!(&s.rooms.active, RoomView::Room(id) if id == room_id)
+        || s.rooms.change_job.is_pending() { return; }
+    let Some(name) = s.rooms.rooms.iter().find(|r| r.room_id == room_id).map(|r| r.name.clone()) else { return };
+    s.rooms.menu_open = false;
+    s.rooms.renaming = true;
+    s.rooms.rename_draft = TextEdit::default().max_utf16(room_store::MAX_ROOM_NAME_LENGTH);
+    s.rooms.rename_draft.replace_text(&name);
+    s.hover.set("room-name-underline", false);
+    tx.focus_key("room-rename-input");
+}
+
 pub(super) fn submit_rename(s: &mut State, room_id: String) {
     let Some(store) = s.data.clone() else {
         return;
@@ -1370,12 +1384,25 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .iter()
             .map(|id| roster_member_name(&s.teammates, id))
             .collect();
+        let title_id = rid.clone();
+        let rename = move |s: &mut State, tx: &mut Tx| begin_room_rename(s, tx, &title_id);
+        // .lc-room__name, shell.css:3305–3322: the plain name is
+        // a button, underlined on hover without changing its resting ink.
+        let underline = s.hover.is_open("room-name-underline").then(||
+            rune::Span::new(0, room.name.len()).underline(p.text));
+        let title = text(room.name.clone())
+            .key("room-name").font(rune::TextStyle::new(crate::look::type_::ROOM_TITLE_PX, 600.0)).color(p.text)
+            .spans(underline.into_iter().collect::<Vec<_>>()).truncate().min_w(0.0)
+            .role("button").label(room.name.clone()).help("Rename this room").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
+            .on_hover_change(|s: &mut State, over, _| s.hover.set("room-name-underline", over))
+            .on_press_tx(rename.clone()).on_key(crate::sidebar::enter_on_conversation_button(rename));
         header = header
             .child(
                 col()
                     .grow(1.0)
                     .gap(2.0)
-                    .child(text(room.name.clone()).font(rune::TextStyle::new(crate::look::type_::ROOM_TITLE_PX, 600.0)).color(p.text))
+                    .child(title)
                     .child(
                         text(member_names.join(" · "))
                             .font(l.ty.label)
@@ -1424,7 +1451,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     // Added last, below: what is drawn later is drawn on top, and a menu floats over the whole screen (`onMenu`).
     let mut room_menu = None;
     if s.rooms.menu_open {
-        let room_name = room.name.clone();
+        let rid_rename = room.room_id.clone();
         let rid_rm = room.room_id.clone();
         // RoomScreen.tsx:942–971 uses an anchored menu, not a new line in the thread.
         let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::menu_card(l, "room-menu", 220.0, "room-menu-btn"))
@@ -1441,13 +1468,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 }))
             .child(crate::thread_view::menu_item(l, "room-rename-open", "Rename this room", None, false, true).role("menuitem").focusable(true)
                 .help("Rename this room")
-                .on_press_tx(move |s: &mut State, tx| {
-                    s.rooms.menu_open = false;
-                    s.rooms.renaming = true;
-                    s.rooms.rename_draft.replace_text(&room_name);
-                    // RoomScreen.tsx:885 autofocuses the new input.
-                    tx.focus_key("room-rename-input");
-                }));
+                .on_press_tx(move |s: &mut State, tx| begin_room_rename(s, tx, &rid_rename)));
         if s.rooms.confirming_remove {
             menu = menu.child(
                 crate::thread_view::menu_item(l, "room-remove-confirm", "Remove for good?", None, false, true).role("menuitem").focusable(true)
