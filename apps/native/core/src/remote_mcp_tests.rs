@@ -1138,6 +1138,10 @@ fn job248_failed_remote_removal_refuses_this_run_warns_and_retries_the_durable_r
         RemoteMcp::new(options)
     };
     assert_eq!(fresh().load().apps.len(), 1);
+    let reloaded = room.remote.load();
+    assert!(reloaded.apps.is_empty(), "a reload of the same owner cannot revive the revoked grant");
+    assert_eq!(reloaded.pending_removals.len(), 1);
+    assert_eq!(room.rpc(access, "tools/list", None, Some(2)).0, 401);
     std::fs::remove_dir(&temp).unwrap();
     let retried = room.remote.remove(&id);
     assert!(retried.apps.is_empty() && retried.message.is_none());
