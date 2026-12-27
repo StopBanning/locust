@@ -298,11 +298,13 @@ fn job250_commit_path_receipt_refuses_incomplete_or_private_or_unbounded_selecti
     assert!(complete_name_output(b"a\0".to_vec(),1).is_err());
     assert!(complete_name_output(b"\xff\0".to_vec(),2).is_err());
     assert!(commit_status(" M note.txt").is_none());
-    assert!(commit_status("XR note.txt\0").is_none());
+    assert!(commit_status("X  note.txt\0").is_none());
+    assert!(commit_status("  \0").is_none());
     assert!(commit_status("R  renamed.txt\0").is_none());
     assert!(commit_status(" M ../outside.txt\0").is_none());
     assert_eq!(commit_status(" M .locust/private.json\0D  old\0 R new\0source\0").unwrap(),
         (vec![("D ".into(),"old".into()),(" R".into(),"new".into())],shown(&["new","source"])));
+    assert_eq!(commit_status(" R new\0.locust/private\0").unwrap().1,shown(&["new"]));
     assert_eq!(pathspec_bytes(&shown(&["abc"]),4,false).unwrap(),b"abc\0");
     assert!(pathspec_bytes(&shown(&["abc"]),3,false).is_err());
     assert!(pathspec_bytes(&shown(&[".locust/private.json"]),100,false).is_err());
