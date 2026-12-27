@@ -98,6 +98,8 @@ pub(super) struct Panel {
     /// The new shelf draft asks with the same Select as RoutineDialog.tsx:394–412.
     new_runner_prompt: bool,
     pub fields: Vec<TextEdit>,
+    /// The time seat of a Once date/time entry; fields[1] is its date.
+    once_time: TextEdit,
     pub steps: Vec<TextEdit>,
     pub schedule: Value,
     pub error: String,
@@ -216,6 +218,7 @@ impl Default for Panel {
             choose_runner: false,
             new_runner_prompt: false,
             fields: Vec::new(),
+            once_time: field(""),
             steps: Vec::new(),
             schedule: Value::Null,
             error: String::new(),
@@ -668,8 +671,10 @@ fn edit(s: &mut State, r: Value) {
         .or(r["schedule"]["folder"].as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| r["schedule"]["hours"].as_u64().unwrap_or(4).to_string());
+    let (parameter, once_time) = schedule_edit_seats(&s.routines.schedule, &parameter);
+    s.routines.once_time = field(once_time);
     // RoutineDialog.tsx:239–249: keep the stored name, but cap each subsequent edit like the HTML input.
-    s.routines.fields = vec![limited_field(r["name"].as_str().unwrap_or(""), 80), field(&parameter)];
+    s.routines.fields = vec![limited_field(r["name"].as_str().unwrap_or(""), 80), field(parameter)];
     s.routines.input_rows = locust_core::routine_inputs::parse_inputs_array(&r["inputs"])
         .unwrap_or_default()
         .into_iter()
@@ -1204,6 +1209,13 @@ fn every_hours_field(s: &State, l: &crate::look::controls::Look) -> El {
 // RoutineDialog.tsx:630–632,666–668,681–684,717–719 adopt only a valid
 // controlled input. Rune's text editor can keep an incomplete draft/caret,
 // but that draft must never replace the last valid schedule.
+fn schedule_edit_seats<'a>(schedule: &Value, parameter: &'a str) -> (&'a str, &'a str) {
+    if schedule["kind"] == "once" {
+        parameter.split_once('T').unwrap_or((parameter, ""))
+    } else {
+        (parameter, "")
+    }
+}
 fn valid_schedule_parameter(panel: &Panel) -> Option<Value> {
     let mut candidate = panel.schedule.clone();
     let draft = &panel.fields.get(1)?.text;
@@ -1213,7 +1225,12 @@ fn valid_schedule_parameter(panel: &Panel) -> Option<Value> {
         "files" => "folder",
         _ => return None,
     };
-    let words = if key == "folder" { draft.trim() } else { draft.as_str() };
+    let typed = match key {
+        "on" => format!("{draft}T{}", panel.once_time.text),
+        "folder" => draft.trim().to_owned(),
+        _ => draft.clone(),
+    };
+    let words = typed.as_str();
     // Shared schedule.ts:40–50: exact complete ASCII local date/time,
     // not a locale-dependent free-form parse. The core checks real ranges
     // and calendar dates (including the local DST gap).
@@ -1243,6 +1260,12 @@ fn schedule_parameter_edit(s: &mut State) -> &mut TextEdit {
     }
     &mut s.routines.fields[1]
 }
+fn once_time_edit(s: &mut State) -> &mut TextEdit {
+    if let Some(valid) = valid_schedule_parameter(&s.routines) {
+        s.routines.schedule = valid;
+    }
+    &mut s.routines.once_time
+}
 
 fn schedule_detail(l: &crate::look::controls::Look, words: &str) -> El {
     // shell.css:24–29,54–56,4053–4058: inherited 13.5px body and
@@ -1250,24 +1273,175 @@ fn schedule_detail(l: &crate::look::controls::Look, words: &str) -> El {
     text(words).font(type_::BODY_INHERITED.mono().lh(type_::BODY_INHERITED.size * 1.55))
         .color(l.c("text-muted")).wrap()
 }
-/// Shared typed local-clock field for daily/weekly/once. No timezone suffix,
-/// no conversion to UTC; browser calendar popup is not fabricated.
+/// Shared typed local-clock seat. A Once date and time are separate editors
+/// inside one labelled input shell; neither can reset the other.
+fn clock_seat(l: &crate::look::controls::Look, edit: &TextEdit, width: f32, key: &str, label: &str) -> El {
+    text_input(edit, l.ty.control.mono()).single_line().h(26.0).w(width).px(3.0)
+        .key(key).label(label).focus_ring(3.0, 0.0, l.c("focus-glow"))
+}
+
+#[inline(never)]
+fn once_clock_field(s: &State, l: &crate::look::controls::Look) -> El {
+    let fields = row().key("routine-schedule-once-clock").role("group").label("Date and time")
+        .w(220.0).h(34.0).px(11.0).py(2.0).gap(l.t.px("space-1")).center_y()
+        .radius(l.t.px("radius-button")).border(1.0, l.c("border-card")).border_layout()
+        .fill(l.c("bg-raised"))
+        .child(clock_seat(l, &s.routines.fields[1], 110.0, "routine-schedule-value-once", "Date")
+            .help("YYYY-MM-DD").on_edit(schedule_parameter_edit))
+        .child(clock_seat(l, &s.routines.once_time, 65.0, "routine-schedule-once-time", "Time of day")
+            .help("HH:MM").on_edit(once_time_edit));
+    row().gap(l.t.px("space-1")).center_y().flex_wrap()
+        .child(schedule_detail(l, "on")).child(fields)
+}
+
+/// Shared typed input for daily/weekly, once, and the independently typed
+/// watched-folder field. No browser calendar popup is fabricated.
+#[inline(never)]
 fn schedule_parameter_field(s: &State, l: &crate::look::controls::Look, kind: &str) -> El {
-    let (before, label, width) = match kind {
-        "files" => ("in the folder", "The folder it watches", 220.0),
-        "once" => ("on", "Date and time", 220.0),
-        _ => ("at", "Time of day", 112.0),
+    if kind == "once" { return once_clock_field(s, l); }
+    let (before, label, width) = if kind == "files" {
+        ("in the folder", "The folder it watches", 220.0)
+    } else {
+        ("at", "Time of day", 112.0)
     };
     let mut input = dialog_line_input(l, text_input(&s.routines.fields[1], l.ty.control.mono()))
         .w(width).py(2.0).key(format!("routine-schedule-value-{kind}")).label(label)
         .on_edit(schedule_parameter_edit);
-    if kind == "once" {
-        input = input.help("YYYY-MM-DDTHH:MM");
-    } else if kind != "files" {
-        input = input.help("HH:MM");
-    }
+    if kind != "files" { input = input.help("HH:MM"); }
     row().gap(l.t.px("space-1")).center_y().flex_wrap()
         .child(schedule_detail(l, before)).child(input)
+}
+
+#[inline(never)]
+fn editor_schedule(s: &State, p: &Palette, l: &crate::look::controls::Look) -> El {
+    let panel = &s.routines;
+    let mut schedule = col().key("routine-schedule").w_full().gap(8.0)
+        .child(field_label(l, "Runs on its own"));
+    let mut kinds = Vec::new();
+    for (kind, label) in [
+        ("off", "When I press Run"),
+        ("every", "Every few hours"),
+        ("daily", "Daily"),
+        ("weekly", "On set days"),
+        ("once", "Once"),
+        ("files", "On a new file"),
+        ("hook", "When a link is called"),
+    ] {
+        let selected =
+            panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
+        kinds.push(segment(l, &format!("routine-schedule-kind-{kind}"), label, selected).label(label)
+            .on_press(move|s:&mut State|{
+            if s.routines.schedule["kind"]==kind || (kind=="off" && s.routines.schedule.is_null()) {return;}
+            s.settings_panel.select.close(ROUTINE_EVERY);
+            s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":chrono::Local::now().date_naive().succ_opt().expect("tomorrow in the local calendar").format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
+            let value=if kind=="every"{"4".into()}else if kind=="once"{s.routines.schedule["on"].as_str().unwrap_or("").to_owned()}else if kind=="files"{"inbox".into()}else if kind=="hook"{String::new()}else{"09:00".into()};
+            let (date, time) = schedule_edit_seats(&s.routines.schedule, &value);
+            s.routines.fields[1] = field(date);
+            s.routines.once_time = field(time);
+            if kind == "hook"
+                && let Some(id) = s.routines.entry["routineId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+            {
+                read_hook(s, &id, false);
+            }
+        }));
+    }
+    let kind = panel.schedule["kind"].as_str().unwrap_or("");
+    let mut first = row().gap(l.t.px("space-2")).center_y().flex_wrap().w_full()
+        .child(segments(l, "routine-schedule-track", "Runs on its own", kinds));
+    if kind == "every" {
+        first = first.child(row().gap(l.t.px("space-1")).center_y()
+            .child(schedule_detail(l, "every")).child(every_hours_field(s, l)));
+    } else if kind == "daily" {
+        first = first.child(schedule_parameter_field(s, l, kind));
+    }
+    schedule = schedule.child(first);
+    if kind == "hook" {
+        schedule = schedule.child(hook_link_view(s, p));
+    }
+    if kind == "files" || kind == "once" {
+        schedule = schedule.child(schedule_parameter_field(s, l, kind));
+    }
+    if kind == "files" && valid_schedule_parameter(panel).is_none() {
+        schedule = schedule.child(schedule_detail(l, "A folder inside the project, by name, such as inbox.")
+            .key("routine-files-invalid"));
+    }
+    if kind == "once" {
+        let now = chrono::Local::now();
+        if locust_core::routines::schedule::next(&schedule_for_save(panel), now, now).is_none() {
+            schedule = schedule.child(schedule_detail(l, "That time has passed, so it will not run on its own.")
+                .key("routine-once-past"));
+        }
+    }
+    if kind == "files" {
+        // SAID FROM THE MODE IT HAS (0.530): a file routine's line once promised it changed nothing under a line
+        // saying "always Edit", and the run wrote receipts at once. It follows the choice above now.
+        let follows = if s.routines.reads_only == Some(true) {
+            "It reads the file and changes nothing."
+        } else if s.routines.entry["inCopy"] == true {
+            "It may change files in its copy; nothing lands in the folder until you keep it."
+        } else {
+            "It may change files, and what it changes lands in the folder straight away."
+        };
+        schedule = schedule.child(
+            text(format!("A file that lands there starts a run once it stops changing, up to six an hour, and the run is told its name. What is there already starts nothing. {follows}"))
+                .key("routine-files-note")
+                .font(type_::BODY.lh(type_::BODY.size * 1.5))
+                .color(p.muted)
+                .wrap(),
+        );
+    }
+    if kind == "weekly" {
+        let mut days = Vec::new();
+        for (day, label) in [
+            (1, "Mon"),
+            (2, "Tue"),
+            (3, "Wed"),
+            (4, "Thu"),
+            (5, "Fri"),
+            (6, "Sat"),
+            (0, "Sun"),
+        ] {
+            let selected = panel.schedule["days"]
+                .as_array()
+                .is_some_and(|ds| ds.contains(&json!(day)));
+            days.push(
+                segment(l, &format!("routine-schedule-day-{day}"), label, selected).role("button").label(label)
+                    .on_press(move |s: &mut State| {
+                        let mut ds = s.routines.schedule["days"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        if selected {
+                            // RoutineDialog.tsx:650–651: the last day stays on.
+                            if ds.len() <= 1 { return; }
+                            ds.retain(|d| d != day);
+                        } else {
+                            ds.push(json!(day));
+                        }
+                        ds.sort_by_key(|d| d.as_u64());
+                        s.routines.schedule["days"] = json!(ds);
+                    }),
+            );
+        }
+        schedule = schedule.child(row().gap(l.t.px("space-2")).center_y().flex_wrap().w_full()
+            .child(segments(l, "routine-schedule-days", "Days it runs", days).role("group"))
+            .child(schedule_parameter_field(s, l, kind)));
+    }
+    if !panel.schedule.is_null() && kind != "hook" {
+        let who = s.teammates.iter().find(|t| panel.entry["teammateId"] == t.id.as_str()).map_or("the teammate", |t| t.name.as_str());
+        let mut note = row().gap(0.0).flex_wrap().key("routine-schedule-note").child(
+            text(format!("Only while Locust is open, and only when {who} is free. A run missed while Locust was closed happens once, the next time it is open."))
+                .font(type_::BODY.lh(type_::BODY.size * 1.5))
+                .color(p.muted)
+                .wrap().shrink().max_w_frac(1.0),
+        );
+        // Where it runs (0.512), the whole path on hover.
+        if let Some((name, path)) = editor_folder(s) {
+            note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(p.muted).wrap().shrink().max_w_frac(1.0));
+        }
+        schedule = schedule.child(note);
+    }
+    schedule
 }
 
 fn editor_view(s: &State, p: &Palette) -> El {
@@ -1346,132 +1520,9 @@ fn editor_view(s: &State, p: &Palette) -> El {
         });
     }
     editor = editor.child(steps.child(add_step));
-    let mut schedule = col().key("routine-schedule").w_full().gap(8.0)
-        .child(field_label(&l, "Runs on its own"));
-    let mut kinds = Vec::new();
-    for (kind, label) in [
-        ("off", "When I press Run"),
-        ("every", "Every few hours"),
-        ("daily", "Daily"),
-        ("weekly", "On set days"),
-        ("once", "Once"),
-        ("files", "On a new file"),
-        ("hook", "When a link is called"),
-    ] {
-        let selected =
-            panel.schedule["kind"] == kind || (kind == "off" && panel.schedule.is_null());
-        kinds.push(segment(&l, &format!("routine-schedule-kind-{kind}"), label, selected).label(label)
-            .on_press(move|s:&mut State|{
-            if s.routines.schedule["kind"]==kind || (kind=="off" && s.routines.schedule.is_null()) {return;}
-            s.settings_panel.select.close(ROUTINE_EVERY);
-            s.routines.schedule=match kind {"every"=>json!({"kind":"every","hours":4}),"daily"=>json!({"kind":"daily","at":"09:00"}),"weekly"=>json!({"kind":"weekly","days":[1,2,3,4,5],"at":"09:00"}),"once"=>json!({"kind":"once","on":chrono::Local::now().date_naive().succ_opt().expect("tomorrow in the local calendar").format("%Y-%m-%dT09:00").to_string()}),"files"=>json!({"kind":"files","folder":"inbox"}),"hook"=>json!({"kind":"hook"}),_=>Value::Null};
-            let value=if kind=="every"{"4".into()}else if kind=="once"{s.routines.schedule["on"].as_str().unwrap_or("").to_owned()}else if kind=="files"{"inbox".into()}else if kind=="hook"{String::new()}else{"09:00".into()};s.routines.fields[1]=field(&value);
-            if kind == "hook"
-                && let Some(id) = s.routines.entry["routineId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
-            {
-                read_hook(s, &id, false);
-            }
-        }));
-    }
-    let kind = panel.schedule["kind"].as_str().unwrap_or("");
-    let mut first = row().gap(l.t.px("space-2")).center_y().flex_wrap().w_full()
-        .child(segments(&l, "routine-schedule-track", "Runs on its own", kinds));
-    if kind == "every" {
-        first = first.child(row().gap(l.t.px("space-1")).center_y()
-            .child(schedule_detail(&l, "every")).child(every_hours_field(s, &l)));
-    } else if kind == "daily" {
-        first = first.child(schedule_parameter_field(s, &l, kind));
-    }
-    schedule = schedule.child(first);
-    if kind == "hook" {
-        schedule = schedule.child(hook_link_view(s, p));
-    }
-    if kind == "files" || kind == "once" {
-        schedule = schedule.child(schedule_parameter_field(s, &l, kind));
-    }
-    if kind == "files" && valid_schedule_parameter(panel).is_none() {
-        schedule = schedule.child(schedule_detail(&l, "A folder inside the project, by name, such as inbox.")
-            .key("routine-files-invalid"));
-    }
-    if kind == "once" {
-        let now = chrono::Local::now();
-        if locust_core::routines::schedule::next(&schedule_for_save(panel), now, now).is_none() {
-            schedule = schedule.child(schedule_detail(&l, "That time has passed, so it will not run on its own.")
-                .key("routine-once-past"));
-        }
-    }
-    if kind == "files" {
-        // SAID FROM THE MODE IT HAS (0.530): a file routine's line once promised it changed nothing under a line
-        // saying "always Edit", and the run wrote receipts at once. It follows the choice above now.
-        let follows = if s.routines.reads_only == Some(true) {
-            "It reads the file and changes nothing."
-        } else if s.routines.entry["inCopy"] == true {
-            "It may change files in its copy; nothing lands in the folder until you keep it."
-        } else {
-            "It may change files, and what it changes lands in the folder straight away."
-        };
-        schedule = schedule.child(
-            text(format!("A file that lands there starts a run once it stops changing, up to six an hour, and the run is told its name. What is there already starts nothing. {follows}"))
-                .key("routine-files-note")
-                .font(type_::BODY.lh(type_::BODY.size * 1.5))
-                .color(p.muted)
-                .wrap(),
-        );
-    }
-    if kind == "weekly" {
-        let mut days = Vec::new();
-        for (day, label) in [
-            (1, "Mon"),
-            (2, "Tue"),
-            (3, "Wed"),
-            (4, "Thu"),
-            (5, "Fri"),
-            (6, "Sat"),
-            (0, "Sun"),
-        ] {
-            let selected = panel.schedule["days"]
-                .as_array()
-                .is_some_and(|ds| ds.contains(&json!(day)));
-            days.push(
-                segment(&l, &format!("routine-schedule-day-{day}"), label, selected).role("button").label(label)
-                    .on_press(move |s: &mut State| {
-                        let mut ds = s.routines.schedule["days"]
-                            .as_array()
-                            .cloned()
-                            .unwrap_or_default();
-                        if selected {
-                            // RoutineDialog.tsx:650–651: the last day stays on.
-                            if ds.len() <= 1 { return; }
-                            ds.retain(|d| d != day);
-                        } else {
-                            ds.push(json!(day));
-                        }
-                        ds.sort_by_key(|d| d.as_u64());
-                        s.routines.schedule["days"] = json!(ds);
-                    }),
-            );
-        }
-        schedule = schedule.child(row().gap(l.t.px("space-2")).center_y().flex_wrap().w_full()
-            .child(segments(&l, "routine-schedule-days", "Days it runs", days).role("group"))
-            .child(schedule_parameter_field(s, &l, kind)));
-    }
-    if !panel.schedule.is_null() && kind != "hook" {
-        let who = s.teammates.iter().find(|t| panel.entry["teammateId"] == t.id.as_str()).map_or("the teammate", |t| t.name.as_str());
-        let mut note = row().gap(0.0).flex_wrap().key("routine-schedule-note").child(
-            text(format!("Only while Locust is open, and only when {who} is free. A run missed while Locust was closed happens once, the next time it is open."))
-                .font(type_::BODY.lh(type_::BODY.size * 1.5))
-                .color(p.muted)
-                .wrap().shrink().max_w_frac(1.0),
-        );
-        // Where it runs (0.512), the whole path on hover.
-        if let Some((name, path)) = editor_folder(s) {
-            note = note.child(text(format!(" On a schedule it runs in {name}.")).key("routine-schedule-folder").help(path).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(p.muted).wrap().shrink().max_w_frac(1.0));
-        }
-        schedule = schedule.child(note);
-    }
     // RoutineDialog.tsx:750: a write refusal is part of the dialog,
     // not a shelf notice buried behind its scrim.
-    editor = editor.child(schedule);
+    editor = editor.child(editor_schedule(s, p, &l));
     editor = editor.child(inputs_editor(s, p));
     if panel.truncated {
         editor = editor.child(text(format!("This conversation had more turns than a routine can hold, so the first {} are here.", locust_core::routine_draft::MAX_ROUTINE_STEPS))

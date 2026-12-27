@@ -78,7 +78,9 @@ fn replace(rt: &mut Runtime<State>, key: &str, text: &str) {
     rt.paste(text);
     settle(rt);
     assert!(element(rt, key).focused);
-    assert_eq!(rt.state.routines.fields[1].text, text);
+    let actual = if key == "routine-schedule-once-time" { &rt.state.routines.once_time.text }
+        else { &rt.state.routines.fields[1].text };
+    assert_eq!(actual, text);
 }
 
 // RoutineDialog.tsx:610–620, shared/routine-schedule.ts:35,59. A saved
@@ -197,24 +199,50 @@ fn job249_once_past_notice_follows_the_valid_local_date_and_time() {
     let f = Fixture::new(json!({"kind":"once","on":past}));
     let mut rt = window(&f);
     open(&mut rt);
-    let key = "routine-schedule-value-once";
-    assert_eq!(element(&rt,key).label.as_deref(), Some("Date and time"));
+    let date = "routine-schedule-value-once";
+    let time = "routine-schedule-once-time";
+    assert_eq!(element(&rt,"routine-schedule-once-clock").label.as_deref(), Some("Date and time"));
+    assert_eq!(element(&rt,date).label.as_deref(), Some("Date"));
+    assert_eq!(element(&rt,time).label.as_deref(), Some("Time of day"));
+    let date_box = element(&rt,date).rect;
+    let time_box = element(&rt,time).rect;
+    assert_eq!(date_box[1], time_box[1]);
+    assert!(date_box[0]+date_box[2] <= time_box[0]);
     assert_eq!(element(&rt,"routine-once-past").text.as_deref(),
         Some("That time has passed, so it will not run on its own."));
     assert!(element(&rt,"routine-save").focusable);
     press(&mut rt,"routine-schedule-kind-once");
-    assert_eq!(rt.state.routines.fields[1].text,past);
-    replace(&mut rt,key,&future);
+    assert_eq!(rt.state.routines.fields[1].text,&past[..10]);
+    assert_eq!(rt.state.routines.once_time.text,&past[11..]);
+    replace(&mut rt,date,&future[..10]);
     assert!(!present(&rt,"routine-once-past"));
-    replace(&mut rt,key,"2026-02-30T19:25");
+    replace(&mut rt,time,&future[11..]);
+    replace(&mut rt,time,"25:99");
     assert!(!present(&rt,"routine-once-past"));
     save(&mut rt);
     assert_eq!(f.saved(),json!({"kind":"once","on":future}));
     drop(rt);
+
+    let next = (chrono::Local::now().date_naive() + chrono::Duration::days(3))
+        .format("%Y-%m-%dT19:25").to_string();
     let mut fresh = window(&f);
     open(&mut fresh);
     assert!(!present(&fresh,"routine-once-past"));
-    replace(&mut fresh,key,past);
+    assert_eq!(fresh.state.routines.fields[1].text,&future[..10]);
+    assert_eq!(fresh.state.routines.once_time.text,&future[11..]);
+    replace(&mut fresh,date,&next[..10]);
+    replace(&mut fresh,date,"2026-02-30");
+    assert!(!present(&fresh,"routine-once-past"));
+    save(&mut fresh);
+    assert_eq!(f.saved(),json!({"kind":"once","on":next}));
+    drop(fresh);
+
+    let mut fresh = window(&f);
+    open(&mut fresh);
+    assert_eq!(fresh.state.routines.fields[1].text,&next[..10]);
+    assert_eq!(fresh.state.routines.once_time.text,&next[11..]);
+    replace(&mut fresh,date,&past[..10]);
+    replace(&mut fresh,time,&past[11..]);
     assert!(present(&fresh,"routine-once-past"));
     save(&mut fresh);
     assert_eq!(f.saved(),json!({"kind":"once","on":past}));
