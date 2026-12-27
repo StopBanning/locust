@@ -16,6 +16,9 @@ const TRAVERSE:u32=0x20;
 const READ_DATA:u32=1;
 const WRITE_DATA:u32=2;
 const APPEND_DATA:u32=4;
+const WRITE_ATTR:u32=0x100;
+const WRITE_EA:u32=0x10;
+const READ_CONTROL:u32=0x20000;
 const DELETE:u32=0x10000;
 const SYNCHRONIZE:u32=0x100000;
 const SHARE_READ:u32=1;
@@ -171,7 +174,7 @@ fn private_descriptor()->io::Result<LocalMemory>{
     if len==256{return Err(refused());}
     let sid=String::from_utf16(unsafe{std::slice::from_raw_parts(sid_text,len)}).map_err(|_|refused())?;
     if !sid.starts_with("S-1-")||!sid.chars().all(|c|c=='S'||c=='-'||c.is_ascii_digit()){return Err(refused());}
-    let sddl=terminated(OsStr::new(&format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})")));
+    let sddl=terminated(OsStr::new(&format!("O:{sid}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})")));
     let mut descriptor=ptr::null_mut();
     os(unsafe{ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut descriptor,ptr::null_mut())})?;
     Ok(LocalMemory(descriptor))
@@ -335,7 +338,7 @@ pub(crate) fn create(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<
     for p in &protected{p.verify()?;}
     // For append only callers FILE_APPEND_DATA is the only mutation right.
     // Publisher must have DELETE to rename this exact newly written source.
-    let access=READ_ATTR|if publish{WRITE_DATA|DELETE}else{APPEND_DATA};
+    let access=READ_ATTR|READ_CONTROL|WRITE_ATTR|WRITE_EA|APPEND_DATA|if publish{WRITE_DATA|DELETE}else{0};
     let file=open_relative(Some(chain.top()),OsStr::new(name),access,SHARE_READ|if publish{0}else{SHARE_WRITE},FILE_CREATE,NON_DIRECTORY|OPEN_REPARSE,true)?;
     let id=checked_kind(&file,false)?;
     if id.volume!=chain.held[0].1.volume{return Err(refused());}
