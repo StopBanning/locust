@@ -311,7 +311,7 @@ fn job248_remote_allow_deny_fresh_grant_failed_remove_retry_even_off() {
     job248_remote_until(&mut fresh,&wake,|s|s.phone_anywhere_link.remote_mcp_change.is_none());
     assert!(fresh.find("remote-mcp-revocations").is_none());
     assert!(fresh.find(&remove).is_none());
-    assert!(fresh.elements().iter().all(|e|e.exiting||e.text.as_deref()!=Some(locust_core::remote_mcp::REMOVAL_NOT_SAVED)));
+    assert!(fresh.find("remote-mcp-message").is_none(), "the successful retry saved the off setting and the removal");
     drop(fresh);drop(owner);
     let (after,_)=job248_remote_window(&data,relay);
     assert!(after.find(&remove).is_none());

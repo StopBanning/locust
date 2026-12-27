@@ -545,7 +545,11 @@ impl RemoteMcp {
             (inner.enabled, inner.grants.clone())
         };
         self.write(enabled, &grants)?;
-        self.lock().pending_removals.clear();
+        {
+            let mut inner = self.lock();
+            inner.pending_removals.clear();
+            if inner.message.as_deref() == Some(NOT_SAVED) { inner.message = None; }
+        }
         Ok(())
     }
 
@@ -639,6 +643,7 @@ impl RemoteMcp {
             let mut inner = self.lock();
             inner.grants = next;
             inner.pending_removals.clear();
+            if inner.message.as_deref() == Some(NOT_SAVED) { inner.message = None; }
             inner.used_due = None;
         }
         self.share_keys();
