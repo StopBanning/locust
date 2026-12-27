@@ -232,7 +232,7 @@ fn the_live_door_starts_lists_and_records_through_its_own_claude_code() {
 const SESSION: &str = "session_0123456789abcdef";
 
 fn git(cwd: &Path, args: &[&str]) {
-    let out = Command::new("git").args(args).current_dir(cwd).output().expect("git");
+    let out = Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().expect("git");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -302,7 +302,7 @@ impl World {
             .with_terminal(move |_run: &PseudoTerminalRun| {
                 *teleports.borrow_mut() += 1;
                 let place = self.repo.join(".claude").join("worktrees").join(&name);
-                let place_s = place.to_string_lossy().into_owned();
+                let place_s=crate::child_paths::text(&place).unwrap();
                 git(&self.repo, &["worktree", "add", "-q", "-b", &format!("worktree-{name}"), &place_s]);
                 git(&place, &["checkout", "-q", "-B", "claude/fix-cart-total"]);
                 std::fs::write(place.join("cart.js"), "export const total = (items) => items.reduce((sum, item) => sum + item.price, 0)\n").unwrap();

@@ -800,7 +800,9 @@ mod tests {
         assert!(column_canon.starts_with(&elsewhere_canon));
         assert!(fs::read_to_string(column.join("index.html")).unwrap().contains("Todo"));
         let listed = run_git_text(&["worktree", "list", "--porcelain"], &project).unwrap();
-        assert!(listed.contains(&*column_canon.to_string_lossy()));
+        // Git lists its child-program spelling; verify the actual recorded directory,
+        // not a raw substring of the retained canonical path.
+        assert!(listed.lines().filter_map(|line|line.strip_prefix("worktree ")).any(|path|Path::new(path).canonicalize().ok().as_ref()==Some(&column_canon)));
 
         discard_compare_worktrees(&project, "cmp_abc123", &[CompareSlotId::B], &elsewhere);
         let _ = fs::remove_dir_all(&project);
@@ -850,7 +852,7 @@ mod tests {
         let git = |args: &[&str]| {
             let status = Command::new("git")
                 .args(args)
-                .current_dir(&folder)
+                .current_dir(crate::child_paths::ordinary(&folder).unwrap())
                 .status()
                 .unwrap();
             assert!(status.success(), "git {args:?} failed");
@@ -989,7 +991,7 @@ mod worktree_keep_tests {
     }
 
     fn git(args: &[&str], cwd: &Path) -> String {
-        let out = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        let out = std::process::Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     }

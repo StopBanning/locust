@@ -73,7 +73,7 @@ impl World {
     }
 
     fn git(&self, args: &[&str]) {
-        let out = Command::new("git").args(args).current_dir(&self.root).output().unwrap();
+        let out = Command::new("git").args(args).current_dir(crate::child_paths::ordinary(&self.root).unwrap()).output().unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
@@ -112,7 +112,8 @@ fn continuation_uses_a_detached_checkout_at_the_terminal_only_path() {
     let w = World::new();
     assert_eq!(w.cloud(SESSION, false, false).continue_in_terminal(ID, w.folder(), SESSION), CloudSendResult::Ok);
     let target = w.target();
-    assert_eq!(w.seen_git.borrow()[1], ["worktree", "add", "--detach", &target, "HEAD"]);
+    let child=crate::child_paths::text(Path::new(&target)).unwrap();
+    assert_eq!(w.seen_git.borrow()[1], ["worktree", "add", "--detach", &child, "HEAD"]);
     assert_eq!(w.seen_windows.borrow()[0].cwd, target);
 }
 
@@ -146,7 +147,8 @@ fn a_failed_terminal_only_attempts_non_forcing_cleanup_of_its_fresh_copy() {
     assert_eq!(w.cloud(SESSION, false, true).continue_in_terminal(ID, w.folder(), SESSION),
         CloudSendResult::Err { message: "Not opened".into() });
     let target = w.target();
-    assert_eq!(w.seen_git.borrow()[2], ["worktree", "remove", &target]);
+    let child=crate::child_paths::text(Path::new(&target)).unwrap();
+    assert_eq!(w.seen_git.borrow()[2], ["worktree", "remove", &child]);
 }
 
 // case: Real git makes a fresh terminal checkout while the original folder keeps its uncommitted work.
@@ -161,9 +163,9 @@ fn a_real_detached_checkout_gets_head_and_leaves_the_persons_written_work_untouc
     w.git(&["commit", "-qm", "Fixture"]);
     fs::write(w.root.join("cart.txt"), "uncommitted").unwrap();
     let cloud = w.git_cloud(SESSION).with_run_window(|run| {
-        assert_eq!(run.cwd, w.target());
+        assert_eq!(Path::new(&run.cwd).canonicalize().unwrap(),Path::new(&w.target()).canonicalize().unwrap());
         assert_eq!(fs::read_to_string(Path::new(&run.cwd).join("cart.txt")).unwrap(), "committed");
-        let out = Command::new("git").args(["symbolic-ref", "-q", "HEAD"]).current_dir(&run.cwd).output().unwrap();
+        let out = Command::new("git").args(["symbolic-ref", "-q", "HEAD"]).current_dir(crate::child_paths::ordinary(Path::new(&run.cwd)).unwrap()).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "the copied HEAD is detached");
         Ok(())
     });
