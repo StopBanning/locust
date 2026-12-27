@@ -190,7 +190,17 @@ fn model(rt:&mut Runtime<State>,id:&str,high:bool,keyboard:bool){
         key(rt,if high{Key::End}else{Key::Home});
         settle(rt);
     }else{
-        press(rt,if high{"effort-notch-2"}else{"effort-notch-0"},false);
+        // The same actual stop has a different drawn key after it is
+        // filled (effort_slider.rs:145–151); the parent track handles
+        // the pointer. Read the painted endpoint, not a guessed key.
+        let stop=if high{2}else{0};
+        let mark=[format!("effort-notch-{stop}"),format!("effort-notch-passed-{stop}")]
+            .into_iter().find(|k|rt.find(k).is_some()).expect("drawn effort stop");
+        let (x,y)=rt.find(&mark).unwrap();
+        let scale=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("effort-scale")).unwrap().path;
+        let hit=rt.element_at(x,y).expect("drawn effort track");
+        assert!(hit.path()==scale || hit.path().starts_with(&(scale.clone()+"/")));
+        rt.pointer_down(x,y);rt.pointer_up(x,y);settle(rt);
     }
     seen(rt,if high{"High"}else{"Low"});
 }
