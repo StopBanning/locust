@@ -972,7 +972,7 @@ fn build_title_bar(
         );
     }
     let mut left=el().w(0.0).grow(1.0);
-    let mut title=text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate();
+    let title=text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate();
     let mut controls=row().w(0.0).grow(1.0).justify_end();
     if let Some(seat)=crate::window_glass::zoomed_leading_seat(s) {
         // The twelve-point padding is already outside the seat. At extreme
