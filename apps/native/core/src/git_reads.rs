@@ -391,10 +391,13 @@ impl GitReads {
         let env = self.git_env();
         let copy = if name == "diff" { self.index_copy(folder, &env) } else { None };
         let ran = match &copy {
-            Some(c) => {
-                let mut with = env.clone();
-                with.push(("GIT_INDEX_FILE".into(), c.clone().into_os_string()));
-                self.git(folder, &args, &with)
+            Some(c) => match crate::child_paths::ordinary(c){
+                Ok(index)=>{
+                    let mut with=env.clone();
+                    with.push(("GIT_INDEX_FILE".into(),index.into_os_string()));
+                    self.git(folder,&args,&with)
+                }
+                Err(error)=>Ran{stdout:String::new(),stderr:error.to_string(),ok:false,timed_out:false,not_found:false},
             }
             None => self.git(folder, &args, &env),
         };

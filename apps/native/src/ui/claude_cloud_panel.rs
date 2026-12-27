@@ -214,7 +214,7 @@ fn service(s: &State) -> Option<ClaudeCloud<'static>> {
 }
 
 fn git_in(args: &[&str], cwd: &std::path::Path) -> Result<locust_core::cloud_tasks::Ran, String> {
-    let out = std::process::Command::new("git").args(args).current_dir(cwd).output().map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("git").args(args).current_dir(locust_core::child_paths::ordinary(cwd).map_err(|e|e.to_string())?).output().map_err(|e| e.to_string())?;
     Ok(locust_core::cloud_tasks::Ran::new(
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout),
