@@ -8278,5 +8278,5 @@ mod job244_standalone;
 #[path = "job249_rooms_walk_tests.rs"]
 mod job249_rooms_walk;
 
-#[path = "job249_board_walk.rs"]
+#[path = "job249_board_walk_tests.rs"]
 mod job249_board_walk;
