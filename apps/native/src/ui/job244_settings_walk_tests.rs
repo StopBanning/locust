@@ -367,3 +367,71 @@ fn job246_another_windows_sidebar_choice_lands_in_the_open_window(){
     assert!(rt.find("rail").is_some()&&rt.find("sidebar").is_none(),"the real window uses the accepted layout");
     assert_eq!(workspace_settings::load(&p.store).unwrap().memory_mode,"off");
 }
+
+// Electron App.tsx:1764–1780 only updates the saved check command/fix
+// limit from its own receipt. The native synchronous project writer
+// may answer while another field's ordered settings worker is held.
+fn held_plans_during_project_edit(fixes:bool){
+    let p=Profile::new();
+    let ws=workspace_settings::workspace_id_for(&p.root.join("work"));
+    workspace_settings::write_settings(&p.store,&serde_json::json!({
+        "keepATodoList":false,"checkCommands":{(ws.clone()):"npm test"}
+    })).unwrap();
+    let mut rt=window(&p,SettingsPageId::Teammates);
+    assert!(pane_has(&rt,PLANS_OFF));
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.before_io=Some(std::sync::Arc::new(move|write|{
+        assert!(write);
+        let _=entered.send(());
+        // A panic in the witness drops the release sender too.
+        let _=held.lock().unwrap().recv();
+    }));
+    // The existing press helper deliberately waits for the whole write;
+    // here a real click must leave that write held until both pages draw.
+    let click=|rt:&mut Runtime<State>,key:&str|{
+        settle(rt);
+        let (x,y)=rt.find(key).unwrap_or_else(||panic!("not drawn: {key}"));
+        rt.pointer_down(x,y);rt.pointer_up(x,y);settle(rt);
+    };
+    click(&mut rt,"settings-plans");
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert!(pane_has(&rt,PLANS_ON));
+    assert!(!workspace_settings::load(&p.store).unwrap().keep_a_todo_list);
+    click(&mut rt,"settings-nav-workspace");
+    if fixes{
+        // The project row reads the saved map, so the checkbox is
+        // available before the unrelated Plans request reaches disk.
+        click(&mut rt,"settings-check-fix-on");
+        assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&ws)),Some(2));
+    }else{
+        click(&mut rt,"settings-check-command");
+        rt.paste("cargo test");
+        settle(&mut rt);
+        click(&mut rt,"settings-check-save");
+        assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)).as_deref(),Some("cargo test"));
+    }
+    click(&mut rt,"settings-nav-teammates");
+    assert!(pane_has(&rt,PLANS_ON),"the actual Plans row must keep its pending choice across the other receipt");
+    assert!(!workspace_settings::load(&p.store).unwrap().keep_a_todo_list,"the held request has not written yet");
+    release.send(()).unwrap();
+    finish_io_test(&mut rt.state);rt.invalidate();settle(&mut rt);
+    assert!(pane_has(&rt,PLANS_ON));
+    assert!(workspace_settings::load(&p.store).unwrap().keep_a_todo_list);
+    if fixes{
+        assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&ws)),Some(2));
+    }else{
+        assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)).as_deref(),Some("cargo test"));
+    }
+}
+
+#[test]
+fn job246_a_check_save_does_not_retract_the_held_plans_press(){
+    held_plans_during_project_edit(false);
+}
+
+#[test]
+fn job246_a_check_fix_receipt_does_not_retract_the_held_plans_press(){
+    held_plans_during_project_edit(true);
+}
