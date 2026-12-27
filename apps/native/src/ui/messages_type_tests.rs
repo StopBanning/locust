@@ -193,17 +193,15 @@ fn the_column_is_840_wide_at_ordinary_window_widths() {
     }
 }
 
-// The heading ratios and leading come from shell.css, applied to the chosen reply size.
+// Known difference (27 Dec 2026): titles are 1.5, 1.375 and 1.125 of the chosen reply size on a 1.3 line, as Claude sets them, where
+// Electron's are 1.15, 1.05 and 1.
 #[test]
 fn a_replys_headings_scale_with_its_paragraph_size() {
-    let heading = last_rule(".lc-heading", "line-height");
-    let leading = number(value(heading, "line-height"));
     for size in ["standard", "large", "largest"] {
         let base = crate::look::reading_size::px(size);
         let rt = window_with("# Big\n\nWords.\n\n## Middle\n\nMore words.\n\n### Small\n\nLast words.", 1280.0, size);
-        for (n, words_) in [(1, "Big"), (2, "Middle"), (3, "Small")] {
-            let em = number(value(last_rule(&format!(".lc-heading--{n}"), "font-size"), "font-size"));
-            near(words(&rt, words_).rect[3], base * em * leading, &format!("heading {n}'s line at {size}"));
+        for (n, words_, em) in [(1, "Big", 1.5), (2, "Middle", 1.375), (3, "Small", 1.125)] {
+            near(words(&rt, words_).rect[3], base * em * 1.3, &format!("heading {n}'s line at {size}"));
         }
     }
 }
@@ -238,15 +236,14 @@ fn a_replys_code_block_is_padded_10_by_12_inside_its_border() {
     near(line[1] - card.rect[1], 1.0 + 10.0, "the code's first line down from the card's edge");
 }
 
-// case: .lc-list is 20 in, its items 4 apart
+// case: .lc-list is 20 in, its items 4 apart. Known difference (27 Dec 2026): a list is two of the reply's letters in, 32 at 16.
 #[test]
-fn a_replys_list_is_20_in_and_its_items_4_apart() {
-    let list = last_rule(".lc-list", "padding-left");
-    let indent = number(value(list, "padding-left"));
+fn a_replys_list_is_32_in_and_its_items_4_apart() {
+    let list = last_rule(".lc-list", "gap");
     assert_eq!(value(list, "gap"), "var(--lc-space-2)");
     let rt = window("Two things:\n\n- the cart\n- the tax");
     let (lead, one, two) = (words(&rt, "Two things:").rect, words(&rt, "the cart").rect, words(&rt, "the tax").rect);
-    near(one[0] - lead[0], indent, "an item's words from the reply's edge");
+    near(one[0] - lead[0], 32.0, "an item's words from the reply's edge");
     near(two[1] - (one[1] + one[3]), token("space-2", None), "between two items");
 }
 
@@ -266,32 +263,11 @@ fn between(above: [f32; 4], below: [f32; 4]) -> f32 {
     below[1] - (above[1] + above[3])
 }
 
-/// The reply body's gap between blocks: `.lc-agentline__body` is a flex column (the last rule to set `gap`), so its
-/// children's margins add to it and never collapse.
-fn body_gap() -> f32 {
-    let body = last_rule(".lc-agentline__body", "gap");
-    assert_eq!(value(body, "display"), "flex", "the reply body is a flex column");
-    assert_eq!(value(body, "gap"), "var(--lc-space-4)");
-    token("space-4", None)
-}
-
 /// A token's value, from a `var(--lc-...)` or a plain px value.
 fn px(v: &str) -> f32 {
     match v.strip_prefix("var(--lc-").and_then(|n| n.strip_suffix(')')) {
         Some(name) => token(name, None),
         None => number(v),
-    }
-}
-
-/// A CSS `margin` shorthand's top and bottom.
-fn margin_top_bottom(v: &str) -> (f32, f32) {
-    let parts: Vec<&str> = v.split_whitespace().collect();
-    match parts.as_slice() {
-        [all] => (px(all), px(all)),
-        [y, _] => (px(y), px(y)),
-        [t, _, b] => (px(t), px(b)),
-        [t, _, b, _] => (px(t), px(b)),
-        _ => panic!("a margin of {v}"),
     }
 }
 
@@ -308,65 +284,55 @@ fn block_round(rt: &rune::Runtime<State>, inner: [f32; 4]) -> [f32; 4] {
 }
 
 // Electron agentText.ts:219–224,420–424 and ThreadItems.tsx:589–594
-// keep adjacent prose in one text block. shell.css:17152–17157 preserves
-// the written break; :1526–1532 applies the 8px gap only to block edges.
+// keep adjacent prose in one text block, so a written blank line is a whole
+// empty line there. Known difference (27 Dec 2026): two paragraphs stand 12 apart at every size.
 #[test]
-fn a_written_prose_blank_is_one_reply_line_not_the_structural_gap() {
-    let prose = rule(SHELL_CSS, ".lc-agentline p", 0);
-    assert_eq!(value(prose, "margin"), "0");
-    assert_eq!(value(last_rule(".lc-para", "white-space"), "white-space"), "pre-line");
+fn a_written_prose_blank_sets_two_paragraphs_12_apart() {
     for size in ["standard", "large", "largest"] {
         let rt = Box::new(window_with("The cart adds up first.\n\nThen tax goes on top.", 1280.0, size));
         near(
             between(words(&rt, "The cart adds up first.").rect, words(&rt, "Then tax goes on top.").rect),
-            crate::look::reading_size::line(size),
-            &format!("the blank line at {size}"),
+            12.0,
+            &format!("between two paragraphs at {size}"),
         );
     }
 }
 
-// case: .lc-heading has margin var(--lc-space-2) 0 0, on top of the body's gap
+// case: .lc-heading has margin var(--lc-space-2) 0 0, on top of the body's gap (12 over it and 8 under).
+// Known difference (27 Dec 2026): 24 over a title, so it opens its part of the reply, and 10 under.
 #[test]
-fn a_replys_heading_has_4_more_above_it_and_only_the_gap_below() {
-    let gap = body_gap();
-    let (top, bottom) = margin_top_bottom(value(last_rule(".lc-heading", "margin"), "margin"));
+fn a_replys_heading_stands_24_under_the_words_before_it_and_10_over_its_own() {
     let rt = window("Some words.\n\n## Middle\n\nMore words.");
     let (lead, heading, next) = (words(&rt, "Some words.").rect, words(&rt, "Middle").rect, words(&rt, "More words.").rect);
-    near(between(lead, heading), gap + top, "above a heading");
-    near(between(heading, next), gap + bottom, "under a heading");
+    near(between(lead, heading), 24.0, "above a heading");
+    near(between(heading, next), 10.0, "under a heading");
 }
 
-// case: .lc-code has margin var(--lc-space-1) 0 (2 each side), on top of the body's gap
+// case: .lc-code has margin var(--lc-space-1) 0 (2 each side), on top of the body's gap. Known difference (27 Dec 2026): 12 and 16.
 #[test]
-fn a_replys_code_block_stands_10_from_the_words_either_side() {
-    let gap = body_gap();
-    let code = last_rule(".lc-code", "margin");
-    let (top, bottom) = margin_top_bottom(value(code, "margin"));
+fn a_replys_code_block_stands_12_under_its_words_and_16_over_the_next() {
     let rt = window("Run this:\n\n```\nlet total = cart.sum();\n```\n\nThen look.");
     let frame = block_round(&rt, words(&rt, "let total = cart.sum();").rect);
-    near(between(words(&rt, "Run this:").rect, frame), gap + top, "above a code block");
-    near(between(frame, words(&rt, "Then look.").rect), gap + bottom, "under a code block");
+    near(between(words(&rt, "Run this:").rect, frame), 12.0, "above a code block");
+    near(between(frame, words(&rt, "Then look.").rect), 16.0, "under a code block");
 }
 
-// case: .lc-quote has margin var(--lc-space-2) 0 (4 each side), on top of the body's gap
+// case: .lc-quote has margin var(--lc-space-2) 0 (4 each side), on top of the body's gap. Known difference (27 Dec 2026): 14 and 16.
 #[test]
-fn a_replys_quote_stands_12_from_the_words_either_side() {
-    let gap = body_gap();
-    let (top, bottom) = margin_top_bottom(value(rule(SHELL_CSS, ".lc-quote", 0), "margin"));
+fn a_replys_quote_stands_14_under_its_words_and_16_over_the_next() {
     let rt = window("A caution:\n\n> Tax is never rounded early.\n\nSo round last.");
     let quoted = words(&rt, "Tax is never rounded early.").rect;
-    near(between(words(&rt, "A caution:").rect, quoted), gap + top, "above a quote");
-    near(between(quoted, words(&rt, "So round last.").rect), gap + bottom, "under a quote");
+    near(between(words(&rt, "A caution:").rect, quoted), 14.0, "above a quote");
+    near(between(quoted, words(&rt, "So round last.").rect), 16.0, "under a quote");
 }
 
-// case: .lc-list has margin 0, so a list stands only the body's gap from the words either side
+// case: .lc-list has margin 0, so a list stands only the body's gap from the words either side. Known difference (27 Dec 2026): 12 and 16,
+// so the next paragraph does not read as one more item.
 #[test]
-fn a_replys_list_stands_8_from_the_words_either_side() {
-    let gap = body_gap();
-    assert_eq!(value(last_rule(".lc-list", "margin"), "margin"), "0");
+fn a_replys_list_stands_12_under_its_words_and_16_over_the_next() {
     let rt = window("Two things:\n\n- the cart\n- the tax\n\nThat is all.");
-    near(between(words(&rt, "Two things:").rect, words(&rt, "the cart").rect), gap, "above a list");
-    near(between(words(&rt, "the tax").rect, words(&rt, "That is all.").rect), gap, "under a list");
+    near(between(words(&rt, "Two things:").rect, words(&rt, "the cart").rect), 12.0, "above a list");
+    near(between(words(&rt, "the tax").rect, words(&rt, "That is all.").rect), 16.0, "under a list");
 }
 
 // Reply lists deliberately use the paragraph line, including nested and quoted lists.
@@ -402,6 +368,9 @@ mod reply_block_gap_tests;
 
 #[path = "reply_heading_list_tests.rs"]
 mod reply_heading_list_tests;
+
+#[path = "client_reply_look_tests.rs"]
+mod client_reply_look_tests;
 
 #[path = "reply_width_curve_tests.rs"]
 mod reply_width_curve_tests;

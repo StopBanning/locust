@@ -53,9 +53,14 @@ pub struct MarkdownStyle {
     pub(super) marker_font: Option<TextStyle>,
     /// Locust patch: a bulleted list's marker drawn as a round dot, `[diameter, lift]` (see `list_bullet_dot`).
     pub(super) bullet_dot: Option<[f32; 2]>,
+    /// Locust patch: the ink of every list marker, number or dot (`None`: the muted colour).
+    pub(super) marker_ink: Option<Color>,
+    /// Locust patch: the room between an outside marker and its words (`None`: a space of the marker's font).
+    pub(super) marker_gap: Option<f32>,
     /// Browser-style nested marker shapes, with this width for a hollow circle's stroke.
     pub(super) nested_bullet_stroke: Option<f32>,
     pub(super) small_heading_ink: Option<Color>,
+    pub(super) headings_balance: bool,
     pub(super) strong_weight: f32,
     pub(super) table_outline: Option<Color>,
     pub(super) table_rule: Color,
@@ -168,6 +173,8 @@ pub(super) struct TableFrame {
 pub struct BlockFlow {
     /// Between every two blocks.
     pub gap: f32,
+    /// The first block keeps no top margin and the last no bottom one (CSS `:first-child { margin-top: 0 }`).
+    pub trim: bool,
     /// `[top, bottom]` margins for each kind of block.
     pub para: [f32; 2],
     pub heading: [f32; 2],
@@ -248,8 +255,11 @@ impl MarkdownStyle {
             list_body: None,
             marker_font: None,
             bullet_dot: None,
+            marker_ink: None,
+            marker_gap: None,
             nested_bullet_stroke: None,
             small_heading_ink: None,
+            headings_balance: false,
             strong_weight: 670.0,
             table_outline: Some(c.border_muted),
             table_rule: c.border_muted,
@@ -464,6 +474,18 @@ impl MarkdownStyle {
         self
     }
 
+    /// Outside markers, numbers and dots alike, end `gap` points before the item's words. (Locust patch.)
+    pub fn list_marker_gap(mut self, gap: f32) -> Self {
+        self.marker_gap = Some(gap.max(0.0));
+        self
+    }
+
+    /// Draw every list marker, number or dot, in `ink` (the muted colour otherwise). (Locust patch.)
+    pub fn list_marker_text(mut self, ink: Color) -> Self {
+        self.marker_ink = Some(ink);
+        self
+    }
+
     /// A bulleted list's marker as a round dot `diameter` points across in the marker colour, its bottom `lift` points
     /// above the item's first baseline, as a browser paints `list-style: disc`, rather than the font's • glyph.
     /// Numbered lists keep their numbers. (Locust patch.)
@@ -477,6 +499,12 @@ impl MarkdownStyle {
     /// Numbered markers are unchanged. (Locust patch.)
     pub fn browser_nested_bullets(mut self, stroke: f32) -> Self {
         self.nested_bullet_stroke = Some(stroke.max(0.0));
+        self
+    }
+
+    /// A heading too long for one line breaks into lines of even length, at every level, as CSS `text-wrap: balance`.
+    pub fn headings_balance(mut self, on: bool) -> Self {
+        self.headings_balance = on;
         self
     }
 
@@ -757,8 +785,11 @@ impl std::hash::Hash for MarkdownStyle {
             list_body,
             marker_font,
             bullet_dot,
+            marker_ink,
+            marker_gap,
             nested_bullet_stroke,
             small_heading_ink,
+            headings_balance,
             strong_weight,
             table_outline,
             table_rule,
@@ -805,9 +836,9 @@ impl std::hash::Hash for MarkdownStyle {
         (body, headings, code_block, (code_text, plain_code_text), shell, link_hover, list_outside, list_nested.map(|n| n.map(f32_bits)), table_align).hash(state);
         (f32_bits(quote.width), f32_bits(quote.pad), quote.text).hash(state);
         f32_bits(rule_width).hash(state);
-        flow.map(|BlockFlow { gap, para, heading, code, list, quote, table, rule, media }|
-            (f32_bits(gap), [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
-        (list_body, marker_font, small_heading_ink).hash(state);
+        flow.map(|BlockFlow { gap, trim, para, heading, code, list, quote, table, rule, media }|
+            (f32_bits(gap), trim, [para, heading, code, list, quote, table, rule, media].map(|m| m.map(f32_bits)))).hash(state);
+        (list_body, marker_font, marker_ink, marker_gap.map(f32_bits), small_heading_ink, headings_balance).hash(state);
         (inline_code_text, inline_code_font_box_pad.map(f32_bits), inline_code_ring.map(|(c, w)| (c, f32_bits(w))), bullet_dot.map(|b| b.map(f32_bits)), nested_bullet_stroke.map(f32_bits)).hash(state);
         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], list_indent, list_gap, strong_weight, table_min_column]
             .map(f32_bits)

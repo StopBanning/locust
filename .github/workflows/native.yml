@@ -138,6 +138,13 @@ jobs:
             echo "::warning::system libraries: try $try did not finish"
           done
           exit 1
+      # The window's own test program takes most of this machine's 16 GB to compile, even with nothing beside it, and three
+      # runs in two days ended with the machine gone and no test run. Room on the disk makes that slow instead of fatal.
+      - name: Spare memory on the disk
+        run: |
+          sudo fallocate -l 12G /locust-spare-memory && sudo chmod 600 /locust-spare-memory
+          sudo mkswap /locust-spare-memory && sudo swapon /locust-spare-memory
+          free -m && df -h /
       - name: Tests, except the listed ones
         run: bash scripts/linux-tests.sh
       # A picture test that fails on Linux writes its render and a magenta diff beside the locked picture; keep them, so

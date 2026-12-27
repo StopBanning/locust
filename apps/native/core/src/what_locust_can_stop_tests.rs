@@ -126,7 +126,9 @@ fn copilot_asks_over_its_own_acp_in_approve_each_action_and_its_mcp_servers_are_
     assert!(the("copilot").without.contains("none of the MCP servers in your Copilot settings"));
     assert!(!the("copilot").without.contains("still start"));
     // The print run asks for them (the ACP run is Approve each action, where nothing is turned off).
-    assert!(include_str!("runtime/copilot.rs").contains("c.args(mcp_off_args(mode, &mcp_server_names(Path::new(&home))));"));
+    // Their settings are read only for a run that leaves them off.
+    let print_run = include_str!("runtime/copilot.rs");
+    assert!(print_run.contains("if sandbox_for(mode) == \"read-only\" && let Some(home) = mcp_home() {\n            c.args(mcp_off_args(mode, &mcp_server_names(&home)));"));
 }
 
 #[test]
