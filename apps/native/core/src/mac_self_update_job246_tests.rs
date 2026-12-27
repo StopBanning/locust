@@ -387,3 +387,47 @@ fn job246_update_a_clone_cannot_prepare_the_same_stage_during_a_held_download() 
     first.join().unwrap().unwrap();
     assert_eq!(f.downloads.load(Ordering::Relaxed),1);
 }
+
+#[test]
+fn job246_update_a_quiet_check_and_a_changed_ready_receipt_cannot_admit_install() {
+    use crate::updates::{CheckForUpdatesResult,UpdateInfo, test_support::FakeUpdater};
+    let (entered,held)=mpsc::channel(); let (release,resume)=mpsc::channel();
+    let resume=Mutex::new(resume);
+    let fake=FakeUpdater::with_check(move||{
+        entered.send(()).unwrap();
+        resume.lock().unwrap().recv_timeout(Duration::from_secs(15)).unwrap();
+        Ok(Some(CheckForUpdatesResult{update_info:UpdateInfo{version:NEW.into(),files:None},is_update_available:Some(true),download_result:None}))
+    });
+    let quits=Arc::new(AtomicUsize::new(0));
+    let count=quits.clone();
+    let service=create_update_service(UpdateServiceOptions {
+        updater:fake.clone(),current_version:OLD.into(),supported:true,held_back:None,
+        check_only:false,package_url:None,live_mission_count:Arc::new(||0),
+        request_quit:Arc::new(move|_|{count.fetch_add(1,Ordering::Relaxed);}),on_state_change:None,every_build:false
+    });
+    fake.emit("update-downloaded",Some(EventPayload::version(NEW)));
+    let worker={let service=service.clone();std::thread::spawn(move||service.look(true))};
+    held.recv_timeout(Duration::from_secs(15)).unwrap();
+    let response=service.install();
+    release.send(()).unwrap();worker.join().unwrap();
+    assert!(response.error().is_some());
+    assert_eq!(quits.load(Ordering::Relaxed),0);
+
+    let fake=FakeUpdater::new();
+    let (entered,held)=mpsc::channel();let (release,resume)=mpsc::channel();
+    let resume=Mutex::new(resume);
+    let count=quits.clone();
+    let service=create_update_service(UpdateServiceOptions{
+        updater:fake.clone(),current_version:OLD.into(),supported:true,held_back:None,
+        check_only:false,package_url:None,live_mission_count:Arc::new(move||{
+            entered.send(()).unwrap();resume.lock().unwrap().recv_timeout(Duration::from_secs(15)).unwrap();0
+        }),request_quit:Arc::new(move|_|{count.fetch_add(1,Ordering::Relaxed);}),on_state_change:None,every_build:false
+    });
+    fake.emit("update-downloaded",Some(EventPayload::version(NEW)));
+    let worker=std::thread::spawn(move||service.install());
+    held.recv_timeout(Duration::from_secs(15)).unwrap();
+    fake.emit("error",Some(EventPayload::not_locusts_own("made-up invalid signature")));
+    release.send(()).unwrap();
+    assert!(worker.join().unwrap().error().is_some());
+    assert_eq!(quits.load(Ordering::Relaxed),0);
+}
