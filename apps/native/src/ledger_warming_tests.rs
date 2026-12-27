@@ -670,3 +670,38 @@ fn job207_the_prepared_thread_draws_the_exact_cold_rows() {
     assert_eq!(actual(&rt), prepared, "all mounted element keys, roles, text, order and rectangles agree");
     assert_eq!(all_paths(&rt), prepared_paths, "all mounted paths, parents, visible rectangles and accessible words agree");
 }
+
+// The warm worker is part of startup. Its validated parked history
+// must be usable on the very next press without rebuilding the sidebar
+// on receipt: only a held running turn can change its live captions.
+#[test]
+fn job248_a_finished_warm_receipt_saves_the_next_open_without_rebuilding_the_window(){
+    if !in_test_process("job248_a_finished_warm_receipt_saves_the_next_open_without_rebuilding_the_window"){return;}
+    let mut f=Fixture::new();f.write("m_first");
+    let ready=waker(&f.state);
+    let (release,held)=mpsc::channel();
+    let listed=stage_with(&mut f.state,batch(["m_first"]),move|candidate,dir|{
+        let _=held.recv();read(candidate,dir)
+    });
+    f.state.recent=listed.rows;f.state.ledger_summaries=listed.summaries.into();
+    f.state.mission_owners_known=true;
+    let mut rt=Box::new(rune::Runtime::new(std::mem::take(&mut f.state),thread,(1215.,800.),rune::Env::new(true,1.)));
+    rt.poll=Some(history_poll);
+    rt.frame(0.0);rt.settle_all();rt.frame(0.0);
+    let commits=rt.stats.commits;
+    assert!(rt.find("conversation-open-m_first").is_some());
+    release.send(()).unwrap();
+    let until=std::time::Instant::now()+Duration::from_secs(60);
+    let mut wakes=0;
+    while warming(&rt.state){
+        ready.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the warm read or validation wakes");
+        rt.frame(0.0);wakes+=1;
+    }
+    assert_eq!(rt.stats.commits,commits,"a completed warm receipt never rebuilds the unchanged sidebar");
+    assert!(already_has_pane(&rt.state,"m_first"));
+    eprintln!("JOB248_WARM_RECEIPT wakes={wakes} commits=0");
+    let (x,y)=rt.find("conversation-open-m_first").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.elements().iter().filter_map(|e|e.text.as_deref()).any(|words|words.contains(ANSWER)));
+    assert!(!rt.state.ledger.as_ref().unwrap().loading);
+}

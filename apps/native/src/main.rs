@@ -3490,7 +3490,9 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
         if let Some((_, ask)) = &mut s.pending_open_owner { *ask = false; }
         refresh_recent(s);
     }
-    warmed
+    // Parked finished panes serve a later press, not the view. Home and
+    // Missions can use a newly held live line, so retain that redraw.
+    warmed && s.parked_ledgers.iter().any(|pane|pane.snapshot.running)
 }
 
 #[cfg(test)]
