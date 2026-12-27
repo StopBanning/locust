@@ -496,3 +496,71 @@ pub(crate) fn cleanup(held:&Held){
     let delete:u8=1;
     let _=unsafe{SetFileInformationByHandle(handle(&held.file),FILE_DISPOSITION_INFO,(&delete as *const u8).cast(),1)};
 }
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use std::{fs,os::windows::fs::OpenOptionsExt,sync::atomic::{AtomicU64,Ordering}};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new()->Self{
+            let root=PathBuf::from(std::env::var_os("LOCUST_TEST_ROOT").expect("isolated runner"));
+            let path=root.join(format!("windows-rename-retry-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn store(&self)->Store{Store::with_codex(self.0.join("native"),self.0.join("electron"),vec![]).unwrap()}
+    }
+    impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn job249_windows_actual_save_retries_the_same_complete_file_after_sharing_refusal(){
+        let f=Fixture::new();let store=f.store();
+        let old=serde_json::json!({"fixture":"previous"});
+        let new=serde_json::json!({"fixture":"next"});
+        store.save_json("index.json",&old).unwrap();
+        let path=store.root().join("index.json");
+        let before=fs::read(&path).unwrap();
+        let held=fs::OpenOptions::new().read(true).share_mode(SHARE_READ|SHARE_WRITE).open(&path).unwrap();
+        let retries=std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen=retries.clone();let dir=store.root().to_owned();let expected=new.clone();
+        before_retry_for_test(move||{
+            assert_eq!(fs::read(&path).unwrap(),before);
+            let entries=fs::read_dir(&dir).unwrap().map(|e|e.unwrap().path()).collect::<Vec<_>>();
+            assert_eq!(entries.len(),2);
+            let temporary=entries.iter().find(|p|p.as_path()!=path.as_path()).unwrap();
+            // The publisher still holds the ordinary source handle; reading
+            // it via an attribute-only open cannot supply the bytes here.
+            // Its size must already be the completed content, not zero.
+            assert_eq!(fs::metadata(temporary).unwrap().len(),expected.to_string().len() as u64);
+            seen.set(seen.get()+1);
+            drop(held);
+        });
+        store.save_json("index.json",&new).unwrap();
+        assert_eq!(retries.get(),1);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(store.root().join("index.json")).unwrap()).unwrap(),new);
+        assert_eq!(fs::read_dir(store.root()).unwrap().count(),1);
+    }
+    #[test]
+    fn job249_windows_busy_save_refuses_a_different_target_on_the_next_attempt(){
+        let f=Fixture::new();let store=f.store();
+        let old=serde_json::json!({"fixture":"previous"});
+        store.save_json("index.json",&old).unwrap();
+        let path=store.root().join("index.json");
+        let kept=store.root().join("kept.json");
+        let held=fs::OpenOptions::new().read(true).share_mode(SHARE_READ|SHARE_WRITE).open(&path).unwrap();
+        let seen=std::rc::Rc::new(std::cell::Cell::new(false));let ran=seen.clone();
+        let target=path.clone();let saved=kept.clone();
+        before_retry_for_test(move||{
+            drop(held);
+            fs::rename(&target,&saved).unwrap();
+            fs::write(&target,b"new target").unwrap();
+            ran.set(true);
+        });
+        assert!(store.save_json("index.json",&serde_json::json!({"fixture":"not published"})).is_err());
+        assert!(seen.get());
+        assert_eq!(fs::read(path).unwrap(),b"new target");
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(kept).unwrap()).unwrap(),old);
+        assert_eq!(fs::read_dir(store.root()).unwrap().count(),2);
+    }
+}
