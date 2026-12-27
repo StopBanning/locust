@@ -199,3 +199,30 @@ fn job244_a_cpu_frame_discarded_before_presentation_cannot_claim_a_regional_base
     a.upload(&mut old,false,false);b.upload(&mut new,true,false);
     assert!(a.pages==b.pages,"only old full rows are safe without an established CPU/GPU base");
 }
+
+#[test]
+fn job244_a_recreated_same_size_page_without_a_presentation_has_no_base() {
+    let mut old=ImageAtlas::with_regional(false);
+    let mut new=ImageAtlas::with_regional(true);
+    let (mut a,mut b)=(Mirror::default(),Mirror::default());
+    let full=Pixels::new();set(&full,1024,1024,1);
+    let gone=Pixels::new();set(&gone,512,512,2);
+    let small=Pixels::new();set(&small,32,32,3);
+    for atlas in [&mut old,&mut new] {
+        atlas.place(&full,[1024.;2]);
+        assert_eq!(atlas.place(&gone,[512.;2]).unwrap().page,1);
+        atlas.end_frame();
+    }
+    a.upload(&mut old,false,false);b.upload(&mut new,true,false);
+    for atlas in [&mut old,&mut new] {
+        // No renderer between these frames. The renderer still holds the same sized
+        // texture at index 1, but the new CPU page is zeroed.
+        atlas.place(&full,[1024.;2]);atlas.end_frame();
+        assert_eq!(atlas.pages.len(),1);
+        atlas.place(&full,[1024.;2]);
+        assert_eq!(atlas.place(&small,[32.;2]).unwrap().page,1);
+        atlas.end_frame();
+    }
+    a.upload(&mut old,false,false);b.upload(&mut new,true,false);
+    assert!(a.pages==b.pages,"do not mistake same dimensions for a proven matching CPU/GPU base");
+}
