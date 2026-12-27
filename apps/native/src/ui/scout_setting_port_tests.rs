@@ -602,7 +602,7 @@ fn job248_scout_change_model_and_choose_different_fixes_teammate_reopen(){
     let workspace=locust_core::workspace_settings::workspace_id_for(&work);
     locust_core::workspace_settings::write_settings(&store,&serde_json::json!({"checkCommands":{(workspace):"fixture-check"}})).unwrap();
     let setup=|rt:&mut rune::Runtime<State>|{
-        rt.state.engine=Some(locust_core::engine::Kind::Native);
+        rt.state.engine=Some(locust_core::native::Kind::Native);
         rt.state.home.folder_path=Some(work.to_string_lossy().into_owned());
         rt.state.settings_panel.settings=locust_core::workspace_settings::load(&store).unwrap();
         let saved=locust_core::people::team(&store).unwrap();
