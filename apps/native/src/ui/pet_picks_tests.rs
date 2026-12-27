@@ -486,3 +486,216 @@ fn the_live_pet_row_places_the_amber_receipt_after_credit() {
     assert_eq!(note.text_color, Some(crate::look::controls::Look::new(true).c("amber-text")));
     assert!(note.rect[1] >= credit.rect[1]);
 }
+
+// The gallery's actual fetch, parse, validation, atomic save, list refresh and
+// sheet decoder run. Only the HTTPS transport stands in for openpets.dev.
+struct Job243PetScratch(std::path::PathBuf);
+impl Drop for Job243PetScratch {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+struct Job243PetFetch {
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+    sheet: Vec<u8>,
+    held: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>,
+}
+impl locust_core::pet_gallery::PetFetch for Job243PetFetch {
+    fn get(&self, url: &str) -> Result<locust_core::pet_gallery::PetResponse, ()> {
+        const PAGE: &str = "https://openpets.dev/pets/catalog.v3/page-000.json";
+        const SEARCH: &str = "https://openpets.dev/pets/catalog.v3/search.json";
+        const SEARCH_PAGE: &str = "https://openpets.dev/pets/catalog.v3/search-page-000.json";
+        let sheet = |id: &str| format!("https://openpets.dev/pets/{id}-openpets/spritesheet.webp");
+        let thumb = |id: &str| format!("https://openpets.dev/pets/{id}-openpets/thumb.webp");
+        self.asked.lock().unwrap().push(url.to_owned());
+        let bytes = if url == locust_core::pet_library::CATALOG_INDEX_URL {
+            json!({"version":3,"total":2,"pageSize":100,"search":SEARCH,"pages":[PAGE]}).to_string().into_bytes()
+        } else if url == SEARCH {
+            json!({"version":3,"total":2,"pageSize":250,"pages":[SEARCH_PAGE]}).to_string().into_bytes()
+        } else if url == SEARCH_PAGE {
+            json!({"version":3,"page":0,"pets":[
+                {"id":"reaper","displayName":"Reaper","searchText":"Reaper","catalogPage":0,"featured":true,"original":false},
+                {"id":"robot","displayName":"Robot","searchText":"Robot","catalogPage":0,"featured":true,"original":false}
+            ]}).to_string().into_bytes()
+        } else if url == PAGE {
+            json!({"version":3,"page":0,"pets":[
+                {"id":"reaper","displayName":"Reaper","description":"Fixture","thumbnail":thumb("reaper"),"spritesheet":sheet("reaper")},
+                {"id":"robot","displayName":"Robot","description":"Fixture","thumbnail":thumb("robot"),"spritesheet":sheet("robot")}
+            ]}).to_string().into_bytes()
+        } else if url == sheet("reaper") || url == sheet("robot") {
+            if let Some(gate) = &self.held {
+                let (lock, cv) = &**gate;
+                let _released = cv.wait_while(lock.lock().unwrap(), |release| !*release).unwrap();
+            }
+            self.sheet.clone()
+        } else {
+            return Err(());
+        };
+        Ok(locust_core::pet_gallery::PetResponse {
+            status: 200, url: url.to_owned(), redirected: false, content_length: Some(bytes.len() as u64),
+            body: Box::new(std::io::Cursor::new(bytes)),
+        })
+    }
+}
+fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>)
+    -> (Job243PetScratch, locust_core::store::Store, State, Arc<std::sync::Mutex<Vec<String>>>)
+{
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let root = Job243PetScratch(std::env::var_os("LOCUST_TEST_JOB243_PET_CHILD").map(std::path::PathBuf::from).unwrap_or_else(||std::env::temp_dir().join(format!("locust-pet-flow-{}-{}",
+        std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))));
+    std::fs::create_dir_all(root.0.join("electron")).unwrap();
+    let store = locust_core::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    // Version 1 accepts half-size cells. At least one transparent pixel is
+    // real, so the lossless WebP carries the alpha bit, not a fabricated header.
+    let (width,height)=(768u32,936u32);
+    let mut rgba = vec![0u8; (width*height*4) as usize];
+    for (i,pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        if i%3 != 0 { pixel.copy_from_slice(&[95,180,130,255]); }
+    }
+    let mut bytes=Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+        .encode(&rgba,width,height,image::ExtendedColorType::Rgba8).unwrap();
+    let asked=Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s=form(None);
+    s.browser.initialized=true;
+    s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(||{}))));
+    s.settings_panel.settings.terminal_faces=false;
+    s.data=Some(store.clone());
+    s.people_panel.fields[0].replace_text("Fixture Reader".into());
+    s.pet_picks.installed=Some(Vec::new());
+    let lib=PetLibrary::new(store.root().join("pets"),store.root().join("pets-bundled"),None,None);
+    s.pet_picks.gallery=Some(Arc::new(PetGallery::new(lib,store.root().join("pets-cache"),
+        Box::new(Job243PetFetch{asked:asked.clone(),sheet:bytes,held}),Box::new(||1000000))));
+    crate::pages::show(&mut s,crate::pages::Page::Team);
+    (root,store,s,asked)
+}
+fn job243_pet_window(s: State) -> Box<rune::Runtime<State>> {
+    let mut rt=Box::new(rune::Runtime::new(s,|s,_|{
+        let _frame=s.pet_faces.begin_frame(s.data.as_ref().map(|d|d.root()));
+        if s.people_panel.form_open {
+            crate::people_panel::edit_form(s,&Palette::new(true))
+        } else {
+            crate::people_panel::view(s,&Palette::new(true))
+        }
+    },(1100.0,3000.0),rune::Env::new(true,1.0)));
+    rt.frame(0.0);
+    rt
+}
+fn job243_pet_wake(s: &mut State) -> std::sync::mpsc::Receiver<()> {
+    let (send,recv)=std::sync::mpsc::sync_channel(32);
+    let wake: Arc<dyn Fn()+Send+Sync>=Arc::new(move||{let _=send.try_send(());});
+    s.pet_picks.add_job.set_waker(wake.clone());
+    s.pet_picks.list_job.set_waker(wake.clone());
+    s.pet_picks.remove_job.set_waker(wake.clone());
+    *s.pet_faces.waker.borrow_mut()=Some(wake);
+    recv
+}
+fn job243_pet_until(rt:&mut rune::Runtime<State>,woke:&std::sync::mpsc::Receiver<()>,
+    what:&str,done:impl Fn(&rune::Runtime<State>)->bool)
+{
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(12);
+    loop {
+        rt.update_if(|s,tx|{
+            let changed=poll(s);
+            crate::pet_faces::poll(s,tx)||changed
+        });
+        rt.frame(0.016);
+        if done(rt) { return; }
+        woke.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or_else(|_|panic!("timed out awaiting {what}; {:?}",rt.state.pet_picks.notice));
+    }
+}
+// PetPicks.tsx:211–216, NewTeammateDialog.tsx:475–482,754,1104–1116.
+// A missing tile really downloads, then its draft and actual saved teammate wear it.
+#[test]
+fn job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_unworn_files() {
+    // load_looks uses the real store resolution after saving a teammate. Give
+    // this test its own isolated child profile, not any other test's profile.
+    const CHILD: &str = "LOCUST_TEST_JOB243_PET_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root=Job243PetScratch(std::env::temp_dir().join(format!("locust-pet-save-{}",std::process::id())));
+        std::fs::create_dir_all(root.0.join("electron")).unwrap();
+        let name="pet_picks::tests::job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_unworn_files";
+        let out=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",name,"--nocapture"]).env(CHILD,&root.0)
+            .env("LOCUST_NATIVE_DATA",root.0.join("native")).env("LOCUST_ELECTRON_DATA",root.0.join("electron"))
+            .output().unwrap();
+        let stdout=String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success()&&stdout.contains("1 passed; 0 failed"),"{stdout}{}",String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let (_root,store,mut s,asked)=job243_gallery_fixture(None);
+    let _hook=locust_core::native::hooks::install(store.clone(),None);
+    let woke=job243_pet_wake(&mut s);
+    let mut rt=job243_pet_window(s);
+    assert!(asked.lock().unwrap().is_empty(),"drawing never downloads a whole sheet");
+    press(&mut rt,"team-pet-reaper");
+    job243_pet_until(&mut rt,&woke,"picked Reaper",|rt|{
+        rt.state.pet_picks.adding.is_none() && rt.state.pet_picks.installed.as_ref().is_some_and(|p|p.iter().any(|p|p.id=="reaper"))
+    });
+    assert_eq!(checked_in(&rt,"team-pets"),vec!["Reaper".to_owned()]);
+    assert_eq!(element(&rt,"team-pets-caption").text.as_deref(),Some("Reaper, from openpets.dev"));
+    assert!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().is_empty(),"draft not saved by picking");
+    press(&mut rt,"team-save");
+    assert!(!rt.state.people_panel.form_open,"save: {}",rt.state.people_panel.error);
+    let team=locust_core::people::team(&store).unwrap();
+    let entry=&team["teammates"][0];
+    let id=entry["teammateId"].as_str().unwrap().to_owned();
+    assert_eq!(entry["avatar"]["pet"],json!({"source":"gallery","id":"reaper"}));
+    let slot=format!("team-face-{id}");
+    // Team reload is owned by its ordinary worker; let that answer land before
+    // expecting the mounted roster face to use the persisted look.
+    rt.update(|s,_|crate::people_panel::wait_for_profile_test(s));
+    rt.frame(0.016);
+    job243_pet_until(&mut rt,&woke,"saved face",|_|crate::look::faces::drawn_pet(&slot).as_deref()==Some("reaper"));
+    assert!(rt.find(&format!("team-card-{id}")).is_some());
+    press(&mut rt,&format!("team-edit-{id}"));
+    press(&mut rt,"team-pet-robot");
+    job243_pet_until(&mut rt,&woke,"picked Robot",|rt|{
+        rt.state.pet_picks.adding.is_none() && rt.state.pet_picks.installed.as_ref().is_some_and(|p|p.iter().any(|p|p.id=="robot"))
+    });
+    assert!(store.root().join("pets/robot/spritesheet.webp").is_file());
+    // Draft Robot is not yet saved. The saved Reaper remains worn.
+    press(&mut rt,"team-pets-remove-some");
+    press(&mut rt,"team-pet-reaper");
+    press(&mut rt,"team-pet-robot");
+    press(&mut rt,"team-pets-remove-confirm");
+    job243_pet_until(&mut rt,&woke,"removed both",|rt|{
+        rt.state.pet_picks.removed.iter().any(|p|p=="reaper")&&rt.state.pet_picks.removed.iter().any(|p|p=="robot")
+    });
+    let said=element(&rt,"team-pets-report-line").text.unwrap();
+    assert!(said.contains("Removed 2 pets from the picker") && said.contains("Reaper stays on Fixture Reader"),"{said}");
+    assert!(store.root().join("pets/reaper/spritesheet.webp").is_file());
+    assert!(!store.root().join("pets/robot").exists());
+    assert_eq!(asked.lock().unwrap().iter().filter(|u|u.ends_with("spritesheet.webp")).count(),2,"two deliberate picks, no further downloads");
+}
+
+// NewTeammateDialog owns its request while mounted. PetPicks.tsx:211–216
+// calls the onWear of that dialog, never a newly opened dialog's callback.
+#[test]
+fn job243_a_download_from_a_cancelled_editor_cannot_wear_the_next_draft() {
+    struct Release(Arc<(std::sync::Mutex<bool>,std::sync::Condvar)>);
+    impl Drop for Release {
+        fn drop(&mut self) { *self.0.0.lock().unwrap()=true; self.0.1.notify_all(); }
+    }
+    let hold=Arc::new((std::sync::Mutex::new(false),std::sync::Condvar::new()));
+    let (_root,store,mut s,_asked)=job243_gallery_fixture(Some(hold.clone()));
+    let release=Release(hold);
+    let woke=job243_pet_wake(&mut s);
+    let mut rt=job243_pet_window(s);
+    press(&mut rt,"team-pet-reaper");
+    assert_eq!(rt.state.pet_picks.adding.as_deref(),Some("reaper"));
+    press(&mut rt,"team-cancel");
+    assert!(!rt.state.people_panel.form_open);
+    // Team's actual New control reopens a fresh dialog. Use the form's own
+    // open callback rather than resetting any PetPicks state in the fixture.
+    let add=rt.elements().into_iter().find(|e| e.role=="button" && e.label.as_deref()==Some("New teammate"))
+        .and_then(|e|e.key).expect("New teammate from the Team screen");
+    press(&mut rt,&add);
+    assert!(rt.state.people_panel.form_open);
+    let next=rt.state.people_panel.entry["avatar"].clone();
+    drop(release);
+    job243_pet_until(&mut rt,&woke,"the old download",|rt|{
+        rt.state.pet_picks.adding.is_none()&&rt.state.pet_picks.installed.as_ref().is_some_and(|p|p.iter().any(|p|p.id=="reaper"))
+    });
+    assert!(store.root().join("pets/reaper/spritesheet.webp").is_file(),"the downloaded library pet is still available");
+    assert_eq!(rt.state.people_panel.entry["avatar"],next,"a former editor cannot wear its new pet on another draft");
+}
