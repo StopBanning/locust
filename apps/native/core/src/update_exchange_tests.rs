@@ -134,3 +134,32 @@ fn job247_exchange_pending_after_a_swap_cannot_be_replayed(){
     assert_eq!(launch(&paths.app),"new");
     drop(held);assert_eq!(take_notice(&paths.app).as_deref(),Some(INTERRUPTED));
 }
+
+/// Actual helper invoked by MacUpdater's test-only libtest CLI adapter. It
+/// uses run_helper (including waiting for the real parent to die), and the
+/// only stand-in is the final open command running our local stub executable.
+#[test]
+fn job247_exchange_native_handoff_child(){
+    let Some(app)=std::env::var_os("LOCUST_JOB247_HANDOFF_APP")else{return;};
+    let paths=Paths::new(Path::new(&app)).unwrap();
+    let opened=paths.parent().join("opened");
+    let pid=std::env::var("LOCUST_JOB247_HANDOFF_PID").unwrap().parse().unwrap();
+    let fd=std::env::var("LOCUST_JOB247_HANDOFF_FD").unwrap().parse().unwrap();
+    run_helper(paths,pid,fd,|app|fs::write(opened,launch(app))).unwrap();
+}
+
+#[test]
+fn job247_exchange_preserves_unreadable_receipt_and_profile_fallback_once(){
+    let (_fixture,paths)=Fixture::new();
+    let held=lease(&paths);
+    fs::write(&paths.receipt,b"not a complete receipt").unwrap();
+    drop(held);
+    assert_eq!(take_notice(&paths.app).as_deref(),Some(UNREADABLE));
+    assert_eq!(fs::read(paths.parent().join(".Locust-update.outcome.unreadable")).unwrap(),b"not a complete receipt");
+    assert_eq!(take_notice(&paths.app),None);
+    let cache=paths.parent().join("cache");
+    note_handoff_failure(&cache).unwrap();
+    assert_eq!(take_profile_failure(&cache).as_deref(),Some(INTERRUPTED));
+    assert_eq!(take_profile_failure(&cache),None);
+    assert_eq!(launch(&paths.app),"old");
+}

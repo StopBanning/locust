@@ -166,8 +166,16 @@ pub(crate) fn handoff(app:&Path,lease:&File,checked:PreparedIdentity)->io::Resul
     let paths=Paths::new(app)?;
     begin(&paths,lease,checked)?;
     let mut command=Command::new(std::env::current_exe()?);
-    command.args([FLAG,&std::process::id().to_string(),&lease.as_raw_fd().to_string()])
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0);
+    #[cfg(not(test))]
+    command.args([FLAG,&std::process::id().to_string(),&lease.as_raw_fd().to_string()]);
+    // The core test executable has libtest's main, not the app's CLI
+    // dispatcher. Run the same helper function in that real child.
+    #[cfg(test)]
+    command.args(["--exact","update_exchange::tests::job247_exchange_native_handoff_child","--nocapture"])
+        .env("LOCUST_JOB247_HANDOFF_APP",app)
+        .env("LOCUST_JOB247_HANDOFF_PID",std::process::id().to_string())
+        .env("LOCUST_JOB247_HANDOFF_FD",lease.as_raw_fd().to_string());
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0);
     match spawn_inheriting(&mut command,lease){
         Ok(child)=>Ok(child),
         Err(error)=>{
@@ -196,12 +204,19 @@ pub fn helper_main()->io::Result<()>{
     let pid=args.next().and_then(|s|s.parse::<i32>().ok()).filter(|&n|n>1).ok_or_else(||io::Error::other("missing update parent"))?;
     let fd=args.next().and_then(|s|s.parse::<RawFd>().ok()).filter(|&n|n>2).ok_or_else(||io::Error::other("missing update lease"))?;
     if args.next().is_some(){return Err(io::Error::other("invalid update arguments"));}
+    let paths=Paths::new(&running_app()?)?;
+    run_helper(paths,pid,fd,|app|{
+        let status=Command::new("/usr/bin/open").arg(app).status()?;
+        if status.success(){Ok(())}else{Err(io::Error::other("Locust could not reopen"))}
+    })
+}
+
+fn run_helper(paths:Paths,pid:i32,fd:RawFd,open:impl FnOnce(&Path)->io::Result<()>)->io::Result<()>{
     let flags=unsafe{libc::fcntl(fd,libc::F_GETFD)};
     if flags==-1 || unsafe{libc::fcntl(fd,libc::F_SETFD,flags|libc::FD_CLOEXEC)}==-1{return Err(io::Error::last_os_error());}
     // SAFETY: F_GETFD above established a valid inherited descriptor, this is
     // its sole Rust owner. It must not propagate to the newly opened app.
     let file=unsafe{File::from_raw_fd(fd)};
-    let paths=Paths::new(&running_app()?)?;
     paths.validate_lease(&file)?;
     // On the inherited OFD this succeeds without converting ownership;
     // a different open file that has no authority cannot acquire our lease.
@@ -209,10 +224,7 @@ pub fn helper_main()->io::Result<()>{
     let lease=crate::shared_write::Locked::new(file);
     let receipt=paths.read()?;
     if receipt.parent!=pid as u32{return Err(io::Error::other("update parent changed"));}
-    let result=wait_for_parent(pid).and_then(|()|finish(&paths,receipt,|_|Ok(()),|app|{
-        let status=Command::new("/usr/bin/open").arg(app).status()?;
-        if status.success(){Ok(())}else{Err(io::Error::other("Locust could not reopen"))}
-    }));
+    let result=wait_for_parent(pid).and_then(|()|finish(&paths,receipt,|_|Ok(()),open));
     if result.is_err(){if let Ok(mut receipt)=paths.read(){receipt.phase=Phase::Failed;let _=paths.write(&receipt);}}
     drop(lease);
     result
@@ -222,9 +234,42 @@ pub fn helper_main()->io::Result<()>{
 /// wait briefly on the service worker, not the window. Never reuse a
 /// receipt as permission to swap or discard a directory.
 pub fn packaged_app()->bool{running_app().is_ok()}
-pub fn startup_notice()->Option<String>{take_notice(&running_app().ok()?)}
+const PROFILE_FAILURE:&str=".restart-interrupted";
+/// A second, profile-local outcome only when the handoff itself failed and
+/// its containing directory could not retain a receipt. No key or path is
+/// written. The update-cache directory is already classified as transient.
+pub(crate) fn note_handoff_failure(cache:&Path)->io::Result<()>{
+    fs::create_dir_all(cache)?;
+    let path=cache.join(PROFILE_FAILURE);
+    let file=match OpenOptions::new().write(true).create_new(true).mode(0o600).open(path){
+        Ok(file)=>file,
+        Err(error) if error.kind()==io::ErrorKind::AlreadyExists=>return Ok(()),
+        Err(error)=>return Err(error),
+    };
+    file.sync_all()?;
+    File::open(cache)?.sync_all()
+}
+fn take_profile_failure(cache:&Path)->Option<String>{
+    let path=cache.join(PROFILE_FAILURE);
+    match fs::symlink_metadata(&path){
+        Ok(m) if m.is_file()=>{},
+        Ok(_)=>return Some(UNREADABLE.into()),
+        Err(error) if error.kind()==io::ErrorKind::NotFound=>return None,
+        Err(_)=>return Some(UNREADABLE.into()),
+    }
+    match fs::remove_file(path){
+        Ok(())=>{let _=File::open(cache).and_then(|f|f.sync_all());Some(INTERRUPTED.into())},
+        Err(error) if error.kind()==io::ErrorKind::NotFound=>None,
+        Err(_)=>Some(UNREADABLE.into()),
+    }
+}
+pub fn startup_notice()->Option<String>{
+    let bundle=take_notice(&running_app().ok()?);
+    let profile=crate::store::Store::local().ok().and_then(|s|take_profile_failure(&s.root().join("mac-updates")));
+    bundle.or(profile)
+}
 
-fn take_notice(app:&Path)->Option<String>{
+pub(crate) fn take_notice(app:&Path)->Option<String>{
     let paths=Paths::new(app).ok()?;
     match fs::symlink_metadata(&paths.receipt){
         Err(e) if e.kind()==io::ErrorKind::NotFound=>return None,

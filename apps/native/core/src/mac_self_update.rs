@@ -634,6 +634,7 @@ impl UpdaterLike for MacUpdater {
                 Err(_)=>{
                     // The durable Pending/Failed receipt belongs to the next
                     // launch. No helper started, so do not pretend it did.
+                    let _=crate::update_exchange::note_handoff_failure(&self.options.cache_folder);
                     eprintln!("{}",crate::update_exchange::INTERRUPTED);
                 }
             }
