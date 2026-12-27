@@ -283,6 +283,8 @@ pub fn save_with_receipt(store: &Store, mut r: Value) -> Result<Value, String> {
         };
         r["learnedFrom"] = learned;
         let o = r.as_object_mut().ok_or(UNREADABLE)?;
+        // Only admitted progress can supply the door’s last-step receipt.
+        o.remove("lastStepMissionId");
         match o.remove("handOffs").filter(|h| !h.is_null()).and_then(|h| progress::kept_hand_offs(&h, teammate.id.as_str())) {
             Some(h) => { o.insert("handOffs".into(), h); }
             None => {}

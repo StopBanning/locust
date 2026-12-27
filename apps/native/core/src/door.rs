@@ -1159,7 +1159,7 @@ impl Locust for Engine {
         crate::door_routines::steps(&self.store)
     }
 
-    fn routine_last_step(&self, routine_id: &str) -> Option<String> {
+    fn routine_last_step_checked(&self, routine_id: &str) -> Result<Option<String>, String> {
         crate::door_routines::last(&self.store, routine_id)
     }
 
