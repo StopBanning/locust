@@ -105,7 +105,7 @@ mod tests{
         assert_eq!(ordinary_windows(r"\\?\C:\").unwrap(),r"C:\");
         assert_eq!(ordinary_windows(r"C:\fixture").unwrap(),r"C:\fixture");
         for path in [r"\\?\Volume{fixture}\a",r"\\?\GLOBALROOT\Device\a",r"\\.\C:\a",r"//?/C:/a",r"//./C:/a",r"\\?\",r"\\?\1:\a",r"\\?\C!\a",r"\\?\C:relative",
-            r"\\?\UNC\server",r"\\?\UNC\\share",r"\\?\C:\a\..\b",r"\\?\C:\a\.\b",r"\\?\C:\a.\b",
+            r"\\?\UNC\server",r"\\?\UNC\\share",r"\\?\UNC\CON\share",r"\\?\UNC\server\share.",r"\\?\C:\a\..\b",r"\\?\C:\a\.\b",r"\\?\C:\a.\b",
             r"\\?\C:\a \b",r"\\?\C:\CON.txt",r"\\?\C:\a:stream",r"\\?\C:\a\\b",r"\\?\C:\a/b"]{
             assert!(ordinary_windows(path).is_err(),"{path}");
         }
