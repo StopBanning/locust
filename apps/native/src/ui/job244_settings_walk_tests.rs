@@ -259,3 +259,26 @@ fn job246_an_older_hand_edited_profile_and_a_second_window_keep_unrelated_choice
     let brief=locust_core::people::turn_brief(&p.store,"tm_settings",&p.root.join("work"),"Read the sample.",None,Some("codex"),&[],0).unwrap().0;
     assert!(brief.contains("KEEP A TODO LIST"));
 }
+
+// A damaged per-folder settings map is not permission to replace it with
+// the newly typed command. Keep both the person's draft and other choices.
+#[test]
+fn job246_a_damaged_check_map_refuses_save_without_losing_the_draft_or_other_preferences(){
+    let p=Profile::new();
+    let mut team=locust_core::people::team(&p.store).unwrap();
+    team["settings"]=serde_json::json!({"checkCommands":"not a map","memoryMode":"off","replySize":"largest"});
+    p.store.save_json("teammates.json",&team).unwrap();
+    let mut rt=window(&p,SettingsPageId::Workspace);
+    press(&mut rt,"settings-check-command");
+    rt.paste("cargo test");
+    settle(&mut rt);
+    press(&mut rt,"settings-check-save");
+    assert!(pane_has(&rt,"The folder’s check settings could not be read."));
+    assert!(node(&rt,"settings-check-save").focusable,"the typed but unsaved command stays available");
+    let saved=locust_core::people::team(&p.store).unwrap();
+    assert_eq!(saved["settings"]["checkCommands"],"not a map");
+    assert_eq!(saved["settings"]["memoryMode"],"off");
+    assert_eq!(saved["settings"]["replySize"],"largest");
+    let ws=workspace_settings::workspace_id_for(&p.root.join("work"));
+    assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)),None);
+}
