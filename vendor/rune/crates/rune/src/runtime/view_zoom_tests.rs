@@ -222,3 +222,40 @@ fn job245_touch_end_after_zoom_cannot_click_the_new_layout() {
     rt.touch(2,crate::TouchPhase::Ended,x,y,0.05);rt.frame(0.);
     assert_eq!(rt.state.presses,1,"a new touch can be admitted");
 }
+
+#[test]
+fn job245_old_pan_cannot_scroll_the_newly_zoomed_view_but_next_finger_can() {
+    fn list(_: &(),_: &mut Cx<()>) -> El {
+        col().key("list").size(200.,200.).scroll(ScrollSpec{stick_bottom:false})
+            .children((0..24).map(|i|el().key(format!("item{i}")).w_full().h(40.).fill(Color::WHITE)))
+    }
+    let mut rt=Runtime::new((),list,(500.,400.),Env::new(true,2.));
+    rt.frame(0.);
+    // A physical touch pan starts and moves the actual rows while the old zoom holds.
+    let initial=rect(&rt,"item5")[1];
+    let (x,y)=rt.window_to_logical((100.,145.));
+    rt.touch(1,crate::TouchPhase::Started,x,y,0.);
+    let (x,y)=rt.window_to_logical((100.,105.));
+    rt.touch(1,crate::TouchPhase::Moved,x,y,0.04);
+    rt.frame(0.);
+    let panned=rect(&rt,"item5")[1];
+    assert!((initial-panned-40.).abs()<1.,"first finger really panned the list");
+    rt.set_view_zoom(1.5);rt.frame(0.);
+    let held=rect(&rt,"item5")[1];
+    // Same finger moves farther in real window space after the scale changed. No
+    // second pan, and in particular no fling after the old finger lifts.
+    let (x,y)=rt.window_to_logical((100.,45.));
+    rt.touch(1,crate::TouchPhase::Moved,x,y,0.08);rt.frame(0.);
+    assert!((rect(&rt,"item5")[1]-held).abs()<0.1,"the old pan cannot move the new layout");
+    rt.touch(1,crate::TouchPhase::Ended,x,y,0.09);
+    for _ in 0..12 {rt.frame(1./60.);}
+    assert!((rect(&rt,"item5")[1]-held).abs()<0.1,"no fling from the cancelled finger");
+    // A genuinely new touch on the same list is usable immediately.
+    let (x,y)=rt.window_to_logical((120.,180.));
+    rt.touch(2,crate::TouchPhase::Started,x,y,0.3);
+    let (x,y)=rt.window_to_logical((120.,127.5));
+    rt.touch(2,crate::TouchPhase::Moved,x,y,0.34);
+    rt.frame(0.);
+    assert!((held-rect(&rt,"item5")[1]-35.).abs()<1.,"a fresh finger pans at the new zoom");
+    rt.touch(2,crate::TouchPhase::Ended,x,y,0.5);rt.frame(0.);
+}
