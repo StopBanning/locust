@@ -56,6 +56,21 @@ fn receive(rt: &mut rune::Runtime<State>, ready: &mpsc::Receiver<()>) {
     rt.frame(0.016);
 }
 
+// On Windows finding the shells starts reg.exe, so a panel that is only being drawn must not ask again and again.
+#[test]
+fn drawing_the_panel_asks_for_the_computers_shells_once() {
+    let mut s = State::default();
+    s.terminal.open = true;
+    let before = SHELL_LISTS.with(std::cell::Cell::get);
+    let mut rt = render(s);
+    for _ in 0..5 {
+        rt.update(|s, _| s.terminal.error = Some(format!("{:?}", s.terminal.error.as_deref().map(str::len))));
+        rt.frame(0.016);
+    }
+    assert_eq!(SHELL_LISTS.with(std::cell::Cell::get) - before, 1);
+    assert!(rt.find("terminal-new").is_some());
+}
+
 // case: TerminalPanel.tsx:41–54,69,76–81,98: the first request opens on a worker, keeps both controls disabled and names the wait.
 #[test]
 fn terminal_opening_is_readable_and_blocks_both_creation_buttons() {

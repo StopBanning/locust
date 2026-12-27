@@ -50,6 +50,8 @@ pub(super) struct Panel {
     pub meta: Vec<TabMeta>,
     /// The shells a new tab can run (terminal-host.ts `listShells`): the login shell here, so no chooser is drawn.
     pub shells: Vec<Shell>,
+    /// The same list for drawing before a first tab is asked for: on Windows finding it starts a program.
+    drawn_shells: std::cell::OnceCell<Vec<Shell>>,
     /// The shell chooser under the arrow (TerminalPanel.tsx `menuOpen`).
     pub menu: bool,
 }
@@ -263,10 +265,21 @@ fn existing_folder(path: &str) -> Option<std::path::PathBuf> {
 }
 /// terminal-host.ts `terminalShells`: the shells available on this computer, in Electron's order.
 pub(super) fn login_shells() -> Vec<Shell> {
+    #[cfg(test)]
+    SHELL_LISTS.with(|n| n.set(n.get() + 1));
     terminal::terminal_shells()
         .into_iter()
         .map(|one| Shell { id: one.id, name: one.name, file: one.file, args: one.args })
         .collect()
+}
+#[cfg(test)]
+thread_local! {
+    /// How often this thread asked the computer for its shells.
+    static SHELL_LISTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// The shells for a drawing: never asked of the computer more than once.
+fn shells_to_draw(s: &State) -> &[Shell] {
+    if s.terminal.shells.is_empty() { s.terminal.drawn_shells.get_or_init(login_shells) } else { &s.terminal.shells }
 }
 /// New terminal is off at eight tabs or while a creation is outstanding (TerminalPanel.tsx:41–54,76–81).
 pub(super) const MOST_TABS: usize = 8;
@@ -348,7 +361,7 @@ fn poll_open(s: &mut State) -> bool {
 /// login shell's name.
 fn tab_shell(s: &State, i: usize) -> String {
     s.terminal.meta.get(i).map(|m| m.shell.clone()).filter(|n| !n.is_empty())
-        .unwrap_or_else(|| login_shells().into_iter().next().map(|shell| shell.name).unwrap_or_default())
+        .unwrap_or_else(|| shells_to_draw(s).first().map(|shell| shell.name.clone()).unwrap_or_default())
 }
 /// TerminalPanel.tsx's close: the tab goes and, if it was the open one, the last tab left opens (`next.at(-1)`); a tab
 /// before the open one closing leaves the same tab open.
@@ -1197,7 +1210,7 @@ pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
     let l = crate::look::controls::Look::of(p);
     let opening = s.terminal.open_job.is_some();
     let cannot_create = opening || s.terminal.tabs.len() >= MOST_TABS;
-    let shells = if s.terminal.shells.is_empty() { login_shells() } else { s.terminal.shells.clone() };
+    let shells = shells_to_draw(s);
     let first = shells.first().map(|one| format!(" ({})", one.name)).unwrap_or_default();
     // `.lc-viewer__head` (shell.css:21152-21159): 6 between, 8 by 12 of padding, a hairline under it, muted ink.
     let mut head = row()
