@@ -1388,6 +1388,12 @@ impl BotStage {
         redrawn
     }
 
+    /// The window time of the newest face drawing shown.
+    #[cfg(test)]
+    pub fn newest_drawing_s(&self) -> f64 {
+        self.inner.borrow().bots.values().map(|slot| slot.cached.s_seconds).fold(0.0, f64::max)
+    }
+
     #[cfg(test)]
     pub fn wake_count(&self) -> u64 {
         self.inner.borrow().wake_count
