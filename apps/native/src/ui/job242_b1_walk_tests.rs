@@ -271,6 +271,14 @@ fn job242_b1_reference_keyboard() { if !in_child("job242_b1_reference_keyboard")
 fn job242_b1_picture_paste_drop_and_refusal() {
     if in_child("job242_b1_picture_paste_drop_and_refusal") { return; }
     let (dirs, store, _hook, mut rt) = fixture("ask", "success");
+    // OS window startup installs the renderer's image cache in
+    // setup_presentation (main.rs:1429). This headless fixture did not
+    // have one: draw real decoded images, not the old file-icon fallback.
+    rt.update(|s,_| {
+        let wake: rune::Waker = Arc::new(|| {});
+        s.image_cache=Some(Arc::new(rune::ImageCache::new(wake.clone())));
+        crate::step_pictures::set_waker(s,wake);
+    });
     let picture = dirs.0.join("red.png");
     ::image::RgbaImage::from_pixel(4, 3, ::image::Rgba([210, 20, 60, 255])).save(&picture).unwrap();
     let bytes = std::fs::read(&picture).unwrap();
