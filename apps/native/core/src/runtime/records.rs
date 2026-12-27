@@ -63,6 +63,24 @@ pub const ENVIRONMENT_ALLOWLIST: &[&str] = &[
     "XDG_DATA_HOME",
 ];
 
+/// Windows' executable-search switch, set by Electron before its first import.
+#[cfg(any(windows, test))]
+pub(crate) fn cwd_search_switch(windows: bool) -> Option<(&'static str, &'static str)> {
+    windows.then_some(("NoDefaultCurrentDirectoryInExePath", "1"))
+}
+
+/// Set before any program starts or reduced child environment is made.
+/// Windows makes this environment variable's presence disable the implicit
+/// current-directory search in NeedCurrentDirectoryForExePathW. Not a PATH edit.
+pub fn refuse_executables_from_the_working_folder() {
+    #[cfg(windows)]
+    if let Some((name, value)) = cwd_search_switch(true) {
+        // SAFETY: this is called as the first step of main. On Windows
+        // environment mutation is thread-safe even without that constraint.
+        unsafe { std::env::set_var(name, value); }
+    }
+}
+
 /// How one run is bounded; `Limits::default()` is Electron's.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -446,3 +464,62 @@ mod process_runner_tests;
 #[cfg(test)]
 #[path = "a_result_too_large_tests.rs"]
 mod a_result_too_large_tests;
+
+#[cfg(test)]
+mod planted_executable_tests {
+    use super::*;
+
+    #[test]
+    fn job249_windows_search_switch_reaches_a_real_reduced_environment_child() {
+        const CHILD: &str = "LOCUST_JOB249_SEARCH_SWITCH_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(std::env::var("NoDefaultCurrentDirectoryInExePath").as_deref(), Ok("1"));
+            return;
+        }
+        assert!(cwd_search_switch(false).is_none(), "Unix startup changes nothing");
+        let (k, v) = cwd_search_switch(true).expect("Windows' switch");
+        // Exercise the actual reduced runner environment and an actual child,
+        // without mutating the test suite's global environment on Unix.
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.env(k, v).env(CHILD, "1");
+        keep_allowlisted_environment(&mut c);
+        c.args(["--exact", "runtime::records::planted_executable_tests::job249_windows_search_switch_reaches_a_real_reduced_environment_child", "--nocapture"]);
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "the child test actually ran");
+    }
+
+    // Electron's planted-git test uses Windows alone to witness its search
+    // semantics. Both candidates here are harmless batch-file stand-ins.
+    #[cfg(windows)]
+    #[test]
+    fn job249_windows_bare_git_skips_the_working_folders_planted_command() {
+        let root = std::env::temp_dir().join(format!("locust-search-{}", crate::invariants::unique_nanos()));
+        let project = root.join("project");
+        let trusted = root.join("trusted bin");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&trusted).unwrap();
+        let result = (|| {
+            std::fs::write(project.join("git.cmd"), "@echo planted\r\n").unwrap();
+            std::fs::write(trusted.join("git.cmd"), "@echo trusted\r\n").unwrap();
+            let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("Windows root")).join("System32/cmd.exe");
+            let run = |guard: bool| {
+                let mut c = Command::new(&cmd);
+                c.current_dir(&project).env("PATH", &trusted).env("PATHEXT", ".CMD")
+                    .env_remove("NoDefaultCurrentDirectoryInExePath")
+                    .args(["/d", "/c", "git --version"]);
+                if guard {
+                    let (k,v) = cwd_search_switch(true).unwrap();
+                    c.env(k,v);
+                }
+                let out = c.output().unwrap();
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                String::from_utf8_lossy(&out.stdout).trim().to_owned()
+            };
+            assert_eq!(run(false), "planted");
+            assert_eq!(run(true), "trusted");
+        })();
+        let _ = std::fs::remove_dir_all(root);
+        result
+    }
+}

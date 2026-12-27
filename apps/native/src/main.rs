@@ -5657,6 +5657,7 @@ fn refuse_tooling(args: &[String]) {
 }
 
 fn main() {
+    locust_core::runtime::records::refuse_executables_from_the_working_folder();
     // `--startup-times` counts from here, the first thing this process does (startup_times.rs).
     #[cfg(any(test, feature = "tooling"))]
     {
