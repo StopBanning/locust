@@ -240,9 +240,7 @@ pub fn resolve_startup_workspace(remembered: Option<&str>) -> Option<String> {
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok();
+    let home = crate::home_folder::text();
     let default_ws = home
         .as_deref()
         .map(|h| Path::new(h).join("Documents").join("Locust").to_string_lossy().into_owned());

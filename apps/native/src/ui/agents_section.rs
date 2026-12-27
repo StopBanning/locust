@@ -320,7 +320,7 @@ fn home() -> Option<std::path::PathBuf> {
 
 #[cfg(not(test))]
 fn home() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").map(std::path::PathBuf::from)
+    locust_core::home_folder::path()
 }
 
 /// What the agents have of their own (App.tsx's `listRuntimeArtifacts`), read again whenever which agents are ready or
@@ -1179,7 +1179,7 @@ fn sign_in(s: &mut State, id: &str, state_key: &str, again: bool, mission: Optio
         if let Some(fixture) = fixture { return fixture(&program, &args); }
         open_sign_in(&program, |p| crate::runtime::find_executable(p).ok(), |path| {
             let store = store.ok_or("Locust could not open its data folder.")?;
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("Locust could not find your home folder.")?;
+            let home = locust_core::home_folder::path().ok_or("Locust could not find your home folder.")?;
             let script = store.attachments_dir().map_err(|e| e.to_string())?.join(format!("sign-in-{}.command", locust_core::invariants::unique_nanos()));
             locust_core::runtime_terminal::open(path, &args, &home, &script, &store)
                 .map_err(|_| if cfg!(windows) {

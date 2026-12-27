@@ -151,7 +151,7 @@ pub fn claude_plans_dir(launch_env: &[(&str, String)]) -> Option<PathBuf> {
         .find(|(k, v)| *k == "CLAUDE_CONFIG_DIR" && !v.is_empty())
         .map(|(_, v)| PathBuf::from(v))
         .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".claude")))?;
+        .or_else(|| crate::home_folder::path().map(|h| h.join(".claude")))?;
     Some(config.join("plans"))
 }
 

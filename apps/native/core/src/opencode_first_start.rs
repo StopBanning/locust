@@ -202,7 +202,7 @@ fn this_mac() -> OpenCodeFirstStart {
         },
         run_bounded,
         || {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let home = crate::home_folder::path().unwrap_or_default();
             opencode_config_folder(std::env::var("XDG_CONFIG_HOME").ok().as_deref(), &home)
         },
         |path| path.exists(),

@@ -1224,7 +1224,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         // KNOWN-DIFFERENCES (Big Brother, 2 Dec): when the conversation runs elsewhere than a new one would start, the
         // hover names both; Electron's chip names only the window's folder.
         let new_folder = chip_folder(&for_new).0.filter(|new| Some(new.as_str()) != folder);
-        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
+        let home = locust_core::home_folder::text();
         let system = std::env::var("SystemRoot").ok();
         // Composer.tsx:2618 `disabled={running || ...}`: no mode is chosen while a turn runs; it keeps the muted ink
         // (`.lc-control:disabled`, shell.css:9153-9156).

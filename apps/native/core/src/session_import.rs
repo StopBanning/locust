@@ -89,9 +89,7 @@ pub struct SessionPlaces {
 impl SessionPlaces {
     /// Real user home folders for the live window launch. Never called in tests.
     pub fn from_env() -> Option<Self> {
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)?;
+        let home = crate::home_folder::path()?;
         let claude_home = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)

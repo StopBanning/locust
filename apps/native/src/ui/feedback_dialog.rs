@@ -114,9 +114,7 @@ pub(super) fn open_external(url: &str) -> Result<(), String> {
 }
 
 fn downloads_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join("Downloads"))
+    locust_core::home_folder::path().map(|h| h.join("Downloads"))
         .filter(|p| p.is_dir())
 }
 

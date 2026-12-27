@@ -2547,7 +2547,7 @@ fn request_reply(s: &mut State, teammate_id: &str, delay: Duration) {
 }
 
 fn read_claude_connector_names() -> Vec<String> {
-    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
+    let Some(home) = locust_core::home_folder::path() else {
         return Vec::new();
     };
     let path = std::path::PathBuf::from(home).join(".claude.json");

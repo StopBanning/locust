@@ -116,8 +116,8 @@ impl SetupPaths {
     /// The real ones: Claude Code's own settings (it honours `CLAUDE_CONFIG_DIR`), and the buddy's files in the store's
     /// root. Without a store the files are relative, which the setup panel refuses to use.
     fn production(store_root: Option<&Path>) -> SetupPaths {
-        let settings = std::env::var_os("HOME")
-            .map(|home| hook_setup::settings_path(Path::new(&home), std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref()))
+        let settings = locust_core::home_folder::path()
+            .map(|home| hook_setup::settings_path(&home, std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref()))
             .unwrap_or_else(|| PathBuf::from("settings.json"));
         let root = store_root.unwrap_or_else(|| Path::new(""));
         SetupPaths { settings, header_file: root.join(HEADER_FILE), backups: root.join(BACKUPS_DIR) }

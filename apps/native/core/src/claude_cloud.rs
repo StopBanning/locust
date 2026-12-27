@@ -1457,7 +1457,7 @@ impl<'a> ClaudeCloud<'a> {
 fn default_claude_home() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"),
+        _ => crate::home_folder::path().unwrap_or_default().join(".claude"),
     }
 }
 

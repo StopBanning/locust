@@ -30,7 +30,7 @@ pub fn scout_fix_root_from(home: Option<&Path>, env_val: Option<&str>) -> PathBu
 /// Where fixes are prepared: `~/.locust/scout-fixes`, or `LOCUST_SCOUT_FIX_ROOT` for a drive's own profile.
 pub fn scout_fix_root() -> PathBuf {
     let env_val = std::env::var(SCOUT_FIX_ROOT_ENV).ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::home_folder::path();
     scout_fix_root_from(home.as_deref(), env_val.as_deref())
 }
 

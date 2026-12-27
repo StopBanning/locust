@@ -62,7 +62,9 @@ impl NpmCheck {
 /// Whether `program args` starts and exits cleanly within `limit`. One that cannot start, fails, or keeps running past
 /// the limit (it is ended) does not answer.
 pub fn answers(program: &str, args: &[&str], limit: Duration) -> bool {
-    let child = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let Ok(mut command) = crate::agent_install::install_process(program, &args) else { return false };
+    let child = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
     let Ok(mut child) = child else { return false };
     let deadline = Instant::now() + limit;
     loop {

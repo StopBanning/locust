@@ -93,7 +93,7 @@ pub(crate) fn removal_report(done: &Removal) -> (String, bool) {
 /// pets read where they are.
 pub(crate) fn library_for(store: &locust_core::store::Store) -> PetLibrary {
     let root = store.root();
-    let codex = std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".codex").join("pets"));
+    let codex = locust_core::home_folder::path().map(|home| home.join(".codex").join("pets"));
     PetLibrary::new(root.join("pets"), root.join("pets-bundled"), codex, None)
 }
 

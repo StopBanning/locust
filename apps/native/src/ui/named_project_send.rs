@@ -125,7 +125,7 @@ pub(super) struct Book {
 
 pub(super) fn set_waker(s:&State,wake:rune::Waker){s.named_project.job.set_waker(wake);}
 pub(super) fn home_for(s:&State)->Option<String>{
-    let home=std::env::var("HOME").or_else(|_|std::env::var("USERPROFILE")).ok();
+    let home=locust_core::home_folder::text();
     #[cfg(test)]
     let home=s.named_project.home.clone().or(home);
     let _=s;

@@ -156,7 +156,7 @@ fn mcp_home() -> Option<std::path::PathBuf> {
     if let Some(home) = FAKE_MCP_HOME.with(|f| f.borrow().clone()) {
         return Some(home);
     }
-    std::env::var_os("HOME").map(Into::into)
+    crate::home_folder::path()
 }
 
 pub fn command(

@@ -31,7 +31,7 @@ fn home(s:&State) -> Option<PathBuf> {
     #[cfg(not(test))]
     let _=s;
     #[cfg(not(test))]
-    std::env::var_os("HOME").map(PathBuf::from)
+    locust_core::home_folder::path()
 }
 
 #[derive(Clone, PartialEq, Eq)]

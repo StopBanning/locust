@@ -57,3 +57,15 @@ fn assumes_it_is_there_when_nobody_asked() {
     // This crate's tests never ask the machine's npm.
     assert!(this_machine().present());
 }
+
+/// Windows' npm is `npm.cmd`, which `Command::new("npm")` never finds: every such machine said it had no npm.
+#[cfg(windows)]
+#[test]
+fn windows_npm_answers_through_its_command_file() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if crate::runtime::discovery::find_beyond_path("npm", &path, || None).is_err() {
+        eprintln!("no npm on this machine");
+        return;
+    }
+    assert!(answers("npm", &["--version"], std::time::Duration::from_secs(60)));
+}

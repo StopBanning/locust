@@ -161,7 +161,7 @@ impl LaunchAgent {
 
     /// The agent called `label` in the person's folder: its file is `<label>.plist`. `None` with no home folder.
     pub fn named(label: &str) -> Option<Self> {
-        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        let home = locust_core::home_folder::path()?;
         Some(Self { file: home.join("Library").join("LaunchAgents").join(format!("{label}.plist")) })
     }
 

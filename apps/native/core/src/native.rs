@@ -1087,7 +1087,7 @@ pub fn folder_for(teammate: &Teammate, electron: &Path) -> Result<PathBuf, Strin
     let candidates = [
         teammate.folder.as_ref().map(PathBuf::from),
         workspace_folder(electron),
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents").join("Locust")),
+        crate::home_folder::path().map(|h| h.join("Documents").join("Locust")),
     ];
     candidates
         .into_iter()
@@ -1538,7 +1538,7 @@ fn claude_context_reader() -> Option<Arc<crate::claude_context::ClaudeContextRea
                     crate::skills::remove_copies(&self.0);
                 }
             }
-            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let home = crate::home_folder::path();
             let plugins = crate::skills::prepare_claude(&store.root().join("claude-skills"), Path::new(&launch.cwd), own, home.as_deref(), auto, &crate::skills::sources_for_store(store, ""));
             let copies = Copies(crate::skills::copies_of(&plugins, None));
             Ok((plugins.iter().map(|p| (p.name.to_owned(), p.dir.to_string_lossy().into_owned())).collect(), Box::new(copies)))
@@ -4385,7 +4385,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     };
     // The run's skills (claude-skills.ts, run-skills.ts): Claude Code's plugins, or one folder for the agents that
     // read one. Copied for this run alone, and removed when it ends. Sealed runs get no teammate skills.
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::home_folder::path();
     let (claude_plugins, run_skills): (Vec<crate::skills::Plugin>, _) = if sealed {
         (Vec::new(), None)
     } else {
@@ -5836,7 +5836,7 @@ fn run_turn(
         }
         // A read Cursor is refused is explained where it happens (`explainADeniedRead`): its tools say only
         // "permission denied", and the rule in `.cursorignore` that hides the folder is named beside the failure.
-        let mut explained = crate::cursor_ignore::ExplainsDeniedReads::new(&mut runtime, &turn.folder, std::env::var_os("HOME").map(PathBuf::from));
+        let mut explained = crate::cursor_ignore::ExplainsDeniedReads::new(&mut runtime, &turn.folder, crate::home_folder::path());
         drive_runtime(
             &mut explained,
             &mut writer,

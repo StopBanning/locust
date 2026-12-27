@@ -287,7 +287,8 @@ fn windows_npm_command(plan: &WindowsNpmPlan) -> std::process::Command {
     child
 }
 
-fn install_process(command: &str, args: &[String]) -> Result<std::process::Command, String> {
+/// A command ready to start: `npm` on Windows is a `.cmd` file, which only its checked launcher starts.
+pub(crate) fn install_process(command: &str, args: &[String]) -> Result<std::process::Command, String> {
     #[cfg(windows)]
     if command == "npm" {
         // PATH only: the ordinary beyond-PATH npm-prefix fallback itself
@@ -376,7 +377,7 @@ impl Run for Npm {
 pub fn for_this_machine() -> &'static Installer {
     static ONE: std::sync::OnceLock<Installer> = std::sync::OnceLock::new();
     ONE.get_or_init(|| {
-        let prefix = std::env::var("HOME").ok().map(|home| format!("{home}/.npm-global"));
+        let prefix = crate::home_folder::text().map(|home| format!("{home}/.npm-global"));
         let found = |id: &str| crate::agents::command_of(id).is_some_and(|c| crate::runtime::discovery::find_named(c).is_ok());
         Installer::new(Arc::new(Npm), Box::new(found), prefix, if cfg!(windows) { "windows" } else { std::env::consts::OS })
     })
