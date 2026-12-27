@@ -92,3 +92,35 @@ fn job248_c_measured_native_inset_wins_over_projected_button_metrics(){
         assert!(!intersects(measured_zone,actual),"drawn control crosses the actual native clearance: {}",e.path);
     }
 }
+
+#[test]
+fn job248_c_zoomed_header_controls_never_paint_outside_their_own_lane(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=window(false,true);
+    let mut saw_overflow=false;
+    for zoom in [1.728,2.0736,2.48832,2.985984,3.5831808,4.299817,5.0] {
+        rt.set_view_zoom(zoom);
+        land(&mut rt);
+        let all=rt.elements();
+        let bar=all.iter().position(|e|!e.exiting&&e.key.as_deref()==Some("titlebar")).unwrap();
+        let children:Vec<_>=all.iter().filter(|e|!e.exiting&&e.parent==Some(bar)).collect();
+        let lane=children.last().expect("actual right controls lane");
+        assert!(children.len()==3,"the existing three titlebar seats");
+        let contents=all.iter().filter(|e|!e.exiting&&!e.inert&&e.opacity>0.01&&
+            e.path.starts_with(&(lane.path.clone()+"/"))&&matches!(e.role,"button"|"icon"|"textbox")).collect::<Vec<_>>();
+        assert!(contents.iter().any(|e|e.key.as_deref()==Some("browser-toggle")),"the real Browser button belongs to this lane");
+        let within=|a:[f32;4],b:[f32;4]| b[0]>=a[0]-0.6&&b[1]>=a[1]-0.6&&
+            b[0]+b[2]<=a[0]+a[2]+0.6&&b[1]+b[3]<=a[1]+a[3]+0.6;
+        for e in contents {
+            if !within(lane.rect,e.rect){saw_overflow=true;}
+            if e.visible[2]>0.5&&e.visible[3]>0.5 {
+                assert!(within(lane.visible,e.visible),
+                    "visible {} leaves its actual right lane at {zoom}: {:?} vs {:?}",
+                    e.key.as_deref().unwrap_or(&e.path),e.visible,lane.visible);
+            }
+        }
+    }
+    // If the whole row fit at every level this would be a vacuous test of
+    // clipping. There must be genuine authored overflow in this fixture.
+    assert!(saw_overflow,"long workspace fixture did not exercise right-lane overflow");
+}
