@@ -54,4 +54,26 @@ mod tests {
         assert!(!verified(&key,"request",&client,&server,&request,""));
         assert!(!verified("", "request", &client, &server, &request, &receipt));
     }
+
+    #[test]
+    fn job250_permission_pipe_proof_refuses_malformed_credentials_and_challenges() {
+        let token=word('a'); // public-guard: allow (made-up fixture)
+        let client=word('b');
+        let server=word('c');
+        let body=json!({"tool_name":"mcp__fixture__read","input":{}});
+        let good=proof(&token,"request",&client,&server,&body).unwrap();
+        for bad in ["".to_owned(), "a".repeat(63), "a".repeat(65), word('A'), word('g'), word('é')] {
+            assert!(!nonce(&bad), "not an exact lowercase 32-byte hexadecimal word");
+            assert!(proof(&bad,"request",&client,&server,&body).is_none());
+            assert!(proof(&token,"request",&bad,&server,&body).is_none());
+            assert!(proof(&token,"request",&client,&bad,&body).is_none());
+            assert!(!verified(&bad,"request",&client,&server,&body,&good));
+            assert!(!verified(&token,"request",&bad,&server,&body,&good));
+            assert!(!verified(&token,"request",&client,&bad,&body,&good));
+        }
+        for malformed in ["".to_owned(),good[..63].to_owned(),format!("{good}0"),good.to_ascii_uppercase(),word('g')] {
+            assert!(!verified(&token,"request",&client,&server,&body,&malformed));
+        }
+    }
+
 }
