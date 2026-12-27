@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Portable runner contract tests; Windows path selection without a Windows OS."""
 import importlib.util
+import os
 import pathlib
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -57,6 +60,28 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(env[name], value)
             for name in ('LOCUST_NATIVE_DATA', 'APPDATA', 'TEMP', 'TMP', 'TMPDIR'):
                 self.assertEqual(pathlib.Path(env[name]).parent, root)
+
+    def test_core_runner_is_a_regular_launcher_of_the_same_disposable_child(self):
+        native = path.resolve().parents[1]
+        core = native / 'core'
+        entry = core / 'scripts' / 'isolated-test-runner.py'
+        self.assertTrue(entry.is_file())
+        self.assertFalse(entry.is_symlink(), 'a Windows checkout need not support symlinks')
+        probe = ("import os, pathlib, sys; "
+                 "root = pathlib.Path(os.environ['LOCUST_TEST_ROOT']); "
+                 "assert pathlib.Path(os.environ['LOCUST_NATIVE_DATA']).parent == root; "
+                 "assert pathlib.Path(os.environ['HOME']).parent == root; "
+                 "assert sys.argv[1:] == ['two words', '--fixture']; "
+                 "sys.exit(7)")
+        with tempfile.TemporaryDirectory() as parent:
+            env = {k:v for k,v in os.environ.items() if not k.upper().startswith('LOCUST_REAL_')}
+            env['LOCUST_TEST_TMP'] = parent
+            for folder in (native, core):
+                result = subprocess.run([sys.executable, 'scripts/isolated-test-runner.py', sys.executable,
+                                         '-c', probe, 'two words', '--fixture'],
+                                        cwd=folder, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertEqual(list(pathlib.Path(parent).iterdir()), [], 'both entries clean the disposable folder')
 
     def test_job249_unix_fake_keeps_standing_environment_contract(self):
         with tempfile.TemporaryDirectory() as directory:
