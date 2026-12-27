@@ -172,6 +172,7 @@ fn job249_rooms_create_broadcast_mention_handoff_rename_leave_and_reopen(){
     assert_eq!(room.tasks[0].task_id,task.task_id);
     assert_eq!(room.tasks[0].owner_id.as_deref(),Some("tm_pip"));
     assert_eq!(room.tasks[0].handed_by.as_deref(),Some("tm_codec"));
+    assert!(room.tasks[0].handed_without_note,"the fixture handed off the task without sending a separate teammate message");
     assert_eq!(room.tasks[0].state,"open");
     assert_eq!(room.tasks[0].mission_id.as_deref(),Some(second.missions["tm_codec"].as_str()));
     assert!(has_in(&rt,&format!("room-task-{}",task.task_id),"Pip"));
@@ -250,5 +251,7 @@ fn job249_room_rename_blur_commits_the_changed_name(){
     replace_focused(&mut rt,"room-rename-input",RENAMED);
     click(&mut rt,"room-composer");
     assert!(node(&rt,"room-composer").focused);
+    assert!(rt.state.rooms.change_job.is_pending() || room_read(&store).name==RENAMED,
+        "leaving the edited name should start the ordinary rename write or already have recorded it");
     read_after(&mut rt,&store,RENAMED);
 }
