@@ -42,7 +42,7 @@ fn git_in(args: &[&str], cwd: &Path) -> Result<Ran, String> {
     let out = std::process::Command::new("git")
         .args(args)
         .env(crate::git_quiet::NO_OPTIONAL_LOCKS.0, crate::git_quiet::NO_OPTIONAL_LOCKS.1)
-        .current_dir(cwd)
+        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| e.to_string())?;

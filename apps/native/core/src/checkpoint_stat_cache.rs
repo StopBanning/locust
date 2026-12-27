@@ -148,8 +148,10 @@ pub(super) fn ensure_listing(store: &Store, workspace: &Path, dir: &Path) -> io:
     if listing_ready(store,dir) { return Ok(()); }
     // The checked writer prevents a replaced listing directory taking init
     // outside the checkpoint store. Do not reinitialise a sound store.
+    let ordinary=crate::child_paths::text(dir)?;
+    let _=crate::child_paths::ordinary(workspace)?;
     save(store,dir,"locust-owner",b"native")?;
-    git(workspace,&["init","-q","--bare",&dir.to_string_lossy()]).map_err(io::Error::other)?;
+    git(workspace,&["init","-q","--bare",&ordinary]).map_err(io::Error::other)?;
     Ok(())
 }
 

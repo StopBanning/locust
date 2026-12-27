@@ -226,12 +226,18 @@ pub fn run_gh(executable: &Path, req: GhRequest<'_>) -> CommandAnswer {
 
 /// Electron cloud-computer.ts:555–567. Keep byte output for git bundles.
 pub fn run_git(executable: &Path, req: GitRequest<'_>) -> CommandAnswer {
+    let folder=match crate::child_paths::ordinary(req.folder){
+        Ok(path)=>path,Err(error)=>return CommandAnswer{code:-1,stdout:vec![],stderr:error.to_string().into_bytes()},
+    };
+    let env=match req.env.iter().map(|(key,path)|crate::child_paths::ordinary(path).map(|p|(*key,p))).collect::<io::Result<Vec<_>>>(){
+        Ok(env)=>env,Err(error)=>return CommandAnswer{code:-1,stdout:vec![],stderr:error.to_string().into_bytes()},
+    };
     let mut command = Command::new(executable);
     command
         .args(req.args)
-        .current_dir(req.folder)
+        .current_dir(folder)
         .stdin(Stdio::null())
-        .envs(req.env.iter().copied())
+        .envs(env)
         .env("GIT_TERMINAL_PROMPT", "0");
     once(&mut command, &[], GIT_TIMEOUT, MAX_BUNDLE_BYTES + 1)
 }

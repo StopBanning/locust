@@ -302,6 +302,10 @@ impl GitReads {
     }
 
     fn git(&self, folder: &Path, args: &[String], env: &[(OsString, OsString)]) -> Ran {
+        let folder=match crate::child_paths::ordinary(folder){
+            Ok(folder)=>folder,
+            Err(error)=>return Ran{stdout:String::new(),stderr:error.to_string(),ok:false,timed_out:false,not_found:false},
+        };
         let mut command = Command::new(&self.git);
         command
             .args(OWN_CONFIG)

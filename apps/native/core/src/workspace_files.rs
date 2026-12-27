@@ -36,7 +36,8 @@ pub fn from_git<'a>(listed: impl Iterator<Item = &'a str>) -> (Vec<String>, bool
 }
 
 pub fn list(root: &Path) -> (Vec<String>, bool) {
-    if let Ok(output) = Command::new("git")
+    if let Ok(cwd)=crate::child_paths::ordinary(root)
+        && let Ok(output) = Command::new("git")
         .args([
             "ls-files",
             "-z",
@@ -44,7 +45,7 @@ pub fn list(root: &Path) -> (Vec<String>, bool) {
             "--others",
             "--exclude-standard",
         ])
-        .current_dir(root)
+        .current_dir(cwd)
         .output()
         && output.status.success()
     {

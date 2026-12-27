@@ -216,7 +216,7 @@ fn run_git_output(args: &[&str], cwd: &Path) -> Result<(i32, Vec<u8>, String), S
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .env(lock_key, lock_value)
-        .current_dir(cwd)
+        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
         .output()
         .map_err(|e| format!("git could not run: {e}"))?;
     let code = out.status.code().unwrap_or(-1);
@@ -271,16 +271,16 @@ pub fn count_copy_line_changes_with(
     for path in &changes.changed {
         let mine = in_folder(folder, path)?;
         let from_str = if mine.exists() {
-            mine.to_string_lossy().into_owned()
+            crate::child_paths::text(&mine).map_err(|e|e.to_string())?
         } else {
             EMPTY_FILE.to_owned()
         };
         let to = in_folder(target, path)?;
-        count(&from_str, &to.to_string_lossy());
+        count(&from_str, &crate::child_paths::text(&to).map_err(|e|e.to_string())?);
     }
     for path in &changes.deleted {
         let mine = in_folder(folder, path)?;
-        count(&mine.to_string_lossy(), EMPTY_FILE);
+        count(&crate::child_paths::text(&mine).map_err(|e|e.to_string())?, EMPTY_FILE);
     }
 
     let files = changes.changed.len() + changes.deleted.len();
@@ -430,12 +430,12 @@ pub fn copy_diff(
             let from_arg = if added {
                 EMPTY_FILE.to_owned()
             } else {
-                source.to_string_lossy().into_owned()
+                crate::child_paths::text(&source).map_err(|e|e.to_string())?
             };
             let to_arg = if deleted {
                 EMPTY_FILE.to_owned()
             } else {
-                file.to_string_lossy().into_owned()
+                crate::child_paths::text(&file).map_err(|e|e.to_string())?
             };
             let mut args = vec!["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "diff"];
             args.extend_from_slice(&flags);
@@ -529,8 +529,8 @@ pub fn ensure_compare_worktree(
     if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
         return Ok(target);
     }
+    let target_str=crate::child_paths::text(&target).map_err(|e|e.to_string())?;
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let target_str = target.to_string_lossy().into_owned();
     let mut args = vec!["worktree", "add", "--detach", &target_str];
     if let Some(b) = base {
         args.push(b);
@@ -552,13 +552,13 @@ pub fn discard_compare_worktrees(
     for &slot in slots {
         if let Ok(name) = safe_name(compare_id, slot) {
             let target = root.join(&name);
+            let Ok(target_str)=crate::child_paths::text(&target) else{continue;};
             let recorded = crate::worktrees::recorded_branch_of(&porcelain, &target);
             if !recorded.is_empty() {
                 branches.push(recorded);
             } else {
                 branches.push(format!("locust/{name}"));
             }
-            let target_str = target.to_string_lossy().into_owned();
             let _ = run_git_text(&["worktree", "remove", "--force", &target_str], folder);
         }
     }
@@ -716,7 +716,7 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     // A patch file, not a pipe: a big change must not meet a buffer limit.
     let git_dir = PathBuf::from(run_git_text(&["rev-parse", "--absolute-git-dir"], folder)?.trim());
     let patch = git_dir.join(format!("locust-bring-in-{name}.patch"));
-    let patch_str = patch.to_string_lossy().into_owned();
+    let patch_str=crate::child_paths::text(&patch).map_err(|e|e.to_string())?;
     let output = format!("--output={patch_str}");
     let result = (|| {
         let mut diff = vec!["diff"];

@@ -12,8 +12,8 @@ fn refused()->io::Error{
 /// has the same component semantics. This lexical policy is portable; the
 /// Windows caller separately checks the actual existing ancestor identities.
 #[cfg(any(windows,test))]
-fn ordinary_windows(text:&str)->io::Result<String>{
-    if text.starts_with(r"\\.\"){return Err(refused());}
+pub(crate) fn ordinary_windows(text:&str)->io::Result<String>{
+    if text.starts_with(r"\\.\")||text.starts_with("//?/")||text.starts_with("//./"){return Err(refused());}
     let Some(tail)=text.strip_prefix(r"\\?\")else{return Ok(text.to_owned());};
     // A verbatim slash is not an ordinary separator. Do not reinterpret it.
     if tail.contains('/'){return Err(refused());}
@@ -42,7 +42,7 @@ fn ordinary_windows(text:&str)->io::Result<String>{
 }
 
 /// For a child-program cwd or typed path argument only. On Unix unchanged.
-pub(crate) fn ordinary(path:&Path)->io::Result<PathBuf>{
+pub fn ordinary(path:&Path)->io::Result<PathBuf>{
     #[cfg(not(windows))]
     {Ok(path.to_path_buf())}
     #[cfg(windows)]
@@ -71,7 +71,7 @@ pub(crate) fn ordinary(path:&Path)->io::Result<PathBuf>{
     }
 }
 
-pub(crate) fn text(path:&Path)->io::Result<String>{
+pub fn text(path:&Path)->io::Result<String>{
     let candidate=ordinary(path)?;
     #[cfg(windows)]
     {candidate.into_os_string().into_string().map_err(|_|refused())}
@@ -88,7 +88,7 @@ mod tests{
         assert_eq!(ordinary_windows(r"\\?\UNC\server\share\fixture").unwrap(),r"\\server\share\fixture");
         assert_eq!(ordinary_windows(r"\\?\C:\").unwrap(),r"C:\");
         assert_eq!(ordinary_windows(r"C:\fixture").unwrap(),r"C:\fixture");
-        for path in [r"\\?\Volume{fixture}\a",r"\\?\GLOBALROOT\Device\a",r"\\.\C:\a",r"\\?\C:relative",
+        for path in [r"\\?\Volume{fixture}\a",r"\\?\GLOBALROOT\Device\a",r"\\.\C:\a",r"//?/C:/a",r"//./C:/a",r"\\?\C:relative",
             r"\\?\UNC\server",r"\\?\UNC\\share",r"\\?\C:\a\..\b",r"\\?\C:\a\.\b",r"\\?\C:\a.\b",
             r"\\?\C:\a \b",r"\\?\C:\CON.txt",r"\\?\C:\a:stream",r"\\?\C:\a\\b",r"\\?\C:\a/b"]{
             assert!(ordinary_windows(path).is_err(),"{path}");
