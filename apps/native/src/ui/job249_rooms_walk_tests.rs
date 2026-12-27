@@ -313,24 +313,39 @@ fn job249_room_enter_on_blank_or_unchanged_name_closes_without_a_write(){
 fn job249_room_does_not_open_another_rename_while_the_previous_write_is_held(){
     let (dirs,store,_hook)=room_setup();
     let mut rt=mounted(&store,&dirs.0);
+    // Keep the layout still before entering the visit, so the held
+    // section needs no long animation-settling loop.
+    rt.set_system_reduced_motion(true);
     create(&mut rt,&store);
     opened_rename(&mut rt);
     replace_focused(&mut rt,"room-rename-input",RENAMED);
-    rt.set_system_reduced_motion(true);
     let gate=std::fs::OpenOptions::new().read(true).write(true)
         .open(store.root().join("rooms.json.lock")).unwrap();
     gate.lock().unwrap();
     rt.key(Key::Enter.into());rt.frame(0.016);
     assert!(rt.state.rooms.change_job.is_pending());
     assert!(rt.find("room-rename-input").is_none());
-    click(&mut rt,"room-name");
+    // The actual OS lock has a two-second refusal budget. Use only
+    // enough frames to present each control, then prove its actual hit.
+    fn held_press(rt:&mut Runtime<State>,key:&str){
+        let path=node(rt,key).path;
+        let (x,y)=rt.find(key).unwrap();
+        let hit=rt.element_at(x,y).expect("the held control is visible");
+        assert!(hit.path()==path || hit.path().starts_with(&(path.clone()+"/")),
+            "the actual press for {key} would land at {}",hit.path());
+        rt.pointer_down(x,y);rt.pointer_up(x,y);
+        rt.frame(0.016);rt.frame(0.016);
+    }
+    held_press(&mut rt,"room-name");
     assert!(rt.find("room-rename-input").is_none(),"the old visible name cannot reopen an editor while its write is held");
-    click(&mut rt,"room-menu-btn");
-    click(&mut rt,"room-rename-open");
+    held_press(&mut rt,"room-menu-btn");
+    held_press(&mut rt,"room-rename-open");
     assert!(rt.find("room-rename-input").is_none(),"the menu uses the same held-rename guard");
     assert!(rt.state.rooms.change_job.is_pending());
     assert_eq!(room_read(&store).name,NAME);
     drop(gate);
+    pump(&mut rt,"held rename worker answered",|s|!s.rooms.change_job.is_pending());
+    assert!(rt.state.rooms.error.is_none(),"the held rename was refused: {:?}",rt.state.rooms.error);
     read_after(&mut rt,&store,RENAMED);
     if rt.find("room-menu").is_some() { type_key(&mut rt,Key::Escape); }
     click(&mut rt,"room-name");
