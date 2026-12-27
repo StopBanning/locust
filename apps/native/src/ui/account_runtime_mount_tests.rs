@@ -234,3 +234,73 @@ fn job247_account_add_sign_in_keep_and_delete_are_visible_to_a_fresh_owner_and_l
     assert!(after_owner.for_new("codex").unwrap().is_none());
     assert!(after_owner.launch_env("codex", None).unwrap().is_empty());
 }
+
+// AgentAccountsSettings.tsx:64,68–83. New-conversation routing survives
+// rename, an actually canceled second sign-in, and another desktop's
+// freshly loaded owner. The callback is a held child, not a real login.
+#[test]
+fn job248_account_rename_cancel_sign_in_and_pick_survive_fresh_owner_launch() {
+    static NEXT:AtomicUsize=AtomicUsize::new(0);
+    type Completion=Arc<Mutex<Option<Box<dyn FnOnce(bool)+Send>>>>;
+    let root=Job247AccountProfile(std::env::temp_dir().join(format!("locust-job248-account-{}-{}",
+        std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed))));
+    let store=crate::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    let (began,held)=mpsc::channel::<Completion>();
+    let cancelled=Arc::new(AtomicUsize::new(0));
+    let login:Arc<locust_core::agent_accounts::Login>=Arc::new({
+        let cancelled=cancelled.clone();
+        move|_,_,_,done|{
+            let slot=Arc::new(Mutex::new(Some(done)));
+            began.send(slot.clone()).unwrap();
+            let cancelled=cancelled.clone();
+            Ok(Box::new(move||{
+                cancelled.fetch_add(1,Ordering::Relaxed);
+                if let Some(done)=slot.lock().unwrap().take(){done(false);}
+            }))
+        }
+    });
+    let owner=Arc::new(Accounts::new(store.root(),login,Box::new(||None),Box::new(|_,_|false)));
+    let first=owner.add("codex","Fixture one").unwrap();
+    let second=owner.add("codex","Fixture two").unwrap();
+    let mut rt=job247_account_window(&store,owner.clone());
+    let a=&first.id[8..16];let b=&second.id[8..16];
+    press(&mut rt,&format!("account-sign-in-{a}"));
+    let answer=held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    answer.lock().unwrap().take().unwrap()(true);
+    rt.update(|s,_|reload(s));rt.frame(0.02);
+    assert_eq!(owner.for_new("codex").unwrap().as_deref(),Some(first.id.as_str()));
+    press(&mut rt,&format!("account-sign-in-{b}"));
+    let answer=held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert!(rt.find(&format!("account-cancel-{b}")).is_some());
+    press(&mut rt,&format!("account-cancel-{b}"));
+    assert_eq!(cancelled.load(Ordering::Relaxed),1);
+    assert!(answer.lock().unwrap().is_none());
+    assert_eq!(owner.for_new("codex").unwrap().as_deref(),Some(first.id.as_str()));
+    assert_eq!(owner.list().unwrap().iter().find(|x|x.id==second.id).unwrap().state,AccountState::Failed);
+    // A new, deliberate sign-in can finish and move new conversations.
+    press(&mut rt,&format!("account-sign-in-{b}"));
+    held.recv_timeout(std::time::Duration::from_secs(30)).unwrap().lock().unwrap().take().unwrap()(true);
+    rt.update(|s,_|reload(s));rt.frame(0.02);
+    press(&mut rt,&format!("account-for-new-{b}"));
+    assert_eq!(owner.for_new("codex").unwrap().as_deref(),Some(second.id.as_str()));
+    press(&mut rt,&format!("account-rename-{b}"));
+    rt.paste(" renamed");rt.frame(0.02);
+    press(&mut rt,"account-save-name");
+    assert_eq!(owner.list().unwrap().iter().find(|x|x.id==second.id).unwrap().name,"Fixture two renamed");
+    drop(rt);drop(owner);
+    let fresh_owner=Arc::new(Accounts::new(store.root(),Arc::new(|_,_,_,_| panic!("a read starts no login")),
+        Box::new(||None),Box::new(|_,_|false)));
+    let mut fresh=job247_account_window(&store,fresh_owner.clone());
+    assert!(fresh.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Fixture two renamed")));
+    let picked=fresh_owner.for_new("codex").unwrap();
+    assert_eq!(picked.as_deref(),Some(second.id.as_str()));
+    assert_eq!(fresh_owner.launch_env("codex",picked.as_deref()).unwrap(),
+        locust_core::agent_accounts::env_for(Agent::Codex,&fresh_owner.home_for(&second.id)));
+    press(&mut fresh,"account-for-new-this-computer-codex");
+    assert!(fresh_owner.for_new("codex").unwrap().is_none());
+    assert!(fresh_owner.launch_env("codex",None).unwrap().is_empty());
+    drop(fresh);
+    let reopened=job247_account_window(&store,fresh_owner);
+    assert!(reopened.find("account-for-new-this-computer-codex").is_none());
+    assert!(reopened.find(&format!("account-for-new-{b}")).is_some());
+}
