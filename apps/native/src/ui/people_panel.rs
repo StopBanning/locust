@@ -2039,6 +2039,8 @@ fn limit_field(s: &State, l: &crate::look::controls::Look, creating: bool, name_
     }
     let control = rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body };
     let pad = l.t.px("space-5");
+    let visit = s.page_visit;
+    let edited_id = panel.entry["teammateId"].as_str().map(str::to_owned);
     let input = text_input(&panel.limit, control)
         .placeholder(org_cap.map(|c| format!("{c:.2}")).unwrap_or_else(|| "No limit".to_owned()), l.c("text-faint"))
         .key("team-monthly-limit")
@@ -2053,7 +2055,20 @@ fn limit_field(s: &State, l: &crate::look::controls::Look, creating: bool, name_
         .border(1.0, l.c(if invalid { "amber-border" } else { "border-control" }))
         .fill(l.c("bg-field"))
         .color(l.c("text-primary"))
-        .on_edit(|s: &mut State| &mut s.people_panel.limit);
+        .on_edit(|s: &mut State| &mut s.people_panel.limit)
+        // NewTeammateDialog.tsx:967–969: keep the spelling while the
+        // person types, then show two decimals only for a numeric limit.
+        // Blur is local to this still-open editor, never a separate save.
+        .on_focus_change_before_next_input(move |s: &mut State, focused, _| {
+            if focused || s.page_visit != visit || !teammate_dialog_open(s)
+                || s.people_panel.entry["teammateId"].as_str() != edited_id.as_deref() { return; }
+            if let Ok(Some(amount)) = locust_core::teammate_month::parsed_limit(&s.people_panel.limit.text) {
+                let shown = format!("{amount:.2}");
+                if s.people_panel.limit.text != shown {
+                    s.people_panel.limit.replace_text(shown);
+                }
+            }
+        });
     out = out.child(
         row()
             .key("team-limit-box")
