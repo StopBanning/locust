@@ -1,2 +1,5 @@
 [target.'cfg(unix)']
 runner = ["python3", "scripts/isolated-test-runner.py"]
+
+[target.'cfg(windows)']
+runner = ["python", "scripts/isolated-test-runner.py"]
