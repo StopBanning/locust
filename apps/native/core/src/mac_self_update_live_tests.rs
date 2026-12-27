@@ -361,6 +361,8 @@ fn an_image_refused_as_not_the_rust_app_is_not_downloaded_again_until_the_image_
     let served = Arc::new(Mutex::new((listed(&first), first.clone())));
     let (looks, downloads) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let (served_list, served_image, looks_in, downloads_in) = (served.clone(), served.clone(), looks.clone(), downloads.clone());
+    // The folder the app is in, where the updater puts its lock beside the copy it stages.
+    std::fs::create_dir_all(root.join("Apps")).unwrap();
     let updater = create_mac_updater(MacUpdaterOptions {
         current_version: "0.883.0".into(),
         arch: arch().into(),
