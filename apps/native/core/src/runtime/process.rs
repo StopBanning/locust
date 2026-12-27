@@ -911,3 +911,28 @@ mod split_characters_tests;
 #[cfg(all(test, unix))]
 #[path = "process_reap_case_tests.rs"]
 mod reap_case_tests;
+
+#[cfg(test)]
+mod ownership_rules_tests{
+    use super::*;
+    #[test]
+    fn job250_assignment_precedes_resume_and_refusal_never_releases_a_child(){
+        let order=std::cell::RefCell::new(vec![]);
+        assign_then_resume(||{order.borrow_mut().push("assign");Ok(())},
+            ||{order.borrow_mut().push("resume");Ok(())}).unwrap();
+        assert_eq!(*order.borrow(),vec!["assign","resume"]);
+        order.borrow_mut().clear();
+        assert!(assign_then_resume(||{order.borrow_mut().push("assign");Err(io::Error::other("refused"))},
+            ||{order.borrow_mut().push("resume");Ok(())}).is_err());
+        assert_eq!(*order.borrow(),vec!["assign"]);
+    }
+    #[test]
+    fn job250_startup_exit_unknown_is_not_an_ordinary_refusal(){
+        let error=startup_error(io::Error::other("listener refused"),true);
+        assert!(!startup_exit_unconfirmed(&error));
+        assert_eq!(error.to_string(),"listener refused");
+        let unknown=startup_error(io::Error::other("listener refused"),false);
+        assert!(startup_exit_unconfirmed(&unknown));
+        assert!(unknown.to_string().contains("did not confirm"));
+    }
+}

@@ -169,6 +169,8 @@ impl Default for Profile {
 #[cfg(test)]
 thread_local! {
     /// A test's stand-in for a thread that cannot be started, on its own thread only.
+    pub(crate) static EXIT_CONFIRMED:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};
+    pub(crate) static LISTEN_CONFIRM_UNKNOWN:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
     pub(crate) static LISTEN_STOPPED:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};
     pub(crate) static LISTENING_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -191,6 +193,8 @@ fn listen(child: &mut super::process::OwnedChild, carry: impl FnOnce() + Send + 
         let confirmed=child.wait().is_ok();
         #[cfg(test)]
         LISTEN_STOPPED.with(|v|v.set(Some(confirmed)));
+        #[cfg(test)]
+        let confirmed=confirmed&&!LISTEN_CONFIRM_UNKNOWN.with(std::cell::Cell::get);
         super::process::startup_error(error,confirmed)
     })
 }
@@ -399,12 +403,20 @@ impl Acp {
         let _guard = crate::invariants::gate(&self.reap_lock);
         self.closed.store(true, Ordering::Relaxed);
         if self.reaped {
+            #[cfg(test)]
+            EXIT_CONFIRMED.with(|v|v.set(Some(true)));
             return true;
         }
         signal(&self.child).group();
         let _ = self.child.kill();
         self.reaped = confirm_owned_exit(&mut self.child, timeout);
+        #[cfg(test)]
+        EXIT_CONFIRMED.with(|v|v.set(Some(self.reaped)));
         self.reaped
+    }
+    #[cfg(all(test,windows))]
+    pub(super) fn owned_exited_for_test(&mut self)->bool{
+        self.child.try_wait().is_ok_and(|status|status.is_some())
     }
     pub fn startup(&mut self, t: &Turn) -> io::Result<()> {
         self.begin(t)

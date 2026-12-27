@@ -27,16 +27,52 @@ const SESSION: &str = "session-current";
 const PEER: &str = r#"
 import json, os, signal, sys, time
 scenario = [a for a in sys.argv[1:] if a != 'acp'][0]
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
+# On Windows os.kill(pid, 0) is a console event, not a liveness read.
+# Use a read-only process handle and creation time, never signal a guessed PID.
+if os.name == 'nt':
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.GetProcessTimes.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+                                  ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME))
+    k.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k.WaitForSingleObject.restype = wintypes.DWORD
+    k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    def created(handle):
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    def alive(old):
+        handle = k.OpenProcess(0x101000, False, old['pid']) # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if not handle:
+            code = ctypes.get_last_error()
+            if code == 87: return False # PID does not exist
+            raise ctypes.WinError(code)
+        try:
+            if created(handle) != old['created']: return False # different object
+            state = k.WaitForSingleObject(handle, 0)
+            if state == 0: return False
+            if state == 258: return True
+            raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            k.CloseHandle(handle)
+    creation = created(k.GetCurrentProcess())
+else:
+    def alive(old):
+        try:
+            os.kill(old['pid'], 0)
+            return True
+        except ProcessLookupError:
+            return False
+    creation = None
 before = [json.loads(l) for l in open('spawns.log')] if os.path.exists('spawns.log') else []
 with open('spawns.log', 'a') as f:
     f.write(json.dumps({'at': time.time(), 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'pid': os.getpid(),
-        'before_alive': alive(before[-1]['pid']) if before else None,
+        'before_alive': alive(before[-1]) if before else None, 'created': creation,
         'env': {k: os.environ.get(k) for k in ('OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_PROJECT_DISABLE')}}) + '\n')
 attempt = sum(1 for _ in open('spawns.log'))
 SESSION = 'session-current'
@@ -670,12 +706,16 @@ fn stops_on_record_overflow_without_replacing_the_admitted_process() {
     // and this test, reading from `flooded` on, kept the queue under its bound. CI's linux-tests saw run.completed.)
     let until = Instant::now() + crate::load_waits::UNDER_LOAD;
     loop {
+        #[cfg(not(windows))]
         let pid = spawns(&t.0).first().and_then(|s| s["pid"].as_i64());
         // Stopped, it stays a zombie until its run is dropped: gone or a zombie is stopped.
+        #[cfg(not(windows))]
         let gone = pid.is_some_and(|pid| {
             let stat = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
             stat.is_ok_and(|stat| stat.is_empty() || stat.starts_with('Z'))
         });
+        #[cfg(windows)]
+        let gone=rt.driver.as_mut().is_some_and(|driver|match driver{Driver::Acp(acp)=>acp.owned_exited_for_test(),_=>false});
         if gone || t.0.join("flooded").exists() {
             break;
         }
@@ -718,6 +758,8 @@ fn a_flood_of_questions_before_the_prompt_is_bounded_like_the_records_after_it()
     // receipt among them) is staged, and a record arriving with the stage full (`maxQueuedRecords`, 20 000 by
     // default, :72) overflows: the process is stopped and the run fails at startup, not retried (:259).
     let t = temp();
+    #[cfg(windows)]
+    super::super::acp::EXIT_CONFIRMED.with(|v|v.set(None));
     let mut rt = OpenCode::spawn(&mut command(&t.0, "staged")).unwrap();
     rt.start(&turn(&t.0)).unwrap();
     let events = drive(&mut rt);
@@ -740,13 +782,19 @@ fn a_flood_of_questions_before_the_prompt_is_bounded_like_the_records_after_it()
     );
     assert!(prompts(&t.0).is_empty(), "no prompt was sent");
     assert_eq!(spawns(&t.0).len(), 1, "not retried");
-    let pid = spawns(&t.0)[0]["pid"].as_i64().unwrap();
-    let stat = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
-    let stat = String::from_utf8_lossy(&stat.stdout).trim().to_owned();
-    assert!(stat.is_empty() || stat.starts_with('Z'), "the process was stopped: {stat}");
+    #[cfg(not(windows))]
+    {
+        let pid = spawns(&t.0)[0]["pid"].as_i64().unwrap();
+        let stat = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+        let stat = String::from_utf8_lossy(&stat.stdout).trim().to_owned();
+        assert!(stat.is_empty() || stat.starts_with('Z'), "the process was stopped: {stat}");
+    }
+    #[cfg(windows)]
+    assert_eq!(super::super::acp::EXIT_CONFIRMED.with(std::cell::Cell::get),Some(true),"the original job and root both ended");
 }
 
 /// The processes still running from this test's folder, and not yet reaped: those a run left behind.
+#[cfg(not(windows))]
 fn living(folder: &Path) -> Vec<String> {
     let ps = Command::new("ps").args(["-eo", "stat=,args="]).output().unwrap();
     String::from_utf8_lossy(&ps.stdout)
@@ -771,6 +819,7 @@ fn a_started_process_whose_pipes_cannot_be_carried_is_stopped_and_the_start_fail
     let mut rt = OpenCode::spawn(&mut command(&t.0, "linger")).unwrap();
     let events = {
         let _restore = Restore;
+        super::super::acp::LISTEN_STOPPED.with(|v|v.set(None));
         super::super::acp::LISTENING_FAILS.with(|f| f.set(true));
         rt.start(&turn(&t.0)).unwrap();
         drive(&mut rt)
@@ -783,8 +832,34 @@ fn a_started_process_whose_pipes_cannot_be_carried_is_stopped_and_the_start_fail
     assert_eq!(last.kind, "run.failed", "{}", shown(&events));
     assert_eq!(last.payload["process"]["exitCode"], Value::Null);
     assert_eq!(last.payload["process"]["terminationUnconfirmed"], false);
+    assert_eq!(super::super::acp::LISTEN_STOPPED.with(std::cell::Cell::get),Some(true),"the held process actually stopped");
+    #[cfg(not(windows))]
     assert!(living(&t.0).is_empty(), "the process was left running: {:?}", living(&t.0));
     std::thread::sleep(Duration::from_millis(400));
     assert!(spawns(&t.0).len() <= 1, "not retried");
+    assert!(prompts(&t.0).is_empty());
+}
+
+#[test]
+fn job250_listener_start_with_unavailable_termination_receipt_stays_unknown(){
+    struct Restore;
+    impl Drop for Restore{
+        fn drop(&mut self){
+            super::super::acp::LISTENING_FAILS.with(|v|v.set(false));
+            super::super::acp::LISTEN_CONFIRM_UNKNOWN.with(|v|v.set(false));
+        }
+    }
+    let _restore=Restore;
+    let t=temp();
+    let mut rt=OpenCode::spawn(&mut command(&t.0,"linger")).unwrap();
+    super::super::acp::LISTEN_STOPPED.with(|v|v.set(None));
+    super::super::acp::LISTENING_FAILS.with(|v|v.set(true));
+    super::super::acp::LISTEN_CONFIRM_UNKNOWN.with(|v|v.set(true));
+    rt.start(&turn(&t.0)).unwrap();
+    let events=drive(&mut rt);
+    assert_failure(&events,"process-start-failed","startup",1);
+    assert_eq!(super::super::acp::LISTEN_STOPPED.with(std::cell::Cell::get),Some(true),"the real owned cleanup still ran");
+    assert_eq!(events.last().unwrap().payload["process"]["terminationUnconfirmed"],true);
+    assert!(spawns(&t.0).len()<=1);
     assert!(prompts(&t.0).is_empty());
 }
