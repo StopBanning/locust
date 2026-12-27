@@ -348,7 +348,10 @@ fi
         pane.items = pane.snapshot.items.clone();
         assert_eq!(pane.snapshot.tip, MISSION);
         assert!(!pane.snapshot.running);
-        assert!(!worker.changed_on_disk(), "the initial settled receipt is current");
+        // A just-written folder may deliberately be reported changed until
+        // its timestamp is old enough (ledger.rs:2833–2841). The read itself,
+        // not that conservative freshness hint, establishes the baseline.
+        assert_eq!(worker.anchor(), MISSION);
         pane.worker = Some(worker);
         pane.due = f64::INFINITY; // The settled pane isn't polling the disk any more.
         let mut rt = window(s);
