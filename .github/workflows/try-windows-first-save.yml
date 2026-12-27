@@ -9,6 +9,64 @@ permissions:
   contents: read
 
 jobs:
+  first-save:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: apps/native
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: 0
+      RUST_BACKTRACE: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustc -vV
+      - name: The drive the tests write to
+        shell: pwsh
+        run: |
+          $drive = (Get-Item -LiteralPath $env:RUNNER_TEMP).PSDrive.Name
+          Get-Volume -DriveLetter $drive | Format-List DriveLetter,FileSystem,DriveType
+          Get-Volume | Format-Table DriveLetter,FileSystem,DriveType
+      - name: Build core's tests
+        run: cargo test -p locust-core --lib --no-run
+      # Each group runs even when an earlier one fails, and says its own result.
+      - name: Run them
+        run: |
+          export LOCUST_TEST_TMP="$RUNNER_TEMP" RUST_MIN_STACK=1700000
+          bad=0
+          for group in store_windows_tests:: store_windows::receipt_tests:: store_windows_rules:: test_isolation:: \
+            shared_write_tests:: mission_store_ledger_tests:: stores_fail_closed_tests:: secure_random:: store::tests:: \
+            store::reseed_tests:: job250_windows_ terminal:: own_command::; do
+            echo "=== $group"
+            status=0
+            timeout 300 cargo test -p locust-core --lib "$group" -- --nocapture --test-threads=1 > group.log 2>&1 || status=$?
+            cat group.log
+            echo "- \`$group\` exit $status: $(grep -E '^test result' group.log | tail -1)" >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^test .*FAILED' group.log | sort -u | sed 's/^/  - /' >> "$GITHUB_STEP_SUMMARY" || true
+            # The reseed group is expected to fail on Windows: it is refused there on purpose.
+            if [ "$status" != 0 ] && [ "$group" != store::reseed_tests:: ]; then bad=1; fi
+          done
+          exit $bad
+      # Not a verdict: how much of core already holds on Windows, and which tests do not.
+      - name: All of core, for the count
+        if: always()
+        run: |
+          export LOCUST_TEST_TMP="$RUNNER_TEMP" RUST_MIN_STACK=1700000
+          status=0
+          timeout 2400 cargo test -p locust-core --lib -- --test-threads=4 --skip a_started_process_whose_pipes_cannot_be_carried > all.log 2>&1 || status=$?
+          echo "exit $status"
+          grep -E '^test result' all.log | tail -1
+          grep -cE '^test .* ok$' all.log || true
+          grep -E '^test .*FAILED|has been running for over' all.log | sort -u || true
+      - name: Keep its log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-on-windows
+          path: apps/native/all.log
+
   # The whole app: does it build here, and does it draw? The pictures come from the headless scenes, on made-up data.
   app:
     runs-on: windows-latest
