@@ -208,7 +208,9 @@ pub struct MacUpdater {
     options: Arc<MacUpdaterOptions>,
     staged: PathBuf,
     inner: Arc<Mutex<MacUpdaterInner>>,
-    preparing: Arc<Mutex<()>>,
+    /// In-process serialization of prepare and the final handoff. The OS
+    /// lease is separate and shared by other updaters in this bundle folder.
+    serial: Arc<Mutex<()>>,
 }
 
 pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
@@ -221,7 +223,7 @@ pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
     MacUpdater {
         options: Arc::new(options),
         staged,
-        preparing: Arc::new(Mutex::new(())),
+        serial: Arc::new(Mutex::new(())),
         inner: Arc::new(Mutex::new(MacUpdaterInner {
             auto_download: false,
             allow_prerelease: false,
@@ -302,7 +304,7 @@ impl MacUpdater {
     }
 
     fn prepare(&self, release: &crate::updates::MacRelease) -> Result<(), String> {
-        let _preparing = match self.preparing.try_lock() {
+        let _preparing = match self.serial.try_lock() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Err("An update is already being prepared.".into()),
@@ -594,7 +596,7 @@ impl UpdaterLike for MacUpdater {
         // The service has reserved the Ready receipt and excluded future
         // checks; the downloaded event may have happened just before the
         // staging worker returned. Let that last worker leave the gate.
-        let _preparing = self.preparing.lock().unwrap_or_else(|e| e.into_inner());
+        let _preparing = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.ready.is_none() || !self.staged.is_dir() || guard.stage_owner.is_none() {
