@@ -441,3 +441,126 @@ fn job247_scout_goal_notes_watch_and_cadence_survive_reopen_and_switch_off_clear
     assert!(after.find("scout-setting-switch").is_some());
     assert!(after.find("scout-goal-input").is_none());
 }
+
+fn job248_scout_choice(rt:&mut rune::Runtime<State>,trigger:&str,option:&str){
+    job247_scout_press(rt,trigger);
+    rt.settle_all();for _ in 0..10{rt.frame(0.05);}
+    let row=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(option)).expect("real Scout option");
+    let (x,y)=rt.find(option).unwrap();
+    let hit=rt.element_at(x,y).expect("option visible");
+    assert!(hit.path()==row.path||hit.path().starts_with(&(row.path.clone()+"/")));
+    rt.pointer_move(x,y);rt.frame(0.016);
+    click_key(rt,option);rt.frame(0.016);
+    assert!(!rt.state.settings_panel.select.is_open(trigger));
+    assert!(rt.state.scout.setting_busy);
+}
+fn job248_scout_log_landed(rt:&mut rune::Runtime<State>,wake:&std::sync::mpsc::Receiver<()>){
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.scout.log_loading{
+        rt.update_if(|s,_|crate::scout_cards::poll(s));
+        if rt.state.scout.log_loading{
+            assert!(std::time::Instant::now()<until,"Scout log did not land");
+            let _=wake.recv_timeout(std::time::Duration::from_millis(20));
+        }
+    }
+    rt.invalidate();rt.frame(0.016);
+}
+
+// ScoutSetting.tsx:289–312,321–362,133–149. Real saved config and a
+// real read of the kept look log; Look now's work itself is an explicit
+// stand-in so no provider/command/network is started.
+#[test]
+fn job248_scout_other_watches_quiet_brief_and_real_log_pages_survive_fresh_settings(){
+    use locust_core::scout::log::{ScoutLogEntry,ScoutLogAside,ScoutAsideWhy};
+    static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+    let root=Job247ScoutProfile(std::env::temp_dir().join(format!("locust-job248-scout-{}-{}",
+        std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed))));
+    let store=crate::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    let work=root.0.join("work");std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(store.root().join("scout.json"),serde_json::json!({"settings":{
+        "on":true,"teammateId":"tm_fixture","everyMinutes":10,
+        "watches":{"comments":false,"github":false,"teammates":true,"check":false},
+        "notify":true,"waitWhileWorking":true
+    }}).to_string()).unwrap();
+    let roster=serde_json::json!({"schemaVersion":1,"teammates":[
+        {"teammateId":"tm_fixture","name":"Fixture Scout","role":"Scout","hue":"teal","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}},
+        {"teammateId":"tm_helper","name":"Fixture helper","role":"Code & Migrations","hue":"orange","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}}
+    ],"missionOwners":{},"settings":{}});
+    store.save_json("teammates.json",&roster).unwrap();
+    let workspace=locust_core::workspace_settings::workspace_id_for(&work);
+    locust_core::workspace_settings::write_settings(&store,&serde_json::json!({"checkCommands":{(workspace):"fixture-check"}})).unwrap();
+    let setup=|rt:&mut rune::Runtime<State>|{
+        rt.state.home.folder_path=Some(work.to_string_lossy().into_owned());
+        rt.state.settings_panel.settings=locust_core::workspace_settings::load(&store).unwrap();
+        rt.state.teammates=locust_core::native::parse_roster(&roster.to_string()).unwrap();
+        rt.state.scout.host.as_ref().unwrap().deps.set_held_hook(std::sync::Arc::new(|_|Ok(vec![])));
+        rt.invalidate();rt.frame(0.016);
+    };
+    let (mut rt,_timer,wake)=job247_scout_window(&store);
+    setup(&mut rt);
+    for (control,want) in [
+        ("scout-watch-comments",true),("scout-watch-teammates",false),
+        ("scout-watch-check",true),("scout-wait-working",false),("scout-notify",false),
+    ]{
+        job247_scout_press(&mut rt,control);job247_scout_answer(&mut rt,&wake);
+        let node=rt.accessibility_tree().nodes.into_iter().find(|(_,n)|n.author_id()==Some(control)).unwrap().1;
+        assert_eq!(node.toggled(),Some(if want{rune::accesskit::Toggled::True}else{rune::accesskit::Toggled::False}),"{control}");
+    }
+    job248_scout_choice(&mut rt,"scout-quiet","scout-quiet-2");job247_scout_answer(&mut rt,&wake);
+    job248_scout_choice(&mut rt,"scout-brief","scout-brief-7");job247_scout_answer(&mut rt,&wake);
+    job247_scout_press(&mut rt,"scout-fixes-toggle");job247_scout_answer(&mut rt,&wake);
+    job248_scout_choice(&mut rt,"scout-fixes-day","scout-fixes-day-3");job247_scout_answer(&mut rt,&wake);
+    let kept=rt.state.scout.host.as_ref().unwrap().scout.state_checked().unwrap().settings;
+    assert!(kept.watches.comments&&!kept.watches.teammates&&kept.watches.check);
+    assert!(!kept.notify&&!kept.wait_while_working);
+    assert_eq!(kept.quiet,Some(ScoutQuietHours{from:22,to:7}));
+    assert_eq!(kept.brief_at,Some(7));
+    let fixes=kept.fixes.unwrap();
+    assert!(fixes.on&&fixes.per_day==3);
+    assert_eq!(fixes.teammate_id.as_deref(),Some("tm_helper"));
+    drop(rt);
+    let (mut fresh,_timer,wake)=job247_scout_window(&store);
+    setup(&mut fresh);
+    assert!(collect_rt_text(&fresh).contains("10 PM to 7 AM"));
+    assert!(collect_rt_text(&fresh).contains("At 7 AM"));
+    assert!(collect_rt_text(&fresh).contains("At most 3 a day"));
+    assert!(collect_rt_text(&fresh).contains("Fixture helper"));
+
+    let log_path=store.root().join(locust_core::scout::store::SCOUT_LOG_FILE);
+    let entries:Vec<_>=(0..35).map(|i|ScoutLogEntry{
+        at:"2026-12-01T00:00:00.000Z".into(),until:None,looks:1,
+        skipped_quiet_hours:false,raised:vec![],
+        aside:if i%2==0{vec![ScoutLogAside{key:format!("fixture:{i}"),said:"A made-up quiet entry".into(),why:ScoutAsideWhy::Told}]}else{vec![]},
+        off:vec![],github_unread:false,github:None,away:false,
+    }).map(|e|e.to_json()).collect();
+    std::fs::write(&log_path,serde_json::to_string(&entries).unwrap()).unwrap();
+    assert!(fresh.state.scout.log.is_none(),"no read before Show");
+    job247_scout_press(&mut fresh,"scout-saw-open");job248_scout_log_landed(&mut fresh,&wake);
+    assert!(fresh.find("scout-saw-entry-29").is_some());
+    assert!(fresh.find("scout-saw-entry-30").is_none());
+    fresh.update(|_,tx|tx.scroll_key_to("scout-saw-more",0.0));fresh.frame(0.016);
+    click_key(&mut fresh,"scout-saw-more");
+    assert!(fresh.find("scout-saw-entry-34").is_some());
+    job247_scout_press(&mut fresh,"scout-saw-aside-only");
+    assert!(fresh.find("scout-saw-entry-17").is_some());
+    assert!(fresh.find("scout-saw-entry-18").is_none());
+    std::fs::write(&log_path,"{unreadable fixture").unwrap();
+    job247_scout_press(&mut fresh,"scout-saw-refresh");job248_scout_log_landed(&mut fresh,&wake);
+    assert!(collect_rt_text(&fresh).contains("What Scout saw could not be read. Try Refresh."));
+    std::fs::write(&log_path,serde_json::to_string(&entries).unwrap()).unwrap();
+    job247_scout_press(&mut fresh,"scout-saw-refresh");job248_scout_log_landed(&mut fresh,&wake);
+    assert!(fresh.find("scout-saw-entry-17").is_some());
+    job247_scout_press(&mut fresh,"scout-saw-hide");
+    assert!(fresh.find("scout-saw-open").is_some());
+
+    let response=fresh.state.scout.host.as_ref().unwrap().scout.state_checked().unwrap();
+    let (asked,heard)=std::sync::mpsc::channel();
+    fresh.state.scout.look_work_for_test=Some(std::sync::Arc::new(move||{
+        asked.send(()).unwrap();let mut st=response.clone();st.model_said=Some("Fixture look answered".into());st
+    }));
+    job247_scout_press(&mut fresh,"scout-setting-look-now");job247_scout_answer(&mut fresh,&wake);
+    heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert!(collect_rt_text(&fresh).contains("Last look: Fixture look answered"));
+    assert!(heard.try_recv().is_err(),"one look press");
+}
