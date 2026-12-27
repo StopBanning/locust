@@ -551,7 +551,10 @@ fn point_button(l: &crate::look::controls::Look, c: locust_core::browser_point::
 /// BrowserPanel.tsx in `.lc-viewer.lc-browser`: the head (Browser, whose sign-ins, New tab, Hide), the whose-tab row
 /// when there are teammates with their own sign-ins and it was asked for, the tab strip, the address bar, the notes,
 /// the error, the pointing hint, and the page's place.
-pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
+#[cfg(test)]
+pub(super) fn view(s: &State,p: &Palette)->Option<El>{view_with_width(s,p,None)}
+
+pub(super) fn view_with_width(s: &State, p: &Palette, width: Option<f32>) -> Option<El> {
     let h = crate::invariants::lock(&s.browser.host);
     if !h.open {
         return None;
@@ -578,6 +581,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .child(hue_dot(tab_hue(&l, &s.browser.hues, id), "browser-partition-hue".into()))
             .child(text(format!("{name}'s sign-ins")).font(mono_caption).color(l.c("text-secondary")).truncate()),
     };
+    let partition = if width.is_some_and(|w|w<360.0) { partition.min_w(0.0).shrink() } else { partition };
     let profiles = !h.profiles.is_empty();
     let mut plus = viewer_action(&l, &crate::look::icons::PLUS, "browser-new-tab", "New browser tab", "New tab", false).on_press(|s: &mut State| {
         if !shown(s) {
@@ -825,6 +829,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 false
             }
         });
+    let stacked_bar=width.is_some_and(|w|w<320.0);
     let bar = row()
         .key("browser-bar")
         .w_full()
@@ -838,7 +843,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(reload)
         .child(point_button(&l, crate::page_points_ui::control_of(&h, s)))
         .child(
-            row()
+            (if stacked_bar { row().w_full() } else { row() })
                 .key("browser-form")
                 .grow(1.)
                 .min_w(0.)
@@ -847,7 +852,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .child(address)
                 .child(crate::look::controls::button(&l, "Go", crate::look::controls::Tone::Neutral, false).key("browser-go").on_press(submit)),
         );
-    out = out.child(bar);
+    out = out.child(if stacked_bar {bar.flex_wrap()} else {bar});
 
     // BrowserPanel.tsx:392–400; shell.css:470–493,7632–7635,19011–19013,24693.
     if let Some((_, activity)) = h.activities.last_key_value() {

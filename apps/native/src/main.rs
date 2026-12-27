@@ -4574,7 +4574,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // App.tsx:11398–11400 holds the toggle on other screens without
     // drawing Activity there. Only a shown conversation has a run to inspect.
     let inspector = (!changes_shown && pages::is(s, pages::Page::Conversation))
-        .then(|| inspector_panel::panel(s, &p)).flatten();
+        .then(|| if cx.view_zoom()>1.0 && compact
+            && cx.layout_with("app-window",|r|r[2]-window_glass::rail_width(s)<688.0).unwrap_or(false) {
+                inspector_panel::panel_with_tabs(s, &p, true)
+            } else {inspector_panel::panel(s,&p)}).flatten();
     // App.tsx:11168–11180: a refusal gives way to Browser/Terminal, unlike a successful FileViewer.
     // A draft attachment may be opened from Home, without changing the draft
     // or treating an earlier conversation's viewer as that attachment.
@@ -4585,21 +4588,31 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let file_viewer_shown = (pages::is(s, pages::Page::Conversation) && s.compare.file_column.is_none()
         || compare_view::column_viewer_shown(s) || home_attachment_view) && reply_actions::viewer_in_slot(s);
     let wide_viewer = terminal_shown || browser_shown || changes_shown;
-    let window = if wide_viewer || file_viewer_shown {
+    let window = if wide_viewer || file_viewer_shown || inspector.is_some() {
         cx.layout_with("app-window", |r| r[2])
     } else { None };
     // App.tsx:9371 and shell.css:7885–7887,9807–9842. One width
     // from the viewport; the wide .has-viewer.has-changes wins, then
     // the ordinary viewer, then Activity's own width. Compact drawers
     // are absolute and reserve precisely one matching content inset.
+    // A zoomed logical viewport can be smaller than Electron's fixed 520pt
+    // viewer minimum. Keep both panes usable instead of drawing the viewer
+    // across the rail and reducing the workroom to zero. At 100% retain the
+    // original CSS clamp, including its normal compact behavior.
+    let zoomed_panes = (cx.view_zoom() > 1.0 && compact).then(|| {
+        window.map(|w| (w - window_glass::rail_width(s)).max(0.0))
+    }).flatten();
+    let fit_drawer = |width: f32| zoomed_panes.map_or(width, |available| {
+        width.min(available - 380.0_f32.min(available * 0.5))
+    });
     let compact_inset = if !compact {
         None
     } else if wide_viewer {
-        Some(terminal_panel::panel_width(window))
+        Some(fit_drawer(terminal_panel::panel_width(window)))
     } else if file_viewer_shown {
-        Some(reply_actions::viewer_width(window))
+        Some(fit_drawer(reply_actions::viewer_width(window)))
     } else if inspector.is_some() {
-        Some(look::tokens(p.dark).px("inspector-width"))
+        Some(fit_drawer(look::tokens(p.dark).px("inspector-width")))
     } else { None };
     // shell.css:7885–7887,9816–9818: the Changes width is reserved once,
     // even in compact. The thread takes the remaining width.
@@ -4610,7 +4623,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Keep the mounted screen at the same path when a keychain warning comes
     // and goes. App.tsx:10758 adds a sibling, not a new parent of the screen.
     let mut thread = col().grow(1.0).h_full()
-        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 })
+        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown || zoomed_panes.is_some() { 0.0 } else { 380.0 })
         // The permanent zero-height lane holds the conditional diagnostic
         // without renaming the screen's scroll and input seats.
         .child(col().key("conversation-delete-error-lane").children(sidebar::delete_error_view(s, &p)))
@@ -4628,15 +4641,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let thread = if thread_view::reply_rewraps(s, reply_width) { thread.instant_changes() } else { thread };
     let thread = pages::pane(s, thread, cx);
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
-    if browser_shown && let Some(browser) = browser_panel::view(s, &p) {
+    if browser_shown && let Some(browser) = browser_panel::view_with_width(s, &p, zoomed_panes.map(|_| fit_drawer(terminal_panel::panel_width(window)))) {
         // BrowserPanel.tsx:202 mounts .lc-viewer; its parent's
         // .has-changes sets the same viewport clamp as Terminal.
-        let width=terminal_panel::panel_width(window);
+        let width=fit_drawer(terminal_panel::panel_width(window));
         let browser=browser.w(width).min_w(width).max_w(width).shrink_weight(0.0);
         right=right.child(compact_side_drawer(browser,compact,&p));
     }
     if terminal_shown {
-        right = right.child(terminal_panel::view_in(s, &p, window));
+        right = right.child(terminal_panel::view_with_width(s, &p, fit_drawer(terminal_panel::panel_width(window))));
     }
     // App.tsx:11180 and the following alternatives put the file first.
     // Terminal and Browser are independent siblings at :11144–11167.
@@ -4651,14 +4664,16 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if changes_shown {
         // .has-changes sets the same clamp as the wide Terminal viewer.
-        right = right.child(compact_side_drawer(changes_panel::beside_view(s, &p, terminal_panel::panel_width(window), cx),compact,&p));
+        right = right.child(compact_side_drawer(changes_panel::beside_view(s, &p, fit_drawer(terminal_panel::panel_width(window)), cx),compact,&p));
     } else if let Some(inspector) = inspector {
+        let inspector = if zoomed_panes.is_some() { inspector.w(fit_drawer(look::tokens(p.dark).px("inspector-width"))).min_w(0.0) } else { inspector };
         right = right.child(compact_side_drawer(inspector,compact,&p));
     }
     if file_viewer_shown {
         // SheetView's scroll frame is capped by the whole viewport, not the remaining pane.
         let height = cx.layout_with("app-window", |r| r[3]);
         if let Some(viewer) = reply_actions::viewer_in_window(s, &p, window, height) {
+            let viewer = if zoomed_panes.is_some() { viewer.w(fit_drawer(reply_actions::viewer_width(window))).min_w(0.0) } else { viewer };
             right = right.child(viewer);
         }
     }

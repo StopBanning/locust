@@ -137,3 +137,64 @@ fn job247_d_sweep_panel_geometry_and_tab() {
        }
     }
 }
+
+fn press(rt:&mut Runtime<State>,key:&str){
+    let e=item(rt,key);
+    assert!(picked(rt,&e),"{key} cannot be hit at {:?}",rt.logical_to_window(e.visible));
+    let [x,y,w,h]=e.visible;
+    rt.pointer_down(x+w/2.0,y+h/2.0);
+    rt.pointer_up(x+w/2.0,y+h/2.0);
+    land(rt);
+}
+fn assert_drawer_and_thread(rt:&Runtime<State>,pane:&str){
+    let work=item(rt,"app-panes");
+    let drawer=item(rt,pane);
+    let column=item(rt,"conversation-column");
+    assert!(encloses(work.rect,drawer.rect),"{pane} escapes the workroom");
+    assert!(column.rect[2]>0.0,"conversation must not have zero width");
+    for key in ["thread-header","composer-box","composer-footer","model-chip-name"] {
+        let e=item(rt,key);
+        assert!(!intersects(drawer.visible,e.visible),"{key} obscured by {pane}: {:?} vs {:?}",e.visible,drawer.visible);
+        assert!(encloses(work.rect,e.visible),"{key} escapes workroom");
+    }
+    let name=item(rt,"model-chip-name");
+    let chip=item(rt,"model-chip");
+    assert!(encloses(chip.rect,name.rect),"model words outside their chip");
+    assert!(encloses(item(rt,"composer-footer").rect,chip.rect),"model chip outside its own footer");
+}
+#[test]
+fn job247_d_zoomed_browser_leaves_a_real_composer_and_close_control(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    for name in ["browser","browser-light"] {for zoom in SCALES {
+        let mut rt=window(name,zoom);
+        assert_drawer_and_thread(&rt,"browser-panel");
+        // The measured field is an actual editable input, not an invisible
+        // clipped text seat behind the native browser panel.
+        let composer=item(&rt,"composer");
+        assert!(composer.visible[2]>1.0&&picked(&rt,&composer),"composer invisible/covered at {zoom}");
+        let close=item(&rt,"browser-hide");
+        assert!(rt.keyboard_audit().iter().any(|v|v["path"].as_str()==Some(&close.path)&&!v["tab"].is_null()),"close is not in the Tab ring");
+        press(&mut rt,"browser-hide");
+        assert!(!crate::invariants::lock(&rt.state.browser.host).open);
+    }}
+}
+#[test]
+fn job247_d_zoomed_terminal_keeps_a_composer_and_close_control(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    for zoom in SCALES {
+        let mut rt=window("terminal",zoom);
+        assert_drawer_and_thread(&rt,"terminal-panel");
+        press(&mut rt,"terminal-hide");
+        assert!(!rt.state.terminal.open);
+    }
+}
+#[test]
+fn job247_d_zoomed_file_keeps_its_close_and_model_inside(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    for zoom in SCALES {
+        let mut rt=window("file-viewer",zoom);
+        assert_drawer_and_thread(&rt,"file-reader");
+        press(&mut rt,"file-reader/close");
+        assert!(rt.state.file_view.is_none());
+    }
+}
