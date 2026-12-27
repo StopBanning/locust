@@ -9,7 +9,7 @@
 //! refuses the operation rather than falling back to a path-based mkdir.
 use std::{ffi::{c_void, OsStr, OsString}, fs::File, io, mem::{size_of, MaybeUninit}, os::windows::{ffi::{OsStrExt, OsStringExt}, io::{AsRawHandle, FromRawHandle, RawHandle, OwnedHandle}}, path::{Component, Path, PathBuf, Prefix}, ptr};
 use crate::store::Store;
-use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordinary_volume_root,reserved_parent,reservation_step,Reservation,same_target,confirm_publication};
+use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordinary_volume_root,reserved_parent,reservation_step,Reservation,same_target,confirm_publication,retry_publish};
 
 #[cfg(test)]
 #[path="store_windows_receipt_tests.rs"]
@@ -353,12 +353,15 @@ impl Held{
 thread_local!{
     static BEFORE_CREATE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
     static AFTER_PUBLISHED:std::cell::RefCell<Option<Box<dyn FnOnce()->io::Result<()>>>>=const{std::cell::RefCell::new(None)};
+    static BEFORE_RETRY:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
     static BEFORE_PUBLISH:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
 }
 #[cfg(test)]
 pub(crate) fn before_create_for_test(f:impl FnOnce()+'static){BEFORE_CREATE.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]
 fn after_published_for_test(f:impl FnOnce()->io::Result<()>+'static){AFTER_PUBLISHED.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
+#[cfg(test)]
+pub(crate) fn before_retry_for_test(f:impl FnOnce()+'static){BEFORE_RETRY.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]
 pub(crate) fn before_publish_for_test(f:impl FnOnce()+'static){BEFORE_PUBLISH.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 
@@ -437,8 +440,6 @@ pub(crate) fn publish(held:&Held,name:&OsStr,replace:bool)->io::Result<()>{
     let before=check_target()?;
     #[cfg(test)]
     BEFORE_PUBLISH.with(|v|if let Some(f)=v.borrow_mut().take(){f();});
-    held.verify()?;
-    if !same_target(before,check_target()?){return Err(refused());}
     // FILE_RENAME_INFORMATION: aligned flexible buffer, non-null held destination
     // parent and a single relative name; source is the handle that was written.
     // The native call, not SetFileInformationByHandle: on Windows Server 2025 that
@@ -451,10 +452,28 @@ pub(crate) fn publish(held:&Held,name:&OsStr,replace:bool)->io::Result<()>{
         (*info).replace=u32::from(replace);(*info).root=handle(chain.top());(*info).bytes=(name_bytes.len()*2) as u32;
         ptr::copy_nonoverlapping(name_bytes.as_ptr(),buffer.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>(),name_bytes.len());
     }
-    let mut status=IoStatus{status:0,information:0};
-    // SAFETY: the buffer, the source and the destination parent live across this synchronous call.
-    let answer=unsafe{NtSetInformationFile(handle(&held.file),&mut status,buffer.as_ptr().cast(),total as u32,NT_FILE_RENAME_INFORMATION)};
-    if answer<0{return Err(io::Error::from_raw_os_error(unsafe{RtlNtStatusToDosError(answer)} as i32));}
+    let source=held.temporary.as_deref().ok_or_else(refused)?;
+    retry_publish(||{
+        held.verify()?;
+        chain.check_leaf(name)?;
+        // The same written source must still occupy its original name.
+        // If the outcome was uncertain, never infer permission to repeat.
+        let named=open_relative(Some(chain.top()),source,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,FILE_OPEN,OPEN_REPARSE,false)?;
+        if Some(checked_kind(&named,false)?)!=held.id{return Err(refused());}
+        if !same_target(before,check_target()?){return Err(refused());}
+        Ok(())
+    },||{
+        let mut status=IoStatus{status:0,information:0};
+        // SAFETY: the buffer, the source and the destination parent live across this synchronous call.
+        let answer=unsafe{NtSetInformationFile(handle(&held.file),&mut status,buffer.as_ptr().cast(),total as u32,NT_FILE_RENAME_INFORMATION)};
+        // Only a reported negative native status enters the retry decision.
+        // Nonnegative results proceed once to publication confirmation.
+        if answer<0{Err(io::Error::from_raw_os_error(unsafe{RtlNtStatusToDosError(answer)} as i32))}else{Ok(())}
+    },|delay|{
+        #[cfg(test)]
+        BEFORE_RETRY.with(|v|if let Some(f)=v.borrow_mut().take(){f();});
+        std::thread::sleep(delay);
+    })?;
     held.published.store(true,std::sync::atomic::Ordering::Release);
     // A successful rename is not replayed. All errors in its receipt
     // inspection must now say unknown, never that nothing changed.

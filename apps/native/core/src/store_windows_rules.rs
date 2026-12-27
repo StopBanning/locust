@@ -52,6 +52,24 @@ pub(crate) fn confirm_publication(inspect:impl FnOnce()->std::io::Result<bool>)-
     }
 }
 
+// Electron replace-file.ts:13–25. Retry only the final rename of the
+// already complete source. A failed authority check is never a retry.
+pub(crate) fn retry_publish(
+    mut check:impl FnMut()->std::io::Result<()>,
+    mut rename:impl FnMut()->std::io::Result<()>,
+    mut wait:impl FnMut(std::time::Duration),
+)->std::io::Result<()>{
+    for attempt in 1..=20{
+        check()?;
+        match rename(){
+            Ok(())=>return Ok(()),
+            Err(e) if attempt<20&&matches!(e.raw_os_error(),Some(5|32|33))=>wait(std::time::Duration::from_millis(100)),
+            Err(e)=>return Err(e),
+        }
+    }
+    unreachable!("the twentieth attempt returns")
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -63,6 +81,36 @@ mod tests{
         for observed in [Ok(false),Err(io::Error::other("Nothing was changed.")),Err(io::Error::from_raw_os_error(2)),Err(io::Error::from_raw_os_error(32))]{
             assert_eq!(confirm_publication(||observed).unwrap_err().to_string(),expected);
         }
+    }
+    #[test]
+    fn job249_handle_publish_retries_only_known_failures_and_rechecks_before_each_attempt(){
+        use std::{cell::Cell,io,time::Duration};
+        for code in [5,32,33] {
+            let checks=Cell::new(0);let moves=Cell::new(0);let waits=Cell::new(0);
+            let err=retry_publish(||{checks.set(checks.get()+1);Ok(())},||{
+                assert_eq!(checks.get(),moves.get()+1);
+                moves.set(moves.get()+1);Err(io::Error::from_raw_os_error(code))
+            },|elapsed|{assert_eq!(elapsed,Duration::from_millis(100));waits.set(waits.get()+1)}).unwrap_err();
+            assert_eq!(err.raw_os_error(),Some(code));
+            assert_eq!((checks.get(),moves.get(),waits.get()),(20,20,19));
+        }
+        for code in [2,3,6,87,183]{
+            let moves=Cell::new(0);
+            let err=retry_publish(||Ok(()),||{moves.set(moves.get()+1);Err(io::Error::from_raw_os_error(code))},|_|panic!("nontransient failure waited")).unwrap_err();
+            assert_eq!(err.raw_os_error(),Some(code));assert_eq!(moves.get(),1);
+        }
+        let checks=Cell::new(0);let moves=Cell::new(0);let waits=Cell::new(0);
+        retry_publish(||{checks.set(checks.get()+1);Ok(())},||{
+            moves.set(moves.get()+1);if moves.get()<4{Err(io::Error::from_raw_os_error(32))}else{Ok(())}
+        },|_|waits.set(waits.get()+1)).unwrap();
+        assert_eq!((checks.get(),moves.get(),waits.get()),(4,4,3));
+        // Even a retryable Win32 code from the authority read is not a failed
+        // rename and may not use the retry lane. No second move follows.
+        let checks=Cell::new(0);let moves=Cell::new(0);let waits=Cell::new(0);
+        let err=retry_publish(||{checks.set(checks.get()+1);if checks.get()==2{Err(io::Error::from_raw_os_error(32))}else{Ok(())}},
+            ||{moves.set(moves.get()+1);Err(io::Error::from_raw_os_error(32))},|_|waits.set(waits.get()+1)).unwrap_err();
+        assert_eq!(err.raw_os_error(),Some(32));
+        assert_eq!((checks.get(),moves.get(),waits.get()),(2,1,1));
     }
     fn fixture_equal(a:&str,b:&str)->Option<bool>{Some(a.eq_ignore_ascii_case(b))}
     #[test]
