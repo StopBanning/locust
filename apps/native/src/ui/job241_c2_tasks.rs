@@ -532,3 +532,37 @@ fn job249_routines_last_weekday_stays_chosen_and_saves() {
     assert_eq!(saved["schedule"],json!({"kind":"weekly","days":[1],"at":"09:00"}));
     assert_eq!(saved["paused"],true);
 }
+
+// AutomationsScreen.tsx:350–362: Run now is the manual action on a
+// missed row. Pause gates unattended runs, not the person's explicit Run.
+#[test]
+fn job249_routines_missed_run_now_starts_exactly_one_fake_turn() {
+    let (dirs,store,hook,mut rt)=task_window();
+    drop(hook);
+    let _fake=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-routine"));
+    let id=seed_routine(&store,json!({
+        "routineId":"rt_job249_run_now","name":"Missed sample","steps":["Read the missed sample."],
+        "schedule":{"kind":"every","hours":4},"paused":true,
+        "missedAt":"2026-11-02T00:00:00Z"
+    }));
+    rt.state.routines.cadence=crate::routines_panel::Cadence{tick:Duration::ZERO,watch:Duration::ZERO,ended:Duration::ZERO};
+    rt.frame(0.0);
+    click(&mut rt,"sidebar-place-routines");
+    job249_wait_routine(&mut rt,&id,|r|r["missedAt"].is_string());
+    let run=format!("routine-run-{id}");
+    assert!(job249_routine_el(&rt,&run).focusable);
+    assert_eq!(drawn_words(&rt,&run),"Run now");
+    assert!(routine_turns(&store).is_empty());
+    click(&mut rt,&run);
+    job249_wait_routine(&mut rt,&id,|r|r["runs"]==1&&r.get("missedAt").is_none());
+    let turns=routine_turns(&store);
+    assert_eq!(turns.len(),1);
+    assert!(turns[0].to_string().contains("Read the missed sample."));
+    assert_eq!(routine_now(&store,&id)["runs"],1);
+    assert_eq!(drawn_words(&rt,&run),"Run");
+    drop(rt);
+    rt=job249_reopen_routines(&store,&dirs.0);
+    job249_wait_routine(&mut rt,&id,|r|r["runs"]==1&&r.get("missedAt").is_none());
+    assert!(drawn_words(&rt,&format!("routine-chain-{id}")).contains("run 1 time"));
+    assert_eq!(routine_turns(&store).len(),1);
+}
