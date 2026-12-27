@@ -6122,3 +6122,7 @@ mod fresh_route_171_tests;
 #[cfg(test)]
 #[path = "ui/engine_action_window_tests.rs"]
 mod engine_action_window_tests;
+
+#[cfg(test)]
+#[path = "ui/job247_panel_zoom_tests.rs"]
+mod job247_panel_zoom_tests;
