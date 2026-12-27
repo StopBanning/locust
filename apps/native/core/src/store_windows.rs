@@ -354,6 +354,7 @@ thread_local!{
     static BEFORE_CREATE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
     static AFTER_PUBLISHED:std::cell::RefCell<Option<Box<dyn FnOnce()->io::Result<()>>>>=const{std::cell::RefCell::new(None)};
     static BEFORE_RETRY:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
+    static BEFORE_IMPORT_SOURCE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
     static BEFORE_PUBLISH:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
 }
 #[cfg(test)]
@@ -395,11 +396,16 @@ pub(crate) fn write_new(
     answer
 }
 
+#[cfg(test)]
+pub(crate) fn before_import_source_for_test(f:impl FnOnce()+'static){BEFORE_IMPORT_SOURCE.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
+
 /// Reopen a staged import through the same no-reparse directory authority
 /// after restart. No write/delete sharing; it is the exact held source
 /// whose digest is read and, if requested, whose name may be moved. Never
 /// reopen a journal's staged path with an unchecked pathname rename.
 pub(crate) fn open_import_source(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<Held>{
+    #[cfg(test)]
+    if publish{BEFORE_IMPORT_SOURCE.with(|v|if let Some(f)=v.borrow_mut().take(){f();});}
     if !valid_leaf(OsStr::new(name)){return Err(refused());}
     let (ids,reserved,protected)=protected(store,dir)?;
     let chain=walk(dir,false,&ids,&reserved)?;
