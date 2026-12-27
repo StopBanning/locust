@@ -316,11 +316,15 @@ fn job250_commit_path_receipt_refuses_incomplete_or_private_or_unbounded_selecti
     git_paths(&folder.0,&["add","-A"],&[],LOCAL_TIMEOUT,false).unwrap();
     assert!(sh(&["diff","--cached","--name-only"],&folder.0).is_empty());
     assert!(sh(&["status","--porcelain"],&folder.0).contains("?? unseen.txt"));
+    fs::write(folder.0.join("reviewed.txt"),"reviewed").unwrap();
+    git_paths(&folder.0,&["add","-A"],&shown(&["reviewed.txt"]),LOCAL_TIMEOUT,false).unwrap();
+    assert_eq!(sh(&["diff","--cached","--name-only"],&folder.0).trim(),"reviewed.txt");
+    assert!(sh(&["status","--porcelain"],&folder.0).contains("?? unseen.txt"));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows,target_os="macos"))]
 #[test]
-fn job250_windows_private_path_case_is_never_staged(){
+fn job250_private_path_case_alias_is_never_staged(){
     let folder=repository();let root=&folder.0;
     fs::create_dir_all(root.join(".LOCUST")).unwrap();
     fs::write(root.join(".LOCUST/fixture.txt"),"private fixture").unwrap();
