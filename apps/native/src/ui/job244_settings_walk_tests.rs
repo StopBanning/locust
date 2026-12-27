@@ -282,3 +282,51 @@ fn job246_a_damaged_check_map_refuses_save_without_losing_the_draft_or_other_pre
     let ws=workspace_settings::workspace_id_for(&p.root.join("work"));
     assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)),None);
 }
+
+// The two Startup switches deliberately differ on failure. Electron
+// App.tsx:9754–9756 reverses a refused background write, while
+// main/index.ts:3215–3224 retains Stay awake for this run only.
+#[test]
+fn job246_startup_refused_background_and_session_awake_have_different_receipts(){
+    use locust_core::keep_awake;
+    let p=Profile::new();
+    let background=p.store.root().join(keep_awake::BACKGROUND_FILE);
+    let awake=p.store.root().join(keep_awake::AWAKE_FILE);
+    // Directories at the receipt names deterministically refuse rename,
+    // even under a privileged test runner; no real OS setting is touched.
+    std::fs::create_dir_all(&background).unwrap();
+    std::fs::create_dir_all(&awake).unwrap();
+    let mut rt=window(&p,SettingsPageId::App);
+    press(&mut rt,"settings-keep-running");
+    fn checked(tree:&serde_json::Value,key:&str)->Option<bool>{
+        if tree["key"]==key{
+            return Some(tree["states"].as_array().is_some_and(|states|states.iter().any(|state|state=="checked")))
+        }
+        tree["children"].as_array()?.iter().find_map(|child|checked(child,key))
+    }
+    assert_eq!(checked(&rt.accessibility_json(),"settings-keep-running"),Some(false));
+    assert!(!keep_awake::read_keep_running(&background));
+    press(&mut rt,"settings-stay-awake");
+    assert_eq!(checked(&rt.accessibility_json(),"settings-stay-awake"),Some(true));
+    assert!(pane_has(&rt,crate::quit_guard_dialog::STAY_AWAKE_LEAVES));
+    assert!(!keep_awake::read_stay_awake(&awake));
+    drop(rt);
+    std::fs::remove_dir(&background).unwrap();
+    std::fs::remove_dir(&awake).unwrap();
+    let mut fresh=window(&p,SettingsPageId::App);
+    fresh.update(|s,_|settings_io::reload(s));
+    finish_io_test(&mut fresh.state);fresh.invalidate();settle(&mut fresh);
+    assert_eq!(checked(&fresh.accessibility_json(),"settings-keep-running"),Some(false));
+    assert_eq!(checked(&fresh.accessibility_json(),"settings-stay-awake"),Some(false));
+    press(&mut fresh,"settings-keep-running");
+    press(&mut fresh,"settings-stay-awake");
+    assert!(keep_awake::read_keep_running(&background));
+    assert!(keep_awake::read_stay_awake(&awake));
+    drop(fresh);
+    let mut again=window(&p,SettingsPageId::App);
+    again.update(|s,_|settings_io::reload(s));
+    finish_io_test(&mut again.state);again.invalidate();settle(&mut again);
+    assert_eq!(checked(&again.accessibility_json(),"settings-keep-running"),Some(true));
+    assert_eq!(checked(&again.accessibility_json(),"settings-stay-awake"),Some(true));
+    assert!(pane_has(&again,crate::quit_guard_dialog::STAY_AWAKE_LEAVES));
+}

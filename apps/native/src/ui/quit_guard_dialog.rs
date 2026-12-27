@@ -312,7 +312,12 @@ fn toggle_keep_running(s: &mut State) {
     let next = !s.settings_panel.keep_running;
     s.settings_panel.keep_running = next;
     if let Some(store) = &s.data {
-        let _ = keep_awake::write_keep_running(&store.root().join(keep_awake::BACKGROUND_FILE), next);
+        // main/index.ts:9679–9683 rejects a failed save; App.tsx:9754–9756
+        // restores the prior switch. Stay awake is deliberately different:
+        // its handler keeps a failed save for this run (index.ts:3215–3224).
+        if keep_awake::write_keep_running(&store.root().join(keep_awake::BACKGROUND_FILE), next).is_err() {
+            s.settings_panel.keep_running = !next;
+        }
     }
 }
 
