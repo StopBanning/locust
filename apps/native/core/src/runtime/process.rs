@@ -188,13 +188,18 @@ impl Process {
     pub fn stop(&mut self) -> bool {
         let _g = crate::invariants::gate(&self.lock);
         self.closed.store(true, Ordering::Relaxed);
-        if self.reaped {
-            return true;
-        }
-        signal(&self.child).force();
-        let _ = self.child.kill();
-        self.reaped = confirm_owned_exit(&mut self.child, Duration::from_secs(1));
-        self.reaped
+        let budget=if self.reaped {
+            // The root no longer belongs to the signal capability. Query,
+            // but don't signal it again or spend another Drop grace period.
+            Duration::ZERO
+        } else {
+            signal(&self.child).force();
+            let _ = self.child.kill();
+            Duration::from_secs(1)
+        };
+        let result=await_owned_tree(&mut self.child,budget);
+        self.reaped|=result.root.is_some();
+        result.confirmed
     }
 }
 impl Drop for Process {

@@ -42,6 +42,12 @@ fn job250_termination_peer(){
     while !path.join("release").exists() && Instant::now()<until {
         std::thread::sleep(Duration::from_millis(5));
     }
+    if std::env::var_os("LOCUST_JOB250_D1_PROTOCOL").is_some() {
+        use std::io::Write;
+        println!("{}",serde_json::json!({"method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":"fixture-turn","status":"interrupted"}}}));
+        std::io::stdout().flush().unwrap();
+        while Instant::now()<until {std::thread::sleep(Duration::from_millis(5));}
+    }
     std::process::exit(0);
 }
 
@@ -121,5 +127,45 @@ fn job250_acp_stop_receipt_follows_the_owned_tree_query(){
         driver.start(&fixture.turn()).unwrap();
         if unknown {driver.stop().unwrap();}
         terminal_receipt(&mut driver,&fixture,"acp",unknown);
+    }
+}
+
+
+#[test]
+fn job250_codex_local_cancel_receipt_finishes_its_own_server(){
+    for road in ["force","transport","protocol"]{
+        let fixture=Fixture::new();
+        let mut command=fixture.child();
+        if road=="protocol"{command.env("LOCUST_JOB250_D1_PROTOCOL","1");}
+        let mut driver=super::codex::Codex::spawn(&mut command).unwrap();
+        fixture.wait_ready();
+        let _query=QueryRefused::set(true);
+        driver.terminal_road_for_test(road);
+        if road=="protocol"{std::fs::write(fixture.0.join("release"),"release").unwrap();}
+        terminal_receipt(&mut driver,&fixture,"codex",true);
+    }
+}
+
+#[test]
+fn job250_claude_stop_keeps_an_unconfirmed_tree_in_its_last_record(){
+    let fixture=Fixture::new();
+    let mut driver=super::claude::Claude::spawn(&mut fixture.child()).unwrap();
+    fixture.wait_ready();
+    driver.start(&fixture.turn()).unwrap();
+    let _query=QueryRefused::set(true);
+    driver.stop().unwrap();
+    terminal_receipt(&mut driver,&fixture,"claude",true);
+}
+
+#[test]
+fn job250_opencode_serve_stop_receipt_does_not_assume_root_is_tree(){
+    for unknown in [false,true]{
+        let fixture=Fixture::new();
+        let mut driver=super::opencode_serve::Serve::new(fixture.child(),std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        driver.terminal_peer_for_test(&mut fixture.child());
+        fixture.wait_ready();
+        let _query=QueryRefused::set(unknown);
+        driver.expire_stop_for_test();
+        terminal_receipt(&mut driver,&fixture,"opencode",unknown);
     }
 }
