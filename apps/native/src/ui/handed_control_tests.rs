@@ -657,3 +657,44 @@ fn job233_cloud_handed_file_is_named_but_never_a_local_action_without_receipt() 
     assert!(file.help.as_deref().is_some_and(|w|w.contains("On your cloud computer, not in this folder yet")));
     assert!(!elements.iter().any(|e|e.key.as_deref().is_some_and(|k|k.starts_with("handed-file-copy-")||k.starts_with("handed-file-save-"))));
 }
+
+#[cfg(unix)]
+#[test]
+fn job250_handed_show_and_save_refuse_an_inside_link_before_the_os_action(){
+    use std::sync::{Arc,Mutex,mpsc,atomic::{AtomicU64,Ordering}};
+    use std::time::{Duration,Instant};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let root=std::env::temp_dir().join(format!("handed-link-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(root.clone());
+    let work=root.join("work");
+    std::fs::create_dir_all(work.join("real")).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store=locust_core::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+    let target=work.join("real/report.md");
+    std::fs::write(&target,"made-up words").unwrap();
+    std::os::unix::fs::symlink(work.join("real"),work.join("alias")).unwrap();
+    let asked=work.join("alias/report.md");
+    let opened=Arc::new(Mutex::new(Vec::new()));let seen=opened.clone();
+    let _fake=test_file_action(None,Arc::new(move|path|{seen.lock().unwrap().push(path.to_owned());Ok(())}));
+    let (wake,ready)=mpsc::channel();
+    let mut rt=action_window(&store,&work,&asked,false,Arc::new(move||{let _=wake.send(());}));
+    let press=|rt:&mut rune::Runtime<State>,key:&str|{
+        let(x,y)=rt.find(key).expect(key);rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    };
+    press(&mut rt,"handed-file-proof-0");
+    rt.update(wait_for_file_actions_test);rt.frame(0.05);
+    assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_,words)|words==LINKED_OUT));
+    assert!(opened.lock().unwrap().is_empty());
+    press(&mut rt,"handed-file-save-proof-0");
+    let deadline=Instant::now()+Duration::from_secs(30);
+    loop{
+        rt.update_if(poll_copies);rt.frame(0.05);
+        if rt.state.handed_copy_checks.is_empty(){break;}
+        ready.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+    }
+    assert!(rt.file_dialog().is_none(),"an unapproved link never gets a Save chooser");
+    assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_,words)|words.contains("not copy it")));
+    assert_eq!(std::fs::read_to_string(target).unwrap(),"made-up words");
+}
