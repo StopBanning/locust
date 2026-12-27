@@ -616,7 +616,8 @@ fn job247_native_signed_fixture_found_to_running_via_helper(){
     impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
     let _cleanup=Cleanup(root.clone());
     let deadline=std::time::Instant::now()+Duration::from_secs(15);
-    while !root.join("opened").is_file(){
+    // The fixture's shell makes the file first and writes the version a moment later.
+    while std::fs::read_to_string(root.join("opened")).unwrap_or_default()!=NEW{
         assert!(std::time::Instant::now()<deadline,"the detached helper did not open the fixture");
         std::thread::sleep(Duration::from_millis(10));
     }

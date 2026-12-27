@@ -209,7 +209,8 @@ fn the_app_downloads_a_newer_locust_from_its_feed_swaps_it_in_after_it_quits_and
 
     // The swap, once the app had gone: the new app in the old one's place, and opened.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !opened.exists() && Instant::now() < deadline {
+    // The file is there a moment before its line is.
+    while !std::fs::read_to_string(&opened).is_ok_and(|said| said.ends_with('\n')) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
     let app = apps.join("Locust.app");
