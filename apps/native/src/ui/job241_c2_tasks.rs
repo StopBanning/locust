@@ -380,7 +380,7 @@ fn job249_routines_all_seven_start_kinds_save_and_reopen() {
     assert!(rt.find(&format!("routine-pause-{id}")).is_none());
 
     for (kind,word,param,expected,summary) in [
-        ("every","Every few hours",Some("6"),json!({"kind":"every","hours":6}),"every 6 hours"),
+        ("every","Every few hours",Some("8"),json!({"kind":"every","hours":8}),"every 8 hours"),
         ("daily","Daily",Some("18:25"),json!({"kind":"daily","at":"18:25"}),"daily at 6:25 PM"),
         ("weekly","On set days",Some("17:40"),json!({"kind":"weekly","days":[1,2,3,4,5,6],"at":"17:40"}),"at 5:40 PM"),
         ("once","Once",Some("2099-01-15T09:30"),json!({"kind":"once","on":"2099-01-15T09:30"}),"at 9:30 AM"),
