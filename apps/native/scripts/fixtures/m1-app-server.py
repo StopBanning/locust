@@ -113,8 +113,13 @@ for line in sys.stdin:
             assert requested.startswith('thread_fake_compare_') and requested.removeprefix('thread_fake_compare_').isdigit(), p
             thread_id = requested
         assert p['threadId'] == thread_id and p['excludeTurns'] is True, p
-        assert p['sandbox'] == SANDBOX and p['approvalPolicy'] == POLICY
-        check_config(p.get('config', {}))
+        if scenario == 'cards-job250-conflict':
+            thread_sandbox = p['sandbox']
+            assert thread_sandbox == 'workspace-write' and p['approvalPolicy'] == POLICY
+            check_config(p.get('config', {}), thread_sandbox)
+        else:
+            assert p['sandbox'] == SANDBOX and p['approvalPolicy'] == POLICY
+            check_config(p.get('config', {}))
         assert p['model'] in synthetic_models
         if base == 'refused':
             send(dict(id=msg['id'], error={'code': -32600, 'message': f'no rollout found for thread id {thread_id}'}))
@@ -125,8 +130,8 @@ for line in sys.stdin:
         send(dict(id=msg['id'], result={'thread':{'id':thread_id}}))
     elif method == 'thread/start':
         assert not resuming, 'a follow-up must resume, not start a new thread'
-        expected_sandbox = p.get('sandbox') if scenario == 'cards-scout-fix' else SANDBOX
-        if scenario == 'cards-scout-fix':
+        expected_sandbox = p.get('sandbox') if scenario in ('cards-scout-fix','cards-job250-conflict') else SANDBOX
+        if scenario in ('cards-scout-fix','cards-job250-conflict'):
             assert expected_sandbox in ('read-only', 'workspace-write'), p
         thread_sandbox = expected_sandbox
         assert p['sandbox'] == expected_sandbox and p['approvalPolicy'] == POLICY, p
@@ -332,6 +337,24 @@ for line in sys.stdin:
                 assert not is_resumed_turn, 'the new agent needs a new session'
                 assert "Claude Code ran out of its plan's usage before it finished." in words, words
                 reply = 'Hello world'
+            elif scenario == 'cards-job250-conflict':
+                if words.endswith('Synthetic prompt'):
+                    assert thread_sandbox == 'read-only', thread_sandbox
+                    reply = 'Hello world'
+                else:
+                    assert thread_sandbox == 'workspace-write', thread_sandbox
+                    assert words.endswith('Merging main into your branch has begun, and cart.py conflict. Resolve them: keep what both sides meant, remove every conflict marker, and change nothing else.'), words
+                    with open('cart.py', encoding='utf-8') as f:
+                        assert '<<<<<<<' in f.read(), os.getcwd()
+                    reply = "Conflict received in the teammate's copy."
+            elif scenario == 'cards-job250-commit-draft':
+                assert thread_sandbox == 'read-only', thread_sandbox
+                assert 'Write the commit message for the changes below' in words, words
+                assert 'What the person asked for in the conversation that made these changes:' in words, words
+                assert 'Change the sample note' in words, words
+                assert '-before\n+after' in words, words
+                assert 'SUBJECT: <the first line>\nBODY:\n<the body, or nothing>\nEND' in words, words
+                reply = 'SUBJECT: Revise the fixture note\nBODY:\nKeep the sample consistent.\nEND'
             elif scenario == 'cards-review-notes':
                 if is_resumed_turn:
                     assert 'Notes on your changes (1):' in words, words
