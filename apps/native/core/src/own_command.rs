@@ -71,6 +71,40 @@ pub struct ResultRow {
     pub stopped: bool,
     pub elapsed: u64,
 }
+/// Arguments and optional standard input for running one `!` command in a shell (Electron `shared/own-commands.ts:251-256`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OneShot {
+    pub args: Vec<String>,
+    pub input: Option<String>,
+}
+
+/// One command in the terminal panel's shell: PowerShell reads it from stdin so quoting stays the person's.
+pub fn one_shot(shell: &crate::terminal::TerminalShell, command: &str) -> OneShot {
+    if shell.id == "pwsh" || shell.id == "powershell" {
+        return OneShot {
+            args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"]
+                .map(str::to_owned)
+                .to_vec(),
+            input: Some(command.to_owned()),
+        };
+    }
+    if shell.id == "cmd" {
+        return OneShot {
+            args: ["/d", "/s", "/c", command].map(str::to_owned).to_vec(),
+            input: None,
+        };
+    }
+    if shell.id.starts_with("wsl:") {
+        let mut args = shell.args.clone();
+        args.extend(["--", "bash", "-lc", command].map(str::to_owned));
+        return OneShot { args, input: None };
+    }
+    OneShot {
+        args: vec!["-lc".to_owned(), command.to_owned()],
+        input: None,
+    }
+}
+
 impl Running {
     pub fn start(command: &str, folder: &Path) -> Result<Self, String> {
         Self::start_in(command, folder, &crate::terminal::check_policy, process::release_terminal_tree)
@@ -85,12 +119,35 @@ impl Running {
     ) -> Result<Self, String> {
         validate(command, Some(folder))?;
         refusal()?;
+        let shell = crate::terminal::terminal_shells()
+            .into_iter()
+            .next()
+            .ok_or_else(|| "There is no shell to run that in.".to_owned())?;
+        Self::start_with_shell(&shell, command, folder, release)
+    }
+    fn start_with_shell(
+        shell: &crate::terminal::TerminalShell,
+        command: &str,
+        folder: &Path,
+        release: fn(u32) -> bool,
+    ) -> Result<Self, String> {
         #[cfg(windows)]
-        let _=release;
-        let mut cmd = Command::new(crate::terminal::shell());
-        cmd.args(["-l", "-c", command]).current_dir(folder);
+        let _ = release;
+        let shot = one_shot(shell, command);
+        let mut cmd = Command::new(&shell.file);
+        cmd.args(&shot.args).current_dir(folder);
+        let stdin = if shot.input.is_some() { Stdio::piped() } else { Stdio::null() };
         let mut child =
-            process::spawn(&mut cmd, Stdio::null(), Stdio::piped()).map_err(|e| e.to_string())?;
+            process::spawn(&mut cmd, stdin, Stdio::piped()).map_err(|e| e.to_string())?;
+        if let Some(input) = shot.input
+            && let Some(mut pipe) = child.stdin.take()
+        {
+            // Write on a separate thread so a large command cannot fill the pipe buffer before readers drain output.
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = pipe.write_all(input.as_bytes());
+            });
+        }
         let raw = Arc::new(Mutex::new(Vec::new()));
         let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -338,6 +395,55 @@ mod tests {
         assert_eq!(omitted_lines, 0);
         assert_eq!(omitted_bytes, 0);
         assert_eq!(omitted_note(omitted_lines, omitted_bytes), None);
+    }
+    // Electron: apps/desktop/src/shared/a-command-file-becomes-a-prompt.test.ts:60-66.
+    #[test]
+    fn one_shot_matches_electron_for_each_shell() {
+        let shell = |id: &str, args: &[&str]| crate::terminal::TerminalShell {
+            id: id.into(),
+            name: id.into(),
+            file: std::path::PathBuf::from(id),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+        };
+        assert_eq!(
+            one_shot(&shell("powershell", &["-NoLogo"]), "echo hello"),
+            OneShot {
+                args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"].map(str::to_owned).to_vec(),
+                input: Some("echo hello".into()),
+            }
+        );
+        assert_eq!(
+            one_shot(&shell("pwsh", &[]), "echo \"a & b\" '%PATH%'").input.as_deref(),
+            Some("echo \"a & b\" '%PATH%'")
+        );
+        assert_eq!(
+            one_shot(&shell("cmd", &[]), "echo hello"),
+            OneShot {
+                args: ["/d", "/s", "/c", "echo hello"].map(str::to_owned).to_vec(),
+                input: None,
+            }
+        );
+        assert_eq!(
+            one_shot(&shell("git-bash", &["--login", "-i"]), "echo hello"),
+            OneShot {
+                args: ["-lc", "echo hello"].map(str::to_owned).to_vec(),
+                input: None,
+            }
+        );
+        assert_eq!(
+            one_shot(&shell("wsl:Ubuntu", &["-d", "Ubuntu"]), "echo hello"),
+            OneShot {
+                args: ["-d", "Ubuntu", "--", "bash", "-lc", "echo hello"].map(str::to_owned).to_vec(),
+                input: None,
+            }
+        );
+        assert_eq!(
+            one_shot(&shell("login", &["-l"]), "echo hello"),
+            OneShot {
+                args: ["-lc", "echo hello"].map(str::to_owned).to_vec(),
+                input: None,
+            }
+        );
     }
 }
 

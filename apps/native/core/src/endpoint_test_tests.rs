@@ -185,3 +185,36 @@ fn a_completion_transport_failure_says_why_tools_could_not_be_checked() {
         said: "It answered, and serves m. A one-word request to it failed (fetch failed), so Test could not tell whether it can use tools.".into(),
     });
 }
+
+#[test]
+fn windows_curl_uses_system32_full_path_and_keeps_address_headers_and_key_on_stdin() {
+    let headers = vec![
+        ("authorization", "Bearer secret-key-123".to_owned()),
+        ("anthropic-version", "2023-06-01".to_owned()),
+    ];
+    let (program, args, stdin) = curl_invocation(
+        "win32",
+        &|k| (k == "SystemRoot").then(|| "D:\\Win".into()),
+        &|p| p == "C:\\Windows\\System32\\curl.exe",
+        "POST",
+        "https://llm.acme.example/v1/chat/completions",
+        &headers,
+        Some(r#"{"model":"m"}"#),
+        Duration::from_secs(60),
+    );
+    assert_eq!(program, "C:\\Windows\\System32\\curl.exe");
+    assert_eq!(args, vec!["-K", "-"]);
+    assert!(!args.iter().any(|a| a.contains("secret-key-123") || a.contains("llm.acme.example") || a.contains("authorization")));
+    assert!(stdin.contains("url = \"https://llm.acme.example/v1/chat/completions\""));
+    assert!(stdin.contains("header = \"authorization: Bearer secret-key-123\""));
+    assert!(stdin.contains("header = \"anthropic-version: 2023-06-01\""));
+    assert!(stdin.contains("data = \"{\\\"model\\\":\\\"m\\\"}\""));
+
+    // Falls back to SystemRoot\System32\curl.exe when C:\Windows\System32\curl.exe is absent; never bare "curl".
+    assert_eq!(
+        curl_path_for("win32", &|k| (k == "SystemRoot").then(|| "D:\\Win\\".into()), &|_| false),
+        "D:\\Win\\System32\\curl.exe"
+    );
+    // macOS keeps /usr/bin/curl.
+    assert_eq!(curl_path_for("darwin", &|_| None, &|_| false), "/usr/bin/curl");
+}

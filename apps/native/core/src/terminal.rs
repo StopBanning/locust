@@ -24,11 +24,277 @@ use terminal_protocol::{test_protocol, MAX_PENDING_INPUT};
 #[path = "terminal_protocol_tests.rs"]
 mod terminal_protocol_tests;
 
+/// A shell the terminal panel or `!` command can start (Electron `terminal-host.ts:9`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalShell {
+    pub id: String,
+    pub name: String,
+    pub file: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// Distribution names from `reg.exe query ...\Lxss /s` output (Electron `terminal-host.ts:14-21`).
+pub fn parse_wsl_distributions(output: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in output.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("DistributionName") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some(rest) = rest.trim_start().strip_prefix("REG_SZ") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let name = rest.trim();
+        if !name.is_empty() && !names.iter().any(|seen| seen == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// One shell per installed WSL distribution, by name (Electron `terminal-host.ts:24-26`).
+pub fn wsl_shells(names: &[String], file: &str) -> Vec<TerminalShell> {
+    names
+        .iter()
+        .map(|name| TerminalShell {
+            id: format!("wsl:{name}"),
+            name: format!("{name} (WSL)"),
+            file: PathBuf::from(file),
+            args: vec!["-d".into(), name.clone()],
+        })
+        .collect()
+}
+
+fn windows_is_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
+        || path.starts_with('\\')
+        || path.starts_with('/')
+}
+
+fn windows_join(base: &str, parts: &[&str]) -> String {
+    let mut joined = base.to_owned();
+    for part in parts {
+        if !joined.is_empty() && !joined.ends_with(['\\', '/']) {
+            joined.push('\\');
+        }
+        joined.push_str(part);
+    }
+    let normalized = joined.replace('/', "\\");
+    let (prefix, rest) = if let Some(after) = normalized.strip_prefix("\\\\") {
+        let mut split = after.splitn(3, '\\');
+        match (split.next(), split.next(), split.next()) {
+            (Some(host), Some(share), tail) if !host.is_empty() && !share.is_empty() => {
+                (format!("\\\\{host}\\{share}\\"), tail.unwrap_or(""))
+            }
+            _ => ("\\\\".to_owned(), after),
+        }
+    } else if normalized.len() >= 3
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes()[1] == b':'
+        && normalized.as_bytes()[2] == b'\\'
+    {
+        (normalized[..3].to_owned(), &normalized[3..])
+    } else if let Some(after) = normalized.strip_prefix('\\') {
+        ("\\".to_owned(), after)
+    } else {
+        (String::new(), normalized.as_str())
+    };
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rest.split('\\') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if !stack.is_empty() && stack.last() != Some(&"..") {
+                    stack.pop();
+                } else if prefix.is_empty() {
+                    stack.push("..");
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+    format!("{prefix}{}", stack.join("\\"))
+}
+
+fn on_path_windows(
+    name: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let path = env("PATH").or_else(|| env("Path")).unwrap_or_default();
+    path.split(';')
+        .map(|folder| windows_join(folder, &[name]))
+        .find(|file| windows_is_absolute(file) && exists(file))
+}
+
+/// Fixed executables discovered by the host, in Electron's order (`terminal-host.ts:29-52`).
+pub fn terminal_shells_with(
+    platform: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&str) -> bool,
+    read_wsl_registry: &dyn Fn(&str) -> Result<String, String>,
+) -> Vec<TerminalShell> {
+    if platform != "win32" {
+        let file = env("SHELL")
+            .filter(|p| p.starts_with('/') && exists(p))
+            .unwrap_or_else(|| "/bin/sh".into());
+        let name = Path::new(&file)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.clone());
+        return vec![TerminalShell {
+            id: "login".into(),
+            name,
+            file: PathBuf::from(file),
+            args: vec!["-l".into()],
+        }];
+    }
+    let windows = if exists("C:\\Windows\\System32") {
+        "C:\\Windows".to_owned()
+    } else {
+        env("SystemRoot").unwrap_or_else(|| "C:\\Windows".to_owned())
+    };
+    let program_files = env("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".to_owned());
+    let pwsh = on_path_windows("pwsh.exe", env, exists).or_else(|| {
+        let candidate = windows_join(&program_files, &["PowerShell", "7", "pwsh.exe"]);
+        exists(&candidate).then_some(candidate)
+    });
+    let git = on_path_windows("git.exe", env, exists);
+    let mut bash_candidates = vec![windows_join(&program_files, &["Git", "bin", "bash.exe"])];
+    if let Some(git) = git {
+        bash_candidates.push(windows_join(&git, &["..", "..", "bin", "bash.exe"]));
+    }
+    let bash = bash_candidates.into_iter().find(|p| exists(p));
+    // Query the registry through System32's reg.exe so nothing depends on wsl.exe's UTF-16 output.
+    let reg_exe = windows_join(&windows, &["System32", "reg.exe"]);
+    let distributions = read_wsl_registry(&reg_exe)
+        .map(|out| parse_wsl_distributions(&out))
+        .unwrap_or_default();
+    let mut shells = Vec::new();
+    if let Some(file) = pwsh
+        && exists(&file)
+    {
+        shells.push(TerminalShell {
+            id: "pwsh".into(),
+            name: "PowerShell 7".into(),
+            file: PathBuf::from(file),
+            args: vec!["-NoLogo".into()],
+        });
+    }
+    let powershell = windows_join(&windows, &["System32", "WindowsPowerShell", "v1.0", "powershell.exe"]);
+    if exists(&powershell) {
+        shells.push(TerminalShell {
+            id: "powershell".into(),
+            name: "Windows PowerShell".into(),
+            file: PathBuf::from(powershell),
+            args: vec!["-NoLogo".into()],
+        });
+    }
+    let cmd = windows_join(&windows, &["System32", "cmd.exe"]);
+    if exists(&cmd) {
+        shells.push(TerminalShell {
+            id: "cmd".into(),
+            name: "Command Prompt".into(),
+            file: PathBuf::from(cmd),
+            args: Vec::new(),
+        });
+    }
+    if let Some(file) = bash
+        && exists(&file)
+    {
+        shells.push(TerminalShell {
+            id: "git-bash".into(),
+            name: "Git Bash".into(),
+            file: PathBuf::from(file),
+            args: vec!["--login".into(), "-i".into()],
+        });
+    }
+    // A distribution in the registry is itself the evidence WSL can start it; no separate wsl.exe probe.
+    shells.extend(wsl_shells(&distributions, &windows_join(&windows, &["System32", "wsl.exe"])));
+    shells
+}
+
+#[cfg(windows)]
+fn read_wsl_registry(reg_exe: &str) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+    if cfg!(test) {
+        return Err("no registry query in a test".into());
+    }
+    let mut child = Command::new(reg_exe)
+        .args(["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", "/s"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut out = child.stdout.take().ok_or("no stdout")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = (&mut out).take(1_000_000).read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(bytes) => match child.wait() {
+            Ok(status) if status.success() => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Ok(status) => Err(format!("reg.exe exited {:?}", status.code())),
+            Err(e) => Err(e.to_string()),
+        },
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err("reg.exe timed out".into())
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn read_wsl_registry(_reg_exe: &str) -> Result<String, String> {
+    Err("not windows".into())
+}
+
+/// The shells available on this computer, in Electron's order (`terminal-host.ts:29-52`).
+pub fn terminal_shells() -> Vec<TerminalShell> {
+    let platform = if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    terminal_shells_with(
+        platform,
+        &|k| std::env::var(k).ok(),
+        &|p| {
+            let path = Path::new(p);
+            if cfg!(windows) { path.exists() } else { path.is_file() }
+        },
+        &read_wsl_registry,
+    )
+}
+
 pub fn shell() -> PathBuf {
-    std::env::var_os("SHELL")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute() && p.is_file())
-        .unwrap_or_else(|| "/bin/sh".into())
+    terminal_shells()
+        .into_iter()
+        .next()
+        .map(|s| s.file)
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                PathBuf::from("C:\\Windows\\System32\\cmd.exe")
+            } else {
+                PathBuf::from("/bin/sh")
+            }
+        })
 }
 pub struct Terminal {
     pub folder: PathBuf,
@@ -370,10 +636,31 @@ pub fn parser(rows: u16, cols: u16) -> vt100::Parser {
 /// (`policyTerminalRefusal` over Electron's policy reader): refused, in words, when the terminal is off, when the policy
 /// limits agents, models, spend or modes a shell cannot enforce, or when the policy cannot be used.
 pub fn check_policy() -> Result<(), String> {
-    check_policy_at(&crate::org_policy::policy_path(if cfg!(target_os = "macos") { "darwin" } else { "linux" }, None))
+    let state = crate::org_policy::read_machine_policy(
+        &|key| std::env::var(key).ok(),
+        &|p| std::fs::read(p),
+        &mut |_| {},
+    );
+    match crate::org_policy::terminal_refusal(Some(&state)) {
+        Some(refused) => Err(refused),
+        None => Ok(()),
+    }
+}
+
+/// [`check_policy`] over an explicit platform, environment, Windows common data lookup, and file reader.
+pub fn check_policy_with(
+    options: &crate::org_policy::PolicyOptions,
+    read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<(), String> {
+    let state = crate::org_policy::read_organization_policy(options, read, &mut |_| {});
+    match crate::org_policy::terminal_refusal(Some(&state)) {
+        Some(refused) => Err(refused),
+        None => Ok(()),
+    }
 }
 
 /// [`check_policy`] over the policy file at `path`.
+#[cfg(test)]
 pub(crate) fn check_policy_at(path: &str) -> Result<(), String> {
     let state = crate::org_policy::read_policy(path, &|p| std::fs::read(p), &mut |_| {});
     match crate::org_policy::terminal_refusal(Some(&state)) {
