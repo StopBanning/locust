@@ -44,7 +44,9 @@ if scenario in ('auto', 'cards-job242-page'):
     SANDBOX = 'danger-full-access'
 thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
-APPROVE_DECISION = 'accept' if scenario in ('approve-allow', 'approve-edit-allow') else ('reject' if scenario == 'approve-deny' else 'decline')
+# The v2 Codex schemas accept decline, not the old Electron-shaped reject
+# (core/src/approval.rs:643–651, codex_decision_schema_tests.rs).
+APPROVE_DECISION = 'accept' if scenario in ('approve-allow', 'approve-edit-allow') else 'decline'
 PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Synthetic prompt'
 if scenario == 'rewind-edited':
     PROMPT = 'Synthetic edited follow-up'
