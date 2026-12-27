@@ -167,14 +167,11 @@ fn job247_exchange_preserves_unreadable_receipt_and_profile_fallback_once(){
 #[test]
 fn job247_exchange_uses_the_kernel_swap_or_only_the_unsupported_fallback(){
     let (_fixture,paths)=Fixture::new();
-    // This temporary filesystem supports an atomic exchange on the Linux
-    // gate. A Mac volume with no swap reports Legacy rather than claiming
-    // that two renames are atomic.
+    // The temporary folder is on a volume that can exchange: ext4 or btrfs on
+    // Linux, APFS on a Mac. A volume that cannot reports Legacy rather than
+    // claiming that two renames are atomic.
     let used=exchange(&paths).unwrap();
-    #[cfg(target_os="linux")]
     assert_eq!(used,ExchangeKind::Atomic);
-    #[cfg(target_os="macos")]
-    {let _=used;}
     assert_eq!(launch(&paths.app),"new");
     assert_eq!(launch(&paths.stage),"old");
     let (_fixture,paths)=Fixture::new();
@@ -195,6 +192,22 @@ fn job247_exchange_uses_the_kernel_swap_or_only_the_unsupported_fallback(){
     assert_eq!(launch(&paths.stage),"old");
 }
 
+
+/// Each number a system gives for "this volume cannot exchange" leads to the two renames, and no other does.
+#[test]
+fn every_word_for_a_volume_without_exchange_leads_to_the_two_renames(){
+    for unsupported in [libc::ENOSYS,libc::ENOTSUP,libc::EOPNOTSUPP,libc::EINVAL]{
+        let (_fixture,paths)=Fixture::new();
+        let used=exchange_with(&paths,|_|Err(io::Error::from_raw_os_error(unsupported)));
+        assert_eq!(used.unwrap(),ExchangeKind::Legacy,"errno {unsupported}");
+        assert_eq!((launch(&paths.app).as_str(),launch(&paths.stage).as_str()),("new","old"));
+    }
+    for refused in [libc::EACCES,libc::EPERM,libc::ENOSPC,libc::EIO,libc::EXDEV,libc::ENOENT]{
+        let (_fixture,paths)=Fixture::new();
+        assert!(exchange_with(&paths,|_|Err(io::Error::from_raw_os_error(refused))).is_err(),"errno {refused}");
+        assert_eq!((launch(&paths.app).as_str(),launch(&paths.stage).as_str()),("old","new"));
+    }
+}
 
 #[test]
 fn job247_exchange_only_exact_pending_app_and_stage_are_admitted(){

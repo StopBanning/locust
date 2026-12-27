@@ -70,6 +70,7 @@ impl Paths{
 
 /// Only unsupported exchange operations use the prior two-rename fallback.
 /// A permission/space/I/O failure is not evidence of missing exchange support.
+/// macOS says ENOTSUP (45), not EOPNOTSUPP (102), for ExFAT, FAT and HFS+ volumes; on Linux the two are one number.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum ExchangeKind{Atomic,Legacy}
 fn native_exchange(paths:&Paths)->io::Result<()>{
@@ -86,7 +87,7 @@ fn native_exchange(paths:&Paths)->io::Result<()>{
 fn exchange(paths:&Paths)->io::Result<ExchangeKind>{exchange_with(paths,native_exchange)}
 fn exchange_with(paths:&Paths,native:impl FnOnce(&Paths)->io::Result<()>)->io::Result<ExchangeKind>{
     let error=match native(paths){Ok(())=>return Ok(ExchangeKind::Atomic),Err(error)=>error};
-    if !error.raw_os_error().is_some_and(|e|[libc::ENOSYS,libc::EOPNOTSUPP,libc::EINVAL].contains(&e)){return Err(error);}
+    if !error.raw_os_error().is_some_and(|e|[libc::ENOSYS,libc::ENOTSUP,libc::EOPNOTSUPP,libc::EINVAL].contains(&e)){return Err(error);}
     // Legacy fallback: explicitly non-atomic on a volume that cannot swap.
     let mut old=paths.app.as_os_str().to_owned();old.push(".replaced");let old=PathBuf::from(old);
     match fs::symlink_metadata(&old){
