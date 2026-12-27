@@ -697,7 +697,7 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
         }
         file
     };
-    // ActivityCard.tsx:35–45,601–605 and CopyButton.tsx:31–50:
+    // ActivityCard.tsx:65–75,630–633 and CopyButton.tsx:31–50:
     // the row owns the receipt, not the words read from the file.
     match locust_core::text_files::read_for_copy(path, &file) {
         Ok(text) => crate::reply_actions::request_copy_for(tx, text, key.to_owned()),

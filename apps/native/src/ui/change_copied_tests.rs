@@ -105,7 +105,7 @@ fn a_changed_files_row_offers_copy_of_the_whole_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ActivityCard.tsx:35–45,601–605 and CopyButton.tsx:31–50. The
+// ActivityCard.tsx:65–75,630–633 and CopyButton.tsx:31–50. The
 // opened change's whole-file row must show its own receipt, not
 // silently copy or place a read error in a distant status bar.
 #[test]
