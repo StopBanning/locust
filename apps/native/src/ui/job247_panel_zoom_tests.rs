@@ -184,6 +184,10 @@ fn job247_d_zoomed_terminal_keeps_a_composer_and_close_control(){
     for zoom in SCALES {
         let mut rt=window("terminal",zoom);
         assert_drawer_and_thread(&rt,"terminal-panel");
+        assert!(item(&rt,"messages").visible[3]>1.0,"command log left no viewport for the conversation at {zoom}");
+        let log=item(&rt,"command-log");
+        assert!(log.visible[3]>1.0,"the existing command log remains visible and scrollable");
+        assert!(encloses(item(&rt,"app-panes").rect,log.visible),"command log escaped the workroom");
         press(&mut rt,"terminal-hide");
         assert!(!rt.state.terminal.open);
     }
