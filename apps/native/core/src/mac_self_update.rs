@@ -26,6 +26,12 @@ pub const SWAP_SCRIPT: &str = "\
 PID=\"$1\"; APP=\"$2\"; NEW=\"$3\"; OLD=\"$APP.replaced\"
 i=0
 while kill -0 \"$PID\" 2>/dev/null && [ \"$i\" -lt 600 ]; do sleep 0.2; i=$((i+1)); done
+# A timeout is a refusal, not proof the process went away.
+if kill -0 \"$PID\" 2>/dev/null; then exit 1; fi
+# A previous interrupted swap may have left the only old app in OLD.
+# Never delete it before restoring the app's name.
+if [ ! -e \"$APP\" ] && [ -d \"$OLD\" ]; then mv \"$OLD\" \"$APP\" || exit 1; fi
+if [ ! -d \"$APP\" ]; then exit 1; fi
 rm -rf \"$OLD\"
 if mv \"$APP\" \"$OLD\"; then
   if mv \"$NEW\" \"$APP\"; then rm -rf \"$OLD\"; else mv \"$OLD\" \"$APP\"; fi
@@ -188,7 +194,10 @@ struct MacUpdaterInner {
     auto_install_on_app_quit: bool,
     listeners: HashMap<String, Vec<EventListener>>,
     found: Option<crate::updates::MacRelease>,
-    ready: Option<String>,
+    ready: Option<crate::updates::MacRelease>,
+    // The stage name is fixed beside the bundle, even for separate data
+    // folders. Keep the OS lease while this updater can offer the stage.
+    stage_owner: Option<crate::shared_write::Locked>,
     /// The version and SHA-256 of each image opened in this launch and refused as not the Rust app: an hourly look
     /// says so again without downloading it again, and a look the person asks for starts afresh.
     refused: HashSet<(String, String)>,
@@ -199,6 +208,7 @@ pub struct MacUpdater {
     options: Arc<MacUpdaterOptions>,
     staged: PathBuf,
     inner: Arc<Mutex<MacUpdaterInner>>,
+    preparing: Arc<Mutex<()>>,
 }
 
 pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
@@ -211,6 +221,7 @@ pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
     MacUpdater {
         options: Arc::new(options),
         staged,
+        preparing: Arc::new(Mutex::new(())),
         inner: Arc::new(Mutex::new(MacUpdaterInner {
             auto_download: false,
             allow_prerelease: false,
@@ -220,6 +231,7 @@ pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
             listeners: HashMap::new(),
             found: None,
             ready: None,
+            stage_owner: None,
             refused: HashSet::new(),
         })),
     }
@@ -270,8 +282,37 @@ impl MacUpdater {
         Ok(())
     }
 
+    fn claim_stage(&self) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.stage_owner.is_some() { return Ok(()); }
+        let path = self.staged.with_extension("lock");
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(path).map_err(|_| "The update folder could not be opened. Locust was not changed.")?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("The update folder could not be opened. Locust was not changed.".into());
+        }
+        file.try_lock().map_err(|_| "Another Locust is preparing an update in this folder. Locust was not changed.")?;
+        inner.stage_owner = Some(crate::shared_write::Locked::new(file));
+        Ok(())
+    }
+
     fn prepare(&self, release: &crate::updates::MacRelease) -> Result<(), String> {
+        let _preparing = match self.preparing.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err("An update is already being prepared.".into()),
+        };
+        // A superseding attempt cannot offer the earlier stage after losing
+        // or partially replacing it. The running app is never touched here.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).ready = None;
+
         let image = if let Some(test_image) = &self.options.test_image {
+            self.claim_stage()?;
             test_image.path.clone()
         } else {
             // No digest, no update (0.543, the 0.536 review SEC-06): its absence is a release that cannot be checked.
@@ -306,6 +347,7 @@ impl MacUpdater {
             if self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused.contains(&image) {
                 return Err(IMAGE_NOT_RUST.into());
             }
+            self.claim_stage()?;
             std::fs::create_dir_all(&self.options.cache_folder).map_err(|e| e.to_string())?;
             let img = self.options.cache_folder.join(format!(
                 "Locust-{}-mac-{}.dmg",
@@ -370,11 +412,17 @@ impl MacUpdater {
             if says.code != Some(0) || says.output.trim() != RUST_APP {
                 return Err(IMAGE_NOT_RUST.into());
             }
-            let _ = std::fs::remove_dir_all(&self.staged);
+            match std::fs::remove_dir_all(&self.staged) {
+                Ok(()) => {},
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(_) => return Err("The old staged update could not be removed. Locust was not changed.".into()),
+            }
             let source_str = source.to_string_lossy().into_owned();
             let staged_str = self.staged.to_string_lossy().into_owned();
             let copied = self.run_cmd("ditto", &[&source_str, &staged_str]);
             if copied.code != Some(0) {
+                // ditto may have created only part of the app, e.g. a full disk.
+                let _ = std::fs::remove_dir_all(&self.staged);
                 let detail: String = copied.output.trim().chars().take(200).collect();
                 return Err(format!("The new Locust could not be copied: {detail}"));
             }
@@ -386,7 +434,7 @@ impl MacUpdater {
         let _ = std::fs::remove_dir_all(&mount);
 
         stage_result?;
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).ready = Some(release.version.clone());
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).ready = Some(release.clone());
         self.emit(
             "update-downloaded",
             Some(EventPayload::version(release.version.clone())),
@@ -506,7 +554,7 @@ impl UpdaterLike for MacUpdater {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.found = Some(release.clone());
             (
-                guard.ready.as_deref() == Some(release.version.as_str()),
+                guard.ready.as_ref() == Some(&release) && self.staged.is_dir() && guard.stage_owner.is_some(),
                 guard.auto_download,
             )
         };
@@ -543,15 +591,17 @@ impl UpdaterLike for MacUpdater {
     }
 
     fn quit_and_install(&mut self, _is_silent: Option<bool>, _is_force_run_after: Option<bool>) {
-        let ready = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .ready
-            .clone();
-        if ready.is_none() || !self.staged.exists() {
-            return;
+        // The service has reserved the Ready receipt and excluded future
+        // checks; the downloaded event may have happened just before the
+        // staging worker returned. Let that last worker leave the gate.
+        let _preparing = self.preparing.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.ready.is_none() || !self.staged.is_dir() || guard.stage_owner.is_none() {
+                return;
+            }
         }
+        let Some(start_swap) = &self.options.start_swap else { return };
         let script = unique_temp_path("locust-swap-", ".sh");
         if std::fs::write(&script, SWAP_SCRIPT).is_err() {
             return;
@@ -569,9 +619,10 @@ impl UpdaterLike for MacUpdater {
         if self.options.test_image.is_some() {
             args.extend(self.options.relaunch.iter().cloned());
         }
-        if let Some(start_swap) = &self.options.start_swap {
-            start_swap(&script, &args);
-        }
+        // Install is one-shot for the verified stage, even if this caller
+        // remains alive (a stand-in or a failed shutdown).
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).ready = None;
+        start_swap(&script, &args);
         (self.options.quit)();
     }
 
@@ -1066,6 +1117,18 @@ mod tests {
         let _ = std::fs::remove_file(&swaps[0].0);
     }
 
+    #[test]
+    fn job246_update_one_ready_stage_hands_the_swap_over_once_even_if_the_caller_remains_alive() {
+        let mut h = setup(&image_sha(), None, Vec::new());
+        assert_eq!(h.updater.check_for_updates().unwrap().unwrap().download_result,Some(Ok(())));
+        h.updater.quit_and_install(Some(true),Some(true));
+        h.updater.quit_and_install(Some(true),Some(true));
+        assert_eq!(h.quits.load(Ordering::SeqCst),1);
+        let swaps=h.swaps.lock().unwrap();
+        assert_eq!(swaps.len(),1);
+        let _=std::fs::remove_file(&swaps[0].0);
+    }
+
     // case: a person's update reopens Locust as it always has: the check's relaunch arguments are never passed
     #[test]
     fn a_persons_update_reopens_locust_as_it_always_has_the_checks_relaunch_arguments_are_never_passed()
@@ -1437,3 +1500,7 @@ mod live_tests;
 #[cfg(test)]
 #[path = "mac_by_hand_tests.rs"]
 mod by_hand_tests;
+
+#[cfg(all(test, unix))]
+#[path = "mac_self_update_job246_tests.rs"]
+mod job246_tests;

@@ -1,0 +1,285 @@
+//! A throwaway app and signed fixture bytes on disk; no public feed or key.
+//! The Mac command stand-ins stage a real directory, then the actual swap
+//! script and a replacement executable run locally.
+use super::*;
+use crate::updates::{AppUpdatePhase, UpdateServiceOptions, create_update_service};
+use std::io::Write;
+use std::sync::{atomic::AtomicUsize, mpsc};
+use std::time::Duration;
+
+const OLD: &str = "0.1.0";
+const NEW: &str = "0.2.0";
+const IMAGE: &[u8] = b"made up disk image version 0.2.0";
+const NAME: &str = "Locust-0.2.0-mac-arm64.dmg";
+
+struct Fixture {
+    root: PathBuf,
+    key: ring::signature::Ed25519KeyPair,
+    fetches: Arc<AtomicUsize>,
+    downloads: Arc<AtomicUsize>,
+    swaps: Arc<AtomicUsize>,
+    quits: Arc<AtomicUsize>,
+}
+impl Fixture {
+    fn new() -> Self {
+        static NEXT:AtomicUsize=AtomicUsize::new(0);
+        let root=std::env::temp_dir().join(format!("locust-job246-update-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        std::fs::create_dir_all(root.join("Locust.app/Contents/MacOS")).unwrap();
+        let f=Self{root,key:crate::update_signature::test_signing::new_key(),fetches:Arc::default(),downloads:Arc::default(),swaps:Arc::default(),quits:Arc::default()};
+        write_app(&f.app(),OLD);
+        std::fs::write(f.root.join("fixture.dmg"),IMAGE).unwrap();
+        f.release(false);
+        std::fs::create_dir_all(f.root.join("bin")).unwrap();
+        executable(&f.root.join("bin/open"), "#!/bin/sh\n\"$1/Contents/MacOS/locust-native\" > \"$FIXTURE_OPENED\"\n");
+        executable(&f.root.join("bin/sleep"),"#!/bin/sh\nexit 0\n");
+        f
+    }
+    fn app(&self)->PathBuf { self.root.join("Locust.app") }
+    fn stage(&self)->PathBuf { self.root.join(".Locust-update.app") }
+    fn release(&self, wrong_signature:bool) {
+        let sha=format!("{:x}",Sha256::digest(IMAGE));
+        let key=crate::update_signature::test_signing::new_key();
+        let signature=crate::update_signature::test_signing::sign(if wrong_signature {&key}else{&self.key},NEW,NAME,&sha);
+        let list=serde_json::json!([{"tag_name":NEW,"assets":[{
+            "name":NAME,"browser_download_url":format!("{}{NAME}",crate::updates::DOWNLOADS),
+            "size":IMAGE.len(),"digest":format!("sha256:{sha}"),"locust_signature":signature,"locust_app":RUST_APP
+        }]}]);
+        std::fs::write(self.root.join("feed.json"),serde_json::to_vec(&list).unwrap()).unwrap();
+    }
+    fn updater(&self,current:&str,cache:&str,truncate:bool,full:Arc<std::sync::atomic::AtomicBool>)->MacUpdater {
+        let image=self.root.join("fixture.dmg");
+        let downloads=self.downloads.clone();
+        let swaps=self.swaps.clone();
+        let quits=self.quits.clone();
+        let for_swap=self.root.clone();
+        let feed=self.root.join("feed.json");
+        let fetches=self.fetches.clone();
+        create_mac_updater(MacUpdaterOptions {
+            current_version:current.into(),arch:"arm64".into(),bundle:self.app(),cache_folder:self.root.join(cache),
+            quit:Arc::new(move||{quits.fetch_add(1,Ordering::Relaxed);}),
+            pid:Some(999999),
+            fetch_releases:Some(Arc::new(move||{fetches.fetch_add(1,Ordering::Relaxed);serde_json::from_slice(&std::fs::read(&feed).map_err(|e|e.to_string())?).map_err(|e|e.to_string())})),
+            download:Some(Arc::new(move|url,to,percent|{
+                assert_eq!(url,format!("{}{NAME}",crate::updates::DOWNLOADS));
+                downloads.fetch_add(1,Ordering::Relaxed);
+                let mut data=std::fs::read(&image).map_err(|e|e.to_string())?;
+                if truncate{data.truncate(8);}
+                std::fs::write(to,data).map_err(|e|e.to_string())?;
+                percent(100);Ok(())
+            })),
+            run:Some(Arc::new(move|cmd,args|{
+                let code=match (cmd,args.first().copied()) {
+                    ("hdiutil",Some("attach"))=>{write_app(&Path::new(args.last().unwrap()).join("Locust.app"),NEW);0},
+                    ("hdiutil",Some("detach"))=>0,
+                    ("plutil",_)=>return CommandOutput{code:Some(0),output:RUST_APP.into()},
+                    ("ditto",_)=>{
+                        let dest=Path::new(args[1]);
+                        std::fs::create_dir_all(dest).unwrap();
+                        if full.load(Ordering::Acquire) {
+                            std::fs::write(dest.join("part"),"incomplete").unwrap();
+                            1
+                        } else {
+                            let source=Path::new(args[0]);
+                            let rel="Contents/MacOS/locust-native";
+                            std::fs::create_dir_all(dest.join(rel).parent().unwrap()).unwrap();
+                            std::fs::copy(source.join(rel),dest.join(rel)).unwrap();
+                            0
+                        }
+                    },
+                    ("xattr",_)=>0,
+                    _=>panic!("unexpected command {cmd}"),
+                };
+                CommandOutput{code:Some(code),output:if code==0{String::new()}else{"Disk full (fixture)".into()}}
+            })),
+            start_swap:Some(Arc::new(move|script,args|{
+                swaps.fetch_add(1,Ordering::Relaxed);
+                assert!(run_script(script,args,&for_swap).success());
+                let _=std::fs::remove_file(script);
+            })),
+            test_image:None,relaunch:vec![],update_key:Some(crate::update_signature::test_signing::public(&self.key)),
+        })
+    }
+}
+impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
+
+fn executable(path:&Path,body:&str){
+    use std::os::unix::fs::PermissionsExt;
+    let mut file=std::fs::File::create(path).unwrap();
+    file.write_all(body.as_bytes()).unwrap();
+    drop(file);
+    std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+fn write_app(app:&Path,version:&str){
+    let exe=app.join("Contents/MacOS/locust-native");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    executable(&exe,&format!("#!/bin/sh\nprintf '%s\\n' '{version}'\n"));
+}
+fn launch(app:&Path)->String {
+    let result=std::process::Command::new(app.join("Contents/MacOS/locust-native")).output().unwrap();
+    assert!(result.status.success());
+    String::from_utf8(result.stdout).unwrap().trim().to_owned()
+}
+fn run_script(script:&Path,args:&[String],root:&Path)->std::process::ExitStatus{
+    std::process::Command::new("/bin/sh").arg(script).args(args)
+        .env("PATH",format!("{}:/usr/bin:/bin",root.join("bin").display()))
+        .env("FIXTURE_OPENED",root.join("opened"))
+        .status().unwrap()
+}
+fn full(value:bool)->Arc<std::sync::atomic::AtomicBool>{Arc::new(std::sync::atomic::AtomicBool::new(value))}
+fn check_direct(updater:&mut MacUpdater)->Result<(),String>{
+    updater.set_auto_download(true);
+    updater.check_for_updates()?.unwrap().download_result.expect("the newly found release has a download")
+}
+
+#[test]
+fn job246_update_found_checked_swapped_and_running_again_once() {
+    let f=Fixture::new();
+    let (tx,rx)=mpsc::channel();
+    let (held,receipt)=mpsc::channel();
+    let live=Arc::new(AtomicUsize::new(1));let count=live.clone();
+    let service=create_update_service(UpdateServiceOptions{
+        updater:f.updater(OLD,"cache",false,full(false)),current_version:OLD.into(),supported:true,held_back:None,
+        check_only:false,package_url:None,live_mission_count:Arc::new(move||count.load(Ordering::Acquire)),
+        request_quit:Arc::new(move|then|{held.send(then.unwrap()).unwrap();}),
+        on_state_change:Some(Arc::new(move|state|{let _=tx.send(state.clone());})),every_build:false
+    });
+    assert_eq!(service.check().data().unwrap().phase,AppUpdatePhase::Available);
+    let mut phases=Vec::new();
+    loop{
+        let state=rx.recv_timeout(Duration::from_secs(15)).unwrap();
+        phases.push(state.phase);
+        if state.phase==AppUpdatePhase::Ready {break;}
+        assert_ne!(state.phase,AppUpdatePhase::Failed);
+    }
+    assert!(phases.contains(&AppUpdatePhase::Checking)&&phases.contains(&AppUpdatePhase::Available)&&phases.contains(&AppUpdatePhase::Downloading));
+    assert_eq!(launch(&f.app()),OLD);
+    assert_eq!(launch(&f.stage()),NEW);
+    assert_eq!(f.downloads.load(Ordering::Relaxed),1);
+    assert_eq!(service.install().error().unwrap().message,crate::updates::BUSY_MESSAGE);
+    assert!(receipt.try_recv().is_err());
+    live.store(0,Ordering::Release);
+    assert!(service.install().is_ok());
+    assert!(service.install().error().is_some(),"one accepted install, not two shutdowns");
+    assert!(service.check().is_ok(),"a later check cannot replace the accepted stage");
+    assert_eq!(f.fetches.load(Ordering::Relaxed),1,"a check after acceptance asks no feed");
+    let finalise=receipt.recv_timeout(Duration::from_secs(15)).unwrap();
+    assert!(receipt.try_recv().is_err());
+    assert_eq!(launch(&f.app()),OLD,"install waits for the final shutdown receipt");
+    finalise();
+    assert_eq!(launch(&f.app()),NEW);
+    assert_eq!(std::fs::read_to_string(f.root.join("opened")).unwrap().trim(),NEW,"open ran the replacement's executable");
+    assert!(!f.stage().exists());
+    assert!(!f.root.join("Locust.app.replaced").exists());
+    assert_eq!((f.swaps.load(Ordering::Relaxed),f.quits.load(Ordering::Relaxed)),(1,1));
+    drop(service);
+    let mut reopened=f.updater(NEW,"cache",false,full(false));
+    reopened.set_auto_download(true);
+    let check=reopened.check_for_updates().unwrap().unwrap();
+    assert_eq!(check.is_update_available,Some(false));
+    assert!(check.download_result.is_none());
+    assert_eq!(f.downloads.load(Ordering::Relaxed),1);
+}
+
+#[test]
+fn job246_update_a_second_copy_never_overwrites_the_first_stage() {
+    let f=Fixture::new();
+    let mut first=f.updater(OLD,"first-cache",false,full(false));
+    check_direct(&mut first).unwrap();
+    let mut second=f.updater(OLD,"other-cache",false,full(false));
+    let why=check_direct(&mut second).unwrap_err();
+    assert!(why.contains("Another Locust"),"{why}");
+    assert_eq!(f.downloads.load(Ordering::Relaxed),1,"refuse before a second download");
+    assert_eq!(launch(&f.stage()),NEW);
+    assert_eq!(launch(&f.app()),OLD);
+    second.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.swaps.load(Ordering::Relaxed),0,"a refused owner cannot install the first owner's stage");
+    drop(first);
+    check_direct(&mut second).unwrap();
+    assert_eq!(f.downloads.load(Ordering::Relaxed),2,"the OS gives up the gate after its owner ends");
+    assert_eq!(launch(&f.stage()),NEW);
+}
+
+#[test]
+fn job246_update_a_failed_new_stage_never_reuses_its_old_ready_receipt() {
+    let f=Fixture::new();
+    let disk=full(false);
+    let mut updater=f.updater(OLD,"cache",false,disk.clone());
+    check_direct(&mut updater).unwrap();
+    assert_eq!(launch(&f.stage()),NEW);
+    disk.store(true,Ordering::Release);
+    // A real new preparation of the held release fails while writing its
+    // directory. Direct updater entry exercises the superseding stage.
+    let why=updater.download_update().unwrap_err();
+    assert!(why.contains("Disk full"),"{why}");
+    assert!(!f.stage().exists(),"the incomplete directory is removed");
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+    assert_eq!(launch(&f.app()),OLD);
+    disk.store(false,Ordering::Release);
+    updater.download_update().unwrap();
+    updater.quit_and_install(Some(true),Some(true));
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.swaps.load(Ordering::Relaxed),1);
+    assert_eq!(launch(&f.app()),NEW);
+}
+
+#[test]
+fn job246_update_wrong_signature_truncated_and_unwritable_stage_leave_old_app() {
+    for case in ["wrong-signature","truncated","unwritable-stage"]{
+        let f=Fixture::new();
+        if case=="wrong-signature"{f.release(true);}
+        if case=="unwritable-stage"{std::fs::create_dir(f.stage().with_extension("lock")).unwrap();}
+        let mut updater=f.updater(OLD,"cache",case=="truncated",full(false));
+        let why=check_direct(&mut updater).unwrap_err();
+        match case {
+            "wrong-signature"=>assert!(why.contains("not signed"),"{why}"),
+            "truncated"=>assert!(why.contains("not the size"),"{why}"),
+            _=>assert!(why.contains("update folder could not be opened"),"{why}"),
+        }
+        assert_eq!(f.downloads.load(Ordering::Relaxed),usize::from(case=="truncated"));
+        assert!(!f.stage().exists());
+        updater.quit_and_install(Some(true),Some(true));
+        assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+        assert_eq!(launch(&f.app()),OLD);
+    }
+}
+
+#[test]
+fn job246_update_timeout_does_not_move_a_live_app_and_a_retry_restores_the_old_name() {
+    let f=Fixture::new();
+    write_app(&f.stage(),NEW);
+    let script=f.root.join("swap.sh");std::fs::write(&script,SWAP_SCRIPT).unwrap();
+    let args=vec![std::process::id().to_string(),f.app().display().to_string(),f.stage().display().to_string()];
+    assert!(!run_script(&script,&args,&f.root).success(),"live PID after the wait is not permission to replace it");
+    assert_eq!(launch(&f.app()),OLD);
+    assert_eq!(launch(&f.stage()),NEW);
+    assert!(!f.root.join("opened").exists());
+    // Model a power loss after the first rename. A retried script must never
+    // remove the only surviving original. Automatic recovery while no
+    // executable exists at APP still requires an atomic native swap.
+    let backup=f.root.join("Locust.app.replaced");
+    std::fs::rename(f.app(),&backup).unwrap();
+    std::fs::remove_dir_all(f.stage()).unwrap();
+    let args=vec!["999999".into(),f.app().display().to_string(),f.stage().display().to_string()];
+    assert!(run_script(&script,&args,&f.root).success());
+    assert_eq!(launch(&f.app()),OLD);
+    assert_eq!(std::fs::read_to_string(f.root.join("opened")).unwrap().trim(),OLD);
+}
+
+#[test]
+fn job246_update_a_republished_version_must_verify_its_new_signature_and_not_install_the_old_stage() {
+    let f=Fixture::new();
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    check_direct(&mut updater).unwrap();
+    assert_eq!(launch(&f.stage()),NEW);
+    // The version is unchanged, but another asset's signature is not the
+    // receipt already checked. Do not rediscover that old stage as Ready.
+    f.release(true);
+    let why=check_direct(&mut updater).unwrap_err();
+    assert!(why.contains("not signed"),"{why}");
+    assert_eq!(f.downloads.load(Ordering::Relaxed),1);
+    assert_eq!(launch(&f.stage()),NEW,"the earlier valid bytes remain; its readiness does not");
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+    assert_eq!(launch(&f.app()),OLD);
+}
