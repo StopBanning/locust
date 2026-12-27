@@ -611,6 +611,11 @@ fn job243_the_last_step_is_a_receipt_not_an_editor_field_or_an_unknown_start() {
     assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_a".into())));
     progress::save_progress(&fresh_store,id,&new,Some("attempt_a")).unwrap();
     assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())));
+    // An upgraded profile may have the old active execution but no extra
+    // top-level receipt. Completion must retain its confirmed mission.
+    let mut legacy:Value=serde_json::from_slice(&fs::read(t.routines_path()).unwrap()).unwrap();
+    legacy["routines"][0].as_object_mut().unwrap().remove("lastStepMissionId");
+    fs::write(t.routines_path(),legacy.to_string()).unwrap();
     progress::record_run(&fresh_store,id,"attempt_a",None,None).unwrap();
     assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())));
     let updated = save_with_receipt(&fresh_store,fresh(json!({"routineId":id,"name":"Edited","lastStepMissionId":"invented"}))).unwrap();
