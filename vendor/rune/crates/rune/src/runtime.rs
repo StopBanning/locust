@@ -1133,3 +1133,6 @@ impl<S: 'static> Runtime<S> {
 #[cfg(test)]
 #[path = "runtime/tests/mod.rs"]
 mod tests;
+
+#[cfg(test)]
+mod view_zoom_tests;

@@ -366,6 +366,15 @@ mod tests {
     }
 
     #[test]
+    fn job245_native_help_region_uses_window_points_at_zoom() {
+        let mut rt=runtime(S::default(),true);
+        rt.set_view_zoom(1.5);
+        rt.frame(0.);
+        let copy=rt.help_regions().iter().find(|(_,t)|t=="Copy").unwrap().0;
+        assert_eq!(copy,[30.,30.,90.,60.]);
+    }
+
+    #[test]
     fn subtract_leaves_what_is_outside() {
         assert_eq!(subtract([0.0, 0.0, 10.0, 10.0], [20.0, 0.0, 30.0, 10.0]), [[0.0, 0.0, 10.0, 10.0]]);
         assert_eq!(subtract([0.0, 0.0, 10.0, 10.0], [-1.0, -1.0, 11.0, 11.0]), Vec::<[f32; 4]>::new());
