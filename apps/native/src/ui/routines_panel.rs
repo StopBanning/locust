@@ -1330,6 +1330,8 @@ fn editor_view(s: &State, p: &Palette) -> El {
                             .cloned()
                             .unwrap_or_default();
                         if selected {
+                            // RoutineDialog.tsx:650–651: the last day stays on.
+                            if ds.len() <= 1 { return; }
                             ds.retain(|d| d != day);
                         } else {
                             ds.push(json!(day));

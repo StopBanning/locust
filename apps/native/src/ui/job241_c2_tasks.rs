@@ -502,3 +502,33 @@ fn job249_routines_pause_resume_edit_and_confirm_remove_survive_reopen() {
     assert_eq!(drawn_words(&rt,"routines-meta"),"none saved");
     assert!(routine_turns(&store).is_empty());
 }
+
+// RoutineDialog.tsx:648–652: the last selected weekday stays on. It is
+// still an ordinary focusable button, not a disabled control that cannot be
+// reached. Save must not refuse an otherwise valid edit after this press.
+#[test]
+fn job249_routines_last_weekday_stays_chosen_and_saves() {
+    let (_dirs,store,hook,mut rt)=task_window();
+    drop(hook);
+    let _fake=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-routine"));
+    let id=seed_routine(&store,json!({
+        "routineId":"rt_job249_weekday","name":"One day","steps":["Read."],"paused":true,
+        "schedule":{"kind":"weekly","days":[1],"at":"09:00"}
+    }));
+    rt.frame(0.0);
+    click(&mut rt,"sidebar-place-routines");
+    job249_wait_routine(&mut rt,&id,|_|true);
+    click(&mut rt,&format!("routine-edit-{id}"));
+    let key="routine-schedule-day-1";
+    let chosen=job249_routine_el(&rt,key);
+    assert!(chosen.focusable);
+    assert_eq!(chosen.fill,crate::look::controls::Look::new(true).c("segment-thumb"));
+    click_into_view(&mut rt,key);
+    assert_eq!(job249_routine_el(&rt,key).fill,chosen.fill,"the last selected day must remain raised");
+    fill_field(&mut rt,"routine-editor-name","Still one day");
+    click(&mut rt,"routine-save");
+    job249_wait_routine(&mut rt,&id,|r|r["name"]=="Still one day");
+    let saved=routine_now(&store,&id);
+    assert_eq!(saved["schedule"],json!({"kind":"weekly","days":[1],"at":"09:00"}));
+    assert_eq!(saved["paused"],true);
+}
