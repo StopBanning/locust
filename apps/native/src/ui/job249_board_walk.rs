@@ -257,3 +257,50 @@ fn job249_board_review_opens_file_permission_then_keeps_or_refuses_and_reopens()
         assert_eq!(approvals(&p,&id),saved);assert_eq!(std::fs::read_to_string(&file).unwrap(),if allow{"after\n"}else{"before\n"});
     }
 }
+
+// BoardScreen.tsx:218–229. The earlier mounted Scout fixture proved
+// Home Send and Board Change it first; this walks the Board's distinct
+// Send/Dismiss buttons, with the durable card and mission receipts.
+#[test]
+fn job249_board_scout_dismiss_and_send_each_keep_the_exact_receipt_on_reopening(){
+    use locust_core::scout::types::{ScoutCard,ScoutDraft,ScoutFact,ScoutUrgency};
+    let p=Profile::new("ask");
+    let make=|id:&str,said:&str,draft:Option<ScoutDraft>|ScoutCard{
+        card_id:id.into(),at:"2026-10-12T10:00:00Z".into(),reading:false,take:None,fix:None,
+        fact:ScoutFact{draft,..ScoutFact::simple(id,ScoutUrgency::Now,said)}
+    };
+    let dismiss=make("board_scout_dismiss","A fixture notice to dismiss",None);
+    let send=make("board_scout_send","A fixture draft to send",Some(ScoutDraft{
+        teammate_id:"tm_codec".into(),name:"Codec".into(),message:"Synthetic prompt".into()}));
+    p.store.save_json("scout.json",&json!({"settings":{"on":true},"cards":[dismiss.to_json(true),send.to_json(true)]})).unwrap();
+    let _guard=native::hooks::install(p.store.clone(),fake("m1-app-server.py","success"));
+    let mut rt=mounted(&p);
+    board(&mut rt);
+    pump(&mut rt,"both durable Scout cards",|s|s.scout.state.as_ref().is_some_and(|st|st.cards.len()==2));
+    settle(&mut rt);
+    assert!(has(&rt,"board-scout-board_scout_dismiss"));assert!(has(&rt,"board-scout-send-board_scout_send"));
+    click(&mut rt,"board-scout-dismiss-board_scout_dismiss");
+    pump(&mut rt,"only the dismissed card retired",|s|s.scout.state.as_ref().is_some_and(|st|
+        st.cards.len()==1&&st.cards[0].card_id=="board_scout_send"));
+    settle(&mut rt);assert!(!has(&rt,"board-scout-board_scout_dismiss"));
+    assert!(first_records(&p.store).is_empty(),"Dismiss sends nothing");
+    click(&mut rt,"board-scout-send-board_scout_send");
+    pump(&mut rt,"sent one real drafted turn and dismissed its card",|s|
+        s.scout.state.as_ref().is_some_and(|st|st.cards.is_empty())
+        && s.ledger.as_ref().is_some_and(|pane|!pane.snapshot.running&&pane.items.iter()
+            .any(|i|matches!(i,ledger::Item::Assistant{text,..} if text=="Hello world"))));
+    settle(&mut rt);assert!(words(&rt,"Hello world"));
+    let id=rt.state.ledger.as_ref().unwrap().conversation.conversation_id.clone().unwrap();
+    let records=first_records(&p.store);
+    assert_eq!(records.len(),1);assert_eq!(records[0]["metadata"]["missionId"],id);
+    assert!(records[0]["metadata"]["prompt"].as_str().unwrap().contains("Synthetic prompt"));
+    let saved:Value=serde_json::from_str(&std::fs::read_to_string(p.store.root().join("scout.json")).unwrap()).unwrap();
+    assert_eq!(saved["cards"],json!([]));
+    drop(rt);
+    let mut fresh=mounted(&p);listed(&mut fresh,&[&id]);board(&mut fresh);
+    pump(&mut fresh,"the saved empty Scout cards",|s|s.scout.state.as_ref().is_some_and(|st|st.cards.is_empty()));
+    settle(&mut fresh);
+    assert!(!has(&fresh,"board-scout-board_scout_dismiss")&&!has(&fresh,"board-scout-board_scout_send"));
+    click(&mut fresh,&format!("board-card-{id}"));opened(&mut fresh,&id);
+    assert!(words(&fresh,"Hello world"));assert_eq!(first_records(&p.store),records);
+}
