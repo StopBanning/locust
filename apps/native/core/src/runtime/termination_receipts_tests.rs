@@ -69,7 +69,8 @@ fn terminal_receipt(rt:&mut dyn Runtime, fixture:&Fixture, runtime:&str, unconfi
         assert_eq!(e.payload["process"]["terminationUnconfirmed"],unconfirmed,"{runtime} terminal evidence");
         writer.append(&e.kind,e.payload,e.thread.as_deref()).unwrap();
         let bytes=std::fs::read_to_string(&writer.path).unwrap();
-        assert!(bytes.contains(&format!("\"terminationUnconfirmed\":{unconfirmed}")),"durable terminal evidence");
+        let last:serde_json::Value=serde_json::from_str(bytes.lines().last().unwrap()).unwrap();
+        assert_eq!(last["event"]["payload"]["process"]["terminationUnconfirmed"],unconfirmed,"durable terminal evidence");
         break;
     }
 }
@@ -96,17 +97,29 @@ road_test!(job250_cursor_owns_every_terminal_receipt,Cursor,"cursor");
 road_test!(job250_muse_owns_every_terminal_receipt,Muse,"muse");
 road_test!(job250_agy_owns_every_terminal_receipt,Antigravity,"antigravity");
 
+#[cfg(unix)]
+#[test]
+fn job250_real_group_is_present_then_absent_after_the_held_root_exits(){
+    let fixture=Fixture::new();
+    let mut child=process::spawn(&mut fixture.child(),std::process::Stdio::null(),std::process::Stdio::null()).unwrap();
+    fixture.wait_ready();
+    assert!(!process::actual_group_empty_for_test(child.id()).unwrap());
+    assert!(!process::await_owned_tree(&mut child,Duration::ZERO).confirmed);
+    std::fs::write(fixture.0.join("release"),"release").unwrap();
+    assert!(process::await_owned_tree(&mut child,crate::load_waits::UNDER_LOAD).confirmed);
+}
+
 #[test]
 fn job250_acp_stop_receipt_follows_the_owned_tree_query(){
     for unknown in [false,true]{
         let fixture=Fixture::new();
         let mut command=Command::new("python3");
         command.arg(concat!(env!("CARGO_MANIFEST_DIR"),"/../scripts/fixtures/m4-acp.py"))
-            .arg("stop").current_dir(&fixture.0);
+            .arg(if unknown {"stop"} else {"lost"}).current_dir(&fixture.0);
         let mut driver=super::acp::Acp::spawn(&mut command).unwrap();
         let _query=QueryRefused::set(unknown);
         driver.start(&fixture.turn()).unwrap();
-        driver.stop().unwrap();
+        if unknown {driver.stop().unwrap();}
         terminal_receipt(&mut driver,&fixture,"acp",unknown);
     }
 }

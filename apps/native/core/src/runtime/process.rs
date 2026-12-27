@@ -533,12 +533,26 @@ fn group_empty(pid:u32)->io::Result<bool>{
         let group=i32::try_from(pid).ok().filter(|p|*p>0)
             .ok_or_else(||io::Error::other("Invalid owned process group"))?;
         if unsafe{libc::kill(-group,0)}==0{return Ok(false);}
-        let error=io::Error::last_os_error();
-        if error.raw_os_error()==Some(libc::ESRCH){Ok(true)}else{Err(error)}
+        group_query_error(io::Error::last_os_error())
     }
     #[cfg(not(any(unix,windows)))]
     {let _=pid;Err(io::Error::other("Owned process tree cannot be queried on this platform"))}
 }
+
+#[cfg(unix)]
+fn group_query_error(error:io::Error)->io::Result<bool>{
+    if error.raw_os_error()==Some(libc::ESRCH){Ok(true)}else{Err(error)}
+}
+
+#[cfg(all(test,unix))]
+#[test]
+fn job250_process_group_query_distinguishes_absence_and_permission_failure(){
+    assert!(group_query_error(io::Error::from_raw_os_error(libc::ESRCH)).unwrap());
+    assert!(group_query_error(io::Error::from_raw_os_error(libc::EPERM)).is_err());
+}
+
+#[cfg(all(test,unix))]
+pub(super) fn actual_group_empty_for_test(pid:u32)->io::Result<bool>{group_empty(pid)}
 
 /// Check at least once, even at a spent deadline. A refusal is an immediate
 /// unknown answer, not an empty group. Sleeps consume the original budget.
