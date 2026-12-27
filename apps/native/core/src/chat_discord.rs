@@ -47,10 +47,7 @@ fn made_at(id: &str) -> u64 {
 }
 
 fn random_8_digits() -> Result<String, String> {
-    let mut b = [0u8; 4];
-    crate::secure_random::fill(&mut b).map_err(|e| e.to_string())?;
-    let val = u32::from_le_bytes(b) % 100_000_000;
-    Ok(format!("{val:08}"))
+    crate::secure_random::eight_digits().map_err(|e| e.to_string())
 }
 
 fn discord_rest(
