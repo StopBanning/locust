@@ -319,3 +319,55 @@ fn job247_d_zoomed_compare_scroll_reveals_the_clipped_keep_control(){
             "horizontal comparison scroll did not reveal Keep B at {zoom}");
     }
 }
+
+// CompareView.tsx:577–625 places actual retry/keep buttons after the
+// scroll body. Focus must reveal the footer's own button by moving the
+// sibling column viewport. Never press Keep in this geometry fixture.
+fn tab_compare_footer(retry:bool){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=window("compare-two-answers",2.0736);
+    let next=if retry {
+        rt.update(|s,_|s.compare.snapshots.get_mut("m_release_b").unwrap().failed=true);
+        land(&mut rt);
+        "compare-retry-b"
+    } else { "compare-keep-b" };
+    let first=item(&rt,"compare-keep-a");
+    let mut reached=false;
+    for _ in 0..100 {
+        rt.key(Key::Tab.into());rt.frame(0.);
+        if rt.elements().iter().any(|e|e.path==first.path&&e.focused&&!e.exiting){
+            reached=true;break;
+        }
+    }
+    assert!(reached,"actual Keep A is a keyboard stop");
+    // Put the shared scroller at its left edge while A retains focus.
+    let port=item(&rt,"compare-scroll");
+    let [x,y,w,h]=port.rect;
+    rt.wheel_xy(x+w/2.0,y+h/2.0,100_000.0,0.0);
+    land(&mut rt);
+    assert!(item(&rt,"compare-keep-a").focused);
+    let feet=item(&rt,"compare-feet");
+    let b=item(&rt,next);
+    assert!(!encloses(feet.rect,b.rect),"the actual next button is clipped before Tab");
+    rt.key(Key::Tab.into());land(&mut rt);
+    let b=item(&rt,next);
+    assert!(b.focused&&b.focus_visible,"the next actual keyboard stop is the second footer action");
+    let feet=item(&rt,"compare-feet");
+    assert!(encloses(feet.rect,b.rect)&&picked(&rt,&b),
+        "focused second footer action must be entirely visible/hittable: {:?} vs {:?}",b.rect,feet.rect);
+    // Going back once reveals the earlier control in the same road.
+    let [x,y,w,h]=port.rect;
+    rt.wheel_xy(x+w/2.0,y+h/2.0,-100_000.0,0.0);
+    land(&mut rt);
+    // At this width A can already be visible even at the far edge;
+    // in either case back-Tab returns to its real hit-testable button.
+    rt.key(rune::KeyEvent{key:Key::Tab,mods:rune::Mods{shift:true,..Default::default()}});land(&mut rt);
+    let a=item(&rt,"compare-keep-a");
+    assert!(a.focused&&a.focus_visible&&encloses(feet.rect,a.rect)&&picked(&rt,&a),
+        "back-Tab must reveal Keep A and keep it focused");
+}
+
+#[test]
+fn job248_e_tab_reveals_the_next_compare_footer_button(){tab_compare_footer(false);}
+#[test]
+fn job248_e_tab_reveals_the_retry_footer_button(){tab_compare_footer(true);}
