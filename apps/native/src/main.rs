@@ -5607,6 +5607,11 @@ fn main() {
             startup_times::begin(move || main_start.elapsed());
         }
     }
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    if std::env::args().nth(1).as_deref()==Some(locust_core::update_exchange::FLAG){
+        let result=locust_core::update_exchange::helper_main();
+        std::process::exit(if result.is_ok(){0}else{1});
+    }
     // The command guard hook runs before every shell command a Claude Code turn makes: answer at once, before anything
     // else this binary does at start.
     if std::env::args().nth(1).as_deref() == Some("--command-guard") {

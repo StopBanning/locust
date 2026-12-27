@@ -56,13 +56,25 @@ impl ByHand {
 /// Keeps the window's copy of where the update stands in step with the app's update service (Electron's
 /// `onAppUpdateState`), so a version that finished downloading in the background shows here without opening Settings.
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let changed = poll_install(s,tx) | s.settings_panel.by_hand.poll(Instant::now(), tx);
+    // Another real frame after the quit was requested means the app is
+    // still alive; the shell may have declined or cancelled it. Mounted
+    // runtimes retain the shell request for their explicit host to consume.
+    let cancelled=!cfg!(test) && s.settings_panel.update_installing && !rune::quitting();
+    if cancelled {crate::quit_to_install::cancelled(s);}
+    let changed = cancelled | poll_install(s,tx) | s.settings_panel.by_hand.poll(Instant::now(), tx);
     let Some(svc) = s.settings_panel.update_service.as_ref() else {
         return changed;
     };
+    let notice=svc.take_startup_notice();
+    let told=notice.is_some();
+    if let Some(notice)=notice {
+        s.settings_panel.update_refusal=Some(notice.clone());
+        s.status=notice;
+        s.status_tone=StatusTone::Amber;
+    }
     let now = svc.state();
     if now == s.settings_panel.update {
-        return changed;
+        return changed || told;
     }
     s.settings_panel.update = now;
     true

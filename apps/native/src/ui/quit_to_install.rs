@@ -27,6 +27,7 @@ impl LastStep {
     pub(super) fn end(&self, wait: impl FnOnce(), failed: impl FnOnce() -> Option<String>) -> Result<(), String> {
         wait();
         if let Some(why) = failed() {
+            self.hold(None);
             return Err(why);
         }
         let held = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -48,6 +49,16 @@ pub(super) fn press(s: &mut State, _tx: &mut Tx, install: fn(&mut State)) {
 pub(super) fn accepted(s:&mut State,tx:&mut Tx){
     s.quit_guard.quit_requested=true;
     tx.quit();
+}
+
+/// The app did not quit (a later frame after the OS cancelled or ignored
+/// its request). Withdraw the held install rather than silently using it
+/// for some future ordinary quit.
+pub(super) fn cancelled(s:&mut State){
+    LAST_STEP.hold(None);
+    if let Some(service)=&s.settings_panel.update_service {service.cancel_install();}
+    s.settings_panel.update_installing=false;
+    s.quit_guard.quit_requested=false;
 }
 
 #[cfg(test)]

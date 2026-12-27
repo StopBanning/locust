@@ -198,6 +198,8 @@ struct MacUpdaterInner {
     // The stage name is fixed beside the bundle, even for separate data
     // folders. Keep the OS lease while this updater can offer the stage.
     stage_owner: Option<crate::shared_write::Locked>,
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    prepared: Option<crate::update_exchange::PreparedIdentity>,
     /// The version and SHA-256 of each image opened in this launch and refused as not the Rust app: an hourly look
     /// says so again without downloading it again, and a look the person asks for starts afresh.
     refused: HashSet<(String, String)>,
@@ -211,6 +213,8 @@ pub struct MacUpdater {
     /// In-process serialization of prepare and the final handoff. The OS
     /// lease is separate and shared by other updaters in this bundle folder.
     serial: Arc<Mutex<()>>,
+    #[cfg(any(target_os="macos",target_os="linux"))]
+    native_exchange: bool,
 }
 
 pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
@@ -224,6 +228,8 @@ pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
         options: Arc::new(options),
         staged,
         serial: Arc::new(Mutex::new(())),
+        #[cfg(any(target_os="macos",target_os="linux"))]
+        native_exchange: false,
         inner: Arc::new(Mutex::new(MacUpdaterInner {
             auto_download: false,
             allow_prerelease: false,
@@ -234,6 +240,8 @@ pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
             found: None,
             ready: None,
             stage_owner: None,
+            #[cfg(any(target_os="macos",target_os="linux"))]
+            prepared: None,
             refused: HashSet::new(),
         })),
     }
@@ -436,6 +444,11 @@ impl MacUpdater {
         let _ = std::fs::remove_dir_all(&mount);
 
         stage_result?;
+        #[cfg(any(target_os="macos",target_os="linux"))]
+        if self.native_exchange {
+            let checked=crate::update_exchange::prepared(&self.options.bundle).map_err(|e|e.to_string())?;
+            self.inner.lock().unwrap_or_else(|e|e.into_inner()).prepared=Some(checked);
+        }
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).ready = Some(release.clone());
         self.emit(
             "update-downloaded",
@@ -602,6 +615,29 @@ impl UpdaterLike for MacUpdater {
             if guard.ready.is_none() || !self.staged.is_dir() || guard.stage_owner.is_none() {
                 return;
             }
+        }
+        #[cfg(any(target_os="macos",target_os="linux"))]
+        if self.native_exchange {
+            let mut guard=self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // The already verified staging receipt and the held lease above
+            // authorize exactly this handoff. Nothing is renamed in this process.
+            let Some(checked)=guard.prepared else{return;};
+            match crate::update_exchange::handoff(&self.options.bundle,guard.stage_owner.as_ref().unwrap(),checked){
+                Ok(mut child)=>{
+                    guard.ready=None;
+                    guard.stage_owner.take().unwrap().handoff();
+                    drop(guard);
+                    // A real parent exits now. If a stand-in returns, reap.
+                    std::thread::spawn(move||{let _=child.wait();});
+                    (self.options.quit)();
+                }
+                Err(_)=>{
+                    // The durable Pending/Failed receipt belongs to the next
+                    // launch. No helper started, so do not pretend it did.
+                    eprintln!("{}",crate::update_exchange::INTERRUPTED);
+                }
+            }
+            return;
         }
         let Some(start_swap) = &self.options.start_swap else { return };
         let script = unique_temp_path("locust-swap-", ".sh");
@@ -784,7 +820,7 @@ pub fn this_mac(feed: &str, current_version: &str) -> Option<MacUpdater> {
     let cache_folder = crate::store::Store::local().ok()?.root().join("mac-updates");
     let feed = feed.to_owned();
     let fetch: FetchReleasesFn = Arc::new(move || fetch_releases(&feed, std::time::Duration::from_secs(30)));
-    Some(create_mac_updater(MacUpdaterOptions {
+    let updater=create_mac_updater(MacUpdaterOptions {
         current_version: current_version.to_owned(),
         arch: THIS_ARCH.to_owned(),
         bundle: PathBuf::from(bundle),
@@ -798,7 +834,13 @@ pub fn this_mac(feed: &str, current_version: &str) -> Option<MacUpdater> {
         test_image: None,
         relaunch: Vec::new(),
         update_key: this_copys_update_key(),
-    }))
+    });
+    // The existing Mac core live fixture executes a copy of the *test
+    // harness*, whose main cannot dispatch the CLI helper. Keep that
+    // fixture's legacy injected shell; actual app builds use exchange.
+    #[cfg(all(not(test),any(target_os="macos",target_os="linux")))]
+    let updater={let mut updater=updater;updater.native_exchange=true;updater};
+    Some(updater)
 }
 
 #[cfg(test)]
