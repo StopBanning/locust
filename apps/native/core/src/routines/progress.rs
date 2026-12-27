@@ -228,7 +228,21 @@ pub fn get(store: &Store, id: &str) -> Result<Option<Value>, String> {
 pub fn last_step(store: &Store, id: &str) -> Result<Option<String>, String> {
     let row = get(store, id)?.ok_or("The routine could not be read.")?;
     match row.get("lastStepMissionId") {
-        None => Ok(None),
+        None => {
+            // Older rows may still carry the *exact* admitted mission in
+            // their execution. Never infer one from a dispatching follow-up.
+            let execution = &row["execution"];
+            if ["running", "held", "abandoned"].iter().any(|status| execution["status"] == *status) {
+                match (execution.get("missionId"), execution.get("runId")) {
+                    (Some(mission), Some(run)) if safe_id(mission) && safe_id(run) => {
+                        return Ok(mission.as_str().map(str::to_owned));
+                    }
+                    (None, None) if execution["status"] != "running" => {}
+                    _ => return Err("The routine's last step receipt could not be read.".into()),
+                }
+            }
+            Ok(None)
+        }
         Some(v) if safe_id(v) => Ok(v.as_str().map(str::to_owned)),
         Some(_) => Err("The routine's last step receipt could not be read.".into()),
     }

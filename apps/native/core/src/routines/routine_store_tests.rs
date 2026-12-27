@@ -616,6 +616,15 @@ fn job243_the_last_step_is_a_receipt_not_an_editor_field_or_an_unknown_start() {
     let mut legacy:Value=serde_json::from_slice(&fs::read(t.routines_path()).unwrap()).unwrap();
     legacy["routines"][0].as_object_mut().unwrap().remove("lastStepMissionId");
     fs::write(t.routines_path(),legacy.to_string()).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())), "legacy active exact mission reads before completion");
+    let mut held=legacy.clone();
+    held["routines"][0]["execution"]["status"]=json!("held");
+    fs::write(t.routines_path(),held.to_string()).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())), "legacy held exact mission reads");
+    held["routines"][0]["execution"]["status"]=json!("dispatching");
+    fs::write(t.routines_path(),held.to_string()).unwrap();
+    assert_eq!(progress::last_step(&fresh_store,id),Ok(None),"dispatching legacy never claims an admitted mission");
+    fs::write(t.routines_path(),legacy.to_string()).unwrap();
     progress::record_run(&fresh_store,id,"attempt_a",None,None).unwrap();
     assert_eq!(progress::last_step(&fresh_store,id),Ok(Some("mission_b".into())));
     let updated = save_with_receipt(&fresh_store,fresh(json!({"routineId":id,"name":"Edited","lastStepMissionId":"invented"}))).unwrap();
