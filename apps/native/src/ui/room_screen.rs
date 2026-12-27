@@ -3020,11 +3020,14 @@ mod tests {
         }
     }
 
-    fn job107_room(s: &State, _: &mut Cx<State>) -> El {
-        let room = PublicRoom { room_id: "room_fixture".into(), name: "The Library".into(),
+    fn job107_room_fixture() -> PublicRoom {
+        PublicRoom { room_id: "room_fixture".into(), name: "The Library".into(),
             teammate_ids: vec!["tm_wren".into(), "tm_pip".into()], created_at: String::new(),
-            posts: Vec::new(), tasks: Vec::new() };
-        view_room(s, &room, &Palette::new(true), &Look::new(true))
+            posts: Vec::new(), tasks: Vec::new() }
+    }
+
+    fn job107_room(s: &State, _: &mut Cx<State>) -> El {
+        view_room(s, &job107_room_fixture(), &Palette::new(true), &Look::new(true))
     }
 
     fn job107_room_window() -> Runtime<State> {
@@ -3115,6 +3118,14 @@ mod tests {
     #[test]
     fn job207_room_rename_opens_with_its_actual_input_focused() {
         let mut rt = job107_room_window();
+        // The tiny header fixture normally bypasses selection; a real
+        // rename must address the loaded active room from that same view.
+        rt.update(|s, _| {
+            let room = job107_room_fixture();
+            s.rooms.active = RoomView::Room(room.room_id.clone());
+            s.rooms.rooms = vec![room];
+        });
+        rt.frame(0.016);
         job107_press(&mut rt, "room-menu-btn");
         job107_press(&mut rt, "room-rename-open");
         assert!(job107_item(&rt, "room-rename-input").focused,
