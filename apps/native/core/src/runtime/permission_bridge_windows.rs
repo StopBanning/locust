@@ -32,6 +32,9 @@ fn bad_proof() -> io::Error { io::Error::other("Permission pipe could not be aut
 
 pub(super) fn prepare(channel: Arc<Channel>, mission: &str, run: &str, cwd: &str,
     cancel: Arc<AtomicBool>, plans: Option<PathBuf>) -> io::Result<Bridge> {
+    if plans.as_ref().is_some_and(|path| !super::checked_windows_plan_root(path)) {
+        return Err(io::Error::other("Claude Code's plans folder could not be determined. Nothing was started."));
+    }
     let name = windows_pipe::name()?;
     let token = windows_pipe::token()?;
     let pipe = Pipe::listen(&name)?;
@@ -353,7 +356,18 @@ fn job250_windows_plan_rejects_junction_escape_and_device_names_through_the_same
     std::fs::create_dir_all(&plans).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     crate::store_windows_tests::junction(&plans.join("escape"),&project);
+    use super::PLAN_DESCENTS;
+    PLAN_DESCENTS.with(|seen| seen.borrow_mut().clear());
+    let escaped=json!({"file_path":plans.join("escape").join("outside.md"),"content":"Plan"});
+    assert_eq!(super::plan_write_answer(&plans,&project.to_string_lossy(),"Write",&escaped).unwrap()["behavior"],"deny");
+    PLAN_DESCENTS.with(|seen| assert_eq!(&*seen.borrow(), &[std::ffi::OsString::from("escape")],
+        "only the local junction itself was opened, never a name beyond it"));
+    PLAN_DESCENTS.with(|seen| seen.borrow_mut().clear());
     let ch=Channel::new();
+    assert!(Bridge::prepare_in(ch.clone(),"fixture_missing_plan","run_fixture_missing_plan",&project.to_string_lossy(),
+        Arc::new(AtomicBool::new(false)),Some(root.join("missing"))).is_err());
+    assert!(Bridge::prepare_in(ch.clone(),"fixture_linked_plan","run_fixture_linked_plan",&project.to_string_lossy(),
+        Arc::new(AtomicBool::new(false)),Some(plans.join("escape"))).is_err());
     let bridge=Bridge::prepare_in(ch.clone(),"fixture_plan","run_fixture_plan",&project.to_string_lossy(),
         Arc::new(AtomicBool::new(false)),Some(plans.clone())).unwrap();
     let config:Value=serde_json::from_slice(&std::fs::read(bridge.config()).unwrap()).unwrap();
@@ -362,6 +376,9 @@ fn job250_windows_plan_rejects_junction_escape_and_device_names_through_the_same
     let token=spec["env"][TOKEN_ENV].as_str().unwrap();
     let write=|target:PathBuf|ask_with_token(name,token,&json!({"tool_name":"Write","input":{"file_path":target,"content":"Plan"}})).unwrap();
     assert_eq!(write(plans.join("inside.md"))["behavior"],"allow");
+    assert_eq!(write(plans.join("new").join("inside.md"))["behavior"],"allow");
+    let climbed=plans.join("escape").join("..").join("inside.md");
+    assert_eq!(write(climbed)["behavior"],"deny");
     for path in [plans.join("escape").join("outside.md"),plans.join("NUL"),plans.join("plan.md:other")] {
         let said=write(path);
         assert_eq!(said["behavior"],"deny");

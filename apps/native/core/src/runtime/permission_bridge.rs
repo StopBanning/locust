@@ -175,8 +175,13 @@ pub const PLAN_WRITE_REFUSED: &str = "Plan mode changes nothing but the plan fil
 
 /// The folder Claude Code keeps its plan files in for a run with this environment: its config folder's `plans`.
 pub fn claude_plans_dir(launch_env: &[(&str, String)]) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
-    claude_plans_dir_for_home(launch_env, home.as_deref())
+    let config = launch_env
+        .iter()
+        .find(|(k, v)| *k == "CLAUDE_CONFIG_DIR" && !v.is_empty())
+        .map(|(_, v)| PathBuf::from(v))
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".claude")))?;
+    Some(config.join("plans"))
 }
 
 /// Use the caller's already resolved home. A named account's launch config
@@ -224,22 +229,89 @@ fn resolved(path: &Path, cwd: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn windows_plan_path(path: &Path, cwd: &Path) -> Option<PathBuf> {
+fn open_windows_plan_root(plans: &Path) -> io::Result<(PathBuf, std::fs::File)> {
+    let local = crate::store_windows::preview_local_spelling(plans)?;
+    let held = crate::store_windows::open_preview_root(&local)?;
+    let actual = crate::store_windows::preview_final_path(&held)?;
+    if !crate::store_windows::preview_path_matches(&local, &actual) {
+        return Err(io::Error::other("Claude Code's plans folder could not be checked."));
+    }
+    Ok((local, held))
+}
+
+#[cfg(windows)]
+pub(crate) fn checked_windows_plan_root(plans: &Path) -> bool {
+    open_windows_plan_root(plans).is_ok()
+}
+
+#[cfg(all(windows,test))]
+thread_local! {
+    static PLAN_DESCENTS: std::cell::RefCell<Vec<std::ffi::OsString>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(windows)]
+fn windows_plan_relative(plans: &Path, path: &Path, cwd: &Path) -> Option<PathBuf> {
     use std::path::Prefix;
-    // Device namespaces, ADS, and drive-relative/root-relative names
-    // do not name a known ordinary plan file. A junction that resolves
-    // elsewhere must be checked at its actual destination.
     let absolute = path.is_absolute();
-    if path.components().any(|c| match c {
-        Component::Prefix(p) => !absolute || !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
-        Component::RootDir => !absolute,
-        Component::ParentDir => false,
-        Component::Normal(n) => !crate::store_windows_rules::valid_leaf(n),
-        Component::CurDir => false,
-    }) { return None; }
+    // Reject a drive-relative or root-relative name before joining it to cwd.
+    if !absolute && path.components().any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)) {
+        return None;
+    }
     let joined = if absolute { path.to_path_buf() } else { cwd.join(path) };
     if !joined.is_absolute() { return None; }
-    crate::store::resolved(&joined).ok()
+    let mut lexical = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::Prefix(p) if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => return None,
+            Component::Normal(n) if !crate::store_windows_rules::valid_leaf(n) => return None,
+            Component::ParentDir => {
+                // A lexical climb through the already checked plan root or
+                // its ancestors is safe (plans/../plans/file). Never erase
+                // an untrusted child which could itself be a junction.
+                let before = crate::store_windows::preview_local_spelling(&lexical).ok()?;
+                if !plans.starts_with(&before) { return None; }
+                if !lexical.pop() { return None; }
+            }
+            Component::CurDir => {}
+            other => lexical.push(other.as_os_str()),
+        }
+    }
+    let normalized = crate::store_windows::preview_local_spelling(&lexical).ok()?;
+    let relative = normalized.strip_prefix(plans).ok()?;
+    (!relative.as_os_str().is_empty()).then(|| relative.to_path_buf())
+}
+
+#[cfg(windows)]
+fn windows_plan_target(plans: &Path, path: &Path, cwd: &Path) -> bool {
+    // Containment by ordinary local names before any untrusted disk lookup.
+    let Ok(local) = crate::store_windows::preview_local_spelling(plans) else { return false; };
+    let Some(relative) = windows_plan_relative(&local,path,cwd) else { return false; };
+    let Ok((local,root)) = open_windows_plan_root(&local) else { return false; };
+    let mut held = vec![root];
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else { return false; };
+        #[cfg(test)]
+        PLAN_DESCENTS.with(|seen|seen.borrow_mut().push(name.to_owned()));
+        // The same checked-root primitive used by a local page. On Windows
+        // it opens only this one name from a held directory, OPEN_REPARSE /
+        // OBJ_DONT_REPARSE, rejects the tag and checks the actual opened name.
+        match crate::page_preview::open_beneath(held.last().unwrap(),Path::new(name)) {
+            Ok(next) => {
+                let Ok(meta) = next.metadata() else {return false;};
+                if (parts.peek().is_some() && !meta.is_dir()) || (parts.peek().is_none() && !meta.is_file()) {
+                    return false;
+                }
+                held.push(next);
+            }
+            // A genuinely missing ordinary name under the checked held
+            // parent is safe to propose. All remaining names were validated
+            // above; do not look beneath a missing component.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(_) => return false,
+        }
+    }
+    crate::store_windows::preview_root_matches(&local,&held[0])
 }
 
 /// In Plan, Locust's answer to a file-writing tool with no card: allowed inside the plans folder, refused anywhere
@@ -252,12 +324,13 @@ pub fn plan_write_answer(plans: &Path, cwd: &str, tool: &str, input: &Value) -> 
     let target = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str()).filter(|p| !p.is_empty());
     let Some(target) = target else { return Some(refused) };
     #[cfg(not(windows))]
-    let (plans, target) = (resolved(plans, Path::new("/")), resolved(Path::new(target), Path::new(cwd)));
-    #[cfg(windows)]
-    let (Some(plans), Some(target)) = (windows_plan_path(plans, Path::new("")), windows_plan_path(Path::new(target), Path::new(cwd))) else {
-        return Some(refused);
+    let allowed = {
+        let (plans,target) = (resolved(plans, Path::new("/")), resolved(Path::new(target), Path::new(cwd)));
+        target != plans && target.starts_with(&plans)
     };
-    if target != plans && target.starts_with(&plans) {
+    #[cfg(windows)]
+    let allowed = windows_plan_target(plans, Path::new(target), Path::new(cwd));
+    if allowed {
         Some(json!({"behavior": "allow", "updatedInput": input}))
     } else {
         Some(refused)
