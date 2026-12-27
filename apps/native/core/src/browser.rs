@@ -84,7 +84,15 @@ pub struct Round {
     pub top: bool,
     pub bottom: bool,
 }
+/// A rect the app laid out, in the window's own points: Cmd and + makes everything the app lays out this much larger.
+pub fn in_window(rect: [f32; 4], zoom: f32) -> [f32; 4] {
+    if zoom == 1. { rect } else { rect.map(|v| v * zoom) }
+}
 impl Place {
+    /// The same place in the window's own points.
+    pub fn in_window(self, zoom: f32) -> Self {
+        Self { rect: in_window(self.rect, zoom), through: in_window(self.through, zoom), round: Round { radius: self.round.radius * zoom, ..self.round } }
+    }
     /// The part of the window the page shows in, and the whole page measured from that part's top left. None when
     /// nothing of it shows.
     pub fn cut(&self) -> Option<([f32; 4], [f32; 4])> {
@@ -119,6 +127,9 @@ pub struct Host {
     /// Each tab's own place, where several show at once (the pages in a conversation's turns). None: the active tab, in
     /// `rect`.
     pub places: Option<std::collections::HashMap<u64, Place>>,
+    /// How much larger than it was laid out the window shows its contents. `rect` and `places` are as laid out; whoever
+    /// puts a web view in the window multiplies them, once.
+    pub zoom: f32,
     pub error: Option<String>,
     pub workspace: Option<PathBuf>,
     pub data_root: Option<PathBuf>,
@@ -142,6 +153,7 @@ impl Default for Host {
             open: false,
             rect: [0.; 4],
             places: None,
+            zoom: 1.,
             error: None,
             workspace: None,
             data_root: None,

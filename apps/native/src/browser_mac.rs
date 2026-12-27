@@ -447,6 +447,8 @@ struct Page {
     inside: crate::browser_panel::NativeFrame,
     /// The corners it was last cut to.
     round: Option<crate::browser::Round>,
+    /// WebKit's zoom of the page itself, as last set.
+    zoom: f64,
 }
 /// However a page is let go of, what it was seen through goes with it.
 impl Drop for Page {
@@ -677,6 +679,7 @@ fn page(
             frame: in_card.then(|| card::window_onto(mtm, &view)),
             inside: Default::default(),
             round: None,
+            zoom: 1.,
             view,
             delegate,
             mount,
@@ -686,15 +689,15 @@ fn page(
     }
 }
 pub fn sync(shared: &Shared) -> Result<bool, String> {
-    sync_in(shared, &NATIVE, None)
+    sync_in(shared, &NATIVE, None, false)
 }
 /// Only the FileViewer owns this nonpersistent preview surface. The ordinary browser and its tools never see it.
 pub fn sync_file_preview(shared: &Shared, hint: Option<&PointHint>) -> Result<bool, String> {
-    sync_in(shared, &FILE_PREVIEW, hint)
+    sync_in(shared, &FILE_PREVIEW, hint, true)
 }
 /// The pages that run in the open conversation's turns (page_card_ui): each in its own place, none of them the browser's.
 pub fn sync_cards(shared: &Shared) -> Result<bool, String> {
-    sync_in(shared, &CARD_PAGES, None)
+    sync_in(shared, &CARD_PAGES, None, true)
 }
 /// Takes a still picture of the page in card tab `tab`, with WebKit's own `takeSnapshot`, and lands it as number `number`:
 /// in memory only. Called with neither the host nor the views borrowed, in case WebKit answers at once.
@@ -706,7 +709,9 @@ pub(crate) fn picture_card(tab: u64, number: u64, picture: std::sync::Arc<crate:
         if let Some(wake) = &wake { wake(); }
     });
 }
-fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>, hint: Option<&PointHint>) -> Result<bool, String> {
+/// `grows`: the page is part of the window's contents, as Electron's frames in a reply and in the viewer are, so it is
+/// drawn larger with them. The Browser panel's page is a view of its own there, and only its place moves.
+fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Native>>, hint: Option<&PointHint>, grows: bool) -> Result<bool, String> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err("Browser views require the UI thread.".into());
     };
@@ -872,19 +877,22 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
             let parent=unsafe {&*handle.ns_view.as_ptr().cast::<NSView>()};
             let mut h=crate::invariants::lock(shared);
             let mut overlay_page = None;
+            let zoom = h.zoom;
             for (id,p) in &mut n.pages {unsafe {
                 if !h.mount_matches(*id, p.mount.as_deref()) {
                     if let Some(frame) = &p.frame { frame.setHidden(true); }
                     p.view.setHidden(true);
                     continue;
                 }
-                let place=h.places.as_ref().map(|places|places.get(id).copied());
+                let place=h.places.as_ref().map(|places|places.get(id).map(|place|place.in_window(zoom)));
                 let cut=place.map(|place|place.and_then(|place|place.cut()));
                 let here=match &place{Some(place)=>place.is_some(),None=>h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.};
                 let visible=p.ready.get()&&!h.occluded&&h.open&&h.refusal.is_none()&&here;
                 let outer: &NSView = match &p.frame { Some(frame) => frame, None => &p.view };
                 if outer.superview().is_none() { parent.addSubview(outer); over_the_drawing(outer, PAGE_Z); p.layout = Default::default(); }
-                let [x,y,w,height]=match cut{Some(cut)=>cut.map_or([0.;4],|(seen,_)|seen),None=>h.rect};
+                let [x,y,w,height]=match cut{Some(cut)=>cut.map_or([0.;4],|(seen,_)|seen),None=>crate::browser::in_window(h.rect, zoom)};
+                let larger=if grows{f64::from(zoom)}else{1.};
+                if p.zoom!=larger{p.view.setPageZoom(larger);p.zoom=larger;}
                 let y=if parent.isFlipped(){y as f64}else{parent.bounds().size.height-y as f64-height as f64};
                 p.layout.apply([x as f64,y,w.max(0.) as f64,height.max(0.) as f64], |[x,y,w,height]| {
                     outer.setFrame(NSRect::new(NSPoint::new(x,y),NSSize::new(w,height)));
@@ -925,7 +933,7 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                 let _keep_delegate_alive=&p.delegate;
             }}
             if let (Some(paint), Some((id, page))) = (hint, overlay_page) {
-                n.hint.get_or_insert_with(|| floating_hint::Overlay::new(mtm)).show(parent, &page, id, paint);
+                n.hint.get_or_insert_with(|| floating_hint::Overlay::new(mtm)).show(parent, &page, id, &paint.in_window(zoom));
             } else if let Some(overlay) = &n.hint { overlay.hide(); }
         })?;
         Ok(changed)
@@ -995,7 +1003,9 @@ impl PointView for Retained<WKWebView> {
         });
         unsafe {
             let config = WKSnapshotConfiguration::new(mtm);
-            config.setRect(NSRect::new(NSPoint::new(rect.x, rect.y), NSSize::new(rect.width, rect.height)));
+            // The page measures in its own pixels, the picture is cut in the view's points (browser-point.ts:206 `zoomOf`).
+            let zoom = self.pageZoom();
+            config.setRect(NSRect::new(NSPoint::new(rect.x * zoom, rect.y * zoom), NSSize::new(rect.width * zoom, rect.height * zoom)));
             config.setAfterScreenUpdates(true);
             self.takeSnapshotWithConfiguration_completionHandler(Some(&config), &taken);
         }

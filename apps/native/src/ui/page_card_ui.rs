@@ -85,6 +85,7 @@ pub(crate) struct Held {
 
 impl Held {
     /// Picture number `number` has come, or could not be taken. One older than what is here is dropped.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only a Mac takes pictures
     pub(crate) fn land(&self, number: u64, picture: Option<page_still::Picture>) {
         if number <= self.landed() { return; }
         if let Some(page_still::Picture { width, height, rgba }) = picture { self.pixels.set(width, height, rgba); }
@@ -124,6 +125,7 @@ struct Over {
     parts: Vec<[f32; 4]>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Take {
     #[cfg_attr(test, allow(dead_code))]
     tab: u64,
@@ -291,7 +293,7 @@ fn stage_owned(s: &State, key: &str, drawn: Drawn, wait: impl Fn(&str) -> El) ->
             Shown::Running(tab) => s.page_cards.runs(tab),
             Shown::Refused(_) => true,
         });
-        if moved || !settled {
+        if follow_zoom(s, tx) || moved || !settled {
             // The view goes along now; whether it still shows is the poll's to say.
             place(s);
             tx.wake_after(Duration::ZERO);
@@ -514,6 +516,16 @@ fn round(drawn: &Drawn) -> Round {
     Round { radius, top, bottom }
 }
 
+/// The window's contents were made larger or smaller: whether the pages have yet to follow. A picture taken at the other
+/// size shows the page laid out for another width.
+fn follow_zoom(s: &mut State, tx: &Tx) -> bool {
+    let zoom = tx.view_zoom();
+    let Some(host) = &s.page_cards.host else { return false };
+    if std::mem::replace(&mut crate::invariants::lock(host).zoom, zoom) == zoom { return false; }
+    for one in s.page_cards.kept.get_mut() { one.size = [0.0; 2]; }
+    true
+}
+
 /// Puts each running page where its card is now, less what it gives up.
 pub(super) fn place(s: &State) {
     let Some(host) = s.page_cards.host.clone() else { return };
@@ -546,6 +558,7 @@ pub(super) fn place(s: &State) {
 }
 
 /// A page is on its way, or has just failed: only then is it looked at again.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn on_its_way(host: &Host) -> bool {
     host.tabs.iter().any(|t| t.loading || !t.commands.is_empty() || t.failed.is_some())
 }
@@ -658,6 +671,8 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if drawn.is_empty() && s.page_cards.cards.is_empty() && s.page_cards.kept.get_mut().is_empty() {
         return false;
     }
+    // A card whose place in the layout stays the same is told of no new one, but the window shows it elsewhere.
+    if follow_zoom(s, tx) { place(s); }
     s.page_cards.rects.retain(|key, _| drawn.contains_key(key));
     s.page_cards.kept.get_mut().retain(|one| drawn.get(&one.key) == Some(&one.drawn));
     let (mut changed, now) = (false, clock());

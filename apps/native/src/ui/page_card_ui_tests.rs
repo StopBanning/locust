@@ -346,9 +346,56 @@ fn the_window_keeps_the_cards_pages_in_step() {
     let mac = include_str!("../browser_mac.rs");
     // The FileViewer's own surface and rules, in a third place: attached, hidden and disposed of with the others.
     assert_eq!(mac.matches("for host in [&NATIVE, &FILE_PREVIEW, &CARD_PAGES]").count(), 3);
-    assert!(mac.contains("sync_in(shared, &CARD_PAGES, None)"));
+    assert!(mac.contains("sync_in(shared, &CARD_PAGES, None, true)"));
     // Rune's layer is raised over its siblings in a window with frost or glass: a page left at its own height runs unseen.
     assert!(mac.contains("parent.addSubview(outer); over_the_drawing(outer, PAGE_Z);"));
     assert!(mac.contains("const PAGE_Z: f64 = rune::DRAWN_LAYER_Z + 1.0;"));
     assert!(mac.contains("card::view(mtm, &config, shared, id)") && mac.contains("card::window_onto(mtm, &view)"));
+}
+
+// Cmd and +: the page goes along with its card and is told once how much larger everything is; what is kept of where the
+// card is stays as it was laid out.
+#[test]
+fn a_running_page_follows_the_windows_zoom() {
+    let (_t, mut rt) = thread("zoom", &[("index.html", PAGE)]);
+    let kept = |rt: &rune::Runtime<State>| {
+        let host = host(&rt.state);
+        (host.zoom, *host.places.as_ref().unwrap().values().next().expect("its place"))
+    };
+    let (before, small) = kept(&rt);
+    assert_eq!(before, 1.0);
+    rt.update(|_, tx| tx.set_view_zoom(1.25));
+    settle(&mut rt);
+    let (zoom, place) = kept(&rt);
+    assert_eq!(zoom, 1.25);
+    let [x, y, w, _] = page_rect(&rt);
+    // The card's line stays whole on the screen, so it is less than a point of the layout here.
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.3);
+    assert!(near(place.rect, [x, y, w, FRAME_H - 1.0]), "as laid out, in a window with room for less: {place:?}");
+    assert!(place.rect[2] < small.rect[2], "{place:?} {small:?}");
+    // Its place in the window's own points: the card's, as it is drawn.
+    let there = place.in_window(zoom);
+    assert_eq!(there.rect, rt.logical_to_window(place.rect));
+    assert!(there.rect[2] > place.rect[2] * 1.2 && there.through[2] > place.through[2] * 1.2, "{there:?}");
+    assert_eq!(there.round.radius, place.round.radius * 1.25);
+    // A card whose layout does not change is told of no new place: the look after it moves the page.
+    host(&rt.state).zoom = 1.0;
+    let tab = host(&rt.state).active.unwrap();
+    host(&rt.state).places.as_mut().unwrap().remove(&tab);
+    rt.frame(0.05);
+    assert_eq!(kept(&rt), (1.25, place));
+    assert_eq!(running(&rt.state).len(), 1, "it is not started again");
+}
+
+#[test]
+fn every_web_view_is_put_where_the_zoomed_window_shows_it() {
+    // No web view is made in a test, so what is asked of WebKit is read from the source.
+    let mac = include_str!("../browser_mac.rs");
+    assert!(mac.contains("place.in_window(zoom)") && mac.contains("crate::browser::in_window(h.rect, zoom)"));
+    assert!(mac.contains("&paint.in_window(zoom)"));
+    assert!(mac.contains("sync_in(shared, &NATIVE, None, false)") && mac.contains("sync_in(shared, &FILE_PREVIEW, hint, true)"));
+    assert!(mac.contains("p.view.setPageZoom(larger)"));
+    for source in [include_str!("browser_panel.rs"), include_str!("file_view_page.rs")] {
+        assert!(source.contains(".zoom = tx.view_zoom();"));
+    }
 }

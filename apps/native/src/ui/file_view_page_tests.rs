@@ -346,3 +346,19 @@ fn a_page_that_cannot_be_shown_gives_way_to_its_source_and_says_why() {
         assert!(matches!(take_commands(&rt.state)[..], [Command::Load(_)]));
     }
 }
+
+#[test]
+fn the_point_hint_is_as_much_larger_as_the_window_shows_everything() {
+    let hint = PointHint {
+        rect: [100.0, 40.0, 200.0, 24.0], words: "Point at a part".into(), horizontal: 8.0, vertical: 4.0, radius: 6.0, size: 13.0,
+        ink: rune::Color::WHITE, fill: rune::Color::WHITE, edge: rune::Color::WHITE, frosted: true,
+        shadow: Some(rune::Shadow { x: 0.0, y: 2.0, blur: 8.0, spread: 0.0, color: rune::Color::WHITE, inset: false }),
+    };
+    assert_eq!(hint.in_window(1.0), hint);
+    let large = hint.in_window(1.5);
+    assert_eq!(large.rect, [150.0, 60.0, 300.0, 36.0]);
+    assert_eq!((large.horizontal, large.vertical, large.radius, large.size), (12.0, 6.0, 9.0, 19.5));
+    let shadow = large.shadow.unwrap();
+    assert_eq!((shadow.y, shadow.blur), (3.0, 12.0));
+    assert_eq!((large.words, large.frosted), (hint.words, true));
+}
