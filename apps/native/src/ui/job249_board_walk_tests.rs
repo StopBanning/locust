@@ -94,7 +94,14 @@ fn job249_board_ready_done_and_teammate_filter_survive_a_fresh_window(){
     assert!(!has(&rt,"board-column/to-look-at"));
     click(&mut rt,&format!("board-card-{done}"));opened(&mut rt,done);
     assert!(words(&rt,"Done receipt words."));
-    click(&mut rt,"rail-tm_codec");click(&mut rt,"rail-all-theirs");
+    // The fixture is deliberately wide: its actual face is in the sidebar
+    // strip, where pointing opens the common flyout. The compact-only
+    // rail-tm_codec key is not mounted here.
+    let (x,y)=rt.find("teammate-tm_codec").expect("Codec's wide sidebar face");
+    rt.pointer_move(x,y);rt.frame(0.0);
+    pump(&mut rt,"Codec's hover flyout",|s|s.rail_open.as_deref()==Some("tm_codec"));
+    settle(&mut rt);
+    click(&mut rt,"rail-all-theirs");
     assert!(crate::pages::is(&rt.state,crate::pages::Page::Board));
     assert!(words(&rt,"Only Codec's conversations"));card(&rt,ready,"done");
     assert!(!has(&rt,&format!("board-card-{done}")));
@@ -161,7 +168,12 @@ fn job249_board_needs_you_real_allow_and_deny_then_open_its_answer(){
         assert!(decisions[0]["approval"]["asked"].as_str().unwrap().contains("touch forbidden"));
         pump(&mut rt,"ready receipt shown after unseen ending",|s|s.home.to_look_at.contains(&id)&&s.recent.iter().any(|r|r.id==id&&r.state=="completed"));
         settle(&mut rt);card(&rt,&id,"to-look-at");assert!(!has(&rt,&format!("board-allow-{id}")));
-        click(&mut rt,&format!("board-card-{id}"));opened(&mut rt,&id);assert!(words(&rt,"Hello world"));
+        click(&mut rt,&format!("board-card-{id}"));opened(&mut rt,&id);
+        // Opening the pane answers before its held receipt has caught up
+        // with the last write. Await the very same saved answer and the
+        // ordinary pane's own read, not a second send.
+        answered_in_thread(&mut rt,&p,&id,"Hello world");
+        assert!(words(&rt,"Hello world"));
         assert!(!unseen(&p).contains(&id));
     }
 }
