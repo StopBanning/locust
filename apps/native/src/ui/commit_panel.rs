@@ -746,6 +746,35 @@ mod tests {
         assert!(rt.find("commit-header").is_some(), "the actual header offers Commit for the newly dirty folder");
     }
 
+    // CommitChanges.tsx:59–78: a read answers for the folder it was asked about. The person has opened a conversation in
+    // another folder meanwhile: the first folder's files must not offer a Commit there.
+    #[test]
+    fn an_answer_for_the_folder_just_left_never_offers_its_files_in_the_next_one() {
+        let (_temp, store) = crate::org::tests::temp_store();
+        let [left, now] = ["left", "now"].map(|name| {
+            let folder = store.root().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let out = std::process::Command::new("git").current_dir(&folder).args(["init", "-q"]).output().unwrap();
+            assert!(out.status.success(), "fixture git: {}", String::from_utf8_lossy(&out.stderr));
+            folder
+        });
+        std::fs::write(left.join("new.txt"), "a local edit").unwrap();
+        let mut s = State::default();
+        crate::scenes::thread_end_scene(&mut s);
+        s.browser.initialized = true;
+        s.commit.changes = None;
+        let (wake, heard) = std::sync::mpsc::channel();
+        s.commit_read_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        read(&mut s, left.clone());
+        heard.recv_timeout(std::time::Duration::from_secs(30)).expect("the first folder's read finished");
+        s.teammates[s.selected].folder = Some(now.to_string_lossy().into_owned());
+        s.ledger.as_mut().unwrap().header.folder = Some(now.to_string_lossy().into_owned());
+        assert_eq!(root(&s), Some(now), "the conversation on screen is in the other folder");
+        poll(&mut s);
+        assert!(s.commit.changes.is_none(), "the folder left behind answered for this one: {:?}", s.commit.changes);
+        assert!(s.commit_read_job.is_pending() || heard.try_recv().is_ok(), "the folder on screen is asked at once");
+    }
+
     // CommitChanges.tsx `lc-commit__actions`: Commit (`lc-primarybutton`), Commit and push, Open a pull request (`lc-button`).
     #[test]
     fn the_commit_actions_are_buttons_with_electrons_words_in_its_order() {

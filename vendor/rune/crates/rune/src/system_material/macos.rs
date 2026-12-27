@@ -275,7 +275,7 @@ impl Materials {
                     // the layer tree, such as when a hidden window is shown, which would leave
                     // the drawn frame under the material until the next frame. Siblings
                     // composite by zPosition first.
-                    let _: () = msg_send![metal, setZPosition: 1.0f64];
+                    let _: () = msg_send![metal, setZPosition: super::DRAWN_LAYER_Z];
                 }
             }
         }

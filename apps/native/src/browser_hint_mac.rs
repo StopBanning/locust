@@ -65,6 +65,7 @@ impl Overlay {
         if self.attached_to != page_id || unsafe { self.view.superview() }.is_none() {
             self.view.removeFromSuperview();
             parent.addSubview_positioned_relativeTo(&self.view, NSWindowOrderingMode::Above, Some(page));
+            super::over_the_drawing(&self.view, super::HINT_Z);
             self.attached_to = page_id;
         }
         let [x, y, w, h] = paint.rect.map(f64::from);

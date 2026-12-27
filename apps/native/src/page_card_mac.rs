@@ -87,6 +87,16 @@ pub(super) fn window_onto(mtm: MainThreadMarker, view: &WKWebView) -> Retained<N
     frame
 }
 
+/// Cuts the page to its card's corners, which Rune's clip cannot do to a view that lies over it.
+pub(super) fn round(frame: &NSView, round: crate::browser::Round) {
+    let Some(layer) = frame.layer() else { return };
+    // CACornerMask: the two at the least y, then the two at the greatest. A plain NSView counts up from its bottom edge.
+    let corners = if round.bottom { 0b0011usize } else { 0 } | if round.top { 0b1100 } else { 0 };
+    layer.setCornerRadius(round.radius.into());
+    // SAFETY: a CALayer property since macOS 10.13, set on the main thread; the mask is an NSUInteger.
+    let _: () = unsafe { msg_send![&*layer, setMaskedCorners: corners] };
+}
+
 /// A still picture of what `view` shows, once WebKit has painted it; `done` is told either way, and never keeps the view.
 #[cfg_attr(test, allow(dead_code))] // no web view in a test, so no picture is taken
 pub(super) fn picture(view: Option<&WKWebView>, done: impl Fn(Option<Picture>) + 'static) {

@@ -12,7 +12,7 @@
 //! What opens over a page is under its view, so the view gives way there to a still picture of the page, drawn in the
 //! card beneath it (core `page_still`). A picture is kept in memory, the newest one of each card, while its card is drawn.
 use super::*;
-use crate::browser::{Host, Place, Profile, Shared};
+use crate::browser::{Host, Place, Round, Profile, Shared};
 use crate::look::controls::Look;
 use locust_core::page_still::{self, Gives, Still, meets};
 use std::cell::RefCell;
@@ -43,6 +43,11 @@ pub(crate) struct Drawn {
     owner: Owner,
     /// A page a reply holds (ReplyPage.tsx): its own words, written to a folder of its own when it starts.
     html: Option<Arc<str>>,
+}
+
+#[cfg(test)]
+impl Drawn {
+    pub(crate) fn comparison(&self) -> Option<&crate::compare_view::PageOwner> { self.owner.comparison.as_ref() }
 }
 
 /// What stands where a page runs.
@@ -343,8 +348,19 @@ fn page_rect(s: &State, key: &str, owner: &Owner) -> Option<[f32; 4]> {
 }
 
 fn seen(s: &State, key: &str, owner: &Owner) -> Option<[f32; 4]> {
-    let place = Place { rect: page_rect(s, key, owner)?, through: viewport(s, owner) };
+    let place = Place { rect: page_rect(s, key, owner)?, through: viewport(s, owner), ..Default::default() };
     place.cut().map(|(seen, _)| seen)
+}
+
+/// A dialog is open: each is on a scrim over the whole window. The Browser panel's page gives way to them too.
+pub(super) fn dialog_open(s: &State, p: &Palette) -> bool {
+    s.palette_open || s.usage_panel.open || s.keyboard_sheet.open || s.save_record.open || s.import_dialog.open
+        || s.scout.invite_open || s.feedback_dialog.open || s.group_settings.open || s.quit_guard.open
+        || s.people_panel.share_card_open || s.tune_card.is_some() || s.cloud_computer.setup.is_some()
+        || crate::setup_card::layer(s, p).is_some()
+        || crate::home_panel::splash_shown(s)
+        || crate::routines_panel::dialog_layer(s, p).is_some()
+        || crate::people_panel::teammate_dialog(s, p).is_some()
 }
 
 /// What is open over the window, where it lies by `rect_of`. A web view would lie over it, so the pages it meets give way
@@ -352,24 +368,18 @@ fn seen(s: &State, key: &str, owner: &Owner) -> Option<[f32; 4]> {
 /// whose place is not known counts as over all of it.
 fn over(s: &State, rect_of: impl Fn(&str) -> Option<[f32; 4]>) -> Over {
     let p = Palette::new(s.appearance.unwrap_or(true));
-    // The dialogs, each on a scrim over the whole window.
-    let mut over = Over {
-        whole: s.palette_open || s.usage_panel.open || s.keyboard_sheet.open || s.save_record.open || s.import_dialog.open
-            || s.scout.invite_open || s.feedback_dialog.open || s.group_settings.open || s.quit_guard.open
-            || s.people_panel.share_card_open || s.tune_card.is_some()
-            || crate::setup_card::layer(s, &p).is_some()
-            || crate::home_panel::splash_shown(s)
-            || crate::routines_panel::dialog_layer(s, &p).is_some()
-            || crate::people_panel::teammate_dialog(s, &p).is_some(),
-        parts: Vec::new(),
-    };
+    let mut over = Over { whole: dialog_open(s, &p), parts: Vec::new() };
     if over.whole { return over; }
     let sub = s.row_menu.as_ref().and_then(|menu| menu.sub_key());
     let note = crate::voice_panel::mic_notice_key(s);
-    let open: [(bool, &[&str]); 12] = [
+    let room = crate::pages::is(s, crate::pages::Page::Rooms);
+    let task = s.rooms.open_task_menu.as_ref().filter(|_| room).map(|task| format!("room-task-menu-{task}"));
+    let open: [(bool, &[&str]); 17] = [
         // The composer's menus, and the cards over its chips.
         (s.model_menu.is_some(), &["model-picker"]),
-        (s.mode_menu, &["mode-menu"]),
+        (s.mode_menu, &[if crate::compare_view::comparing(s) { "comparison-mode-menu" } else { "mode-menu" }]),
+        (crate::compare_view::pick_place(s).is_some(), &["compare-model-picker"]),
+        (crate::compare_view::comparison_effort_menu(s, &Look::of(&p)).is_some(), &["compare-effort-menu"]),
         // It has no size of its own: its two droplets and their words float off its corner.
         (s.plus_menu, &["plus-attach", "plus-folder", "plus-attach-words", "plus-folder-words"]),
         (s.reference_menu, &["folder-menu"]),
@@ -377,7 +387,11 @@ fn over(s: &State, rect_of: impl Fn(&str) -> Option<[f32; 4]>) -> Over {
         (s.chip_hover && s.model_menu.is_none() && !s.usage_readings.is_empty(), &["model-chip-card"]),
         (crate::runtime_commands_ui::menu(s, &p).is_some(), &["context-ring-menu"]),
         (note.is_some(), &[note.unwrap_or_default()]),
+        // A room's.
+        (room && s.rooms.menu_open, &["room-menu"]),
+        (task.is_some(), &[task.as_deref().unwrap_or_default()]),
         // The window's.
+        (s.find_open && crate::pages::is(s, crate::pages::Page::Conversation), &["find-box"]),
         (s.row_menu.is_some(), &["row-menu"]),
         (sub.is_some(), &[sub.as_deref().unwrap_or_default()]),
         (s.rail_open.is_some(), &["rail-flyout"]),
@@ -489,6 +503,17 @@ fn rests(s: &State, key: &str, card: &Card, now: f64) -> bool {
     pictured && card.still.gives == Gives::All && (card.away.is_some() || card.covered.is_some_and(|since| now - since >= page_still::REST_AFTER))
 }
 
+/// The corners the page's card cuts it to: all of them in a comparison's cell (shell.css:15040-15044), the lower two
+/// under the bar of a page written in a reply (:23131-23137), none in a turn's card, where the page has a line and a foot
+/// below it.
+fn round(drawn: &Drawn) -> Round {
+    let (top, bottom) = (drawn.owner.comparison.is_some(), drawn.owner.comparison.is_some() || drawn.html.is_some());
+    if !bottom { return Round::default(); }
+    // Inside the card's line.
+    let radius = crate::look::controls::Look::new(true).t.px("radius-card") - 1.0;
+    Round { radius, top, bottom }
+}
+
 /// Puts each running page where its card is now, less what it gives up.
 pub(super) fn place(s: &State) {
     let Some(host) = s.page_cards.host.clone() else { return };
@@ -505,7 +530,7 @@ pub(super) fn place(s: &State) {
             Gives::Strip => through(s, &card.drawn.owner),
             Gives::All => [whole[0], whole[1], 0.0, 0.0],
         };
-        Some((tab, Place { rect: page_rect(s, key, &card.drawn.owner)?, through }))
+        Some((tab, Place { rect: page_rect(s, key, &card.drawn.owner)?, through, round: round(&card.drawn) }))
     }).collect();
     crate::invariants::lock(&host).places = Some(places);
     #[cfg(target_os = "macos")]

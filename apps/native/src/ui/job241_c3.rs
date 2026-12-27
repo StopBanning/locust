@@ -230,7 +230,8 @@ fn task20_two_mounted_windows_start_hold_and_stop_only_their_own_turn(){
     // beside the live conversation and ends only that mission.
     activate(&mut b,"send",true);pump(&mut b,"second stop receipt",|rt|words(rt,"Stopped") && !crate::can_stop(&rt.state));
     assert!(record(&p,&second).contains("run.cancelled"));
-    assert!(!locust_core::engine_api::api().running().iter().any(|id|id==&first||id==&second));
+    // The receipt is drawn before the engine's own worker has left its running list.
+    pump(&mut b,"both turns to leave the engine's running list",|_|!locust_core::engine_api::api().running().iter().any(|id|id==&first||id==&second));
 }
 
 fn seed_turn(p:&Profile,id:&str,runtime:&str,workspace:&str,limit:bool){

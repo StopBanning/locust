@@ -486,7 +486,11 @@ mod beater {
         beat_list(&held);
     }
 
+    /// One pass at a time. Two over the same lock could both find it due, and the slower one then puts its own body back
+    /// over a takeover written after the faster one's beat: this lock would never learn that it was lost.
     pub(super) fn beat_list(held: &[Arc<Inner>]) {
+        static PASS: Mutex<()> = Mutex::new(());
+        let _pass = crate::invariants::lock(&PASS);
         for inner in held {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if (inner.seams.now)() - inner.last_beat.load(Ordering::SeqCst) >= BEAT_MS {

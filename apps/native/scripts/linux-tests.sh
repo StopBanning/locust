@@ -74,7 +74,10 @@ trap 'kill "$watcher" 2> /dev/null || true' EXIT
 features=(--features locust-native/tooling)
 # The core's tests first, by themselves: they, the window and the window's tests take about 5 GB each to compile, and all
 # three at once were more than GitHub's machine has (26 Dec: 2.9 GB left, then the machine was gone, with no test run).
+# Then the window by itself, through a test that starts it: beside its own tests it left 1.9 GB, and the machine went
+# again (27 Dec).
 cargo test --workspace "${features[@]}" --no-run --lib
+cargo test --workspace "${features[@]}" --no-run --test parity_harness
 cargo test --workspace "${features[@]}" --no-run
 
 # Every name on the list must still be a test.

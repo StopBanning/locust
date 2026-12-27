@@ -428,6 +428,21 @@ fn comparison_page_cannot_use_an_unrecorded_copy_or_outside_path() {
     assert!(texts(&rt).contains("The page's folder could not be checked."), "{}", texts(&rt));
 }
 
+/// The stage's host refuses such a path too; a column's own answer must not lean on it.
+#[test]
+fn a_columns_page_names_no_way_out_of_its_copy() {
+    let (_temp, _store, rt) = comparison_pages(false, false, (1350.0, 1250.0));
+    let drawn = rt.state.view_memo.drawn_pages();
+    let (_, page) = drawn.iter().next().unwrap();
+    let owner = page.comparison().unwrap();
+    let (path, root) = owner.open_target(&rt.state, "index.html").unwrap();
+    assert_eq!(path, root.join("index.html"));
+    let copy = root.to_string_lossy();
+    for out in ["../index.html".to_owned(), "pages/../../index.html".into(), format!("{copy}/../index.html"), "/index.html".into()] {
+        assert!(owner.open_target(&rt.state, &out).is_err(), "{out}");
+    }
+}
+
 #[test]
 fn comparison_stage_checks_the_durable_slot_after_the_draw() {
     use locust_core::compare::CompareSlotId;
