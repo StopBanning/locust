@@ -612,3 +612,39 @@ fn job250_opencode_guards_are_created_and_their_windows_urls_and_policy_name_the
     }
     f.protected_unchanged();
 }
+
+/// Page preview has its own read capability, not Store's write authority.
+/// Run on a real local NTFS volume with the same mandatory junction helper.
+#[test]
+fn job250_windows_page_reads_only_ordinary_members_of_its_held_folder() {
+    let f=Fixture::new();
+    let folder=f.root.join("sample-work");
+    let site=folder.join("site");
+    fs::create_dir_all(site.join("nested")).unwrap();
+    fs::write(site.join("index.html"),b"<h1>Sample page</h1>").unwrap();
+    fs::write(site.join("nested/index.html"),b"<h1>Nested</h1>").unwrap();
+    fs::write(site.join("color.css"),b"body{}").unwrap();
+    fs::write(folder.join("outside.txt"),b"outside the page").unwrap();
+    fs::write(site.join(".env"),b"made up hidden material").unwrap();
+    junction(&site.join("escape"),&f.electron);
+    fs::hard_link(f.codex.join("kept"),site.join("ordinary.txt")).unwrap();
+    fs::write(site.join("color.css:alternate"),b"not the ordinary stream").unwrap();
+    let mut pages=crate::page_preview::Pages::default();
+    let url=pages.url_for(&site.join("index.html"),Some(&folder)).expect("the chosen local NTFS folder can open its ordinary page");
+    let read=|name:&str|pages.read(&url.replace("index.html",name),Some(&folder));
+    assert_eq!(read("index.html").body,b"<h1>Sample page</h1>");
+    assert_eq!(read("nested/").body,b"<h1>Nested</h1>");
+    assert_eq!(read("COLOR.CSS").body,b"body{}");
+    for name in ["../outside.txt","%2e%2e/outside.txt","escape/kept",".env","ordinary.txt","color.css%3Aalternate"] {
+        let response=read(name);
+        assert_ne!(response.status,200,"{name} would disclose a path other than the ordinary resource");
+        assert!(response.body!=b"Electron stays" && response.body!=b"Codex stays" && response.body!=b"not the ordinary stream");
+    }
+    assert_ne!(pages.read(&url,Some(&f.electron)).status,200,"another workspace is no authority for this host");
+    assert_eq!(pages.stamp(&url),fs::metadata(site.join("index.html")).ok().and_then(|m|m.modified().ok().map(|t|(m.len(),t))));
+    assert!(pages.stamp(&url.replace("index.html","escape/kept")).is_none());
+    drop(pages);
+    fs::remove_file(site.join("ordinary.txt")).unwrap();
+    fs::remove_dir(site.join("escape")).unwrap();
+    f.protected_unchanged();
+}

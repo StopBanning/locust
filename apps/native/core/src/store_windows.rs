@@ -280,6 +280,46 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
     chain.verify()?;
     Ok(chain)
 }
+// Read-only filesystem primitives for a page's separately authorized
+// folder. This is not Store's profile authority: it never takes a Store,
+// never creates, never follows a reparse point, and accepts only a held
+// root or one normal child component. The page layer retains its own
+// capability and verifies its chosen root on every read.
+pub(crate) fn open_preview_root(path: &Path) -> io::Result<File> {
+    let held = walk(path, false, &[], &[])?;
+    held.top().try_clone()
+}
+
+pub(crate) fn open_preview_beneath(root: &File, path: &Path) -> io::Result<File> {
+    let root_id = checked_kind(root, true)?;
+    let mut held = root.try_clone()?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else { return Err(refused()); };
+        if !valid_leaf(name) { return Err(refused()); }
+        let file = open_relative(Some(&held), name, READ_ATTR|READ_DATA|TRAVERSE,
+            SHARE_READ|SHARE_WRITE, FILE_OPEN, OPEN_REPARSE, false)?;
+        let dir = file.metadata()?.is_dir();
+        if parts.peek().is_some() && !dir { return Err(refused()); }
+        let found = checked_kind(&file, dir)?;
+        if found.volume != root_id.volume { return Err(refused()); }
+        // NTFS short aliases can otherwise spell a hidden or secret
+        // resource without naming it. Require the actual opened name;
+        // ordinary case variations remain valid. Never reopen this path.
+        let actual = final_name(&file)?;
+        let actual_name = actual.file_name().and_then(OsStr::to_str).ok_or_else(refused)?;
+        let requested = name.to_str().ok_or_else(refused)?;
+        if ordinal_same(actual_name, requested) != Some(true) { return Err(refused()); }
+        held = file;
+    }
+    Ok(held)
+}
+
+pub(crate) fn preview_root_matches(path: &Path, root: &File) -> bool {
+    let Ok(current) = open_preview_root(path).and_then(|file| checked_kind(&file, true)) else { return false; };
+    checked_kind(root, true).is_ok_and(|held| held == current)
+}
+
 fn path_key(path:&Path)->io::Result<String>{
     let (d,parts)=parse(path)?;
     Ok(format!("{}:/{}",d as char,parts.iter().map(|p|p.to_string_lossy().to_lowercase()).collect::<Vec<_>>().join("/")))
