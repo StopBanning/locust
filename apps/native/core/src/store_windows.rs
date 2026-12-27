@@ -142,6 +142,10 @@ fn final_name(file:&File)->io::Result<PathBuf>{final_name_for(file,0)}
 pub(crate) fn preview_final_path(file:&File)->io::Result<PathBuf>{
     final_name(file)
 }
+pub(crate) fn preview_path_matches(expected:&Path,actual:&Path)->bool{
+    let same=preview_local_spelling(expected).ok().zip(preview_local_spelling(actual).ok());
+    same.as_ref().and_then(|(a,b)|ordinal_same(a.to_str()?,b.to_str()?))==Some(true)
+}
 /// A name already held by a checked caller may have the DOS verbatim
 /// spelling. Convert only the local drive form; never resolve a UNC/device.
 pub(crate) fn preview_local_spelling(actual:&Path)->io::Result<PathBuf>{

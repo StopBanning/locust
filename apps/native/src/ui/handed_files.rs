@@ -201,12 +201,15 @@ fn ask_file_action(s: &mut State, scope: &str, action: FileAction) {
             match action {
                 FileAction::Show(route) => {
                     let (file, roots) = route.resolve(Asked::Show)?;
-                    let real=locust_core::file_authority::checked_regular_file(&file,&roots)
+                    let checked=locust_core::file_authority::rooted_file(&file,&roots)
                         .map_err(|why| match why {
                             locust_core::file_authority::ReadRefusal::Outside|locust_core::file_authority::ReadRefusal::LinkedOut=>LINKED_OUT.to_owned(),
                             _=>CANNOT_REACH.to_owned(),
                         })?;
-                    show(&real).map(|()| None)
+                    // A handed folder can be shown as well as a regular file.
+                    let meta=checked.file.metadata().map_err(|_|CANNOT_REACH.to_owned())?;
+                    if !meta.is_file()&&!meta.is_dir(){return Err(CANNOT_REACH.into());}
+                    show(&checked.path).map(|()| None)
                 }
                 FileAction::ShowViewer(authority) => {
                     let (_, real) = authority.check()?;

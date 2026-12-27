@@ -149,7 +149,6 @@ pub fn rooted_file(path: &Path, roots: &[PathBuf]) -> Result<RootedFile, ReadRef
         }
         held=next;
     }
-    #[cfg(unix)]
     let expected=canonical.join(relative);
     let actual=held_location(&held).map_err(failed_descent)?;
     // POSIX directory descriptors can survive a rename. Check the actual
@@ -158,7 +157,7 @@ pub fn rooted_file(path: &Path, roots: &[PathBuf]) -> Result<RootedFile, ReadRef
     #[cfg(unix)]
     if actual!=expected {return Err(ReadRefusal::LinkedOut);}
     #[cfg(windows)]
-    if !contains(&canonical,&actual){return Err(ReadRefusal::LinkedOut);}
+    if !crate::store_windows::preview_path_matches(&expected,&actual){return Err(ReadRefusal::LinkedOut);}
     Ok(RootedFile{path:actual,file:held})
 }
 #[cfg(not(any(unix,windows)))]

@@ -305,3 +305,15 @@ fn a_handed_file_that_copies_says_copied_on_its_own_button() {
     assert_eq!(help(&rt, "handed-file-copy-r1-0").as_deref(), Some("Copied"), "the pressed file's button says so");
     assert_eq!(help(&rt, "handed-file-copy-r1-1").as_deref(), Some("Copy"), "its neighbour gets no receipt");
 }
+
+#[cfg(unix)]
+#[test]
+fn job250_handed_copy_refuses_a_link_even_when_its_target_is_inside(){
+    let base=Base::new();
+    let own=base.write("project/docs/notes.txt","inside");
+    let root=base.0.join("project");
+    std::os::unix::fs::symlink(root.join("docs"),root.join("alias")).unwrap();
+    assert_eq!(press_copy(Some(&root),&[],"alias/notes.txt").as_deref(),Some(LINKED_OUT_WORDS));
+    assert_eq!(press_copy(Some(&root),&[],"docs/notes.txt"),None);
+    assert_eq!(std::fs::read_to_string(own).unwrap(),"inside");
+}
