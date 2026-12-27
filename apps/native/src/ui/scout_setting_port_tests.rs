@@ -619,7 +619,7 @@ fn job248_scout_change_model_and_choose_different_fixes_teammate_reopen(){
     };
     let (mut rt,_timer,wake)=job248_scout_window_with_view(&store,true);
     setup(&mut rt);
-    assert!(collect_rt_text(&rt).contains("Fixture old model"));
+    assert!(collect_rt_text(&rt).contains("It reads with Fixture Old."));
     job248_scout_choice(&mut rt,"scout-fixes-mate","scout-fixes-mate-tm_other");
     job247_scout_answer(&mut rt,&wake);
     assert_eq!(rt.state.scout.host.as_ref().unwrap().scout.state_checked().unwrap()
@@ -644,8 +644,8 @@ fn job248_scout_change_model_and_choose_different_fixes_teammate_reopen(){
     drop(rt);
     let (mut fresh,_timer,_wake)=job248_scout_window_with_view(&store,true);
     setup(&mut fresh);
-    assert!(collect_rt_text(&fresh).contains("GPT-6 Luna"));
-    assert!(!collect_rt_text(&fresh).contains("Fixture old model"));
+    assert!(collect_rt_text(&fresh).contains("It reads with GPT-6 Luna."));
+    assert!(!collect_rt_text(&fresh).contains("It reads with Fixture Old."));
     assert!(collect_rt_text(&fresh).contains("Fixture alternate"));
     assert_eq!(fresh.state.scout.host.as_ref().unwrap().scout.state_checked().unwrap()
         .settings.fixes.unwrap().teammate_id.as_deref(),Some("tm_other"));
