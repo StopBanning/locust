@@ -865,9 +865,9 @@ fn job249_open_the_routine_copy_uses_the_held_folder_worker_once() {
     assert!(!super::land_copy_open(&mut rt.state));
     assert!(starts.try_recv().is_err());
     release.send(()).unwrap();
-    if !super::land_copy_open(&mut rt.state) {
+    if !rt.update_if(|s, _| super::land_copy_open(s)) {
         wake.recv_timeout(Duration::from_secs(8)).unwrap();
-        assert!(super::land_copy_open(&mut rt.state));
+        assert!(rt.update_if(|s, _| super::land_copy_open(s)));
     }
     rt.frame(0.064);
     assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("The copy could not be opened: made-up desktop refusal"))));

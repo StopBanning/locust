@@ -1024,7 +1024,7 @@ mod tests {
         release.send(()).unwrap();
         let land = |rt: &mut Runtime<State>| {
             loop {
-                if crate::desktop_open_ui::poll(&mut rt.state) { break; }
+                if rt.update_if(|s, _| crate::desktop_open_ui::poll(s)) { break; }
                 wakes.recv_timeout(Duration::from_secs(8)).unwrap();
             }
             rt.frame(0.016);

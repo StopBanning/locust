@@ -226,6 +226,9 @@ fn job249_visible_link_late_refusal_does_not_land_on_a_new_press() {
 fn job249_visible_link_refusal_cannot_follow_a_page_visit_with_the_same_draft() {
     use std::sync::{Arc, Mutex, mpsc};
     let mut s = Box::new(State::default());
+    // Unlike Home, these two actual page visits keep the selected teammate.
+    // Only the visit makes the outstanding answer stale.
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
     let before = crate::conversation_draft_key(&s);
     let visit = s.page_visit;
     let (entered, entries) = mpsc::channel();
@@ -243,7 +246,7 @@ fn job249_visible_link_refusal_cannot_follow_a_page_visit_with_the_same_draft() 
     let url = "https://example.invalid/old-page";
     super::open_web_link_later(&mut s, url);
     assert_eq!(entries.recv_timeout(Duration::from_secs(8)).unwrap(), url);
-    crate::pages::show(&mut s, crate::pages::Page::Home);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     assert_ne!(s.page_visit, visit);
     assert_eq!(crate::conversation_draft_key(&s), before, "only the page visit changed");
     release.send(()).unwrap();
