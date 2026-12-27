@@ -2865,12 +2865,23 @@ pub(super) fn open_copy(s: &mut State, id: &str) {
             let held = engine.host.store();
             let scope = (held.root().to_owned(), held.electron().to_owned());
             if s.data.as_ref().is_none_or(|data| data.root() != scope.0.as_path() || data.electron() != scope.1.as_path()) { return; }
+            #[cfg(test)]
             let open = crate::header_menu::opener_for_press();
+            #[cfg(not(test))]
+            let open: crate::header_menu::FolderOpener = std::sync::Arc::new(|dir| {
+                locust_core::desktop_open::folder_checked(dir, locust_core::desktop_open::Completion::Answer).map_err(|e| e.to_string())
+            });
+            let root = scope.0.clone();
             s.routines.copy_open_root = Some(scope);
-            s.routines.copy_open_job.request((path, open), |(path, open)| {
+            s.routines.copy_open_job.request((path, root, open), |(path, root, open)| {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if !path.is_dir() { return Err("That folder is not there.".into()); }
-                    open(&path)
+                    let actual = path.canonicalize().map_err(|_| "That folder is not there.".to_owned())?;
+                    let root = root.canonicalize().map_err(|_| "That folder is not there.".to_owned())?;
+                    let leaf = path.file_name().ok_or_else(|| "That folder is not there.".to_owned())?;
+                    if !actual.is_dir() || actual != root.join("routine-copies").join(leaf) {
+                        return Err("That folder is not there.".into());
+                    }
+                    open(&actual)
                 })).unwrap_or_else(|_| Err("The file manager could not be opened.".into()));
                 result.map_err(|e| format!("The copy could not be opened: {e}"))
             });

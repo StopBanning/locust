@@ -1809,7 +1809,12 @@ fn reveal_in_folder(s: &mut State, root: Option<&str>, path: &str, scope: &str) 
     {
         let visit = s.page_visit;
         let scope = scope.to_owned();
-        crate::desktop_open_ui::request(s, move || reveal_finished_file(&file), move |s, result| {
+        let root = root.unwrap_or_default().to_owned();
+        let path = path.to_owned();
+        crate::desktop_open_ui::request(s, move || {
+            let current = foot_file(&root, &path).filter(|current| current == &file).ok_or_else(|| UNREACHABLE_FILE.to_owned())?;
+            reveal_finished_file(&current)
+        }, move |s, result| {
             if s.page_visit == visit { s.handed_file_refusal = result.err().map(|err| (scope, err)); }
         });
     }
@@ -1919,7 +1924,7 @@ pub(super) fn reveal_finished_file(file: &Path) -> Result<(), String> {
     #[cfg(test)]
     return Err(file.to_string_lossy().into_owned());
     #[cfg(not(test))]
-    crate::file_menu::reveal_path(file)
+    crate::file_menu::reveal_checked(file)
 }
 
 /// ActivityCard.tsx:945–1013: a named edit with no diff is an informative line, not an empty disclosure. `runtime` is the

@@ -213,7 +213,13 @@ fn show_log(s: &mut State) {
         return;
     }
     let shown = path.clone();
-    crate::desktop_open_ui::request(s, move || crate::file_menu::reveal_path(&path), move |s, result| {
+    let own_root = root.clone();
+    crate::desktop_open_ui::request(s, move || {
+        let actual = path.canonicalize().map_err(|e| e.to_string())?;
+        let root = own_root.canonicalize().map_err(|e| e.to_string())?;
+        if !actual.starts_with(&root) { return Err("Locust could not show that file.".into()); }
+        crate::file_menu::reveal_checked(&actual)
+    }, move |s, result| {
         if result.is_err() && s.data.as_ref().is_some_and(|d| d.root() == root.as_path()) {
             s.settings_panel.error = format!("Error log: {}", shown.display());
         }

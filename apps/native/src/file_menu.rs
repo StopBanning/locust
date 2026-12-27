@@ -198,6 +198,10 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
     locust_core::desktop_open::reveal(path, locust_core::desktop_open::Completion::Answer)
         .map_err(|e| if e.kind() == std::io::ErrorKind::Other { "Locust could not show that file.".into() } else { e.to_string() })
 }
+pub fn reveal_checked(path: &Path) -> Result<(), String> {
+    locust_core::desktop_open::reveal_checked(path, locust_core::desktop_open::Completion::Answer)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::Other { "Locust could not show that file.".into() } else { e.to_string() })
+}
 
 #[cfg(test)]
 #[path = "named_file_tests.rs"]

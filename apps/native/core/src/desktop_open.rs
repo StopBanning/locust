@@ -150,13 +150,29 @@ pub fn folder(path: &Path, completion: Completion) -> io::Result<()> {
     dispatch(Kind::Folder, target.as_os_str(), completion)
 }
 
-pub fn document(path: &Path, completion: Completion) -> io::Result<()> {
-    let target = path_target(Kind::Document, path)?;
-    dispatch(Kind::Document, target.as_os_str(), completion)
-}
-
 pub fn reveal(path: &Path, completion: Completion) -> io::Result<()> {
     let target = path_target(Kind::Reveal, path)?;
+    dispatch(Kind::Reveal, target.as_os_str(), completion)
+}
+
+// A worker that already checked the conversation's file/folder authority must
+// not turn that resolved name into a different canonical target while preparing
+// the OS launch. This is a pathname recheck, not a hostile ancestor CAS.
+fn checked_target(kind: Kind, path: &Path) -> io::Result<PathBuf> {
+    let real = path_target(kind, path)?;
+    if real != path { return Err(io::Error::other("That item changed before it could be opened.")); }
+    Ok(real)
+}
+pub fn folder_checked(path: &Path, completion: Completion) -> io::Result<()> {
+    let target = checked_target(Kind::Folder, path)?;
+    dispatch(Kind::Folder, target.as_os_str(), completion)
+}
+pub fn document_checked(path: &Path, completion: Completion) -> io::Result<()> {
+    let target = checked_target(Kind::Document, path)?;
+    dispatch(Kind::Document, target.as_os_str(), completion)
+}
+pub fn reveal_checked(path: &Path, completion: Completion) -> io::Result<()> {
+    let target = checked_target(Kind::Reveal, path)?;
     dispatch(Kind::Reveal, target.as_os_str(), completion)
 }
 
@@ -196,8 +212,8 @@ fn windows_words(mut out: Vec<u16>) -> io::Result<Vec<u16>> {
                 return Err(refusal());
             }
         }
-        if is_unc { out.drain(..8); out.splice(..0, [u16::from(b'\\'), u16::from(b'\\')]); }
-        else { out.drain(..4); }
+        if is_unc { drop(out.drain(..8)); drop(out.splice(..0, [u16::from(b'\\'), u16::from(b'\\')])); }
+        else { drop(out.drain(..4)); }
     }
     out.push(0);
     Ok(out)
@@ -372,6 +388,12 @@ mod tests {
             std::os::unix::fs::symlink(&script, &safe_alias).unwrap();
             let real = doc.canonicalize().unwrap();
             assert_eq!(command(&planned).unwrap().get_args().collect::<Vec<_>>(), [real.as_os_str()]);
+            assert_eq!(checked_target(Kind::Document, &real).unwrap(), real);
+            let another_doc = f.0.join("other.md");
+            std::fs::write(&another_doc, "made-up").unwrap();
+            std::fs::remove_file(&real).unwrap();
+            std::os::unix::fs::symlink(&another_doc, &real).unwrap();
+            assert!(checked_target(Kind::Document, &real).is_err(), "no second resolution to another document");
 
         }
     }

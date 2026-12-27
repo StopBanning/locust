@@ -5475,8 +5475,14 @@ impl ColumnFiles {
         #[cfg(test)]
         if compare_column_files_tests::capture_reveal(&file) { return; }
         let owner = self.clone();
+        let checked_owner = owner.clone();
+        let path = path.to_owned();
         let key = key.to_owned();
-        crate::desktop_open_ui::request(s, move || crate::file_menu::reveal_path(&file), move |s, result| {
+        crate::desktop_open_ui::request(s, move || {
+            let current = checked_owner.file_at(&root, &path).ok().filter(|current| current == &file)
+                .ok_or_else(|| "Locust could not reach that file.".to_owned())?;
+            crate::file_menu::reveal_checked(&current)
+        }, move |s, result| {
             if owner.active(s) { s.handed_file_refusal = result.err().map(|err| (key, err)); }
         });
     }

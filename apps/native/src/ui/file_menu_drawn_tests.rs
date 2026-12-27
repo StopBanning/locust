@@ -118,3 +118,62 @@ fn is_written_with_the_system_separator_never_a_mix_of_both_on_windows() {
     let mut linux = viewer_open("/work/app/src/signup.ts", "/work/app", "linux", &[]);
     assert_eq!(copied(&mut linux, "Copy path"), "/work/app/src/signup.ts");
 }
+
+#[cfg(unix)]
+#[test]
+fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
+    use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicU64, Ordering}};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Cleanup(PathBuf);
+    use std::path::PathBuf;
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let base = std::env::temp_dir().join(format!("queued-file-open-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _cleanup = Cleanup(base.clone());
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let safe = root.join("original.md");
+    let outside = base.join("outside.md");
+    let alias = root.join("visible.md");
+    std::fs::write(&safe, "inside").unwrap();
+    std::fs::write(&outside, "outside").unwrap();
+    std::os::unix::fs::symlink(&safe, &alias).unwrap();
+    let platform = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+    let mut rt = Box::new(viewer_open(alias.to_str().unwrap(), root.to_str().unwrap(), platform, &[]));
+    let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let seen = opened.clone();
+    crate::reply_inline_file_menu::TEST_INLINE_OPEN.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::new(move |path| { seen.lock().unwrap().push(path.to_owned()); Ok(()) }));
+    });
+    let (woke,wakes) = mpsc::channel();
+    crate::desktop_open_ui::setup(&rt.state, Arc::new(move || { let _ = woke.send(()); }));
+    let (entered, enters) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    crate::desktop_open_ui::request(&mut rt.state, move || {
+        entered.send(()).unwrap(); held.recv().unwrap(); Ok(())
+    }, |_, _| {});
+    enters.recv_timeout(Duration::from_secs(8)).unwrap();
+    // Press the actual mounted default-app menu item; its first check
+    // still sees the valid inside alias, then it queues behind the held job.
+    let key = rt.elements().iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some("Open in the default app"))
+        .and_then(|e| e.key.clone()).expect("default app offered");
+    let (x,y) = rt.find(&key).unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.032);
+    assert!(rt.state.composer_note.is_none());
+    assert!(opened.lock().unwrap().is_empty());
+    // No change to the original inside file. Only retarget the spelling
+    // from the drawn menu while its opener is queued.
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&outside, &alias).unwrap();
+    release.send(()).unwrap();
+    for _ in 0..2 {
+        loop {
+            if crate::desktop_open_ui::poll(&mut rt.state) { break; }
+            wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+        }
+    }
+    assert!(opened.lock().unwrap().is_empty(), "the worker must refuse rather than use either the stale path or the outside target");
+    assert!(rt.state.composer_note.as_deref().is_some_and(|why| why.contains("outside the folders")));
+    assert_eq!(std::fs::read_to_string(&safe).unwrap(), "inside");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
+    crate::reply_inline_file_menu::TEST_INLINE_OPEN.with(|slot| { slot.borrow_mut().take(); });
+}

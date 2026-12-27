@@ -343,11 +343,10 @@ fn open_pull_request_link(s: &mut State, folder: &PathBuf, result: &CommitResult
     }
     s.commit.link_refusal = None;
     #[cfg(test)]
-    {
+    if !crate::desktop_open_ui::has_test_external() {
         s.opened_links.push(url.to_owned());
         return;
     }
-    #[cfg(not(test))]
     {
         let folder = folder.clone();
         let result = result.clone();
