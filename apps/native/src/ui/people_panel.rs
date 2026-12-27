@@ -268,7 +268,7 @@ pub(super) fn teammate_dialog(s: &State, p: &Palette) -> Option<El> {
     teammate_dialog_open(s).then(|| teammate_dialog_layer(s, p))
 }
 
-fn teammate_dialog_open(s: &State) -> bool {
+pub(super) fn teammate_dialog_open(s: &State) -> bool {
     let panel = &s.people_panel;
     let from_home = (crate::pages::is(s, crate::pages::Page::Home) || crate::pages::is(s, crate::pages::Page::Conversation))
         && panel.home_form_visit == Some(s.page_visit);
@@ -554,6 +554,7 @@ fn changed_in_folder(memories: &Value, folder: Option<&str>) -> std::collections
         .collect()
 }
 pub(super) fn edit(s: &mut State, id: Option<&str>) {
+    crate::pet_picks::editor_opened(s);
     s.people_panel.voice_preview.reset();
     s.people_panel.skill_problem = None;
     let mut entry = id.and_then(|id|s.people_panel.team["teammates"].as_array()?.iter().find(|t|t["teammateId"] == id)).cloned().unwrap_or_else(||json!({"teammateId":"","role":"Research & Briefs"}));

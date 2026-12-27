@@ -497,6 +497,7 @@ struct Job243PetFetch {
     asked: Arc<std::sync::Mutex<Vec<String>>>,
     sheet: Vec<u8>,
     held: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>,
+    refuse_sheet: bool,
 }
 impl locust_core::pet_gallery::PetFetch for Job243PetFetch {
     fn get(&self, url: &str) -> Result<locust_core::pet_gallery::PetResponse, ()> {
@@ -525,6 +526,7 @@ impl locust_core::pet_gallery::PetFetch for Job243PetFetch {
                 let (lock, cv) = &**gate;
                 let _released = cv.wait_while(lock.lock().unwrap(), |release| !*release).unwrap();
             }
+            if self.refuse_sheet { return Err(()); }
             self.sheet.clone()
         } else {
             return Err(());
@@ -536,7 +538,7 @@ impl locust_core::pet_gallery::PetFetch for Job243PetFetch {
     }
 }
 #[inline(never)]
-fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>)
+fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>, refuse_sheet: bool)
     -> (Job243PetScratch, locust_core::store::Store, Box<State>, Arc<std::sync::Mutex<Vec<String>>>)
 {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -564,7 +566,7 @@ fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::C
     s.pet_picks.installed=Some(Vec::new());
     let lib=PetLibrary::new(store.root().join("pets"),store.root().join("pets-bundled"),None,None);
     s.pet_picks.gallery=Some(Arc::new(PetGallery::new(lib,store.root().join("pets-cache"),
-        Box::new(Job243PetFetch{asked:asked.clone(),sheet:bytes,held}),Box::new(||1000000))));
+        Box::new(Job243PetFetch{asked:asked.clone(),sheet:bytes,held,refuse_sheet}),Box::new(||1000000))));
     crate::pages::show(&mut s,crate::pages::Page::Team);
     (root,store,s,asked)
 }
@@ -627,7 +629,7 @@ fn job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_
         assert!(out.status.success()&&stdout.contains("1 passed; 0 failed"),"{stdout}{}",String::from_utf8_lossy(&out.stderr));
         return;
     }
-    let (_root,store,mut s,asked)=job243_gallery_fixture(None);
+    let (_root,store,mut s,asked)=job243_gallery_fixture(None,false);
     let _hook=locust_core::native::hooks::install(store.clone(),None);
     let woke=job243_pet_wake(&mut s);
     let mut rt=job243_pet_window(s);
@@ -683,7 +685,7 @@ fn job243_a_download_from_a_cancelled_editor_cannot_wear_the_next_draft() {
         fn drop(&mut self) { *self.0.0.lock().unwrap()=true; self.0.1.notify_all(); }
     }
     let hold=Arc::new((std::sync::Mutex::new(false),std::sync::Condvar::new()));
-    let (_root,store,mut s,_asked)=job243_gallery_fixture(Some(hold.clone()));
+    let (_root,store,mut s,_asked)=job243_gallery_fixture(Some(hold.clone()),false);
     let release=Release(hold);
     let woke=job243_pet_wake(&mut s);
     let mut rt=job243_pet_window(s);
@@ -702,4 +704,32 @@ fn job243_a_download_from_a_cancelled_editor_cannot_wear_the_next_draft() {
     });
     assert!(store.root().join("pets/reaper/spritesheet.webp").is_file(),"the downloaded library pet is still available");
     assert_eq!(rt.state.people_panel.entry["avatar"],next,"a former editor cannot wear its new pet on another draft");
+}
+
+
+// A failed download belongs to the old dialog too: the next draft does not
+// receive a failure notice for a pet it never asked for.
+#[test]
+fn job243_a_refusal_from_a_cancelled_pet_editor_does_not_appear_on_the_next() {
+    struct Release(Arc<(std::sync::Mutex<bool>,std::sync::Condvar)>);
+    impl Drop for Release {
+        fn drop(&mut self) { *self.0.0.lock().unwrap()=true; self.0.1.notify_all(); }
+    }
+    let hold=Arc::new((std::sync::Mutex::new(false),std::sync::Condvar::new()));
+    let (_root,store,mut s,_asked)=job243_gallery_fixture(Some(hold.clone()),true);
+    let release=Release(hold);
+    let woke=job243_pet_wake(&mut s);
+    let mut rt=job243_pet_window(s);
+    job243_pet_press(&mut rt,"team-pet-reaper");
+    assert_eq!(rt.state.pet_picks.adding.as_deref(),Some("reaper"));
+    job243_pet_press(&mut rt,"team-cancel");
+    assert!(!rt.state.people_panel.form_open);
+    job243_pet_press(&mut rt,"team-new");
+    assert!(rt.state.people_panel.form_open);
+    let next=rt.state.people_panel.entry["avatar"].clone();
+    drop(release);
+    job243_pet_until(&mut rt,&woke,"the old refusal",|rt|rt.state.pet_picks.adding.is_none());
+    assert!(!store.root().join("pets/reaper").exists());
+    assert_eq!(rt.state.people_panel.entry["avatar"],next);
+    assert!(rt.find("team-pets-notice").is_none(),"a refusal from the previous dialog is not this draft's notice");
 }
