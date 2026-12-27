@@ -2,6 +2,7 @@
 //! The production window is driven without an external mail app, web browser or OS file picker.
 use super::*;
 use rune::{ElementInfo, Env, Mods, Runtime};
+use std::time::Duration;
 
 fn window(conversation: Option<&str>, suppress: bool) -> Runtime<State> {
     let mut s = State::default();
@@ -378,4 +379,53 @@ fn feedback_button_hands_over_report_words_not_an_address() {
     assert_eq!(pairs.len(), 1);
     assert_eq!(pairs[0].0, "body");
     assert!(pairs[0].1.starts_with(words), "an authored URL is just report text");
+}
+
+#[test]
+fn job249_feedback_held_browser_then_late_refusal_preserves_the_reopened_draft() {
+    use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicUsize, Ordering}};
+    let mut rt = Box::new(window(None, false));
+    paste(&mut rt, "First made-up report.");
+    let (entered, entries) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Arc::new(Mutex::new(held));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::new(move |url| {
+            entered.send(url.starts_with("https://")).unwrap();
+            if count.fetch_add(1, Ordering::SeqCst) == 0 { held.lock().unwrap().recv().unwrap(); }
+            Err("made-up browser refusal".into())
+        }));
+    });
+    let (woke, wakes) = mpsc::channel();
+    crate::desktop_open_ui::setup(&rt.state, Arc::new(move || { let _ = woke.send(()); }));
+    press(&mut rt, "feedback-send");
+    assert!(entries.recv_timeout(Duration::from_secs(8)).unwrap());
+    assert!(rt.state.feedback_dialog.open);
+    assert!(!keyed(&rt, "feedback-send").focusable, "the actual send control is off while activation is held");
+    press(&mut rt, "feedback-send");
+    assert!(entries.try_recv().is_err(), "second press did not start another opener");
+    close(&mut rt.state);
+    open(&mut rt.state, None);
+    paste(&mut rt, "A different made-up report.");
+    release.send(()).unwrap();
+    let land = |rt: &mut Runtime<State>| {
+        loop {
+            if rt.update_if(|s, _| crate::desktop_open_ui::poll(s)) { break; }
+            wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+        }
+        settle(rt);
+    };
+    land(&mut rt);
+    assert!(rt.state.feedback_dialog.open);
+    assert!(rt.state.feedback_dialog.error.is_none());
+    assert_eq!(rt.state.feedback_dialog.description.text, "A different made-up report.");
+    press(&mut rt, "feedback-send");
+    assert!(entries.recv_timeout(Duration::from_secs(8)).unwrap());
+    land(&mut rt);
+    assert_eq!(words(&rt, "feedback-error"), "Your browser could not be opened. What you wrote is still here.");
+    assert_eq!(rt.state.feedback_dialog.description.text, "A different made-up report.");
+    assert!(rt.state.feedback_dialog.open);
+    crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| { slot.borrow_mut().take(); });
 }

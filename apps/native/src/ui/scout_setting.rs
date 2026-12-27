@@ -384,7 +384,7 @@ fn open_away_pr(s: &mut State, repo: &str, url: &str) {
     let Some(url) = locust_core::scout_away::repo_link(repo, Some(url)) else { return };
     let Some((_, number)) = url.rsplit_once("/pull/") else { return };
     if number.parse::<u64>().is_ok_and(|number| number > 0) {
-        crate::published_cards::open_web_link(s, &url);
+        crate::published_cards::open_web_link_later(s, &url);
     }
 }
 

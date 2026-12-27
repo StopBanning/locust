@@ -68,16 +68,7 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 }
 pub(crate) fn password() -> io::Result<String> {
     let mut bytes = [0u8; 24];
-    #[cfg(unix)]
-    {
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    }
-    #[cfg(not(unix))]
-    {
-        return Err(err(
-            "OpenCode's local server needs an operating-system random source on this platform",
-        ));
-    }
+    crate::secure_random::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 #[derive(Clone)]

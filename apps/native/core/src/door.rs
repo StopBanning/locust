@@ -113,7 +113,7 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
 
 pub(crate) fn random_hex(bytes: usize) -> std::io::Result<String> {
     let mut b = vec![0u8; bytes];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    crate::secure_random::fill(&mut b)?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
@@ -568,12 +568,12 @@ impl Door {
             return Err(ANOTHER_DOOR.into());
         }
         let failed = || "The local server could not be enabled. It is still off; no conversation was started.".to_string();
+        let next = random_hex(32).map_err(|_| failed())?;
         std::fs::create_dir_all(&self.dir).map_err(|_| failed())?;
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| failed())?;
         let port = listener.local_addr().map_err(|_| failed())?.port();
         #[cfg(target_os = "linux")]
         let socket = listener.try_clone().map_err(|_| failed())?;
-        let next = random_hex(32).map_err(|_| failed())?;
         let connection = json!({"url": format!("http://127.0.0.1:{port}/tools/call"), "token": next});
         if write_private_with(&self.connection_path(), &connection.to_string(), self.protect_file.as_deref()).is_err() {
             let _ = std::fs::remove_file(self.connection_path());

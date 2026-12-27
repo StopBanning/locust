@@ -13,7 +13,6 @@ use crate::chat_link::{
 use chrono::DateTime;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -47,13 +46,8 @@ fn made_at(id: &str) -> u64 {
     id.parse::<u64>().map(|n| (n >> 22) + 1_420_070_400_000).unwrap_or_else(|_| now_ms())
 }
 
-fn random_8_digits() -> String {
-    let mut b = [0u8; 4];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut b);
-    }
-    let val = u32::from_le_bytes(b) % 100_000_000;
-    format!("{val:08}")
+fn random_8_digits() -> Result<String, String> {
+    crate::secure_random::eight_digits().map_err(|e| e.to_string())
 }
 
 fn discord_rest(
@@ -849,7 +843,7 @@ impl ChatApp for DiscordApp {
     fn code_in(&self, text: &str, _bot: &ChatBot) -> Option<String> {
         pairing_code_in(text)
     }
-    fn fresh_code(&self) -> String {
+    fn fresh_code(&self) -> Result<String, String> {
         random_8_digits()
     }
     fn pairing(&self, _bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {

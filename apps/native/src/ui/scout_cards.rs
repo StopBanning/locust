@@ -791,7 +791,7 @@ pub(super) fn fix_again(s: &mut State, card_id: String) {
 pub(super) fn open_target(s: &mut State, open: ScoutOpen, tx: &mut Tx) {
     match open {
         ScoutOpen::Url { url, .. } => {
-            crate::published_cards::open_web_link(s, &url);
+            crate::published_cards::open_web_link_later(s, &url);
         }
         ScoutOpen::Conversation { mission_id, .. } => {
             if crate::pages::is(s, crate::pages::Page::Home) {

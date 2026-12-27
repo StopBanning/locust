@@ -92,6 +92,17 @@ fn save_with(store: &Store, dir: &Path, name: &str, bytes: &[u8], settle: fn(&fs
                 .unwrap_or(0)
         ))
     );
+    #[cfg(windows)]
+    {
+        return store.write_checked_replacement(dir,name,&tmp,true,|file|{
+            file.write_all(bytes)?;
+            settle(file)?;
+            #[cfg(test)] retention::pause_temporary(dir);
+            Ok(())
+        });
+    }
+    #[cfg(not(windows))]
+    {
     let mut file = store.create_new_file_in(dir, &tmp)?;
     let result = (|| {
         file.write_all(bytes)?;
@@ -103,6 +114,7 @@ fn save_with(store: &Store, dir: &Path, name: &str, bytes: &[u8], settle: fn(&fs
         let _ = fs::remove_file(dir.join(&tmp));
     }
     result
+    }
 }
 fn safe(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let rel = Path::new(relative);

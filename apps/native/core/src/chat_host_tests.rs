@@ -117,8 +117,8 @@ impl ChatApp for StandIn {
     fn code_in(&self, text: &str, bot: &ChatBot) -> Option<String> {
         self.parse(text, bot).filter(|p| p.command == "start" && !p.rest.is_empty()).map(|p| p.rest)
     }
-    fn fresh_code(&self) -> String {
-        format!("code_{}", self.codes.fetch_add(1, Ordering::SeqCst))
+    fn fresh_code(&self) -> Result<String, String> {
+        Ok(format!("code_{}", self.codes.fetch_add(1, Ordering::SeqCst)))
     }
     fn pairing(&self, bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
         (Some(ChatAppLink { url: format!("https://t.me/{}?start={code}", bot.username), until: until.to_owned() }), None)
@@ -1020,7 +1020,7 @@ impl ChatApp for GuardApp {
     fn code_in(&self, text: &str, bot: &ChatBot) -> Option<String> {
         self.parse(text, bot).filter(|p| p.command == "start" && !p.rest.is_empty()).map(|p| p.rest)
     }
-    fn fresh_code(&self) -> String { format!("gcode_{}", self.codes.fetch_add(1, Ordering::SeqCst)) }
+    fn fresh_code(&self) -> Result<String, String> { Ok(format!("gcode_{}", self.codes.fetch_add(1, Ordering::SeqCst))) }
     fn pairing(&self, bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
         (Some(ChatAppLink { url: format!("https://t.me/{}?start={code}", bot.username), until: until.to_owned() }), None)
     }

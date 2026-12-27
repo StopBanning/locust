@@ -193,15 +193,14 @@ fn open(s: &mut State, url: &str) {
         s.github.opened.push(url.to_owned());
         return;
     }
-    #[cfg(target_os = "macos")]
-    open_browser(s, std::process::Command::new("/usr/bin/open").arg(url).spawn());
-    #[cfg(target_os = "linux")]
-    open_browser(s, std::process::Command::new("xdg-open").arg(url).spawn());
+    let visit = s.page_visit;
+    crate::desktop_open_ui::external(s, url.to_owned(), move |s, result| {
+        if s.page_visit == visit { open_browser(s, result.map_err(std::io::Error::other)); }
+    });
 }
 
 // GitHubAccount.tsx:113–120: report a browser launch refusal without changing the account.
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
-fn open_browser(s: &mut State, opened: std::io::Result<std::process::Child>) {
+fn open_browser(s: &mut State, opened: std::io::Result<()>) {
     if opened.is_err() {
         s.github.said = Some("Your browser could not be opened. Nothing on this machine changed.".to_owned());
     }

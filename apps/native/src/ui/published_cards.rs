@@ -34,6 +34,7 @@ fn found_in(body: &str) -> Vec<Published> {
 
 /// Open a reply's web address in the person's browser, or say why not (Electron's openLink).
 pub(super) fn open_web_link(s: &mut State, url: &str) {
+    s.desktop_link_request = s.desktop_link_request.wrapping_add(1);
     s.link_refusal = None;
     if !is_web_link(url) {
         s.link_refusal = Some((url.to_owned(), NOT_OPENED.into()));
@@ -42,14 +43,38 @@ pub(super) fn open_web_link(s: &mut State, url: &str) {
     launch_browser_url(s, url);
 }
 
-/// Open one of the app's own fixed outbound links (Electron's `isOutboundLink` guard).
+/// Open a visible web link whose receipt is drawn by this surface (not the
+/// protected reply/commit handler that consumes its immediate return).
+pub(super) fn open_web_link_later(s: &mut State, url: &str) {
+    launch_visible(s, url, is_web_link(url));
+}
+
+/// Open one of the app's own fixed outbound links (Electron's isOutboundLink guard).
 pub(super) fn open_outbound_link(s: &mut State, url: &str) {
+    launch_visible(s, url, locust_core::published_links::is_outbound_link(url));
+}
+
+fn launch_visible(s: &mut State, url: &str, allowed: bool) {
+    s.desktop_link_request = s.desktop_link_request.wrapping_add(1);
+    let request = s.desktop_link_request;
     s.link_refusal = None;
-    if !locust_core::published_links::is_outbound_link(url) {
+    if !allowed {
         s.link_refusal = Some((url.to_owned(), NOT_OPENED.into()));
         return;
     }
-    launch_browser_url(s, url);
+    #[cfg(test)]
+    if !crate::desktop_open_ui::has_test_external() {
+        s.opened_links.push(url.to_owned());
+        return;
+    }
+    let visit = s.page_visit;
+    let draft = crate::conversation_draft_key(s);
+    let address = url.to_owned();
+    crate::desktop_open_ui::external(s, address.clone(), move |s, answer| {
+        if s.desktop_link_request == request && s.page_visit == visit && crate::conversation_draft_key(s) == draft && answer.is_err() {
+            s.link_refusal = Some((address, NO_BROWSER.into()));
+        }
+    });
 }
 
 fn launch_browser_url(s: &mut State, url: &str) {
@@ -57,10 +82,10 @@ fn launch_browser_url(s: &mut State, url: &str) {
         s.opened_links.push(url.to_owned());
         return;
     }
-    #[cfg(target_os = "macos")]
-    let opened = std::process::Command::new("/usr/bin/open").arg(url).spawn().is_ok();
-    #[cfg(target_os = "linux")]
-    let opened = std::process::Command::new("xdg-open").arg(url).spawn().is_ok();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let opened = locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started).is_ok();
+    // Protected reply/commit call sites take the exact refusal immediately;
+    // Windows activation needs an owned asynchronous receipt before it can open.
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let opened = false;
     if !opened {
@@ -109,7 +134,7 @@ fn card_for_reply(s: &State, l: &crate::look::controls::Look, index: usize, item
         .on_press(move |s: &mut State| {
             // A drawn link belongs to this conversation. Do not open it after navigation but before redraw.
             if crate::conversation_draft_key(s) == context {
-                open_web_link(s, &url);
+                open_web_link_later(s, &url);
             }
         });
 

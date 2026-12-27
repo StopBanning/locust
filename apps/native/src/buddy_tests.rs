@@ -725,7 +725,7 @@ fn a_header_token_the_listener_could_never_match_counts_as_none() {
     }
     // Control: 64 lowercase hex characters, the shape `new_token` makes and `bearer` accepts, are kept.
     assert_eq!(with(&good), Some(good.clone()));
-    assert_eq!(with(&new_token()).map(|t| t.len()), Some(64));
+    assert_eq!(with(&new_token().unwrap()).map(|t| t.len()), Some(64));
     // A missing file is no token, the same as a bad one.
     std::fs::remove_file(&paths.header_file).unwrap();
     assert_eq!(token_in_header_file(&paths.header_file), None);

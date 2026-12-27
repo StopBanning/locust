@@ -2247,9 +2247,8 @@ pub fn is_nobody(teammate: &Teammate) -> bool {
 
 /// A random version-4 UUID from the OS's random source: what Copilot accepts for `--session-id`.
 pub fn uuid_v4() -> io::Result<String> {
-    use std::io::Read;
     let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    crate::secure_random::fill(&mut b)?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -4652,6 +4651,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         }
     } else if runtime_name == "codex" {
         crate::auto_compact::codex_flag(&mut command, auto_compact);
+    }
+    if runtime_name=="copilot" && let Some(why)=crate::runtime::copilot::command_length_refusal(&command) {
+        return Err(why);
     }
     let args: Vec<String> = command
         .get_args()

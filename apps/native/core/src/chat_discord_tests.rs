@@ -164,6 +164,7 @@ struct FakeDiscordServer {
     seq: AtomicU64,
     next_id: AtomicU64,
     active_ws: Mutex<Option<Arc<dyn WsCallbacks>>>,
+    http_calls: AtomicU64,
     interaction_by_token: Mutex<HashMap<String, (String, u64, String)>>,
 }
 
@@ -185,6 +186,7 @@ impl FakeDiscordServer {
             seq: AtomicU64::new(1),
             next_id: AtomicU64::new(1),
             active_ws: Mutex::new(None),
+            http_calls: AtomicU64::new(0),
             interaction_by_token: Mutex::new(HashMap::new()),
         })
     }
@@ -280,6 +282,7 @@ impl FakeDiscordServer {
 
 impl HttpClient for FakeDiscordServer {
     fn send(&self, req: HttpRequest) -> Result<HttpResponse, String> {
+        self.http_calls.fetch_add(1, Ordering::SeqCst);
         let auth_ok = req
             .headers
             .iter()
@@ -1192,4 +1195,47 @@ fn discord_reconnects_when_a_connection_closes_before_it_is_handed_back() {
     callbacks.on_message(discord_guard_message(2, "after the lost one"));
     assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after the lost one");
     transport.stop();
+}
+
+
+#[test]
+fn job249_c0_discord_entropy_refuses_before_transport_or_save_and_keeps_old_code() {
+    let h = Harness::new(vec![ada(), wren()], 30_000);
+    let refused = crate::secure_random::failing(||
+        h.link.set_token(TokenInput::Single(h.dc.token.clone())));
+    assert_eq!(refused.message.as_deref(), Some("Locust could not make a new pairing code. Nothing changed."));
+    assert!(refused.bot.is_none() && refused.code.is_none() && !refused.connected);
+    assert!(!h.dir.join(DISCORD_FILE).exists());
+    assert!(h.dc.active_ws.lock().unwrap().is_none());
+    assert_eq!(h.dc.http_calls.load(Ordering::SeqCst), 0);
+
+    let good = h.link.set_token(TokenInput::Single(h.dc.token.clone()));
+    let code = good.code.unwrap().code;
+    wait_until(|| h.link.settings().connected, "connected");
+    let before = std::fs::read(h.dir.join(DISCORD_FILE)).unwrap();
+    let refused = crate::secure_random::failing(|| h.link.new_link());
+    assert_eq!(refused.message.as_deref(), Some("Locust could not make a new pairing code. Nothing changed."));
+    assert_eq!(refused.code.unwrap().code, code);
+    assert_eq!(h.link.settings().code.unwrap().code, code);
+    assert_eq!(std::fs::read(h.dir.join(DISCORD_FILE)).unwrap(), before);
+    assert!(h.link.settings().connected);
+
+    // Deliver via the ordinary message handler synchronously (the entropy
+    // failure is deliberately thread-local, not propagated to Gateway threads).
+    let incoming = |id: usize, text: &str| crate::chat_link::ChatIncoming {
+        from: STRANGER_ID.into(), bot: false, place: STRANGER_CHANNEL.into(),
+        direct: true, id: format!("entropy-{id}"), text: Some(text.into()), sent_at: now_ms(),
+        reply_to: None, answer_to: None, name: None, username: None, command: None, respond: None,
+    };
+    let wrong = if code == "00000000" { "11111111" } else { "00000000" };
+    for i in 0..crate::chat_link::WRONG_CODES - 1 {
+        h.link.handle_message(incoming(i, wrong));
+    }
+    crate::secure_random::failing(|| h.link.handle_message(incoming(crate::chat_link::WRONG_CODES - 1, wrong)));
+    assert!(h.link.settings().code.is_none());
+    assert_eq!(h.link.settings().message.as_deref(),
+        Some("Locust could not make a new pairing code. Ask for a new code in Locust."));
+    h.link.handle_message(incoming(crate::chat_link::WRONG_CODES, &code));
+    assert!(h.link.settings().chat.is_none(), "a code exhausted by guesses cannot pair after entropy fails");
+    assert!(h.link.new_link().code.is_some(), "a deliberate fresh request can recover after entropy returns");
 }

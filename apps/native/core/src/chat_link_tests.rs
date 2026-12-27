@@ -176,9 +176,9 @@ impl ChatApp for FakeApp {
         let p = self.parse(text, bot)?;
         if p.command == "start" && !p.rest.is_empty() { Some(p.rest) } else { None }
     }
-    fn fresh_code(&self) -> String {
+    fn fresh_code(&self) -> Result<String, String> {
         let n = self.code_seq.fetch_add(1, Ordering::SeqCst);
-        format!("code_{n}")
+        Ok(format!("code_{n}"))
     }
     fn pairing(&self, bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
         (Some(ChatAppLink { url: format!("https://t.me/{}?start={code}", bot.username), until: until.to_owned() }), None)
@@ -1112,4 +1112,32 @@ fn wrong_code_cooldown_is_not_forgotten_early_within_sixty_seconds() {
     h.clock.store(after, Ordering::SeqCst);
     h.link.handle_message(incoming("stranger", "place_busy", "w_3", Some("/start wrong"), after));
     assert_eq!(replies_for_busy(), 2);
+}
+
+
+#[test]
+fn job249_c0_card_entropy_failure_never_posts_or_claims_and_can_recover() {
+    let h = make_harness("card-no-entropy", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "entropy-command", Some("/ada check"), now));
+    let req = approval_request("appr_entropy", "m_1");
+    h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+    let path = h.dir.join("fake-chat.json");
+    let before = std::fs::read(&path).unwrap();
+    let sent = || h.app.transport.sent.lock().unwrap().iter()
+        .filter(|m| m.text.contains("needs your approval")).count();
+
+    crate::secure_random::failing(|| h.link.card_raised(&req, Some("Ada")));
+    assert_eq!(sent(), 0);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "no durable post claim without a button key");
+    assert_eq!(h.link.settings().message.as_deref(),
+        Some("Locust could not make a secure key for this card. It was not sent."));
+    h.link.card_raised(&req, Some("Ada"));
+    assert_eq!(sent(), 1, "a definite no-post must remain eligible for a later event");
+    h.link.card_raised(&req, Some("Ada"));
+    assert_eq!(sent(), 1, "normal durable once-only guard remains");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["cards"].as_array().unwrap().iter()
+        .filter(|c| c["approvalId"] == "appr_entropy").count(), 1);
 }

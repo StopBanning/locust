@@ -179,6 +179,7 @@ mod desk_snapshot_tests;
 pub mod disk_observation;
 pub mod cli_client;
 pub mod cli_sessions;
+pub mod desktop_open;
 pub mod door;
 pub mod door_cloud;
 pub mod door_tools;
@@ -339,6 +340,12 @@ pub mod skills;
 pub mod spend;
 pub mod stop_press;
 pub mod store;
+#[cfg(windows)]
+pub(crate) mod store_windows;
+#[cfg(any(windows,test))]
+mod store_windows_rules;
+#[cfg(all(test, windows))]
+mod store_windows_tests;
 mod shared_write;
 #[cfg(test)]
 mod shared_write_tests;
@@ -703,3 +710,5 @@ mod status_folded_effort_sweep_tests;
 
 #[cfg(test)]
 mod network_inventory_tests;
+
+pub mod secure_random;

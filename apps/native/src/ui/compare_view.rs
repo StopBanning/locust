@@ -5503,7 +5503,17 @@ impl ColumnFiles {
         };
         #[cfg(test)]
         if compare_column_files_tests::capture_reveal(&file) { return; }
-        s.handed_file_refusal = crate::file_menu::reveal_path(&file).err().map(|err| (key.to_owned(), err));
+        let owner = self.clone();
+        let checked_owner = owner.clone();
+        let path = path.to_owned();
+        let key = key.to_owned();
+        crate::desktop_open_ui::request(s, move || {
+            let current = checked_owner.file_at(&root, &path).ok().filter(|current| current == &file)
+                .ok_or_else(|| "Locust could not reach that file.".to_owned())?;
+            crate::file_menu::reveal_checked(&current)
+        }, move |s, result| {
+            if owner.active(s) { s.handed_file_refusal = result.err().map(|err| (key, err)); }
+        });
     }
 }
 
@@ -5692,7 +5702,7 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
                             .link_image(move |url| names_files.then(|| crate::reply_actions::file_label_icon(url, dark)).flatten())
                             .on_link(|s: &mut State, url| {
                                 if url.starts_with("https://") || url.starts_with("http://") {
-                                    crate::published_cards::open_web_link(s, url);
+                                    crate::published_cards::open_web_link_later(s, url);
                                 }
                             })
                             .link_help(crate::markdown_prep::link_host)

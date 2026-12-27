@@ -516,6 +516,15 @@ fn write_groups(store: &Store, listed: &ListedGroups, base: Option<&Value>) -> R
         "{name}.{}.tmp",
         crate::native::uuid_v4().map_err(|e| e.to_string())?
     );
+    #[cfg(windows)]
+    {
+        return store.write_checked_replacement(dir,name,&tmp,true,|file|{
+            file.write_all(body.as_bytes())?;
+            file.sync_all()
+        }).map_err(|e|e.to_string());
+    }
+    #[cfg(not(windows))]
+    {
     let mut file = store.create_new_file_in(dir, &tmp).map_err(|e| e.to_string())?;
     let res = (|| {
         file.write_all(body.as_bytes())?;
@@ -527,6 +536,7 @@ fn write_groups(store: &Store, listed: &ListedGroups, base: Option<&Value>) -> R
         let _ = std::fs::remove_file(dir.join(tmp));
     }
     res.map_err(|e| e.to_string())
+    }
 }
 
 fn with_leave(

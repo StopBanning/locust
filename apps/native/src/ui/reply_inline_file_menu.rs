@@ -209,6 +209,13 @@ fn local_file(request: &Request) -> Option<PathBuf> {
     (real.is_file() && file_menu::inside_on_disk(&real, &roots)).then_some(real)
 }
 
+#[cfg(test)]
+type TestInlineOpen = std::sync::Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_INLINE_OPEN: std::cell::RefCell<Option<TestInlineOpen>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> bool {
     let Some(action) = action.strip_prefix("inline-file:") else { return false };
     let Some(request) = Request::unpack(packed) else { return true };
@@ -240,8 +247,28 @@ pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> boo
             tx.focus_key("composer");
             return true;
         }
-        "reveal" => file_menu::reveal_path(&real),
-        "default" => open_document(&request.path, &real),
+        "reveal" | "default" => {
+            let show = action == "reveal";
+            let expected = request.owner.clone();
+            #[cfg(test)]
+            let fake = TEST_INLINE_OPEN.with(|slot| slot.borrow().clone());
+            crate::desktop_open_ui::request(s, move || {
+                // The menu was drawn and first checked earlier. Resolve under
+                // the exact same captured root again on the opener worker.
+                let current = local_file(&request).filter(|current| current == &real)
+                    .ok_or_else(|| "That file is outside the folders your teammates work in, so Locust will not open it.".to_owned())?;
+                #[cfg(test)]
+                if let Some(fake) = fake { return fake(&current); }
+                if show { file_menu::reveal_checked(&current) } else { open_document(&request.path, &current) }
+            }, move |s, result| {
+                let current = if let Some(activity) = &expected.activity { activity_current(s, activity) }
+                    else if expected.changes { changes_owner(s) } else if expected.viewer.is_some() { viewer_owner(s) } else { owner(s) };
+                if current.as_ref() == Some(&expected) {
+                    if let Err(why) = result { s.composer_note = Some(why); }
+                }
+            });
+            return true;
+        },
         "vscode" | "cursor" => {
             locust_core::installed_editors::installed_editors().iter().find(|e| e.id.as_str() == action)
                 .ok_or_else(|| "That editor is not on PATH.".to_owned())
@@ -259,21 +286,8 @@ fn open_document(displayed: &str, path: &Path) -> Result<(), String> {
     if !file_menu::default_app_may_open(displayed) || !file_menu::default_app_may_open(&path.to_string_lossy()) {
         return Err("Locust opens only documents, pictures, sound and video in the default app, never a file it could run. Open this one in an editor.".into());
     }
-    #[cfg(target_os = "macos")]
-    let program = "/usr/bin/open";
-    #[cfg(target_os = "linux")]
-    let program = "xdg-open";
-    #[cfg(target_os = "windows")]
-    let program = "explorer.exe";
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    return Err("Locust could not open that file.".into());
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    {
-        let mut command = std::process::Command::new(program);
-        command.arg(path);
-        crate::runtime::process::own_group(&mut command);
-        command.spawn().map(|_| ()).map_err(|error| error.to_string())
-    }
+    locust_core::desktop_open::document_checked(path, locust_core::desktop_open::Completion::Started)
+        .map_err(|e| e.to_string())
 }
 
 pub(super) fn spans(inl: &rune_kit::markdown::Inline) -> Vec<(usize, usize, String)> {

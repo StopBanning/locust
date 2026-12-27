@@ -850,3 +850,22 @@ fn the_routines_panel_syncs_its_links_through_the_sync_that_notes_a_failure() {
     assert!(panel.contains("host.hooks().sync_or_note(host.store().root());"));
     assert!(!panel.contains("hooks.sync();") && !panel.contains("hooks().sync();"), "a sync whose failure is dropped");
 }
+
+#[test]
+fn job249_c0_routine_link_entropy_failure_does_not_register_or_write() {
+    let f = Fixture::new(&["Summarize the event."]);
+    let err = crate::secure_random::failing(|| f.hooks.state(&f.routine_id, true)).unwrap_err();
+    assert_eq!(err, crate::secure_random::UNAVAILABLE);
+    assert!(f.relay.hashes.lock().unwrap().is_empty());
+    assert!(f.protection.lock().unwrap().is_empty());
+    assert!(!f.hooks_file.exists());
+
+    let old = f.hooks.state(&f.routine_id, true).unwrap().url.unwrap();
+    let before = std::fs::read(&f.hooks_file).unwrap();
+    let hashes = f.relay.hashes.lock().unwrap().clone();
+    let err = crate::secure_random::failing(|| f.hooks.state(&f.routine_id, true)).unwrap_err();
+    assert_eq!(err, crate::secure_random::UNAVAILABLE);
+    assert_eq!(*f.relay.hashes.lock().unwrap(), hashes);
+    assert_eq!(std::fs::read(&f.hooks_file).unwrap(), before);
+    assert_eq!(f.hooks.state(&f.routine_id, false).unwrap().url.as_deref(), Some(old.as_str()));
+}

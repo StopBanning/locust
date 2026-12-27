@@ -232,8 +232,82 @@ impl Installer {
     }
 }
 
-/// npm on this machine, spawned with no shell (the PATH Locust adopted at launch finds it), its lines handed over as
-/// they arrive. Refuses an argument shaped like shell syntax; the one line that is, a maker's own, is known whole.
+/// The Windows install shell receives only the already checked install tokens;
+/// its launcher path is the locators' absolute file, not another shell token.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+struct WindowsNpmPlan {
+    file: String,
+    args: Vec<String>,
+    verbatim: bool,
+}
+
+#[cfg(any(windows, test))]
+fn windows_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with(r"\\")
+        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+}
+
+#[cfg(any(windows, test))]
+fn windows_npm_plan(launcher: &str, args: &[String], system_root: &str) -> Result<WindowsNpmPlan, String> {
+    if let Some(bad) = args.iter().find(|arg| !safe_to_spawn(arg)) {
+        return Err(format!("Locust would not run this install: {bad:?} contains characters a shell reads as syntax."));
+    }
+    let lower = launcher.to_ascii_lowercase();
+    if !windows_absolute(launcher) || launcher.contains(['"', '\r', '\n', '\0']) {
+        return Err("Locust could not find npm at an absolute path.".into());
+    }
+    if lower.ends_with(".exe") || lower.ends_with(".com") {
+        return Ok(WindowsNpmPlan { file: launcher.to_owned(), args: args.to_vec(), verbatim: false });
+    }
+    // A percent expression is expanded even between cmd quotes. The path
+    // need not pass the package-token regexp, but it must not be evaluable.
+    if !lower.ends_with(".cmd") || launcher.contains(['%', '!']) || !windows_absolute(system_root) {
+        return Err("Locust could not start npm safely through its Windows command launcher.".into());
+    }
+    let shell = format!("{}\\System32\\cmd.exe", system_root.trim_end_matches(['\\', '/']));
+    // /s strips the outer quotes; the inner pair protects the discovered
+    // filename (including spaces). /d skips AutoRun, /v:off disables
+    // delayed expansion. The joined argv consists only of SAFE_ARGUMENT.
+    let line = format!("/d /v:off /s /c \"\"{launcher}\" {}\"", args.join(" "));
+    Ok(WindowsNpmPlan { file: shell, args: vec![line], verbatim: true })
+}
+
+#[cfg(windows)]
+fn windows_npm_command(plan: &WindowsNpmPlan) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut child = std::process::Command::new(&plan.file);
+    child.creation_flags(0x0800_0000); // CREATE_NO_WINDOW (Electron windowsHide)
+    if plan.verbatim {
+        for arg in &plan.args { child.raw_arg(arg); }
+    } else {
+        child.args(&plan.args);
+    }
+    child
+}
+
+fn install_process(command: &str, args: &[String]) -> Result<std::process::Command, String> {
+    #[cfg(windows)]
+    if command == "npm" {
+        // PATH only: the ordinary beyond-PATH npm-prefix fallback itself
+        // asks npm, and must not be called merely to locate npm.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let found = crate::runtime::discovery::find_beyond_path("npm", &path, || None)
+            .map_err(|e| e.to_string())?;
+        let launcher = found.to_str().ok_or("Locust could not read npm's path.")?;
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let plan = windows_npm_plan(launcher, args, &root)?;
+        return Ok(windows_npm_command(&plan));
+    }
+    let mut child = std::process::Command::new(command);
+    child.args(args);
+    Ok(child)
+}
+
+/// npm on this machine, its lines handed over as they arrive. Direct on
+/// Unix; on Windows a discovered npm.cmd needs the checked command launcher.
+/// Refuses an argument shaped like shell syntax; a maker's own is known whole.
 pub struct Npm;
 
 impl Run for Npm {
@@ -247,9 +321,11 @@ impl Run for Npm {
         if cfg!(test) {
             return (None, "no install runs in a test".into());
         }
-        let child = std::process::Command::new(command)
-            .args(args)
-            .stdin(std::process::Stdio::null())
+        let mut process = match install_process(command, args) {
+            Ok(process) => process,
+            Err(why) => return (None, why),
+        };
+        let child = process.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn();

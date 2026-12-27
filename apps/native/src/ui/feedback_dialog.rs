@@ -109,17 +109,8 @@ fn current(s: &State, generation: u64) -> bool {
 }
 
 pub(super) fn open_external(url: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    let cmd = ("open", vec![url]);
-    #[cfg(target_os = "windows")]
-    let cmd = ("cmd", vec!["/c", "start", "", url]);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let cmd = ("xdg-open", vec![url]);
-    std::process::Command::new(cmd.0)
-        .args(&cmd.1)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("{e}"))
+    locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started)
+        .map_err(|e| e.to_string())
 }
 
 fn downloads_dir() -> Option<PathBuf> {
@@ -137,13 +128,19 @@ pub(super) fn send_issue(s: &mut State) {
     s.feedback_dialog.error = None;
     s.feedback_dialog.last_sent = Some(FeedbackSent::Issue(url.clone()));
     if !s.feedback_dialog.suppress_os_open {
-        if let Err(_) = open_external(&url) {
-            s.feedback_dialog.error =
-                Some("Your browser could not be opened. What you wrote is still here.".into());
-            return;
-        }
-        s.feedback_dialog.open = false;
+        start_external(s, url, "Your browser could not be opened. What you wrote is still here.");
     }
+}
+
+fn start_external(s: &mut State, url: String, failure: &'static str) {
+    let generation = s.feedback_dialog.generation;
+    s.feedback_dialog.saving = true;
+    crate::desktop_open_ui::external(s, url, move |s, result| {
+        if !current(s, generation) { return; }
+        s.feedback_dialog.saving = false;
+        if result.is_err() { s.feedback_dialog.error = Some(failure.into()); }
+        else { s.feedback_dialog.open = false; }
+    });
 }
 
 pub(super) fn send_email(s: &mut State) {
@@ -154,12 +151,7 @@ pub(super) fn send_email(s: &mut State) {
     s.feedback_dialog.error = None;
     s.feedback_dialog.last_sent = Some(FeedbackSent::Email(url.clone()));
     if !s.feedback_dialog.suppress_os_open {
-        if let Err(_) = open_external(&url) {
-            s.feedback_dialog.error =
-                Some("Your mail app could not be opened. What you wrote is still here.".into());
-            return;
-        }
-        s.feedback_dialog.open = false;
+        start_external(s, url, "Your mail app could not be opened. What you wrote is still here.");
     }
 }
 
@@ -220,9 +212,18 @@ fn show_log(s: &mut State) {
     if s.feedback_dialog.suppress_os_open {
         return;
     }
-    if crate::file_menu::reveal_path(&path).is_err() {
-        s.settings_panel.error = format!("Error log: {}", path.display());
-    }
+    let shown = path.clone();
+    let own_root = root.clone();
+    crate::desktop_open_ui::request(s, move || {
+        let actual = path.canonicalize().map_err(|e| e.to_string())?;
+        let root = own_root.canonicalize().map_err(|e| e.to_string())?;
+        if !actual.starts_with(&root) { return Err("Locust could not show that file.".into()); }
+        crate::file_menu::reveal_checked(&actual)
+    }, move |s, result| {
+        if result.is_err() && s.data.as_ref().is_some_and(|d| d.root() == root.as_path()) {
+            s.settings_panel.error = format!("Error log: {}", shown.display());
+        }
+    });
 }
 
 /// status.ts:677–687. Contents never have to be read to report the log's size.

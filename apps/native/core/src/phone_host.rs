@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -92,9 +92,7 @@ pub fn base64url_no_pad(bytes: &[u8]) -> String {
 
 pub fn generate_pairing_key() -> Result<PairingKey, String> {
     let mut bytes = [0u8; 24];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|e| format!("Could not generate pairing key: {e}"))?;
+    crate::secure_random::fill(&mut bytes).map_err(|e| format!("Could not generate pairing key: {e}"))?;
     Ok(PairingKey(base64url_no_pad(&bytes)))
 }
 

@@ -985,3 +985,25 @@ fn job225_this_address_expires_even_between_global_sweeps() {
     assert_eq!(handler.wrong.lock().unwrap().swept_at, swept);
     assert!(!handler.wrong.lock().unwrap().by_address.contains_key("192.168.1.50"));
 }
+
+#[test]
+fn job249_c0_phone_entropy_failure_neither_binds_nor_keeps_a_key() {
+    let (dir, host, _, secrets, listener, _) = harness();
+    let off = crate::secure_random::failing(|| host.set_enabled(true));
+    assert!(!off.enabled);
+    assert!(off.url.is_none());
+    assert_eq!(off.message.as_deref(), Some("Locust could not open its page on your network. It is still off."));
+    assert_eq!(listener.bind_count.load(Ordering::Relaxed), 0);
+    assert!(secrets.sealed.lock().unwrap().is_empty());
+    assert!(!dir.0.join(PHONE_FILE).exists());
+
+    let on = host.set_enabled(true);
+    assert!(on.enabled);
+    let before = std::fs::read(dir.0.join(PHONE_FILE)).unwrap();
+    let failed = crate::secure_random::failing(|| host.forget());
+    assert_eq!(failed.message.as_deref(), Some("The new code could not be saved. The old one still works."));
+    assert_eq!(failed.url, on.url);
+    assert_eq!(std::fs::read(dir.0.join(PHONE_FILE)).unwrap(), before);
+    assert_eq!(secrets.sealed.lock().unwrap().len(), 1);
+    host.dispose();
+}

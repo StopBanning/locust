@@ -1023,7 +1023,7 @@ fn add_hooks(restart: Option<&RestartListener>, port: u16, paths: &SetupPaths, n
     }
     hook_setup::header_file_is_usable(&paths.header_file)?;
     let earlier = std::fs::read_to_string(&paths.header_file).ok();
-    let token = new_token();
+    let token = new_token()?;
     write_owner_only(&paths.header_file, &hook_setup::header_file_text(&token)).map_err(|error| format!("The buddy could not write its header file: {error}. Nothing was changed."))?;
     if let Some(restart) = restart
         && let Err(error) = restart(&token)
@@ -1330,8 +1330,8 @@ pub fn token_in_header_file(header_file: &Path) -> Option<String> {
 }
 
 /// The listener's token: the header file's, so hooks already set up reach this buddy; else a new one, kept in memory.
-fn listener_token(header_file: &Path) -> String {
-    token_in_header_file(header_file).unwrap_or_else(new_token)
+fn listener_token(header_file: &Path) -> Result<String, String> {
+    token_in_header_file(header_file).map_or_else(new_token, Ok)
 }
 
 /// Where Claude Code's settings say the buddy's hooks are.
@@ -1717,7 +1717,13 @@ pub fn run() {
     let store = locust_core::native::store();
     let settings = store.as_ref().map(settings::load).unwrap_or_default();
     let paths = SetupPaths::production(store.as_ref().map(|store| store.root()));
-    let token = listener_token(&paths.header_file);
+    let token = match listener_token(&paths.header_file) {
+        Ok(token) => token,
+        Err(message) => {
+            eprintln!("{message}");
+            return;
+        }
+    };
 
     let host = AppSpec { fonts: crate::look::BASE_FONTS, families: crate::look::FAMILIES, ..AppSpec::new("Locust Buddy", (1.0, 1.0), || (), |_, _| rune::el()) };
     let mut app = App::new(host).args(Vec::new()).windowless().on_quit(close_setup_on_quit);

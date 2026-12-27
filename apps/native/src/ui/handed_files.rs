@@ -195,12 +195,14 @@ fn ask_file_action(s: &mut State, scope: &str, action: FileAction) {
             let show = |file: &Path| {
                 #[cfg(test)]
                 if let Some(reveal) = &reveal { return reveal(file); }
-                crate::file_menu::reveal_path(file)
+                crate::file_menu::reveal_checked(file)
             };
             match action {
                 FileAction::Show(route) => {
-                    let (file, _) = route.resolve(Asked::Show)?;
-                    show(&file).map(|()| None)
+                    let (file, roots) = route.resolve(Asked::Show)?;
+                    let real = file.canonicalize().map_err(|_| CANNOT_REACH.to_owned())?;
+                    if !crate::file_menu::inside_on_disk(&real, &roots) { return Err(LINKED_OUT.into()); }
+                    show(&real).map(|()| None)
                 }
                 FileAction::ShowViewer(authority) => {
                     let (_, real) = authority.check()?;

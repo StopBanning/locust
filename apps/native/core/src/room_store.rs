@@ -589,6 +589,17 @@ fn write_locked(store: &Store, file: &StoredRoomsFile) -> Result<(), String> {
     let path = store.rooms_json_path().map_err(|e| e.to_string())?;
     let uuid = crate::native::uuid_v4().map_err(|e| e.to_string())?;
     let tmp = format!("rooms.json.{uuid}.tmp");
+    #[cfg(windows)]
+    {
+        let _=path;
+        return store.write_checked_replacement(store.root(),"rooms.json",&tmp,true,|file|{
+            file.write_all(body.as_bytes())?;
+            file.write_all(b"\n")?;
+            file.sync_all()
+        }).map_err(|e|e.to_string());
+    }
+    #[cfg(not(windows))]
+    {
     let mut handle = store
         .create_new_file_in(store.root(), &tmp)
         .map_err(|e| e.to_string())?;
@@ -603,6 +614,7 @@ fn write_locked(store: &Store, file: &StoredRoomsFile) -> Result<(), String> {
         let _ = std::fs::remove_file(store.root().join(&tmp));
     }
     res.map_err(|e| e.to_string())
+    }
 }
 
 fn new_id_suffix() -> Result<String, String> {

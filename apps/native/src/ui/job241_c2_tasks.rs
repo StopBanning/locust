@@ -331,3 +331,252 @@ fn job241_c2_task12_two_room_answers_then_a_third_teammate_asked_to_judge(){
 
 #[path = "job242_b2.rs"]
 mod job242_b2;
+
+#[inline(never)]
+fn job249_reopen_routines(store:&Store,root:&Path)->Box<Runtime<State>> {
+    let mut rt=Box::new(Runtime::new(state_on(store,root),view,(1400.0,1000.0),Env::new(true,1.0)));
+    rt.on_key=Some(crate::on_key);
+    rt.frame(0.0);
+    click(&mut rt,"sidebar-place-routines");
+    settle(&mut rt);
+    rt
+}
+
+fn job249_wait_routine(rt:&mut Runtime<State>,id:&str,want:impl Fn(&Value)->bool) {
+    pump(rt,"the routine write and shelf read landed",|s|
+        s.routines.file["routines"].as_array().is_some_and(|rows|
+            rows.iter().any(|r|r["routineId"]==id&&want(r))));
+    settle(rt);
+}
+
+fn job249_routine_el(rt:&Runtime<State>,key:&str)->rune::ElementInfo {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref()==Some(key))
+        .unwrap_or_else(||panic!("no routine control {key}"))
+}
+
+// RoutineDialog.tsx:562–608 chooses the seven start kinds; :610 onward edits
+// their own value. Save is a write, not a start. Press each kind in a real
+// editor, save it, read its disk row, and read that row again in a fresh window.
+// The time-based ones remain paused after the first deliberately paused routine:
+// this test exercises their settings, not unattended runs on the wall clock.
+#[test]
+fn job249_routines_all_seven_start_kinds_save_and_reopen() {
+    let (dirs,store,hook,mut rt)=task_window();
+    drop(hook);
+    let _fake=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-routine"));
+    rt.frame(0.0);
+    click(&mut rt,"sidebar-place-routines");
+    click(&mut rt,"routine-new");
+    fill_field(&mut rt,"routine-editor-name","Seven starts");
+    fill_field(&mut rt,"routine-step-0","Read the sample.");
+    click_into_view(&mut rt,"routine-schedule-kind-off");
+    click(&mut rt,"routine-save");
+    pump(&mut rt,"the new manual routine",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.len()==1));
+    settle(&mut rt);
+    let first=locust_core::routines::list(&store).unwrap()["routines"][0].clone();
+    let id=first["routineId"].as_str().unwrap().to_owned();
+    assert!(first.get("schedule").is_none()||first["schedule"].is_null());
+    assert_eq!(drawn_words(&rt,&format!("routine-when-{id}")),"no schedule");
+    assert!(rt.find(&format!("routine-pause-{id}")).is_none());
+
+    for (kind,word,param,expected,summary) in [
+        ("every","Every few hours",Some("8"),json!({"kind":"every","hours":8}),"every 8 hours"),
+        ("daily","Daily",Some("18:25"),json!({"kind":"daily","at":"18:25"}),"daily at 6:25 PM"),
+        ("weekly","On set days",Some("17:40"),json!({"kind":"weekly","days":[1,2,3,4,5,6],"at":"17:40"}),"at 5:40 PM"),
+        ("once","Once",Some("2099-01-15T09:30"),json!({"kind":"once","on":"2099-01-15T09:30"}),"at 9:30 AM"),
+        ("files","On a new file",Some("incoming"),json!({"kind":"files","folder":"incoming"}),"when a new file arrives in incoming"),
+        ("hook","When a link is called",None,json!({"kind":"hook"}),"when a link is called"),
+        ("off","When I press Run",None,Value::Null,"no schedule"),
+    ] {
+        click(&mut rt,&format!("routine-edit-{id}"));
+        let choice=format!("routine-schedule-kind-{kind}");
+        let option=job249_routine_el(&rt,&choice);
+        assert!(option.focusable);
+        assert_eq!(option.label.as_deref(),Some(word));
+        click_into_view(&mut rt,&choice);
+        if let Some(val)=param {
+            let field=format!("routine-schedule-value-{kind}");
+            match kind {
+                // RoutineDialog.tsx:610–620 uses a Select, not an hours textbox.
+                "every" => {
+                    click_into_view(&mut rt,&field);
+                    click_into_view(&mut rt,&format!("routine-schedule-hours-{val}"));
+                }
+                // RoutineDialog.tsx:708–720 edits a local date and time.
+                // Native's two named keyboard seats produce the same ISO value.
+                "once" => {
+                    let (date,time)=val.split_once('T').unwrap();
+                    fill_field(&mut rt,&field,date);
+                    fill_field(&mut rt,"routine-schedule-once-time",time);
+                }
+                _ => fill_field(&mut rt,&field,val),
+            }
+            // A second press on the selected radio must keep the parameter,
+            // not restore its default (RoutineDialog.tsx:587–590).
+            click_into_view(&mut rt,&choice);
+        }
+        if kind=="weekly" {
+            click_into_view(&mut rt,"routine-schedule-day-6");
+        }
+        if kind=="hook" {
+            assert!(rt.find("routine-hook-section").is_some());
+        }
+        click(&mut rt,"routine-save");
+        job249_wait_routine(&mut rt,&id,|r|r["schedule"]==expected);
+        let saved=routine_now(&store,&id);
+        assert_eq!(saved["schedule"],expected,"{kind}");
+        assert_eq!(saved["name"],"Seven starts");
+        assert_eq!(saved["steps"],json!(["Read the sample."]));
+        assert_eq!(saved["runs"],0,"changing a start kind is not Run");
+        let shown=drawn_words(&rt,&format!("routine-when-{id}"));
+        assert!(shown.contains(summary),"{kind}: {shown}");
+        if kind=="every" {
+            click(&mut rt,&format!("routine-pause-{id}"));
+            job249_wait_routine(&mut rt,&id,|r|r["paused"]==true);
+            assert_eq!(routine_now(&store,&id)["paused"],true);
+        }
+        // Reconstruct State, not the old shelf cache, then navigate normally.
+        drop(rt);
+        rt=job249_reopen_routines(&store,&dirs.0);
+        job249_wait_routine(&mut rt,&id,|r|r["schedule"]==expected);
+        assert!(drawn_words(&rt,&format!("routine-when-{id}")).contains(summary));
+        assert_eq!(drawn_words(&rt,&format!("routine-title-{id}")),"Seven starts");
+        if kind!="off" {
+            assert_eq!(job249_routine_el(&rt,&format!("routine-pause-{id}")).label.as_deref(),Some("Resume Seven starts"));
+        } else {
+            assert!(rt.find(&format!("routine-pause-{id}")).is_none());
+        }
+    }
+    assert!(routine_turns(&store).is_empty(),"saving a routine must start no turn");
+}
+
+// AutomationsScreen.tsx:376–408: Pause and Resume are named actions; Edit
+// preserves the routine, and Remove needs its second deliberate press.
+#[test]
+fn job249_routines_pause_resume_edit_and_confirm_remove_survive_reopen() {
+    let (dirs,store,hook,mut rt)=task_window();
+    drop(hook);
+    let _fake=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-routine"));
+    let id=seed_routine(&store,json!({
+        "routineId":"rt_job249_lifecycle","name":"Daily sample","steps":["Read the sample."],
+        "schedule":{"kind":"once","on":"2099-01-15T09:30"}
+    }));
+    rt.frame(0.0);
+    click(&mut rt,"sidebar-place-routines");
+    job249_wait_routine(&mut rt,&id,|_|true);
+    let pause=format!("routine-pause-{id}");
+    assert_eq!(job249_routine_el(&rt,&pause).label.as_deref(),Some("Pause Daily sample"));
+    click(&mut rt,&pause);
+    job249_wait_routine(&mut rt,&id,|r|r["paused"]==true);
+    assert_eq!(routine_now(&store,&id)["paused"],true);
+    drop(rt);
+    rt=job249_reopen_routines(&store,&dirs.0);
+    job249_wait_routine(&mut rt,&id,|r|r["paused"]==true);
+    assert_eq!(job249_routine_el(&rt,&pause).label.as_deref(),Some("Resume Daily sample"));
+    assert!(drawn_words(&rt,&format!("routine-when-{id}")).contains("paused"));
+    assert!(job249_routine_el(&rt,&format!("routine-run-{id}")).focusable,"Pause never disables Run");
+    click(&mut rt,&pause);
+    job249_wait_routine(&mut rt,&id,|r|r.get("paused").is_none()&&r["resumedAt"].is_string());
+    assert!(routine_now(&store,&id).get("paused").is_none());
+    assert!(routine_now(&store,&id)["resumedAt"].is_string());
+    assert_eq!(job249_routine_el(&rt,&pause).label.as_deref(),Some("Pause Daily sample"));
+    click(&mut rt,&format!("routine-edit-{id}"));
+    assert_eq!(drawn_words(&rt,"routine-editor-title"),"Edit routine");
+    fill_field(&mut rt,"routine-editor-name","Edited sample");
+    fill_field(&mut rt,"routine-step-0","Read the edited sample.");
+    click(&mut rt,"routine-save");
+    job249_wait_routine(&mut rt,&id,|r|r["name"]=="Edited sample");
+    let saved=routine_now(&store,&id);
+    assert_eq!(saved["steps"],json!(["Read the edited sample."]));
+    assert_eq!(saved["schedule"],json!({"kind":"once","on":"2099-01-15T09:30"}));
+    drop(rt);
+    rt=job249_reopen_routines(&store,&dirs.0);
+    job249_wait_routine(&mut rt,&id,|r|r["name"]=="Edited sample");
+    assert_eq!(drawn_words(&rt,&format!("routine-title-{id}")),"Edited sample");
+    let remove=format!("routine-remove-{id}");
+    click(&mut rt,&remove);
+    assert_eq!(job249_routine_el(&rt,&remove).label.as_deref(),Some("Remove for good?"));
+    assert_eq!(routine_now(&store,&id)["name"],"Edited sample");
+    // The armed question uses monotonic time; age the deliberate second press
+    // exactly as the older mounted Remove witnesses do (no wall-clock sleep).
+    rt.update(|s,_| {
+        let (_,at)=s.routines.armed_remove.as_mut().expect("the first press armed Remove");
+        *at=at.checked_sub(Duration::from_secs(1)).unwrap();
+    });
+    click(&mut rt,&remove);
+    pump(&mut rt,"the deliberate Remove landed",|s|s.routines.file["routines"].as_array().is_some_and(|r|r.is_empty()));
+    settle(&mut rt);
+    assert!(locust_core::routines::progress::get(&store,&id).unwrap().is_none());
+    assert!(rt.find(&format!("routine-title-{id}")).is_none());
+    drop(rt);
+    rt=job249_reopen_routines(&store,&dirs.0);
+    pump(&mut rt,"the empty shelf from disk",|s|s.routines.file["routines"].as_array().is_some_and(|r|r.is_empty()));
+    settle(&mut rt);
+    assert!(rt.find("routines-empty").is_some());
+    assert_eq!(drawn_words(&rt,"routines-meta"),"none saved");
+    assert!(routine_turns(&store).is_empty());
+}
+
+// RoutineDialog.tsx:648–652: the last selected weekday stays on. It is
+// still an ordinary focusable button, not a disabled control that cannot be
+// reached. Save must not refuse an otherwise valid edit after this press.
+#[test]
+fn job249_routines_last_weekday_stays_chosen_and_saves() {
+    let (_dirs,store,hook,mut rt)=task_window();
+    drop(hook);
+    let _fake=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-routine"));
+    let id=seed_routine(&store,json!({
+        "routineId":"rt_job249_weekday","name":"One day","steps":["Read."],"paused":true,
+        "schedule":{"kind":"weekly","days":[1],"at":"09:00"}
+    }));
+    rt.frame(0.0);
+    click(&mut rt,"sidebar-place-routines");
+    job249_wait_routine(&mut rt,&id,|_|true);
+    click(&mut rt,&format!("routine-edit-{id}"));
+    let key="routine-schedule-day-1";
+    let chosen=job249_routine_el(&rt,key);
+    assert!(chosen.focusable);
+    assert_eq!(chosen.fill,crate::look::controls::Look::new(true).c("segment-thumb"));
+    click_into_view(&mut rt,key);
+    assert_eq!(job249_routine_el(&rt,key).fill,chosen.fill,"the last selected day must remain raised");
+    fill_field(&mut rt,"routine-editor-name","Still one day");
+    click(&mut rt,"routine-save");
+    job249_wait_routine(&mut rt,&id,|r|r["name"]=="Still one day");
+    let saved=routine_now(&store,&id);
+    assert_eq!(saved["schedule"],json!({"kind":"weekly","days":[1],"at":"09:00"}));
+    assert_eq!(saved["paused"],true);
+}
+
+// AutomationsScreen.tsx:350–362: Run now is the manual action on a
+// missed row. Pause gates unattended runs, not the person's explicit Run.
+#[test]
+fn job249_routines_missed_run_now_starts_exactly_one_fake_turn() {
+    let (dirs,store,hook,mut rt)=task_window();
+    drop(hook);
+    let _fake=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-routine"));
+    let id=seed_routine(&store,json!({
+        "routineId":"rt_job249_run_now","name":"Missed sample","steps":["Read the missed sample."],
+        "schedule":{"kind":"every","hours":4},"paused":true,
+        "missedAt":"2026-11-02T00:00:00Z"
+    }));
+    rt.state.routines.cadence=crate::routines_panel::Cadence{tick:Duration::ZERO,watch:Duration::ZERO,ended:Duration::ZERO};
+    rt.frame(0.0);
+    click(&mut rt,"sidebar-place-routines");
+    job249_wait_routine(&mut rt,&id,|r|r["missedAt"].is_string());
+    let run=format!("routine-run-{id}");
+    assert!(job249_routine_el(&rt,&run).focusable);
+    assert_eq!(drawn_words(&rt,&run),"Run now");
+    assert!(routine_turns(&store).is_empty());
+    click(&mut rt,&run);
+    job249_wait_routine(&mut rt,&id,|r|r["runs"]==1&&r.get("missedAt").is_none());
+    let turns=routine_turns(&store);
+    assert_eq!(turns.len(),1);
+    assert!(turns[0].to_string().contains("Read the missed sample."));
+    assert_eq!(routine_now(&store,&id)["runs"],1);
+    assert_eq!(drawn_words(&rt,&run),"Run");
+    drop(rt);
+    rt=job249_reopen_routines(&store,&dirs.0);
+    job249_wait_routine(&mut rt,&id,|r|r["runs"]==1&&r.get("missedAt").is_none());
+    assert!(drawn_words(&rt,&format!("routine-chain-{id}")).contains("run 1 time"));
+    assert_eq!(routine_turns(&store).len(),1);
+}
