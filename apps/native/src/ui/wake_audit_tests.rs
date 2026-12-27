@@ -1153,8 +1153,10 @@ fn job248_a2_fixture(working:bool,playing:bool,dot_only:bool)->Box<Runtime<State
     if dot_only{
         assert!(crate::pages::is(&rt.state,crate::pages::Page::Routines));
         assert!(rt.find("rail").is_some(),"the real compact rail is drawn");
-        assert!(rt.elements().iter().all(|e|e.key.as_deref()!=Some("rail-argon")||e.visible[3]<=0.5),
-            "the running face is outside the rail viewport");
+        let elements=rt.elements();
+        let argon=elements.iter().find(|e|!e.exiting&&e.key.as_deref()==Some("rail-argon"))
+            .expect("the real rail row of the working teammate is mounted");
+        assert!(argon.visible[3]<=0.5,"the running face is outside the rail viewport: {:?}",argon.visible);
         assert_eq!(rt.state.bot_stage.active_count(),0,"no visible active face owns this window");
     }else{
         assert!(rt.find("home-card-argon").is_some());
@@ -1199,7 +1201,8 @@ fn job248_a2_dot_alone_keeps_asking_and_follows_its_wall_clock_curve(){
     // pictures it asks for, not the 1.6s opacity curve between samples.
     while let Some(next)=job248_a2_next(&rt){
         if next>until{break;}
-        let [_,_,dot]=rt.wake_audit_deadlines();
+        let [_,paint,dot]=rt.wake_audit_deadlines();
+        assert!(paint.is_none()&&!rt.animating&&!rt.live_pending(),"the mounted compact page has no other paint owner");
         assert!(dot.is_some(),"the dot still owns a repaint with no face/band");
         let dt=next-rt.clock;frame(&mut rt,dt);requests+=1;
         let point=mark(&rt);let phase=point.loop_phase.unwrap();
