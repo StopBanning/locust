@@ -559,7 +559,7 @@ fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::C
     s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(||{}))));
     s.settings_panel.settings.terminal_faces=false;
     s.data=Some(store.clone());
-    s.people_panel.fields[0].replace_text("Fixture Reader".into());
+    s.people_panel.fields[0].replace_text("Fixture Reader");
     s.pet_picks.installed=Some(Vec::new());
     let lib=PetLibrary::new(store.root().join("pets"),store.root().join("pets-bundled"),None,None);
     s.pet_picks.gallery=Some(Arc::new(PetGallery::new(lib,store.root().join("pets-cache"),
