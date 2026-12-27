@@ -331,3 +331,7 @@ strings in flowchart labels. It passes Rune's spans to the same text measurement
 and paint path, before sizing node outlines and placing edge labels and groups.
 It does not interpret HTML or add link actions, and other diagram labels keep
 their plain-text path. No dependency or licence changes.
+
+- `rune::DRAWN_LAYER_Z`: the `zPosition` the window's drawing gets once the window has a system material, as a public
+  constant. A native view meant to be seen over the drawing (Locust's web views) puts its own layer above it; being the
+  later subview is not enough. Held by `src/ui/page_card_ui_tests.rs`.

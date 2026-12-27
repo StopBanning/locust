@@ -735,3 +735,34 @@ fn the_bar_follows_the_viewport_while_its_height_animates() {
     assert_eq!(rect(&rt, "scroll-bar")[3], 105.0 - 2.0 * INSET);
     assert_eq!(PANE_RUNS.get(), runs, "following it never runs the view");
 }
+
+#[test]
+fn job242_mounted_scroll_bar_keeps_its_live_source_as_others_arrive() {
+    thread_local! { static SEEN: RefCell<Option<Rc<Bar>>> = const { RefCell::new(None) }; }
+    fn attached(rows: &usize, _: &mut rune::Cx<usize>) -> El {
+        let viewport = col().w_full().h(100.0).scroll(rune::ScrollSpec { stick_bottom:false })
+            .child(col().children((0..*rows).map(|i|el().key(format!("row{i}")).w_full().h(20.0))));
+        let view = col().size(200.0,100.0).child(scroll_bar(&Kit::neutral(true),"job242-mounted","scroll",viewport));
+        SEEN.with(|seen| *seen.borrow_mut()=Some(kept("job242-mounted")));
+        view
+    }
+    let mut rt=rune::Runtime::new(20usize,attached,(200.0,100.0),rune::Env::new(true,1.0));
+    rt.set_system_scroll_bars(ScrollBars::Always);
+    frames(&mut rt,2);
+    rt.wheel(100.0,50.0,-120.0);
+    frames(&mut rt,60);
+    let position=top(&rt);
+    let thumb_before=rect(&rt,"thumb");
+    assert!(position<0.0);
+    let hot=SEEN.with(|seen|seen.borrow().as_ref().unwrap().clone());
+    // No repeated touches: the real viewport/handlers keep the active source.
+    for index in 0..KEPT+2 {
+        let _ = kept(&format!("other-job242-{index}"));
+    }
+    rt.invalidate();
+    frames(&mut rt,2);
+    assert!(SEEN.with(|seen|Rc::ptr_eq(seen.borrow().as_ref().unwrap(),&hot)),
+        "rebuilding a still-mounted bar must use the live source its handlers hold");
+    assert_eq!(top(&rt),position);
+    assert_eq!(rect(&rt,"thumb"),thumb_before);
+}

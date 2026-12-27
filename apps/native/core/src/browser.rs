@@ -75,6 +75,14 @@ const MOST_READ: usize = 256;
 pub struct Place {
     pub rect: [f32; 4],
     pub through: [f32; 4],
+    pub round: Round,
+}
+/// Which of a page's corners its card rounds: a web view lies over the card, so the card's own clip does not reach it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Round {
+    pub radius: f32,
+    pub top: bool,
+    pub bottom: bool,
 }
 impl Place {
     /// The part of the window the page shows in, and the whole page measured from that part's top left. None when
@@ -84,6 +92,12 @@ impl Place {
         let (left, top) = (x.max(tx), y.max(ty));
         let (wide, tall) = ((x + w).min(tx + tw) - left, (y + h).min(ty + th) - top);
         (wide >= 1. && tall >= 1.).then_some(([left, top, wide, tall], [x - left, y - top, w, h]))
+    }
+    /// The corners to round of the part that shows: an edge the scroll cuts is straight.
+    pub fn corners(&self) -> Round {
+        let ([_, y, _, h], [_, ty, _, th]) = (self.rect, self.through);
+        let Round { radius, top, bottom } = self.round;
+        Round { radius, top: top && y >= ty, bottom: bottom && y + h <= ty + th }
     }
 }
 /// One teammate tool while the browser host is answering it (browser-host.ts:789–805).

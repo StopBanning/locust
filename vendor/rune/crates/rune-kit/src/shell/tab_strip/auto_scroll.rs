@@ -4,7 +4,6 @@
 //! strip scrolls every frame by up to 8 points, faster the nearer the pointer is to the end.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -18,8 +17,8 @@ const THRESHOLD: f32 = 0.05;
 const TOLERANCE: f32 = 10.0;
 /// One frame at 60 Hz, as a browser's animation frame schedules each step.
 const FRAME: Duration = Duration::from_micros(16_667);
-/// The most strips kept between views; past it they're all dropped, and come back on their next
-/// commit.
+/// The most departed strips kept between views. A still-mounted view is never detached
+/// from its own drag handlers by another strip.
 const KEPT: usize = 64;
 
 /// Where one strip's scroll viewport is and how far it has scrolled. Found while the view builds,
@@ -30,17 +29,20 @@ pub(super) struct View {
 }
 
 thread_local! {
-    static VIEWS: RefCell<HashMap<(u64, String), Rc<View>>> = RefCell::new(HashMap::new());
+    static VIEWS: RefCell<crate::kept::Kept<(u64, String), Rc<View>>> = RefCell::new(crate::kept::Kept::new(KEPT));
 }
 
 pub(super) fn view(key: &str) -> Rc<View> {
     let id = (rune::current_runtime_id(), key.to_owned());
     VIEWS.with(|views| {
         let mut views = views.borrow_mut();
-        if views.len() >= KEPT && !views.contains_key(&id) {
-            views.clear();
-        }
-        views.entry(id).or_insert_with(|| Rc::new(View { pos: Cell::new(ScrollPos::default()), rect: Live::new([0.0; 4]) })).clone()
+        let v = views.get(&id).unwrap_or_else(|| {
+            let new = Rc::new(View { pos: Cell::new(ScrollPos::default()), rect: Live::new([0.0; 4]) });
+            views.put(id, new.clone());
+            new
+        });
+        views.trim(|view| Rc::strong_count(view) == 1);
+        v
     })
 }
 
@@ -80,4 +82,35 @@ pub(super) fn step(v: &View, key: &str, vertical: bool, d: &Drag, tx: &mut Tx) {
     v.pos.set(moved);
     if vertical { tx.scroll_to_instant(key, 0.0, to) } else { tx.scroll_to_instant(key, to, 0.0) }
     tx.drag_repeat_after(FRAME);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn job242_the_tab_strip_viewport_source_survives_other_strips_while_mounted() {
+        use rune::{Cx,Env,Runtime,ScrollSpec,col,el};
+        thread_local! { static SEEN: RefCell<Option<Rc<View>>> = const { RefCell::new(None) }; }
+        fn mounted(_: &(), _: &mut Cx<()>) -> El {
+            let v=view("job242-tab-viewport");
+            let viewport=col().key("scroll").size(200.0,100.0).scroll(ScrollSpec{stick_bottom:false})
+                .child(col().children((0..20).map(|i|el().key(format!("tab{i}")).h(20.0).w_full())));
+            let el=watch(viewport,&v);
+            SEEN.with(|seen|*seen.borrow_mut()=Some(v));
+            el
+        }
+        let mut rt=Runtime::new((),mounted,(200.0,100.0),Env::new(true,1.0));
+        rt.frame(0.0);
+        rt.wheel(100.0,50.0,-120.0);
+        for _ in 0..60 { rt.frame(1.0/60.0); }
+        let hot=SEEN.with(|seen|seen.borrow().as_ref().unwrap().clone());
+        let before=offset(&hot,true);
+        assert!(before>0.0,"the actual viewport offset fed into the tab drag");
+        for index in 0..KEPT+2 { let _=view(&format!("job242-other-strip-{index}")); }
+        rt.invalidate();
+        rt.frame(1.0/60.0);
+        let after=SEEN.with(|seen|seen.borrow().as_ref().unwrap().clone());
+        assert!(Rc::ptr_eq(&hot,&after));
+        assert_eq!(offset(&after,true),before);
+    }
 }

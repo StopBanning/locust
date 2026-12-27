@@ -185,3 +185,28 @@ fn published_buttons_name_each_items_readable_contents_and_keep_the_url_as_help(
     assert!(rt.accessibility_tree().nodes.iter().all(|(_, node)| node.author_id() != Some("published-mark")),
         "the decorative file mark is not a separate accessibility stop");
 }
+
+#[test]
+fn job242_published_card_keeps_its_detection_while_other_replies_fill_the_cache() {
+    const HOT: &str = "[Kept local report](https://docs.google.com/document/d/job242_kept_report/edit)";
+    fn hot_view(s: &State, _: &mut Cx<State>) -> El {
+        col().children(cards(s, HOT, &Palette::new(true)))
+    }
+    let mut mounted = Runtime::new(State::default(), hot_view, (640.0, 240.0), Env::new(true, 1.0));
+    mounted.frame(0.0);
+    assert_eq!(element(&mounted, "published-title").text.as_deref(), Some("Kept local report"));
+    for index in 0..260 {
+        let another = format!("[Report {index}](https://docs.google.com/document/d/job242_other_{index}/edit)");
+        assert!(cards(&mounted.state, &another, &Palette::new(true)).is_some());
+        let before_hot = FINDS.with(|n| n.get());
+        assert!(cards(&mounted.state, HOT, &Palette::new(true)).is_some());
+        assert_eq!(FINDS.with(|n| n.get()), before_hot,
+            "the still-visible card re-ran its link detector after reply {index}");
+    }
+    // Real mounted card is the same words and link, not a synthetic cache key.
+    let before_hot = FINDS.with(|n| n.get());
+    let mut mounted = Runtime::new(State::default(), hot_view, (640.0, 240.0), Env::new(true, 1.0));
+    mounted.frame(0.0);
+    assert_eq!(element(&mounted, "published-title").text.as_deref(), Some("Kept local report"));
+    assert_eq!(FINDS.with(|n| n.get()), before_hot);
+}

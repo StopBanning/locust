@@ -150,7 +150,7 @@ const BODY_RECORDS: [&str; 6] =
 const RUN_ENDS: [&str; 3] = ["run.completed", "run.cancelled", "run.failed"];
 /// How many bytes before the known end are kept, to see it is still the same file there.
 const KNOWN_END: usize = 4096;
-/// How many ledgers' tails are remembered at once; past it, all are forgotten and read again when next written.
+/// How many ledgers' tails are remembered at once; only the least recently used goes on a miss.
 const KNOWN_LEDGERS: usize = 256;
 
 /// The last record that carries an event, as the writers below read it.
@@ -301,8 +301,8 @@ struct Known {
     state: TailState,
 }
 
-static KNOWN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Known>>> =
-    std::sync::LazyLock::new(Default::default);
+static KNOWN: std::sync::LazyLock<std::sync::Mutex<crate::recent_cache::RecentCache<PathBuf, Known>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(crate::recent_cache::RecentCache::new(KNOWN_LEDGERS)));
 
 fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
     #[cfg(unix)]
@@ -322,11 +322,7 @@ fn last_bytes(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn remember(key: PathBuf, known: Known) {
-    let mut all = crate::invariants::lock(&KNOWN);
-    if all.len() >= KNOWN_LEDGERS && !all.contains_key(&key) {
-        all.clear();
-    }
-    all.insert(key, known);
+    crate::invariants::lock(&KNOWN).insert(key, known);
 }
 
 fn forget(key: &std::path::Path) {

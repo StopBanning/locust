@@ -3701,7 +3701,7 @@ pub(super) enum PickPlace {
 }
 
 /// Which model picker is open over the message box while a comparison is set up.
-fn pick_place(s: &State) -> Option<PickPlace> {
+pub(super) fn pick_place(s: &State) -> Option<PickPlace> {
     let slot = s.compare.model_menu.filter(|_| ticks_models(s))?;
     if s.compare.slot_picker {
         (!s.compare.picks.is_empty() && slot <= s.compare.picks.len() && slot < MAX_COMPARE_SLOTS).then_some(PickPlace::Slot(slot))
@@ -4408,7 +4408,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         let cost = if veiled { None } else { newest.and_then(format_cost) };
         let check = newest.and_then(|snap| snapshot_check(snap, &s.running_checks));
         let keepable = !running && !failed && !interrupted && !ans.is_empty();
-        let pages = newest.map(column_html_pages).unwrap_or_default();
+        let pages = newest.filter(|snap| !snap.running).map(column_html_pages).unwrap_or_default();
 
         col_names.push(name);
         col_answers.push(ans);
@@ -4777,6 +4777,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 let scroll = &mut s.compare.scroll;
                 scroll.columns[idx].foot_y = rect[1] + rect[3] + COLUMN_GAP;
                 scroll.columns[idx].place(scroll.port);
+                crate::page_card_ui::place(s);
                 tx.live_only();
             });
         let mut body = col()
@@ -4788,9 +4789,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 let scroll = &mut s.compare.scroll;
                 scroll.columns[idx].body = rect;
                 scroll.columns[idx].place(scroll.port);
+                crate::page_card_ui::place(s);
                 tx.live_only();
             })
-            .child(column_answer(s, p, cmp, slot, newest_index, format!("compare-said-{letter}")));
+            .children((!railed).then(|| column_answer(s, p, cmp, slot, newest_index, format!("compare-said-{letter}"), &col_names[idx], kept_page_name(cmp, &col_names))));
 
         // What your check said in its copy after that turn (0.810): its judges read the same.
         if let Some(chk) = check
@@ -4799,7 +4801,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             body = body.child(column_check_card(slot.slot, chk, p, s));
         }
 
-        for page in pages.iter().filter(|_| slot.mission_ids.len() == prompts.len()) {
+        for page in pages.iter().filter(|_| !crate::page_card_ui::comparison_here(s) && slot.mission_ids.len() == prompts.len()) {
             let slot_id = slot.slot;
             let req = page.clone();
             let short = page.rsplit(['/', '\\']).next().unwrap_or(page.as_str()).to_owned();
@@ -4907,6 +4909,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             let scroll = &mut s.compare.scroll;
             scroll.columns[idx].cell_y = rect[1] - COLUMN_PADDING;
             scroll.columns[idx].place(scroll.port);
+            crate::page_card_ui::place(s);
             tx.live_only();
         }));
         cols_row = cols_row.child(cell.children((!railed).then_some(body)));
@@ -4925,7 +4928,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .border_sides([0.0, 0.0, 0.0, if at == 0 { 0.0 } else { 1.0 }], l.c("border-card"));
             if !rail {
                 cell = cell.role("group").label(format!("{}'s answer", col_names[at]))
-                    .child(column_answer(s, p, cmp, slot, index, format!("compare-said-{}-{index}", slot.slot.as_str())));
+                    .child(column_answer(s, p, cmp, slot, index, format!("compare-said-{}-{index}", slot.slot.as_str()), &col_names[at], kept_page_name(cmp, &col_names)));
                 if slot.mission_ids.len().saturating_sub(1) == index && !col_running[at]
                     && let Some(check) = &col_checks[at] {
                     cell = cell.child(column_check_card(slot.slot, check, p, s));
@@ -5226,6 +5229,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 for column in &scroll.columns {
                     column.place(rect);
                 }
+                crate::page_card_ui::place(s);
                 if !resized { tx.live_only(); }
             })
             .child(scroll_body.opacity(shown)),
@@ -5278,6 +5282,7 @@ pub(super) struct ColumnFiles {
     folder: Option<PathBuf>,
     pub(super) runtime: String,
     pub(super) running: bool,
+    pinned_page: Option<String>,
 }
 
 enum ColumnFileRefusal { Missing, Outside }
@@ -5301,7 +5306,7 @@ impl ColumnFiles {
         Self {
             compare: compare.compare_id.clone(), slot: slot.slot, mission: mission.to_owned(),
             folder: Self::folder_of(s, compare, slot.slot, mission),
-            runtime: slot.route.runtime.clone(), running: snap.running,
+            runtime: slot.route.runtime.clone(), running: snap.running, pinned_page: None,
         }
     }
 
@@ -5320,6 +5325,13 @@ impl ColumnFiles {
         let snap = s.compare.snapshots.get(mission)?;
         let cwd = Path::new(snap.turn_metas.iter().find(|m| m.mission_id == mission)?.cwd.as_deref()?);
         cwd.is_absolute().then(|| cwd.to_owned())
+    }
+
+    pub(super) fn page_is_pinned(&self, path: &str) -> bool {
+        self.pinned_page.as_deref().is_some_and(|pinned| {
+            Path::new(pinned) == Path::new(path)
+                || self.folder().is_some_and(|folder| folder.join(pinned) == folder.join(path))
+        })
     }
 
     pub(super) fn folder(&self) -> Option<&Path> { self.folder.as_deref() }
@@ -5469,10 +5481,130 @@ pub(super) fn column_viewer_shown(s: &State) -> bool {
     s.compare.file_column.as_ref().is_some_and(|owner| owner.active(s))
 }
 
+/// The first ADDED HTML file of this recorded turn, never a Read or an
+/// argument that merely mentions a page (CompareView.tsx:96–104).
+fn built_page(items: &[ledger::Item]) -> Option<String> {
+    items.iter().flat_map(locust_core::activity_entries::files)
+        .find(|entry| entry.file.status == "ADDED" && locust_core::page_preview::is_page_path(Path::new(&entry.file.path)))
+        .map(|entry| entry.file.path)
+}
+
+fn copies(compare: &Compare) -> bool { compare.changes && compare.changes_in != Some(ChangesIn::Folder) }
+
+fn kept_page_name<'a>(cmp: &Compare, names: &'a [String]) -> &'a str {
+    cmp.kept.as_ref().and_then(|kept| cmp.slots.iter().position(|slot| slot.slot == kept.slot))
+        .and_then(|index| names.get(index)).map(String::as_str).unwrap_or("another model")
+}
+
+/// The page stage has no authority to use the selected conversation's folder.
+/// Every owner is an exact recorded comparison turn in an exact profile.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PageOwner {
+    profile: PathBuf,
+    compare: String,
+    slot: CompareSlotId,
+    at: usize,
+    mission: String,
+    cwd: PathBuf,
+    workspace: Option<String>,
+    folder: PathBuf,
+    copied: bool,
+    kept: bool,
+}
+
+impl PageOwner {
+    fn drawn(s: &State, cmp: &Compare, slot: CompareSlotId, at: usize, mission: &str) -> Option<Self> {
+        let data = s.data.as_ref()?;
+        let meta = s.compare.snapshots.get(mission)?.turn_metas.iter().find(|meta| meta.mission_id == mission)?;
+        let cwd = PathBuf::from(meta.cwd.as_deref()?);
+        if !cwd.is_absolute() || meta.cloud_computer { return None; }
+        let copied = copies(cmp);
+        let kept = copied && cmp.kept.as_ref().is_some_and(|kept| kept.slot == slot);
+        let folder = if copied {
+            let id = cmp.compare_id.strip_prefix("cmp_")?;
+            if !(1..=40).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_alphanumeric()) { return None; }
+            let named = locust_core::compare::compare_tree_id(&cmp.compare_id, slot);
+            if cwd != compare_root(data).join(named) { return None; }
+            if kept {
+                let project = active_folder(s)?;
+                if meta.workspace_id.as_deref() != Some(locust_core::people::workspace_id(&project).as_str()) { return None; }
+                project
+            } else {
+                if cmp.settled || cmp.kept.is_some() { return None; }
+                cwd.clone()
+            }
+        } else { cwd.clone() };
+        Some(Self { profile: data.root().to_owned(), compare: cmp.compare_id.clone(), slot, at,
+            mission: mission.to_owned(), cwd, workspace: meta.workspace_id.clone(), folder, copied, kept })
+    }
+    pub(super) fn mission(&self) -> &str { &self.mission }
+
+    /// Only the newest row's body slides below the pinned column heads.
+    /// Its natural scroll-layout rectangle is translated by the same live
+    /// value as the cell's children (the earlier rows have no such shift).
+    pub(super) fn body_shift(&self, s: &State) -> f32 {
+        let Some(compare) = s.compare.compares.iter().find(|cmp| self.record_matches(cmp)) else { return 0.0 };
+        if compare.slots.iter().map(|slot| slot.mission_ids.len()).max() != Some(self.at + 1) { return 0.0; }
+        compare.slots.iter().position(|slot| slot.slot == self.slot)
+            .map_or(0.0, |idx| s.compare.scroll.columns[idx].body_shift.get()[1])
+    }
+
+
+    fn record_matches(&self, compare: &Compare) -> bool {
+        compare.compare_id == self.compare
+            && compare.slots.iter().any(|slot| slot.slot == self.slot && slot.mission_ids.get(self.at) == Some(&self.mission))
+            && copies(compare) == self.copied
+            && (!self.copied || if self.kept {
+                compare.kept.as_ref().is_some_and(|kept| kept.slot == self.slot)
+            } else { compare.kept.is_none() && !compare.settled })
+    }
+
+    pub(super) fn current(&self, s: &State) -> bool {
+        pages::is(s, pages::Page::Compare)
+            && s.compare.active_id.as_deref() == Some(self.compare.as_str())
+            && !s.compare.focused.as_ref().is_some_and(|(id, slot)| id == &self.compare && *slot != self.slot)
+            && s.compare.snapshots.get(&self.mission).is_some_and(|snap| !snap.running)
+            && s.compare.compares.iter().any(|compare| self.record_matches(compare)
+                && Self::drawn(s, compare, self.slot, self.at, &self.mission).as_ref() == Some(self))
+    }
+
+    /// Same durable copy-name and canonical-folder proof as ColumnFiles.
+    /// The kept page may move to its stamped workspace, never to a current
+    /// project simply because the copy has gone.
+    pub(super) fn open_target(&self, s: &State, path: &str) -> Result<(PathBuf, PathBuf), String> {
+        let refused = || "The page's folder could not be checked.".to_owned();
+        if !self.current(s) { return Err(refused()); }
+        let data = s.data.as_ref().ok_or_else(refused)?;
+        let current = locust_core::compare::CompareStore::from_store(data)?.get(&self.compare)?.ok_or_else(refused)?;
+        if !self.record_matches(&current) { return Err(refused()); }
+        let root = self.folder.canonicalize().map_err(|_| refused())?;
+        if self.copied && !self.kept {
+            let named = locust_core::compare::compare_tree_id(&self.compare, self.slot);
+            if root != compare_root(data).canonicalize().map_err(|_| refused())?.join(named) { return Err(refused()); }
+        }
+        if self.kept && self.workspace.as_deref() != Some(locust_core::people::workspace_id(&root).as_str()) { return Err(refused()); }
+        let path = Path::new(path);
+        let relative = if path.is_absolute() { path.strip_prefix(&self.cwd).map_err(|_| refused())? } else { path };
+        // Reject traversal before the stage host's existing canonical
+        // page-authority check. The recorded absolute path is not a new root.
+        if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+            return Err(refused());
+        }
+        Ok((root.join(relative), root))
+    }
+}
+
+/// Compare's pinned column heads cover the top of its horizontal and
+/// vertical scroller. A separate thread viewport is never a substitute.
+pub(super) fn page_viewport(s: &State) -> [f32; 4] {
+    let [x, y, w, h] = s.compare.scroll.port;
+    [x, y + COLUMN_HEAD_HEIGHT, w, (h - COLUMN_HEAD_HEIGHT).max(0.0)]
+}
+
 /// CompareView.tsx:404–449: the shared ask is above the columns. Each answer renders its
 /// own recorded turn, with the thread's activity and prose, but no face gutter.
 /// Copy still reads just the words, through compare_turn_answer.
-fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::compare::CompareSlot, at: usize, key: String) -> El {
+fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::compare::CompareSlot, at: usize, key: String, name: &str, kept_name: &str) -> El {
     let mission = slot.mission_ids.get(at);
     let snapshot = mission.and_then(|id| s.compare.snapshots.get(id));
     if let Some(snap) = snapshot {
@@ -5480,7 +5612,25 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
         let mut any = false;
         use locust_core::steps_fold::{Piece, thread_pieces};
         let items = compare_own_turn(snap);
-        let column = ColumnFiles::drawn(s, cmp, slot, mission.expect("a column snapshot has a mission"), snap);
+        let mission = mission.expect("a column snapshot has a mission");
+        let mut column = ColumnFiles::drawn(s, cmp, slot, mission, snap);
+        if !snap.running && let Some(path) = built_page(items) {
+            if copies(cmp) && cmp.kept.as_ref().is_some_and(|kept| kept.slot != slot.slot) {
+                any = true;
+                reply = reply.child(text(format!("Its copy was removed when you kept {kept_name}, so the page it made is no longer on this computer. What it said about it is below."))
+                    .key(format!("{key}/copy-gone")).font(crate::look::type_::BODY).color(crate::look::controls::Look::of(p).c("text-muted")).w_full().wrap_anywhere());
+                column.pinned_page = Some(path);
+            } else if crate::page_card_ui::comparison_here(s) {
+                let l = crate::look::controls::Look::of(p);
+                let owner = PageOwner::drawn(s, cmp, slot.slot, at, mission);
+                let page_key = format!("compare/page/{}/{}/{mission}/{at}", cmp.compare_id, slot.slot.as_str());
+                let page = owner.and_then(|owner| crate::page_card_ui::comparison_page(s, &l, &page_key, name, &path, owner))
+                    .unwrap_or_else(|| text("The page's folder could not be checked.").font(l.ty.body).color(l.c("text-muted")).w_full().wrap_anywhere());
+                column.pinned_page = Some(path);
+                any = true;
+                reply = reply.child(page);
+            }
+        }
         let scope = format!("compare/{}/{key}/{}", cmp.compare_id, snap.tip);
         for piece in thread_pieces(items, snap.running) {
             let item = match piece {

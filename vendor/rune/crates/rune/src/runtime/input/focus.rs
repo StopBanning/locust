@@ -364,6 +364,8 @@ impl<S: 'static> Runtime<S> {
             path == root || (path.len() > root.len() && path.starts_with(root) && path.as_bytes()[root.len()] == b'/')
         };
         let shown = |idx: usize| {
+            #[cfg(test)]
+            REQUESTED_FOCUS_VISIBILITY_CHECKS.with(|count| count.set(count.get() + 1));
             let n = &nodes[idx];
             !n.inert && n.vis.opacity > 0.0 && n.local.w > 0.0 && n.local.h > 0.0
                 && std::iter::successors(n.parent, |&p| nodes[p].parent).all(|p| nodes[p].vis.opacity > 0.0)
@@ -407,7 +409,9 @@ impl<S: 'static> Runtime<S> {
         // A newly requested text field wins; a focused control otherwise retains focus. Nothing
         // inside an `El::inert` subtree takes or keeps it.
         let requested = (0..nodes.len())
-            .filter(|&j| shown(j) && nodes[j].input.as_ref().is_some_and(|i| i.edit.focused))
+            // Most nodes in a transcript have no input at all. Check the
+            // candidate before its ancestor visibility walk.
+            .filter(|&j| nodes[j].input.as_ref().is_some_and(|i| i.edit.focused) && shown(j))
             .map(|j| (nodes[j].path.as_str(), &nodes[j].input.as_ref().unwrap().edit));
         // Hash iteration must not decide between simultaneous offscreen requests. Select
         // only the winning path rather than allocating and sorting every focused field.
@@ -417,19 +421,19 @@ impl<S: 'static> Runtime<S> {
         let new_input = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
             .or_else(|| virtual_req().filter(|&(p, edit)| newly_requested(p, edit)).min_by_key(|&(p, _)| p))
             .map(|(p, _)| p.to_owned());
-        let modal = (0..nodes.len()).rev().find(|&j| shown(j)
-            && nodes[j].handlers.get().is_some_and(|h| h.modal.is_some()));
+        let modal = (0..nodes.len()).rev().find(|&j| nodes[j].handlers.get().is_some_and(|h| h.modal.is_some())
+            && shown(j));
         let reachable = |j: usize| shown(j) && modal.is_none_or(|m| j >= m)
             && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.access.is_some()));
         let direct = explicit.and_then(|request| (0..nodes.len())
-            .find(|&j| reachable(j) && match request {
+            .find(|&j| (match request {
                 crate::el::FocusRequest::Path(path) => &nodes[j].path == path,
                 crate::el::FocusRequest::Key(key, scope) => nodes[j].key.as_deref() == Some(key.as_str())
                     && scope.as_ref().is_none_or(|scope| {
                         std::iter::successors(nodes[j].parent, |&p| nodes[p].parent)
                             .any(|p| nodes[p].key.as_ref() == Some(scope))
                     }),
-            })
+            }) && reachable(j))
             .map(|j| nodes[j].path.clone()));
         let held = new_input.as_deref().or(self.focused.as_deref());
         let mount = (0..nodes.len()).find_map(|j| {
@@ -751,9 +755,82 @@ impl<S: 'static> Runtime<S> {
 }
 
 #[cfg(test)]
+thread_local! {
+    static REQUESTED_FOCUS_VISIBILITY_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{col, el, row, Mods};
+
+    // A mounted transcript with hundreds of inert-to-focus drawing nodes.
+    // Count calls to the actual ancestor visibility predicate, not merely
+    // time or a source spelling; restoring any old scan order is expensive.
+    #[test]
+    fn long_thread_focus_checks_only_actual_candidates_and_restores_the_field() {
+        use crate::{TextEdit, TextStyle, text_input};
+        struct Form { edit: TextEdit, modal_edit: TextEdit, modal: bool }
+        fn view(s: &Form, _: &mut Cx<Form>) -> El {
+            let turns = (0..400).map(|i| {
+                col().key(format!("turn-{i}")).w_full()
+                    .child(row().w_full().child(el().size(20., 6.)))
+            });
+            let history = col().key("history").size(500., 500.).scroll(crate::ScrollSpec { stick_bottom: false })
+                .child(col().w_full().children(turns));
+            col().size(600., 650.)
+                .child(text_input(&s.edit, TextStyle::new(14., 400.)).key("compose").size(200., 30.)
+                    .on_edit(|s: &mut Form| &mut s.edit))
+                .child(button("open").on_press(|s: &mut Form| { s.modal = true; s.modal_edit.focused = true; }))
+                .child(history)
+                .child(button("tail"))
+                .children(s.modal.then(|| col().key("dialog").absolute(220., 0.).size(180., 100.)
+                    .focus_return("compose").modal(true, |s: &mut Form| { s.modal = false; s.modal_edit.focused = false; })
+                    .child(text_input(&s.modal_edit, TextStyle::new(14.,400.)).key("modal-input").size(150.,30.)
+                        .on_edit(|s: &mut Form| &mut s.modal_edit))))
+        }
+        let mut rt = Runtime::new(Form { edit: TextEdit::new(""), modal_edit: TextEdit::new(""), modal: false },
+            view, (600.,650.), Env::new(true,1.));
+        rt.frame(0.);
+        let count = || REQUESTED_FOCUS_VISIBILITY_CHECKS.with(|n| n.replace(0));
+        let bounded = |what: &str| { let n = count(); assert!(n < 64, "{what}: {n} ancestor visibility checks"); };
+        let (x,y) = rt.find("compose").unwrap();
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.);
+        assert_eq!(focused(&rt), "compose");
+        count();
+        rt.key(KeyEvent::from(Key::Text("x".into()))); rt.frame(0.);
+        assert_eq!(rt.state.edit.text, "x");
+        assert_eq!(focused(&rt), "compose");
+        bounded("typing");
+
+        rt.update(|_, tx| tx.focus_key("tail")); rt.frame(0.);
+        assert_eq!(focused(&rt), "tail");
+        bounded("explicit focus at the end of a long tree");
+        rt.update(|_, tx| tx.focus_key("compose")); rt.frame(0.);
+        assert_eq!(focused(&rt), "compose");
+        bounded("explicit focus back to the input");
+
+        let (x,y) = rt.find("open").unwrap();
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.);
+        assert_eq!(focused(&rt), "modal-input");
+        bounded("the newly requested modal input");
+        // An explicit request outside the modal must not become reachable.
+        rt.update(|_, tx| tx.focus_key("tail")); rt.frame(0.);
+        assert_eq!(focused(&rt), "modal-input");
+        bounded("modal rejects outside focus");
+        rt.key(KeyEvent::from(Key::Text("y".into()))); rt.frame(0.);
+        assert_eq!(rt.state.modal_edit.text, "y");
+        assert_eq!(rt.state.edit.text, "x");
+        bounded("typing inside modal");
+
+        rt.key(KeyEvent::from(Key::Escape)); rt.frame(0.);
+        assert!(!rt.state.modal);
+        assert_eq!(focused(&rt), "compose");
+        bounded("restoring the original field");
+        rt.key(KeyEvent::from(Key::Text("z".into()))); rt.frame(0.);
+        assert_eq!(rt.state.edit.text, "xz");
+        bounded("typing after return");
+    }
 
     #[test]
     fn an_ordinary_modal_still_blocks_both_axes_of_the_background() {

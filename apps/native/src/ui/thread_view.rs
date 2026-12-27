@@ -3125,17 +3125,13 @@ pub(crate) fn conversation_folders(s: &State, teammate: Option<&Teammate>) -> (n
     };
     let turns = s.ledger.as_ref().map_or((0, false), |pane| (pane.snapshot.turn_metas.len(), pane.snapshot.running));
     let key = (store.root().to_path_buf(), mate.folder.clone(), s.home.folder_path.clone(), recorded.clone(), turns);
-    if let Some(known) = RUN_FOLDERS.with(|m| m.borrow().get(&key).cloned()) {
+    if let Some(known) = RUN_FOLDERS.with(|m| m.borrow_mut().get(&key).cloned()) {
         return known;
     }
     let choose = |recorded: Option<&str>| native::run_folder_choice(store, store.electron(), mate, None, recorded).unwrap_or_else(|_| open());
     let chosen = (choose(recorded.as_deref()), choose(None));
     RUN_FOLDERS.with(|m| {
-        let mut m = m.borrow_mut();
-        if m.len() >= 64 {
-            m.clear();
-        }
-        m.insert(key, chosen.clone());
+        m.borrow_mut().insert(key, chosen.clone());
     });
     chosen
 }
@@ -3190,8 +3186,8 @@ pub(crate) fn forget_run_folders() {
 thread_local! {
     /// Choices already made, so a frame reads no file: keyed by what the window holds that the choice reads (the
     /// files it reads are seen again on focus, when a send is refused, and when a turn starts or ends).
-    static RUN_FOLDERS: std::cell::RefCell<std::collections::HashMap<RunFolderKey, (native::RunFolder, native::RunFolder)>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static RUN_FOLDERS: std::cell::RefCell<locust_core::recent_cache::RecentCache<RunFolderKey, (native::RunFolder, native::RunFolder)>> =
+        std::cell::RefCell::new(locust_core::recent_cache::RecentCache::new(64));
 }
 
 /// The chip's folder, and the runner's refusal when it would refuse (said on hover, the name in the warning tone).

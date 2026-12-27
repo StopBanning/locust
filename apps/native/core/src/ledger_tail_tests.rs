@@ -322,3 +322,26 @@ fn both_history_lists_count_a_turns_checkpoints() {
         assert_eq!((light[0].checkpoints, cached[0].checkpoints), (count as usize, count as usize));
     }
 }
+
+#[test]
+fn job242_a_ledgers_live_tail_is_not_forgotten_when_other_tails_arrive() {
+    let (warm, hot) = ledger("hot-242", 2000);
+    observed(&hot, "host.observed").unwrap();
+    let before = counts::whole_reads(&hot);
+    let store = Store::new(warm.0.join("native"), warm.0.join("electron")).unwrap();
+    for index in 0..KNOWN_LEDGERS+2 {
+        let mut w = LedgerWriter::create_runtime(&store, &format!("mission_242_cold_{index}"), "Other conversation.",
+            "fixture", "codex", "codex", &[], None).unwrap();
+        w.append("run.started", json!({}), None).unwrap();
+        let path = w.path.clone();
+        drop(w);
+        observed(&path, "host.observed").unwrap();
+        // A read of an unchanged tail must itself count as use; there is no
+        // write refreshing the active cache key until the final append.
+        assert!(known_tail(&hot).unwrap().is_some());
+        assert_eq!(counts::whole_reads(&hot), before, "whole hot ledger read at cold tail {index}");
+    }
+    observed(&hot, "host.start-timing").unwrap();
+    assert_eq!(counts::whole_reads(&hot), before);
+    assert_whole(&hot);
+}

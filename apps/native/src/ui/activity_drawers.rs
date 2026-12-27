@@ -801,7 +801,8 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
     let mut rows = col().w_full().gap(4.0);
     for entry in files {
         let key = format!("{scope}/{}", entry.key);
-        let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s) || default == Some(entry.key.as_str()));
+        let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s) || (default == Some(entry.key.as_str())
+            && !authority.column.as_ref().is_some_and(|column| column.page_is_pinned(&entry.file.path))));
         // ActivityCard.tsx: "large" when it is, and counts only when they are the change's own (fileRowCounts).
         let mut label = format!("{} {}", entry.file.path, entry.file.status);
         if entry.large { label.push_str(" · large"); }
