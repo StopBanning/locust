@@ -547,13 +547,10 @@ impl Store {
         }
         Ok(unsafe { std::fs::File::from_raw_fd(fd) })
     }
-    #[cfg(windows)]
-    pub fn create_new_file_in(&self, dir:&Path, name:&str)->io::Result<std::fs::File>{
-        // Direct file-handle writers only. Transactional publication uses
-        // write_checked_replacement, retaining the parents and source handle.
-        Ok(crate::store_windows::create(self,dir,name,false)?.into_file())
-    }
-    #[cfg(not(any(unix, windows)))]
+    // Callers of this legacy File-only API may close the handle and publish
+    // by pathname. Keep it refused on Windows; LedgerWriter, save/seed and
+    // checked locks instead use their held Windows authority directly.
+    #[cfg(not(unix))]
     pub fn create_new_file_in(&self, _dir: &Path, _name: &str) -> io::Result<std::fs::File> {
         Err(io::Error::other(
             "Ledger creation is unsupported on this platform",
@@ -606,6 +603,13 @@ impl Store {
     /// chose) are carried the same way, a whole pet at a time, each held to the rules a pet read here is held to.
     /// Electron's folder is only read. Refused while an engine holds this data folder,
     /// which would write its own copies back over these.
+    #[cfg(windows)]
+    pub fn reseed_from_electron(&self, _stamp:&str)->Result<Reseeded,String>{
+        // The multi-file aside move and pet directory replacement have not
+        // received a held-handle road. Do not even open their old path lock.
+        Err("Seeding again requires checked data replacement on Windows. Nothing was changed.".into())
+    }
+    #[cfg(not(windows))]
     pub fn reseed_from_electron(&self, stamp: &str) -> Result<Reseeded, String> {
         use std::io::{Read, Write};
         const LIMIT: usize = 2 * 1024 * 1024;
@@ -698,6 +702,7 @@ impl Store {
     /// The pets Electron's `pets/` folder holds, copied into this one's: one that reads (its pet.json and its sheet are
     /// checked by `PetLibrary`, links and oversize refused) and differs from the Rust copy replaces it, the Rust pet
     /// moved into `<aside>/pets/<id>`; one already the same is left alone. A pet only Rust has stays.
+    #[cfg(not(windows))]
     fn reseed_pets(&self, stamp: &str, done: &mut Reseeded) {
         use crate::bot_spec::PetSource;
         use crate::pet_library::{PET_JSON_MAX, PetLibrary};

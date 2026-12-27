@@ -335,7 +335,6 @@ impl From<File> for Held{fn from(file:File)->Self{Self{file,chain:None,protected
 impl std::ops::Deref for Held{type Target=File;fn deref(&self)->&File{&self.file}}
 impl std::ops::DerefMut for Held{fn deref_mut(&mut self)->&mut File{&mut self.file}}
 impl Held{
-    pub(crate) fn into_file(self)->File{self.file}
     pub(crate) fn into_parts(self)->(File,Option<Chain>,Vec<Chain>){(self.file,self.chain,self.protected)}
     fn verify(&self)->io::Result<&Chain>{
         let chain=self.chain.as_ref().ok_or_else(refused)?;
