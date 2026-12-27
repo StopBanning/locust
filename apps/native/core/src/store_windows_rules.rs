@@ -31,8 +31,8 @@ pub(crate) type Reservation=(Identity,Vec<String>);
 
 // An absent nested protected root must not protect its entire common
 // ancestor. Reserve only the *last* component, once its parent is reached.
-pub(crate) fn reserved_parent(reserved:&[Reservation],parent:Identity,leaf:&str)->bool{
-    reserved.iter().any(|(id,names)|*id==parent&&names.len()==1&&names[0].to_lowercase()==leaf.to_lowercase())
+pub(crate) fn reserved_parent(reserved:&[Reservation],parent:Identity,leaf:&str,equal:impl Fn(&str,&str)->Option<bool>)->bool{
+    reserved.iter().any(|(id,names)|*id==parent&&names.len()==1&&equal(&names[0],leaf).unwrap_or(true))
 }
 
 // An existing prefix may be reached by a short name, case alias or other
@@ -46,6 +46,7 @@ pub(crate) fn same_target(before:Option<Identity>,after:Option<Identity>)->bool{
 #[cfg(test)]
 mod tests{
     use super::*;
+    fn fixture_equal(a:&str,b:&str)->Option<bool>{Some(a.eq_ignore_ascii_case(b))}
     #[test]
     fn job249_windows_name_and_volume_refuse_every_nonordinary_spelling(){
         for name in ["",".","..","a/b","a\\b","stream:x","a\0b","x<y","a.","a ","CON","con.txt","PrN","AUX.bin","NUL","COM¹.txt","COM9","LPT²","LPT9","CONIN$","CONOUT$","a?b","a|b","a\nb"]{
@@ -68,16 +69,21 @@ mod tests{
         let alias_on_other_volume=Identity{volume:2,..common};
         let names=vec!["native".into(),"electron".into()];
         let reserved=vec![(parent,names.clone())];
-        assert!(!reserved_parent(&reserved,parent,"native"));
-        assert!(!reserved_parent(&reserved,parent,"other"));
+        assert!(!reserved_parent(&reserved,parent,"native",fixture_equal));
+        assert!(!reserved_parent(&reserved,parent,"other",fixture_equal));
         assert_eq!(reservation_step(&names,None,common),None);
         assert_eq!(reservation_step(&names,Some(alias_on_other_volume),common),None);
         let remaining=reservation_step(&names,Some(common),common).unwrap();
         assert_eq!(remaining,vec!["electron".to_string()]);
         let reserved=vec![(common,remaining.clone())];
-        assert!(reserved_parent(&reserved,common,"ELECTRON"));
-        assert!(!reserved_parent(&reserved,common,"mission-ledger"));
-        assert!(!reserved_parent(&reserved,parent,"electron"));
+        assert!(reserved_parent(&reserved,common,"ELECTRON",fixture_equal));
+        // The real case-equivalence result is supplied by Windows; do not
+        // substitute Rust Unicode folding. An unavailable answer refuses.
+        assert!(reserved_parent(&reserved,common,"alias",|_,_|Some(true)));
+        assert!(reserved_parent(&reserved,common,"unknown",|_,_|None));
+        assert!(!reserved_parent(&reserved,parent,"unknown",|_,_|None));
+        assert!(!reserved_parent(&reserved,common,"mission-ledger",fixture_equal));
+        assert!(!reserved_parent(&reserved,parent,"electron",fixture_equal));
         assert_eq!(reservation_step(&remaining,Some(common),common),Some(vec![]));
     }
     #[test]
@@ -99,10 +105,10 @@ mod tests{
             (true,0,0,false,false,false,0),
         ]{assert!(!allowed_kind(disk,attributes,tag,delete_pending,directory,wanted,links));}
         let names=vec![(a,vec!["reserved".into()])];
-        assert!(reserved_parent(&names,a,"reserved"));
-        assert!(!reserved_parent(&names,a,"other"));
-        assert!(!reserved_parent(&names,other_id,"reserved"));
-        assert!(!reserved_parent(&names,other_volume,"reserved"));
+        assert!(reserved_parent(&names,a,"reserved",fixture_equal));
+        assert!(!reserved_parent(&names,a,"other",fixture_equal));
+        assert!(!reserved_parent(&names,other_id,"reserved",fixture_equal));
+        assert!(!reserved_parent(&names,other_volume,"reserved",fixture_equal));
         assert!(same_target(Some(a),Some(a)));
         assert!(same_target(None,None));
         for after in [None,Some(other_id),Some(other_volume)]{assert!(!same_target(Some(a),after));}

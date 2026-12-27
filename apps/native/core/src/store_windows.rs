@@ -69,6 +69,7 @@ unsafe extern "system" {
     fn GetDriveTypeW(root:*const u16)->u32;
     fn SetFileInformationByHandle(file:Handle, class:i32, buffer:*const c_void, len:u32)->i32;
     fn GetCurrentProcess()->Handle;
+    fn CompareStringOrdinal(a:*const u16,na:i32,b:*const u16,nb:i32,ignore_case:i32)->i32;
     fn LocalFree(memory:*mut c_void)->*mut c_void;
 }
 #[link(name="advapi32")]
@@ -83,6 +84,18 @@ fn refused()->io::Error { io::Error::other("The checked Windows data path could 
 fn handle(file:&File)->Handle {file.as_raw_handle().cast()}
 fn os(ok:i32)->io::Result<()> {if ok==0{Err(io::Error::last_os_error())}else{Ok(())}}
 fn wide(s:&OsStr)->Vec<u16>{s.encode_wide().collect()}
+// CompareStringOrdinal is the system's case-insensitive ordinal comparison,
+// not Rust's locale-independent Unicode lowercase expansion. An unavailable
+// comparison is an unknown reservation, never permission to create.
+fn ordinal_same(a:&str,b:&str)->Option<bool>{
+    let a:Vec<u16>=a.encode_utf16().collect();
+    let b:Vec<u16>=b.encode_utf16().collect();
+    let na=i32::try_from(a.len()).ok()?;
+    let nb=i32::try_from(b.len()).ok()?;
+    match unsafe{CompareStringOrdinal(a.as_ptr(),na,b.as_ptr(),nb,1)}{
+        1|3=>Some(false),2=>Some(true),_=>None,
+    }
+}
 fn terminated(s:&OsStr)->Vec<u16>{let mut v=wide(s);v.push(0);v}
 fn info<T>(file:&File,class:i32)->io::Result<T>{
     let mut value=MaybeUninit::<T>::uninit();
@@ -199,7 +212,7 @@ impl Chain{
     fn top(&self)->&File{&self.held.last().unwrap().0}
     fn check_leaf(&self,name:&OsStr)->io::Result<()>{
         let name=name.to_str().ok_or_else(refused)?;
-        if reserved_parent(&self.reserved,self.held.last().ok_or_else(refused)?.1,name){return Err(refused());}
+        if reserved_parent(&self.reserved,self.held.last().ok_or_else(refused)?.1,name,ordinal_same){return Err(refused());}
         Ok(())
     }
     fn verify(&self)->io::Result<()>{
