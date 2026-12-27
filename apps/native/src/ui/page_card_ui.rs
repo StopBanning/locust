@@ -45,6 +45,11 @@ pub(crate) struct Drawn {
     html: Option<Arc<str>>,
 }
 
+#[cfg(test)]
+impl Drawn {
+    pub(crate) fn comparison(&self) -> Option<&crate::compare_view::PageOwner> { self.owner.comparison.as_ref() }
+}
+
 /// What stands where a page runs.
 pub(super) enum Stage {
     /// The frame it runs in, and whether it has its address yet.

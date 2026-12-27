@@ -246,7 +246,12 @@ fn a_page_steps_aside_for_what_opens_over_it() {
     assert_eq!(running(&rt.state).len(), 1, "it went on all the while");
     // The page lies over the window's own drawing: a menu missing from the list would open unseen behind it. (Nothing
     // here says where a menu lies, so each counts as over all of it.)
-    let opens: [(&str, fn(&mut State, bool)); 6] = [
+    let opens: [(&str, fn(&mut State, bool)); 7] = [
+        ("the models to compare", |s, on| {
+            use crate::compare_view::CompareComposerMode;
+            s.compare.composer_mode = if on { CompareComposerMode::Compare } else { CompareComposerMode::Direct };
+            s.compare.model_menu = on.then_some(0);
+        }),
         ("the model list", |s, on| s.model_menu = on.then(String::new)),
         ("the ways to work", |s, on| s.mode_menu = on),
         ("the + menu", |s, on| s.plus_menu = on),
