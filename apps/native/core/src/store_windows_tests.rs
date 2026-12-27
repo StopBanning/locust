@@ -350,6 +350,9 @@ unsafe extern "system" {
     fn GetAce(acl: *const Acl, index: u32, ace: *mut *mut c_void) -> i32;
     fn EqualSid(a: *const c_void, b: *const c_void) -> i32;
     fn IsWellKnownSid(sid: *const c_void, kind: i32) -> i32;
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl: *const u16, revision: u32,
+        descriptor: *mut *mut c_void, size: *mut u32) -> i32;
+    fn SetFileSecurityW(path: *const u16, information: u32, descriptor: *const c_void) -> i32;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -357,6 +360,22 @@ unsafe extern "system" {
 }
 struct SecurityDescriptor(*mut c_void);
 impl Drop for SecurityDescriptor { fn drop(&mut self) { unsafe { LocalFree(self.0); } } }
+
+// Only the disposable fixture's parent, with no secrets in it. A removed
+// private-descriptor guard must inherit this deliberately broad ACL, even
+// when the environment's ordinary temporary directory happens to be private.
+fn broad_fixture_parent(path: &Path) {
+    const DACL_SECURITY_INFORMATION: u32 = 4;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    let sddl: Vec<u16> = "D:P(A;OICI;FA;;;WD)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)".encode_utf16().chain([0]).collect();
+    let mut descriptor = std::ptr::null_mut();
+    assert_ne!(unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl.as_ptr(), 1, &mut descriptor, std::ptr::null_mut()) }, 0);
+    let descriptor = SecurityDescriptor(descriptor);
+    assert_ne!(unsafe { SetFileSecurityW(wide(path).as_ptr(),
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, descriptor.0) }, 0,
+        "the disposable fixture's deliberately broad inherited ACL: {}", io::Error::last_os_error());
+}
 
 fn private_acl(path: &Path) {
     const READ_CONTROL: u32 = 0x0002_0000;
@@ -398,6 +417,7 @@ fn private_acl(path: &Path) {
 #[test]
 fn job249_windows_new_native_directory_and_leaf_have_private_security_descriptors() {
     let f = Fixture::new();
+    broad_fixture_parent(&f.root);
     let store = f.store();
     let dir = store.root().join("secured");
     let file = store.create_new_file_in(&dir, "plain").unwrap();
