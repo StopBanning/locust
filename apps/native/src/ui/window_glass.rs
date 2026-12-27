@@ -142,7 +142,11 @@ pub(crate) fn zoomed_leading_seat(s:&State)->Option<f32> {
     let zoom=s.chrome_zoom.get();
     if zoom==1.0{return None;}
     let (x,_)=drawn_titlebar(s).traffic_lights_origin().expect("explicit light origin");
-    Some((x+2.0*rune::Chrome::TRAFFIC_PITCH+rune::Chrome::TRAFFIC_LIGHT+4.0)/zoom)
+    let expected=(x+2.0*rune::Chrome::TRAFFIC_PITCH+rune::Chrome::TRAFFIC_LIGHT)/zoom;
+    // mac::titlebar_inset uses AppKit's actual zoom button; Cx has
+    // already divided by zoom. The projected receipt covers the one
+    // frame before a Standard/Liquid move lands on the native shell.
+    Some(expected.max(s.chrome_leading.get())+4.0/zoom)
 }
 
 /// The title bar the window takes while it is drawn in Liquid glass, its lights moved into the panel (mac-glass.ts:33

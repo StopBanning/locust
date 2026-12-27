@@ -4474,7 +4474,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The same scale receipt drives the physical frame and every drawn
     // titlebar-height anchor. A headless Chrome simulation has a leading
     // inset too; a real non-Mac native frame does not.
-    s.chrome_zoom.set(if cfg!(target_os="macos") || s.mac_glass || cx.titlebar_inset()>0.0 {
+    s.chrome_leading.set(cx.titlebar_inset());
+    s.chrome_zoom.set(if cfg!(target_os="macos") || s.mac_glass || s.chrome_leading.get()>0.0 {
         cx.view_zoom()
     } else {1.0});
     // The lights move for the glass whatever page is open, and move back
