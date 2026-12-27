@@ -160,6 +160,9 @@ pub mod hooks {
     /// Held after registration and durable ownership, before launching a
     /// fixture runtime: the pending outside Send now has its exact address.
     pub static ON_REGISTERED_START: Mutex<Option<Box<dyn FnOnce(&str) + std::marker::Send>>> = Mutex::new(None);
+    /// Test-only cut between the running list and named account registration release.
+    #[cfg(test)]
+    pub(super) static BEFORE_ACCOUNT_RELEASE: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
     #[cfg(test)]
     pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
@@ -202,6 +205,7 @@ pub mod hooks {
         #[cfg(test)]
         {
             *crate::invariants::lock(&AFTER_COMMAND) = None;
+            *crate::invariants::lock(&BEFORE_ACCOUNT_RELEASE) = None;
         }
         *crate::invariants::lock(&ON_ACCOUNT_START) = None;
         *crate::invariants::lock(&ON_REGISTERED_START) = None;
@@ -1791,6 +1795,11 @@ impl Drop for Registered {
             if let Some((_, mission)) = &self.2 { live_handoff::unregistered(mission); }
         });
         if let Some(id) = &self.1 {
+            #[cfg(test)]
+            {
+                let hook = crate::invariants::lock(&hooks::BEFORE_ACCOUNT_RELEASE).take();
+                if let Some(hook) = hook { hook(); }
+            }
             with_running_accounts(|m| drop(m.remove(id)));
         }
         if let Some((teammate_id, mission_id)) = &self.2 {

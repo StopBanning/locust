@@ -186,6 +186,30 @@ fn an_answer_of_the_wrong_shape_never_stops_the_turn() {
     assert!(KEYS.iter().all(|key| kept[*key] == false), "{kept}");
 }
 
+// An incomplete decimal port can itself be a valid socket address. Publish
+// the complete fixture receipt by rename, not merely when its name exists.
+fn publish_engine_address(root: &Path, address: std::net::SocketAddr, before_publish: impl FnOnce()) {
+    let temporary = root.join("engine.address.tmp");
+    let ready = root.join("engine.address");
+    std::fs::write(&temporary, address.to_string()).unwrap();
+    before_publish();
+    std::fs::rename(temporary, ready).unwrap();
+}
+
+#[test]
+fn job245_an_engine_address_is_not_visible_before_its_publication() {
+    let root = Scratch::new();
+    let address: std::net::SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    // Both 127.0.0.1:1 and 127.0.0.1:12345 would pass wait_addr's parse.
+    assert!("127.0.0.1:1".parse::<std::net::SocketAddr>().is_ok());
+    publish_engine_address(&root.0, address, || {
+        let early = std::fs::read_to_string(root.0.join("engine.address"));
+        assert!(matches!(early, Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "a second process must never read this not-yet-published receipt");
+    });
+    assert_eq!(std::fs::read_to_string(root.0.join("engine.address")).unwrap().parse::<std::net::SocketAddr>().unwrap(), address);
+}
+
 // index.ts:788–789,1246,2983: the main process that receives initialize
 // is also the authority the already-open Settings row reads. Exercise both
 // actual processes over a private test loopback (the sandbox refuses AF_UNIX).
@@ -223,7 +247,7 @@ fn an_open_window_hears_what_the_separate_engine_learned_from_initialize() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         // Read the initial snapshot in the engine too before the run.
         assert_eq!(said_by("kilo").unwrap()["images"], false);
-        std::fs::write(root.join("engine.address"), listener.local_addr().unwrap().to_string()).unwrap();
+        publish_engine_address(&root, listener.local_addr().unwrap(), || {});
         let mut old_engine = false;
         for socket in listener.incoming() {
             let mut socket = socket.unwrap();

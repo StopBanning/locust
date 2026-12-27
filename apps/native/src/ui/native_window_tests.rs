@@ -491,11 +491,15 @@ fn a_queued_follow_up_waits_while_the_last_turn_winds_down_then_goes() {
     s.draft.replace_text("Synthetic prompt");
     send(&mut s, &mut Tx::default());
     pump(&mut s, "the answer in the ledger", |s| answers(s) >= 1);
-    for _ in 0..40 {
-        poll(&mut s, 0.0, &mut Tx::default());
-        std::thread::sleep(Duration::from_millis(15));
-    }
     let id = s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.clone()).unwrap();
+    // Seeing words only proves the stream reached the window. This test is
+    // about the already-ended run which still owns its admission slot, so
+    // wait for the exact worker to reach the existing wind-down gate.
+    pump(&mut s, "the recorded end held before release", |_| {
+        crate::invariants::lock(&native::hooks::AT_WIND_DOWN).contains(&id)
+    });
+    assert!(native::turn_records(&id).unwrap().events.iter().any(|e| e["type"] == "run.completed"),
+        "the terminal receipt exists before testing the queued follow-up");
     assert!(locust_core::engine_api::api().owns(&id), "the engine still holds the turn");
     // The window reads a turn the engine still holds as running, so nothing goes yet.
     assert!(turn_running(&s));
