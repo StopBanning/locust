@@ -693,3 +693,49 @@ fn job247_a_focus_receipt_for_a_replaced_profile_does_not_move_the_new_sidebar()
     chosen(&rt,"settings-sidebar-wide");
     assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
 }
+
+#[test]
+fn job247_focus_never_publishes_a_file_replaced_during_the_read(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"standard"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"large"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.before_focus_stamp=Some(std::sync::Arc::new(move||{
+        let _=entered.send(());let _=held.lock().unwrap().recv();
+    }));
+    focus_turn(&mut rt);seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // The body was read, but a second writer replaced it before the worker
+    // could attest the final stamp. The obsolete intermediate choice must
+    // never be displayed in this actual window.
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"largest"})).unwrap();
+    release.send(()).unwrap();finish_focus(&mut rt);
+    chosen(&rt,"settings-reply-size-standard");
+    rt.state.settings_panel.io.before_focus_stamp=None;
+    focus_turn(&mut rt);finish_focus(&mut rt);
+    chosen(&rt,"settings-reply-size-largest");
+}
+
+#[test]
+fn job247_repeated_focus_while_a_read_is_held_keeps_only_one_following_read(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"standard"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"large"})).unwrap();
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();let held=std::sync::Mutex::new(held);
+    let first=std::sync::atomic::AtomicBool::new(true);
+    rt.state.settings_panel.io.after_focus=Some(std::sync::Arc::new(move|parsed|{
+        let _=entered.send(parsed);
+        if first.swap(false,Ordering::SeqCst){let _=held.lock().unwrap().recv();}
+    }));
+    focus_turn(&mut rt);assert!(seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap());
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"replySize":"largest"})).unwrap();
+    for _ in 0..8 {focus_turn(&mut rt);}
+    chosen(&rt,"settings-reply-size-standard");
+    release.send(()).unwrap();finish_focus(&mut rt);
+    assert!(seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap());
+    assert!(seen.try_recv().is_err(),"eight real focus events during one read require only the last following read");
+    chosen(&rt,"settings-reply-size-largest");
+}

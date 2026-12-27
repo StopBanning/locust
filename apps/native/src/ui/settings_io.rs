@@ -63,6 +63,8 @@ pub(super) struct SettingsIo {
     focus_stamp: Option<(PathBuf,FocusStamp)>,
     focus_local: std::collections::BTreeMap<&'static str,u64>,
     #[cfg(test)]
+    pub(super) before_focus_stamp: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
     pub(super) after_focus: Option<std::sync::Arc<dyn Fn(bool) + Send + Sync>>,
     closing: bool,
     failed_write: Option<String>,
@@ -133,10 +135,11 @@ fn focus_people(s:&State)->Value{
     json!({"memoryMode":raw["memoryMode"].as_str().unwrap_or(""),"aboutYou":locust_core::about_you::note(&raw["aboutYou"]).unwrap_or_default(),
         "aboutYouSuggestions":locust_core::about_you::suggestions(&raw["aboutYouSuggestions"])})
 }
-fn focus_read(store:&Store,known:Option<&FocusStamp>)->Result<Option<FocusSnapshot>,String>{
+fn focus_read(store:&Store,known:Option<&FocusStamp>,after_read:impl FnOnce())->Result<Option<FocusSnapshot>,String>{
     let stamp=focus_stamp(store)?;
     if known==Some(&stamp){return Ok(None);}
     let (settings,raw)=workspace_settings::read_saved_focus(store)?;
+    after_read();
     if focus_stamp(store)?!=stamp{return Err("The saved settings changed while they were being read.".into());}
     Ok(Some(FocusSnapshot{stamp,values:focus_values(&settings,&raw)}))
 }
@@ -157,11 +160,11 @@ fn read(store: &Store) -> Reading {
     }
 }
 
-fn run(job: Job) -> Answer {
+fn run(job: Job,after_focus_read:impl FnOnce()) -> Answer {
     let store = job.store.as_ref().ok_or_else(||NO_STORE.to_owned());
     match job.work {
         Work::Read{..}=>match store { Ok(store)=>Answer::Read(read(store)),Err(_)=>Answer::Lost },
-        Work::Focus{known,..}=>Answer::Focus(store.and_then(|store|focus_read(store,known.as_ref()))),
+        Work::Focus{known,..}=>Answer::Focus(store.and_then(|store|focus_read(store,known.as_ref(),after_focus_read))),
         Work::Workspace { wanted, relay_guard,.. }=>{
             let saved=store.as_ref().map_err(Clone::clone).and_then(|store|{
             if relay_guard {
@@ -178,7 +181,7 @@ fn run(job: Job) -> Answer {
             // A separate writer may have merged an unrelated preference
             // during this save. Remember a stamp only with an actual stable
             // complete projection, checked again against what lands below.
-            let focus=saved.as_ref().ok().and_then(|_|store.ok()).and_then(|store|focus_read(store,None).ok().flatten());
+            let focus=saved.as_ref().ok().and_then(|_|store.ok()).and_then(|store|focus_read(store,None,||{}).ok().flatten());
             Answer::Workspace(saved,focus)
         },
         Work::Appearance { wanted,.. }=>Answer::Appearance(store.and_then(|store|
@@ -199,10 +202,15 @@ fn start_next(io: &mut SettingsIo) {
     let hook=io.before_io.clone();
     #[cfg(test)]
     let after_focus=io.after_focus.clone();
+    #[cfg(test)]
+    let before_focus_stamp=io.before_focus_stamp.clone();
     io.answer.request(job,move|job|{
         #[cfg(test)]
         if let Some(hook)=hook{hook(job.work.writes());}
-        let answer=run(job);
+        let answer=run(job,move||{
+            #[cfg(test)]
+            if let Some(hook)=before_focus_stamp{hook();}
+        });
         #[cfg(test)]
         if let (Some(hook),Answer::Focus(result))=(after_focus,&answer){hook(matches!(result,Ok(Some(_))));}
         answer
