@@ -11,6 +11,10 @@ use std::{ffi::{c_void, OsStr, OsString}, fs::File, io, mem::{size_of, MaybeUnin
 use crate::store::Store;
 use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordinary_volume_root,reserved_parent,reservation_step,Reservation,same_target,confirm_publication};
 
+#[cfg(test)]
+#[path="store_windows_receipt_tests.rs"]
+mod receipt_tests;
+
 type Handle = *mut c_void;
 const READ_ATTR:u32=0x80;
 const TRAVERSE:u32=0x20;
@@ -347,10 +351,13 @@ impl Held{
 #[cfg(test)]
 thread_local!{
     static BEFORE_CREATE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
+    static AFTER_PUBLISHED:std::cell::RefCell<Option<Box<dyn FnOnce()->io::Result<()>>>>=const{std::cell::RefCell::new(None)};
     static BEFORE_PUBLISH:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
 }
 #[cfg(test)]
 pub(crate) fn before_create_for_test(f:impl FnOnce()+'static){BEFORE_CREATE.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
+#[cfg(test)]
+fn after_published_for_test(f:impl FnOnce()->io::Result<()>+'static){AFTER_PUBLISHED.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]
 pub(crate) fn before_publish_for_test(f:impl FnOnce()+'static){BEFORE_PUBLISH.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 
@@ -446,6 +453,8 @@ pub(crate) fn publish(held:&Held,name:&OsStr,replace:bool)->io::Result<()>{
     // A successful rename is not replayed. All errors in its receipt
     // inspection must now say unknown, never that nothing changed.
     confirm_publication(||{
+        #[cfg(test)]
+        if let Some(inspect)=AFTER_PUBLISHED.with(|v|v.borrow_mut().take()){inspect()?;}
         held.verify()?;
         let named=open_relative(Some(chain.top()),name,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,FILE_OPEN,OPEN_REPARSE,false)?;
         Ok(Some(checked_kind(&named,false)?)==held.id)
