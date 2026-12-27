@@ -27,6 +27,8 @@ use std::time::Duration;
 
 const FULL_STEP_MS: u64 = crate::look::motion::BOT_STAGE_FULL_FRAME_MS;
 const SUBTLE_STEP_MS: u64 = crate::look::motion::BOT_STAGE_SUBTLE_FRAME_MS;
+/// How many steps a second a working row's shimmer takes.
+const BAND_RATE: i64 = 1000 / crate::working_shimmer::FRAME_MS as i64;
 const HOVER_PEEK_S: f64 = crate::look::motion::BOT_STAGE_HOVER_PEEK_SECONDS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,6 +324,8 @@ struct StageInner {
     rest_asks: Vec<f64>,
     beat_full: FrameBeat,
     beat_subtle: FrameBeat,
+    /// The side faces' beat while a working row's shimmer moves: the shimmer's own, so one picture serves both.
+    beat_with_band: FrameBeat,
     /// How often a fully moving face steps, in ms (`FULL_STEP_MS` unless `step_every_frame`).
     full_step_ms: u64,
     bots: HashMap<String, BotSlot>,
@@ -348,6 +352,7 @@ impl Default for StageInner {
             rest_asks: Vec::new(),
             beat_full: FrameBeat::new(BOT_FRAMES_PER_SECOND),
             beat_subtle: FrameBeat::new(BOT_FRAMES_PER_SECOND / 2.0),
+            beat_with_band: FrameBeat::new(BAND_RATE as f64),
             full_step_ms: FULL_STEP_MS,
             bots: HashMap::new(),
             buddies: HashMap::new(),
@@ -1283,6 +1288,8 @@ impl BotStage {
         let now_ms = now_s * 1000.0;
         let step_due = if any_full {
             inner.beat_full.due(now_ms)
+        } else if band {
+            inner.beat_with_band.due(now_ms)
         } else {
             inner.beat_subtle.due(now_ms)
         };
@@ -1305,14 +1312,15 @@ impl BotStage {
             tx.paint_after(Duration::from_secs_f64(next_ms / 1000.0));
             inner.wake_count += 1;
         } else {
-            let rate = if any_full { 30 } else { 15 };
+            // 15 steps a second beside the shimmer's 20 made 30 pictures a second. On its beat a side face moves a
+            // little more often, and the window draws a third less.
+            let rate = if any_full { 30 } else if band { BAND_RATE as u32 } else { 15 };
             let next = crate::working_shimmer::grid_step(now_s, f64::from(rate)) + 1;
-            let band_rate = 1000 / crate::working_shimmer::FRAME_MS as i64;
             // At a common grid point the band owns the wake. It has the
             // same target (not another frame a few nanoseconds later).
             // An unscheduled slot remains unscheduled in this stage so it
             // can be taken here if the band disappears in the meantime.
-            if !(band && (next * band_rate).rem_euclid(i64::from(rate)) == 0)
+            if !(band && (next * BAND_RATE).rem_euclid(i64::from(rate)) == 0)
                 && inner.paint_step != Some((rate, next))
             {
                 inner.paint_step = Some((rate, next));
@@ -1785,6 +1793,32 @@ mod job240_mixed_drawing_beat_tests {
         stage.snapshot_bot("side", "wren", FaceActivity::Working, None, BotMotionLevel::Subtle, true, false, false);
         stage.snapshot_buddy("buddy", "pip", FaceActivity::Working, None, BotMotionLevel::Subtle, true, false, false);
         stage.poll(time, false, true, &mut Tx::default());
+    }
+
+    #[test]
+    fn a_side_face_steps_with_the_shimmer_while_it_runs_and_alone_on_its_own_beat() {
+        // Two seconds at 60 polls a second: (steps drawn, wakes asked for).
+        let counted = |band: bool| {
+            let stage = BotStage::default();
+            let (mut steps, mut asked, mut last) = (0, 0, -1.0);
+            for n in 0..120 {
+                let now = f64::from(n) / 60.0;
+                stage.begin_frame();
+                stage.snapshot_bot("side", "wren", FaceActivity::Working, None, BotMotionLevel::Subtle, true, false, false);
+                let (_, asks) = Tx::audit_wakes(|| stage.poll_with_band(now, false, true, band, &mut Tx::default()));
+                asked += asks.iter().filter(|(_, _, paint, _)| *paint).count();
+                let at = stage.inner.borrow().bots["side"].cached.s_seconds;
+                steps += usize::from(at != last);
+                last = at;
+            }
+            (steps, asked)
+        };
+        let (with_band, asked) = counted(true);
+        assert!((38..=41).contains(&with_band), "20 a second with the shimmer: {with_band}");
+        assert_eq!(asked, 0, "the shimmer's own wake serves the face");
+        let (alone, asked) = counted(false);
+        assert!((29..=31).contains(&alone), "15 a second alone: {alone}");
+        assert!((29..=31).contains(&asked), "one wake a step alone: {asked}");
     }
 
     #[test]

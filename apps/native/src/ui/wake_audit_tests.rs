@@ -1184,7 +1184,8 @@ fn job248_a2_dot_does_not_ask_between_the_shimmer_and_face_deadlines(){
         let dt=next-rt.clock;frame(&mut rt,dt);requests+=1;
         let now=paint_signature(&rt);changed+=usize::from(previous!=now);previous=now;
     }
-    assert!(requests>60&&requests<=124,"the actual 15/20Hz owners supply at most 30fps: {requests}");
+    // On two rates, 15 and 20, the face and the shimmer met on only some steps and made 30 pictures a second.
+    assert!(requests>60&&requests<=84,"the face takes the shimmer's 20 steps a second while it runs: {requests} pictures in 4 s");
     assert!(changed>60,"real paint is still changing");
 }
 
