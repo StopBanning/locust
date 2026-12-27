@@ -198,3 +198,33 @@ fn job247_d_zoomed_file_keeps_its_close_and_model_inside(){
         assert!(rt.state.file_view.is_none());
     }
 }
+
+#[test]
+fn job247_d_zoomed_browser_keeps_address_and_held_header_actions_reachable(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    for zoom in [1.728,2.0736] {
+        let mut rt=window("browser-held",zoom);
+        assert_drawer_and_thread(&rt,"browser-panel");
+        let bar=item(&rt,"browser-bar");
+        let address=item(&rt,"browser-address");
+        let go=item(&rt,"browser-go");
+        assert!(address.rect[2]>1.0&&encloses(bar.rect,address.rect)&&picked(&rt,&address),"address outside browser bar");
+        assert!(encloses(bar.rect,go.rect)&&picked(&rt,&go),"Go outside browser bar");
+        let header=item(&rt,"thread-header");
+        let actions=item(&rt,"thread-header-actions");
+        assert!(encloses(header.rect,actions.visible),"header actions outside header");
+        let more=item(&rt,"thread-header-more");
+        let path=more.path.clone();
+        let mut reached=false;
+        for _ in 0..100 {
+            rt.key(Key::Tab.into());rt.frame(0.);
+            if rt.elements().into_iter().any(|e|e.path==path&&e.focused&&!e.exiting){
+                reached=true;break;
+            }
+        }
+        assert!(reached,"held header More not reached by Tab");
+        land(&mut rt);
+        let more=item(&rt,"thread-header-more");
+        assert!(encloses(header.rect,more.visible)&&more.visible[2]>1.0&&picked(&rt,&more),"focused More not revealed inside header");
+    }
+}
