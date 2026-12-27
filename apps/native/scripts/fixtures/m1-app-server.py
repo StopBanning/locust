@@ -204,7 +204,10 @@ for line in sys.stdin:
             notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
             continue
         if cards_mode:
-            if scenario == 'cards-decision':
+            if scenario == 'cards-job250-memory':
+                assert not is_resumed_turn and words.endswith('Synthetic memory suggestion'), words
+                reply = 'I noticed a sample convention.\n\n<locust-memory>\nremember :: Sample releases use numbered notes.\n</locust-memory>'
+            elif scenario == 'cards-decision':
                 if is_resumed_turn:
                     assert 'Keep notes.md (the newer one). Continue with that.' in words, words
                     reply = 'Got it, keeping notes.md.'

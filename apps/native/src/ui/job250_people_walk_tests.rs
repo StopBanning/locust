@@ -1,0 +1,159 @@
+//! Real Memory and Team control walks, using only a local synthetic profile.
+use super::*;
+
+const BEFORE:&str="Sample releases use numbered notes.";
+const AFTER:&str="Sample releases use dated notes.";
+
+fn in_child(name:&str)->bool{
+    const CHILD:&str="LOCUST_TEST_JOB250_PEOPLE_CHILD";
+    if std::env::var(CHILD).as_deref()==Ok(name){return false;}
+    let exact=format!("{}::{name}",module_path!());
+    let exact=exact.split_once("::").map_or(exact.as_str(),|(_,r)|r);
+    let root=std::env::temp_dir().join(format!("locust-job250-people-{}-{}",
+        std::process::id(),TEMP_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+    let _cleanup=Dirs(root.clone());
+    let output=std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact",exact,"--nocapture"])
+        .env(CHILD,name).env("LOCUST_TEST_JOB250_PEOPLE_PROFILE",&root)
+        .env("LOCUST_NATIVE_DATA",root.join("native")).env("LOCUST_ELECTRON_DATA",root.join("electron"))
+        .output().unwrap();
+    assert!(output.status.success()&&String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    true
+}
+#[inline(never)]
+fn setup()->(Dirs,Store,native::hooks::Guard){
+    let root=PathBuf::from(std::env::var_os("LOCUST_TEST_JOB250_PEOPLE_PROFILE").unwrap());
+    std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+    store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[{
+        "teammateId":"tm_codec","name":"Codec","hue":"lime","role":"Code & Migrations",
+        "createdAt":"2026-01-02T00:00:00Z","route":{"runtime":"codex","model":"synthetic-model","mode":"ask"},
+        "folder":root.join("work").to_string_lossy(),
+        "avatar":{"bot":{"shape":"circle","face":"eyes","screen":false}}
+    }],"missionOwners":{},"settings":{"memoryMode":"ask"}})).unwrap();
+    native::set_open_folder(&store,&root.join("work")).unwrap();
+    locust_core::workspace_settings::write_settings(&store,&json!({"memoryMode":"ask"})).unwrap();
+    let hook=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-job250-memory"));
+    (Dirs(root),store,hook)
+}
+#[inline(never)]
+fn initial(root:&Path,store:&Store,compact:bool)->State{
+    let mut s=State::default();
+    s.engine=Some(Kind::Native);s.data=Some(store.clone());s.browser.initialized=true;
+    s.layout_pref=if compact{"compact".into()}else{"wide".into()};
+    s.home.folder_path=Some(root.join("work").to_string_lossy().into_owned());
+    apply_team(&mut s,native::parse_roster(&people::team(store).unwrap().to_string()).unwrap());
+    crate::pages::show(&mut s,crate::pages::Page::Conversation);
+    s
+}
+#[inline(never)]
+fn mounted(root:&Path,store:&Store,compact:bool)->Box<Runtime<State>>{
+    let mut rt=Box::new(Runtime::new(initial(root,store,compact),view,(1400.,1250.),Env::new(true,1.0)));
+    rt.on_key=Some(crate::on_key);rt.set_tab_visits_controls(true);rt.set_system_reduced_motion(true);
+    rt.frame(0.0);rt
+}
+fn focused(rt:&Runtime<State>,key:&str)->bool{
+    rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some(key))
+}
+fn key(rt:&mut Runtime<State>,key:Key){rt.key(key.into());rt.frame(0.016);}
+fn tab_to(rt:&mut Runtime<State>,target:&str){
+    for _ in 0..160 {
+        if focused(rt,target){return;}
+        key(rt,Key::Tab);
+    }
+    panic!("Tab could not reach {target}; last {:?}",
+        rt.elements().iter().find(|e|!e.exiting&&e.focused).map(|e|e.path.clone()));
+}
+fn press(rt:&mut Runtime<State>,target:&str,keyboard:bool){
+    if keyboard {
+        tab_to(rt,target);assert!(focused(rt,target));
+        key(rt,Key::Text(" ".into()));settle(rt);
+    }else{click_into_view(rt,target);}
+}
+fn fill(rt:&mut Runtime<State>,target:&str,words:&str,keyboard:bool){
+    if keyboard{tab_to(rt,target)}else{click_into_view(rt,target)}
+    assert!(focused(rt,target),"real input {target} holds focus");
+    rt.key(KeyEvent{key:Key::Command('a'),mods:rune::Mods{cmd:true,..Default::default()}});
+    rt.paste(words);rt.frame(0.016);
+    assert!(focused(rt,target));
+}
+fn seen(rt:&Runtime<State>,words:&str){
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains(words))),
+        "not drawn: {words}");
+}
+fn memory_page(rt:&mut Runtime<State>,keyboard:bool){
+    if keyboard{
+        rt.key(KeyEvent{key:Key::Command('5'),mods:rune::Mods{cmd:true,logo:true,..Default::default()}});
+        settle(rt);
+    }else{
+        click(rt,"sidebar-footer-settings");
+        click(rt,"settings-nav-memory");
+        click_into_view(rt,"open-memory-from-settings");
+    }
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Team)&&rt.state.people_panel.memory_tab);
+    pump(rt,"memory profile is loaded",|s|s.people_panel.memories["memories"].is_array());
+    settle(rt);
+}
+fn memory_row(store:&Store)->Value{
+    let file=people::memories(store).unwrap();
+    let rows=file["memories"].as_array().unwrap();
+    assert_eq!(rows.len(),1);
+    rows[0].clone()
+}
+fn memory_walk(keyboard:bool){
+    let (dirs,store,_hook)=setup();
+    let mut rt=mounted(&dirs.0,&store,keyboard);
+    // Actual Send to the stand-in, whose own protocol reply proposes one memory.
+    fill(&mut rt,"composer","Synthetic memory suggestion",keyboard);
+    key(&mut rt,Key::Enter);
+    pump_saying(&mut rt,"real memory proposal from finished turn",|s|
+        s.flight.is_none()&&people::memories(&store).is_ok_and(|v|v["memories"].as_array().is_some_and(|r|r.len()==1)),
+        |_|records(&store.ledger_dir().unwrap()));
+    let proposed=memory_row(&store);
+    let id=proposed["memoryId"].as_str().unwrap().to_owned();
+    assert_eq!(proposed["text"],BEFORE);
+    assert_eq!(proposed["status"],"proposed");
+    assert_eq!(proposed["by"]["teammateId"],"tm_codec");
+    assert!(proposed["missionId"].is_string());
+    settle(&mut rt);
+    // MemoryScreen.tsx:298–304, :389–401. Keep the actual proposal.
+    memory_page(&mut rt,keyboard);
+    seen(&rt,"Waiting for you");seen(&rt,BEFORE);
+    press(&mut rt,&format!("memory-keep-{id}"),keyboard);
+    let kept=memory_row(&store);
+    assert_eq!(kept["memoryId"],id);assert_eq!(kept["status"],"kept");assert_eq!(kept["text"],BEFORE);
+    pump(&mut rt,"kept memory read back",|s|s.people_panel.memories["memories"][0]["status"]=="kept");
+    settle(&mut rt);assert!(rt.find(&format!("memory-keep-{id}")).is_none());seen(&rt,BEFORE);
+    // :193–205 and :308–322: the Edit button changes the memory's words.
+    press(&mut rt,&format!("memory-edit-button-{id}"),keyboard);
+    fill(&mut rt,&format!("memory-edit-{id}"),AFTER,keyboard);
+    if keyboard{key(&mut rt,Key::Enter)}else{press(&mut rt,&format!("memory-save-{id}"),false)}
+    let edited=memory_row(&store);
+    assert_eq!(edited["memoryId"],id);assert_eq!(edited["text"],AFTER);
+    pump(&mut rt,"edited memory read back",|s|s.people_panel.memories["memories"][0]["text"]==AFTER);
+    settle(&mut rt);seen(&rt,AFTER);assert!(rt.find(&format!("memory-edit-{id}")).is_none());
+    // :320–322, :481–499: remove a kept memory, then bring that same one back.
+    press(&mut rt,&format!("memory-remove-{id}"),keyboard);
+    let forgotten=people::memories(&store).unwrap();
+    assert!(forgotten["memories"].as_array().unwrap().is_empty());
+    assert_eq!(forgotten["forgotten"][0]["memory"]["memoryId"],id);
+    assert_eq!(forgotten["forgotten"][0]["memory"]["text"],AFTER);
+    pump(&mut rt,"held memory shown",|s|s.people_panel.memories["forgotten"].as_array().is_some_and(|r|r.len()==1));
+    settle(&mut rt);seen(&rt,"Recently forgotten");seen(&rt,"Kept for 7 days, then gone for good.");
+    press(&mut rt,&format!("memory-restore-{id}"),keyboard);
+    let restored=memory_row(&store);
+    assert_eq!(restored["memoryId"],id);assert_eq!(restored["text"],AFTER);assert_eq!(restored["status"],"kept");
+    assert!(people::memories(&store).unwrap()["forgotten"].as_array().unwrap().is_empty());
+    pump(&mut rt,"restored memory shown",|s|s.people_panel.memories["memories"][0]["memoryId"]==id);
+    settle(&mut rt);seen(&rt,AFTER);assert!(rt.find(&format!("memory-restore-{id}")).is_none());
+    drop(rt);
+    let mut another=mounted(&dirs.0,&store,keyboard);
+    memory_page(&mut another,keyboard);
+    seen(&another,AFTER);
+    assert!(another.find(&format!("memory-edit-button-{id}")).is_some());
+    assert_eq!(memory_row(&store),restored);
+}
+#[test]fn job250_memory_suggest_keep_edit_forget_restore_pointer(){if !in_child("job250_memory_suggest_keep_edit_forget_restore_pointer"){memory_walk(false);}}
+#[test]fn job250_memory_suggest_keep_edit_forget_restore_keyboard(){if !in_child("job250_memory_suggest_keep_edit_forget_restore_keyboard"){memory_walk(true);}}
