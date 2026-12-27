@@ -979,7 +979,6 @@ fn build_title_bar(
         // zoom the title and right controls must give way, not paint or hit
         // under the OS buttons. Controls remain in a real scroll lane.
         left=left.min_w((seat-12.0).max(0.0));
-        title=title.min_w(0.0).shrink();
         controls=controls.min_w(0.0).scroll_x();
     }
     row()
