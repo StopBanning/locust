@@ -1646,8 +1646,8 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             }
         }
         // What an Agent Client Protocol agent told Locust it can do, at its last run (W12): read as the row is drawn,
-        // never by asking the CLI again.
-        if let Some(said) = locust_core::acp_capabilities::said_by(&f.id) {
+        // never by asking the CLI again. Settings only, as Electron has it (Screens.tsx:2424; FirstLaunch.tsx has none).
+        if !for_home && let Some(said) = locust_core::acp_capabilities::said_by(&f.id) {
             let mut abilities = col()
                 .gap(2.0)
                 .key(format!("agents-abilities-{}", f.id))

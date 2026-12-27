@@ -115,6 +115,21 @@ fn the_agents_row_says_what_it_said_and_no_other_row_does() {
     assert!(!codex.iter().any(|w| w.contains("said it can do") || w.ends_with(": yes") || w.ends_with(": no")), "{codex:?}");
 }
 
+/// Electron draws that list in Settings (Screens.tsx:2424) and not on Home (FirstLaunch.tsx), where it left a hole
+/// beside the other agents.
+#[test]
+fn home_does_not_repeat_the_list_settings_has() {
+    assert!(!include_str!("../../../desktop/src/renderer/src/components/FirstLaunch.tsx").contains("agentCapabilit"));
+    locust_core::acp_capabilities::record_said("copilot", &json!({"loadSession": true}));
+    let mut s = State::default();
+    s.settings_panel.agents = Some(vec![agent("copilot", "GitHub Copilot"), agent("codex", "Codex CLI")]);
+    let mut rt = rune::Runtime::new(s, |s, _| home_section(s, &Palette::new(true)), (1100.0, 1400.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let words: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(words.iter().any(|w| w == "GitHub Copilot"), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains("said it can do") || w.contains("continue an earlier session")), "{words:?}");
+}
+
 // case: reaches an answer discovery already cached, without probing a CLI again (measured on 0.566)
 #[test]
 fn a_run_that_says_what_it_can_do_reaches_the_row_already_drawn_without_asking_again() {
