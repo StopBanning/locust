@@ -10,6 +10,9 @@ use locust_core::connector_reader::{self, Connector};
 pub(super) struct Card {
     pub connectors: Option<Vec<Connector>>,
     pub reading: bool,
+    // An Add/Undo succeeded while the old health read was out. Its answer
+    // is not the new listing; ask once more when that worker returns.
+    refresh_after_read: bool,
     pub notice: Option<String>,
     /// "Add a connector": the form, what each agent said, and Undo.
     pub add: crate::add_connector::Form,
@@ -49,9 +52,11 @@ pub(super) fn request(s: &mut State, fresh: bool) {
 }
 
 fn request_health(s: &mut State, invalidate: bool) {
-    if s.connectors_job.is_pending() || (s.connectors.reading && !invalidate) {
+    if s.connectors_job.is_pending() {
+        s.connectors.refresh_after_read |= invalidate;
         return;
     }
+    if s.connectors.reading && !invalidate { return; }
     #[cfg(test)]
     if s.connectors.reader.is_none() {
         s.connectors.reader = NEXT_READER.with(|next| next.take());
@@ -62,6 +67,7 @@ fn request_health(s: &mut State, invalidate: bool) {
     };
     #[cfg(not(test))]
     let reader = connector_reader::shared();
+    s.connectors.refresh_after_read = false;
     s.connectors.reading = true;
     s.connectors_job.request(invalidate, move |invalidate| {
         if invalidate {
@@ -95,8 +101,12 @@ pub(super) fn poll(s: &mut State) -> bool {
     let added = crate::add_connector::poll(s);
     added | match s.connectors_job.take() {
         Some(found) => {
-            s.connectors.connectors = Some(found);
             s.connectors.reading = false;
+            if std::mem::take(&mut s.connectors.refresh_after_read) {
+                request_health(s, true);
+            } else {
+                s.connectors.connectors = Some(found);
+            }
             true
         }
         None => false,
