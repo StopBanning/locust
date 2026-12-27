@@ -1,0 +1,167 @@
+//! Whole Board routes, with the window's real poll and native ledger writer.
+//! Fixtures contain only local made-up data and the installed test stand-in.
+use super::*;
+
+struct Profile { dirs:Dirs, store:Store }
+impl Profile {
+    fn new(mode:&str)->Self {
+        let root=std::env::temp_dir().join(format!("locust-job249-board-{}-{}",std::process::id(),TEMP_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(root.join("electron/mission-ledger")).unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+        std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+        store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[
+            {"teammateId":"tm_codec","name":"Codec","role":"Code & Migrations","hue":"teal","createdAt":"2026-10-01T00:00:00Z","folder":root.join("work"),"route":{"runtime":"codex","model":"synthetic-model","mode":mode}},
+            {"teammateId":"tm_wren","name":"Wren","role":"Docs & QA","hue":"lime","createdAt":"2026-10-01T00:00:00Z","folder":root.join("work"),"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}}],
+            "missionOwners":{},"settings":{}})).unwrap();
+        native::set_open_folder(&store,&root.join("work")).unwrap();
+        Self{dirs:Dirs(root),store}
+    }
+    fn seed(&self,id:&str,owner:&str,prompt:&str,reply:&str){
+        write_synthetic_turn(&self.store.ledger_dir().unwrap(),id,None,prompt,reply,None,"2026-10-02T09:00:00.000Z");
+        locust_core::people::record_owner(&self.store,id,owner).unwrap();
+    }
+}
+#[inline(never)]
+fn state(p:&Profile)->State{
+    let mut s=State::default();s.engine=Some(Kind::Native);s.data=Some(p.store.clone());s.browser.initialized=true;s.layout_pref="wide".into();
+    s.org=crate::org::load_org(&p.store);
+    s.home.folder_path=Some(p.dirs.0.join("work").to_string_lossy().into_owned());
+    let raw=std::fs::read_to_string(p.store.root().join("teammates.json")).unwrap();
+    apply_team(&mut s,native::parse_roster(&raw).unwrap());
+    crate::pages::show(&mut s,crate::pages::Page::Home);
+    s
+}
+#[inline(never)]
+fn mounted(p:&Profile)->Box<Runtime<State>>{
+    let mut rt=Box::new(Runtime::new(state(p),crate::view,(1440.,1000.),Env::new(true,1.)));
+    rt.on_key=Some(crate::on_key);rt.frame(0.0);rt
+}
+fn key_text(rt:&Runtime<State>,key:&str)->String{
+    rt.elements().iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key))
+        .and_then(|e|e.text.clone()).unwrap_or_else(||panic!("no drawn words for {key}"))
+}
+fn has(rt:&Runtime<State>,key:&str)->bool{
+    rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some(key))
+}
+fn words(rt:&Runtime<State>,text:&str)->bool{
+    rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some(text))
+}
+fn board(rt:&mut Runtime<State>){
+    click(rt,"sidebar-footer-board");
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Board));
+    assert_eq!(key_text(rt,"board-title"),"Board");
+}
+fn opened(rt:&mut Runtime<State>,id:&str){
+    pump(rt,"the pressed Board card's real ledger",|s|crate::pages::is(s,crate::pages::Page::Conversation)
+        && s.ledger.as_ref().is_some_and(|p|!p.loading&&p.conversation.conversation_id.as_deref()==Some(id)));
+    settle(rt);
+}
+fn listed(rt:&mut Runtime<State>,ids:&[&str]){
+    rt.update(|s,_|refresh_recent(s));
+    pump(rt,"saved rows and their owners",|s|ids.iter().all(|id|s.recent.iter().any(|r|r.id==*id&&!r.teammate.is_empty())));
+    settle(rt);
+}
+fn card(rt:&Runtime<State>,mission:&str,column:&str){
+    let key=format!("board-card-{mission}");
+    let info=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key.as_str())).expect("drawn card");
+    assert!(info.path.contains(&format!("board-column/{column}")),"wrong column: {}",info.path);
+    assert!(has(rt,&format!("board-column/{column}")));
+}
+fn unseen(p:&Profile)->Vec<String>{
+    serde_json::from_slice(&std::fs::read(p.store.root().join("unseen_finishes.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn job249_board_ready_done_and_teammate_filter_survive_a_fresh_window(){
+    let p=Profile::new("ask");
+    let ready="board_fixture_ready";let done="board_fixture_done";
+    p.seed(ready,"tm_codec","A ready fixture prompt","Ready receipt words.");
+    p.seed(done,"tm_wren","A done fixture prompt","Done receipt words.");
+    p.store.save_json("unseen_finishes.json",&json!([ready])).unwrap();
+    let _guard=native::hooks::install(p.store.clone(),fake("m1-app-server.py","success"));
+    let mut rt=mounted(&p);
+    listed(&mut rt,&[ready,done]);board(&mut rt);
+    card(&rt,ready,"to-look-at");card(&rt,done,"done");
+    assert_eq!(key_text(&rt,"board-to-look-at-count"),"1");
+    assert_eq!(key_text(&rt,"board-done-count"),"1");
+    assert!(key_text(&rt,&format!("board-card-meta-state-{ready}")).starts_with("finished"));
+    assert!(key_text(&rt,&format!("board-card-meta-state-{done}")).starts_with("done"));
+    click(&mut rt,&format!("board-card-{ready}"));opened(&mut rt,ready);
+    assert!(words(&rt,"Ready receipt words."));
+    assert!(unseen(&p).is_empty(),"reading this actual card clears its durable unseen receipt");
+    board(&mut rt);card(&rt,ready,"done");card(&rt,done,"done");
+    assert!(!has(&rt,"board-column/to-look-at"));
+    click(&mut rt,&format!("board-card-{done}"));opened(&mut rt,done);
+    assert!(words(&rt,"Done receipt words."));
+    click(&mut rt,"rail-tm_codec");click(&mut rt,"rail-all-theirs");
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Board));
+    assert!(words(&rt,"Only Codec's conversations"));card(&rt,ready,"done");
+    assert!(!has(&rt,&format!("board-card-{done}")));
+    click(&mut rt,"board-everyone");
+    assert!(!has(&rt,"board-narrowed"));card(&rt,ready,"done");card(&rt,done,"done");
+    drop(rt);
+    let mut fresh=mounted(&p);listed(&mut fresh,&[ready,done]);board(&mut fresh);
+    assert!(!has(&fresh,"board-column/to-look-at"));
+    card(&fresh,ready,"done");card(&fresh,done,"done");
+    click(&mut fresh,&format!("board-card-{ready}"));opened(&mut fresh,ready);
+    assert!(words(&fresh,"Ready receipt words."));
+    assert_eq!(unseen(&p),Vec::<String>::new());
+}
+
+fn external(p:&Profile,rt:&Runtime<State>)->String{
+    let codec=rt.state.teammates.iter().find(|m|m.id=="tm_codec").unwrap().clone();
+    let started=locust_core::engine_api::api().send(native::Send{
+        teammate:codec,conversation:None,prompt:"Synthetic prompt".into(),model:None,effort:None
+    },native::Origin{started_by:Some(json!({"kind":"mcp"})),folder:Some(p.dirs.0.join("work")),..Default::default()}).unwrap();
+    started.conversation_id
+}
+
+#[test]
+fn job249_board_working_card_opens_the_exact_run_and_stop_readback(){
+    let p=Profile::new("ask");
+    let _guard=native::hooks::install(p.store.clone(),fake("m1-app-server.py","interrupt"));
+    let mut rt=mounted(&p);let id=external(&p,&rt);
+    pump(&mut rt,"outside turn listed while held",|s|s.recent.iter().any(|r|r.id==id&&r.state=="running"));
+    board(&mut rt);card(&rt,&id,"working");
+    assert_eq!(key_text(&rt,&format!("board-card-meta-state-{id}")),"working");
+    click(&mut rt,&format!("board-card-{id}"));opened(&mut rt,&id);
+    pump(&mut rt,"the run's own Stop",can_stop);
+    click(&mut rt,"send");
+    pump(&mut rt,"cancelled receipt and thread",|s|s.ledger.as_ref().is_some_and(|p|!p.snapshot.running)&&kinds(&p.store,&id).iter().any(|k|k=="run.cancelled"));
+    settle(&mut rt);assert!(rt.state.ledger.as_ref().unwrap().items.iter().any(|i|matches!(i,ledger::Item::Note{text,..} if text=="Stopped")));
+    pump(&mut rt,"the stopped row",|s|s.recent.iter().any(|r|r.id==id&&r.state!="running"));
+    board(&mut rt);card(&rt,&id,"done");assert!(key_text(&rt,&format!("board-card-meta-state-{id}")).starts_with("stopped"));
+}
+
+#[test]
+fn job249_board_needs_you_real_allow_and_deny_then_open_its_answer(){
+    for (scenario,allow) in [("approve-allow",true),("approve-deny",false)] {
+        let p=Profile::new("approve-each");
+        let _guard=native::hooks::install(p.store.clone(),fake("m1-app-server.py",scenario));
+        let mut rt=mounted(&p);let id=external(&p,&rt);
+        pump(&mut rt,"actual approval and running row",|s|s.home.asks.contains_key(&id)&&s.recent.iter().any(|r|r.id==id));
+        board(&mut rt);card(&rt,&id,"needs-you");
+        assert!(words(&rt,"Allow once"));assert!(words(&rt,"Deny"));
+        assert!(key_text(&rt,&format!("board-card-meta-state-{id}")).contains("wants to run"));
+        assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains("touch forbidden"))),"the exact requested command is drawn");
+        // Native's existing accidental-allow guard is based on real elapsed
+        // time; wait for that guard rather than assert a precise duration.
+        pump(&mut rt,"the displayed approval is old enough to answer",|s|s.home.asks.get(&id).is_some_and(|a|a.shown.elapsed().as_millis()>=500));
+        click(&mut rt,&format!("board-{}-{id}",if allow{"allow"}else{"deny"}));
+        // The child fixture asserts the exact decision itself, before it
+        // writes any terminal event. A mismatched decision fails that run.
+        pump(&mut rt,"one accepted decision and actual completed run",|s|!s.home.asks.contains_key(&id)&&kinds(&p.store,&id).iter().any(|k|k=="run.completed"));
+        let body=std::fs::read_to_string(p.store.ledger_dir().unwrap().join(format!("{id}.jsonl"))).unwrap();
+        let decisions=body.lines().filter_map(|l|serde_json::from_str::<Value>(l).ok())
+            .filter(|r|r["recordType"]=="mission.approval").collect::<Vec<_>>();
+        assert_eq!(decisions.len(),1,"one actual card answer written");
+        assert_eq!(decisions[0]["approval"]["answer"],if allow{"allowed"}else{"denied"});
+        assert_eq!(decisions[0]["approval"]["by"],"card");
+        assert!(decisions[0]["approval"]["asked"].as_str().unwrap().contains("touch forbidden"));
+        pump(&mut rt,"ready receipt shown after unseen ending",|s|s.home.to_look_at.contains(&id)&&s.recent.iter().any(|r|r.id==id&&r.state=="completed"));
+        settle(&mut rt);card(&rt,&id,"to-look-at");assert!(!has(&rt,&format!("board-allow-{id}")));
+        click(&mut rt,&format!("board-card-{id}"));opened(&mut rt,&id);assert!(words(&rt,"Hello world"));
+        assert!(!unseen(&p).contains(&id));
+    }
+}
