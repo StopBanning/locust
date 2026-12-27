@@ -898,12 +898,26 @@ fn job240_prefix_guard_case(label:&str,alter:fn(&mut State)){
     alter(&mut s);
     let rt=job240_prefix_probe(s);
     assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"{label}: the real column must not enter the retained-prefix memo");
+    // An admission guard is a proof about the actual scene too, not only
+    // that a memo wasn't attempted. Compare every drawn field and input road.
+    let guarded=scene(&rt);
+    drop(rt);
+    let mut cold=running_work(true,3);
+    cold.draft.focused=true;
+    alter(&mut cold);
+    let cold=job240_prefix_probe(cold);
+    assert!(guarded==scene(&cold),"{label}: cold tree, paint or accessibility differs");
 }
 #[test]
 fn job240_running_prefix_requires_every_admission_receipt_part(){
     let mut ready=running_work(false,3);ready.draft.focused=true;
     let rt=job240_prefix_probe(ready);
     assert!(rt.state.view_memo.prefix_attempts.get()>0,"control: eligible real prefix enters the memo");
+    let eligible=scene(&rt);
+    drop(rt);
+    let mut ready_cold=running_work(true,3);ready_cold.draft.focused=true;
+    let rt=job240_prefix_probe(ready_cold);
+    assert!(eligible==scene(&rt),"the eligible prefix and cold view agree too");
     drop(rt);
     let cases:[(&str,fn(&mut State));9]=[
         ("running",|s|s.ledger.as_mut().unwrap().snapshot.running=false),
@@ -922,25 +936,32 @@ fn job240_running_prefix_requires_every_admission_receipt_part(){
 fn job240_running_prefix_does_not_hold_a_stop_or_send_in_flight(){
     job240_prefix_guard_case("stop receipt",|s|s.stopping_receipt_pending=true);
     for stopping in [true,false] {
-        let mut s=running_work(false,3);s.draft.focused=true;
-        let (release,wait)=std::sync::mpsc::channel::<()>();
-        if stopping {
-            s.stopping.request((),move |_|{
-                let _=wait.recv_timeout(Duration::from_secs(30));
-                ("synthetic-mission".into(),Ok("Stopped".into()))
-            });
-            assert!(s.stopping.is_pending());
-        }else{
-            s.sending.request((),move |_|{
-                let _=wait.recv_timeout(Duration::from_secs(30));
-                Err("synthetic refusal".into())
-            });
-            assert!(s.sending.is_pending());
+        let mut expected=None;
+        for cold in [true,false] {
+            let mut s=running_work(cold,3);s.draft.focused=true;
+            let (release,wait)=std::sync::mpsc::channel::<()>();
+            if stopping {
+                s.stopping.request((),move |_|{
+                    let _=wait.recv_timeout(Duration::from_secs(30));
+                    ("synthetic-mission".into(),Ok("Stopped".into()))
+                });
+                assert!(s.stopping.is_pending());
+            }else{
+                s.sending.request((),move |_|{
+                    let _=wait.recv_timeout(Duration::from_secs(30));
+                    Err("synthetic refusal".into())
+                });
+                assert!(s.sending.is_pending());
+            }
+            let rt=job240_prefix_probe(s);
+            let count=rt.state.view_memo.prefix_attempts.get();
+            let drawn=scene(&rt);
+            release.send(()).unwrap();
+            assert_eq!(count,0,"held worker stopping={stopping}");
+            if cold{expected=Some(drawn);}else{
+                assert!(expected.as_ref()==Some(&drawn),"held worker stopping={stopping}: cold scene");
+            }
         }
-        let rt=job240_prefix_probe(s);
-        let count=rt.state.view_memo.prefix_attempts.get();
-        release.send(()).unwrap();
-        assert_eq!(count,0,"held worker stopping={stopping}");
     }
 }
 #[test]
@@ -976,19 +997,23 @@ fn job240_prefix_boundary_needs_a_real_user_and_previous_foot(){
 }
 #[test]
 fn job240_prefix_eligibility_is_not_inherited_after_the_version_changes(){
-    let mut s=running_work(false,3);s.draft.focused=true;
-    let mut rt=job240_prefix_probe(s);
-    let before=rt.state.view_memo.prefix_attempts.get();
-    assert!(before>0);
-    rt.update(|s,_|{
-        let pane=s.ledger.as_mut().unwrap();
-        // In-place row substitution: pointer/length can remain the same.
-        pane.items[1]=ledger::Item::Note{level:"info".into(),text:"A later visible receipt.".into()};
-        pane.snapshot.items=pane.items.clone();
-    });
-    rt.frame(TICK);
-    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("A later visible receipt.")));
-    assert_eq!(rt.state.view_memo.prefix_attempts.get(),before,"old eligible version must not authorize a changed prefix");
+    let run=|cold|{
+        let mut s=running_work(cold,3);s.draft.focused=true;
+        let mut rt=job240_prefix_probe(s);
+        let before=rt.state.view_memo.prefix_attempts.get();
+        if !cold{assert!(before>0);}
+        rt.update(|s,_|{
+            let pane=s.ledger.as_mut().unwrap();
+            // In-place row substitution: pointer/length can remain the same.
+            pane.items[1]=ledger::Item::Note{level:"info".into(),text:"A later visible receipt.".into()};
+            pane.snapshot.items=pane.items.clone();
+        });
+        rt.frame(TICK);
+        assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("A later visible receipt.")));
+        assert_eq!(rt.state.view_memo.prefix_attempts.get(),before,"old eligible version must not authorize a changed prefix");
+        scene(&rt)
+    };
+    assert!(run(true)==run(false),"a changed older record has the identical cold scene");
 }
 
 #[test]
@@ -1075,11 +1100,15 @@ fn job240_running_prefix_respects_the_old_cloud_sidecar_without_the_switch(){
         "tasks":{"t_synthetic":{"taskId":"t_synthetic","codespace":"made-up-space","repo":"example/fixture","branch":"main"}},
         "turns":{"fixture-turn-0":{"missionId":"fixture-turn-0","taskId":"t_synthetic","state":"none"}}
     }).to_string()).unwrap();
-    let mut s=running_work(false,3);s.draft.focused=true;s.data=Some(store);
-    assert!(!s.cloud_computer.switch);
-    assert!(s.ledger.as_ref().unwrap().snapshot.turn_metas.iter().all(|m|!m.cloud_computer));
-    let rt=job240_prefix_probe(s);
-    assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"old sidecar alone denies reuse");
+    let run=|cold|{
+        let mut s=running_work(cold,3);s.draft.focused=true;s.data=Some(store.clone());
+        assert!(!s.cloud_computer.switch);
+        assert!(s.ledger.as_ref().unwrap().snapshot.turn_metas.iter().all(|m|!m.cloud_computer));
+        let rt=job240_prefix_probe(s);
+        assert_eq!(rt.state.view_memo.prefix_attempts.get(),0,"old sidecar alone denies reuse");
+        scene(&rt)
+    };
+    assert!(run(true)==run(false),"historical sidecar is identical cold");
 }
 
 // A native layout observation can change between view passes, even though
@@ -1088,35 +1117,118 @@ fn job240_running_prefix_respects_the_old_cloud_sidecar_without_the_switch(){
 // version-seat fixture, not a replacement for the real resize witness.
 #[inline(never)]
 fn job240_prefix_aperture_case(marker:&str){
-    let mut s=running_work(false,3);s.draft.focused=true;
-    let mut rt=Box::new(rune::Runtime::with_text(*s,|s,_|{
-        let _opened=s.view_memo.open();
-        let width=if s.draft.text.contains('w'){540.0}else{700.0};
-        s.layout_compact.set(s.draft.text.contains('c'));
-        let pane=s.ledger.as_ref().unwrap();
-        col().w_full()
-            .child(rune::text_input(&s.draft,crate::look::type_::BODY).key("proof-draft")
-                .on_edit_field(|s:&mut State|&mut s.draft)
-                .on_input_key(|_:&mut State,_,tx|{tx.allow_ordinary_text_edit();false}))
-            .child(el().key("proof-aperture").w(width).h(1.0))
-            .child(crate::messages::message_column_mounted(&pane.items,&pane.header.name,&Palette::new(true),s,width))
-    },(800.0,860.0),rune::Env::new(true,1.0),
-        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
-    rt.frame(TICK);press(&mut rt,"proof-draft");
-    for _ in 0..4{key(&mut rt,rune::Key::Text("z".into()));}
-    assert!(rt.state.view_memo.prefix_hits.get()>0,"ordinary key actually reused prefix before change");
-    let drawn_width=|rt:&rune::Runtime<State>|rt.elements().into_iter().find(|e|e.key.as_deref()==Some("proof-aperture")).unwrap().rect[2];
-    let before_width=drawn_width(&rt);
-    let before=rt.state.view_memo.prefix_rows.get();
-    let generation=rune::non_text_edit_generation();
-    key(&mut rt,rune::Key::Text(marker.into()));
-    assert_eq!(rune::non_text_edit_generation(),generation,"only the actual certified field key ran");
-    assert_eq!(drawn_width(&rt)<before_width,marker=="w","actual aperture geometry");
-    assert_eq!(rt.state.layout_compact.get(),marker=="c");
-    assert!(rt.state.view_memo.prefix_rows.get()>before,"{marker}: changed version seat rebuilds the real prefix");
+    let run=|cold|{
+        let mut s=running_work(cold,3);s.draft.focused=true;
+        let mut rt=Box::new(rune::Runtime::with_text(*s,|s,_|{
+            let _opened=s.view_memo.open();
+            let width=if s.draft.text.contains('w'){540.0}else{700.0};
+            s.layout_compact.set(s.draft.text.contains('c'));
+            let pane=s.ledger.as_ref().unwrap();
+            col().w_full()
+                .child(rune::text_input(&s.draft,crate::look::type_::BODY).key("proof-draft")
+                    .on_edit_field(|s:&mut State|&mut s.draft)
+                    .on_input_key(|_:&mut State,_,tx|{tx.allow_ordinary_text_edit();false}))
+                .child(el().key("proof-aperture").w(width).h(1.0))
+                .child(crate::messages::message_column_mounted(&pane.items,&pane.header.name,&Palette::new(true),s,width))
+        },(800.0,860.0),rune::Env::new(true,1.0),
+            rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+        rt.frame(TICK);press(&mut rt,"proof-draft");
+        for _ in 0..4{key(&mut rt,rune::Key::Text("z".into()));}
+        if !cold{assert!(rt.state.view_memo.prefix_hits.get()>0,"ordinary key actually reused prefix before change");}
+        let drawn_width=|rt:&rune::Runtime<State>|rt.elements().into_iter().find(|e|e.key.as_deref()==Some("proof-aperture")).unwrap().rect[2];
+        let before_width=drawn_width(&rt);
+        let before=rt.state.view_memo.prefix_rows.get();
+        let generation=rune::non_text_edit_generation();
+        key(&mut rt,rune::Key::Text(marker.into()));
+        assert_eq!(rune::non_text_edit_generation(),generation,"only the actual certified field key ran");
+        assert_eq!(drawn_width(&rt)<before_width,marker=="w","actual aperture geometry");
+        assert_eq!(rt.state.layout_compact.get(),marker=="c");
+        if !cold{assert!(rt.state.view_memo.prefix_rows.get()>before,"{marker}: changed version seat rebuilds the real prefix");}
+        scene(&rt)
+    };
+    assert!(run(true)==run(false),"{marker}: changed aperture and compact seat cold scene");
 }
 #[test]
 fn job240_prefix_aperture_and_compact_seats_cannot_share_version(){
     job240_prefix_aperture_case("w");
     job240_prefix_aperture_case("c");
+}
+
+/// Replay the same state transitions with and without the retained prefix.
+/// Real fold buttons, real composer keys and actual layout state, not a
+/// reconstructed subset of a turn's elements.
+#[inline(never)]
+fn job243_prefix_changes(cold:bool)->Vec<(&'static str,Scene)>{
+    let mut s=running_work(cold,4);
+    s.appearance=None;
+    let mut rt=mount(s);
+    let mut scenes=Vec::new();
+    let settles=|rt:&mut rune::Runtime<State>|for _ in 0..24{rt.frame(TICK);};
+    for _ in 0..5{key(&mut rt,rune::Key::Text("x".into()));}
+    scenes.push(("warm typing",scene(&rt)));
+    assert!(rt.state.view_memo.live_register().0);
+    if !cold{assert!(rt.state.view_memo.prefix_hits.get()>0);}
+    let fold=rt.elements().into_iter().find(|e|!e.exiting&&e.role=="button"&&e.expanded==Some(false)
+        &&e.key.as_deref().is_some_and(|k|k.starts_with("fold/")&&k.contains("/group/"))).unwrap().key.unwrap();
+    rt.update(|_,tx|tx.scroll_into_view_in("messages",fold.clone()));
+    settles(&mut rt);
+    press(&mut rt,&fold);
+    settles(&mut rt);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some(fold.as_str())&&e.expanded==Some(true)));
+    scenes.push(("earlier group opened",scene(&rt)));
+    press(&mut rt,&fold);
+    settles(&mut rt);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.key.as_deref()==Some(fold.as_str())&&e.expanded==Some(false)));
+    scenes.push(("earlier group closed",scene(&rt)));
+    press(&mut rt,"composer");
+    key(&mut rt,rune::Key::Text("y".into()));
+    scenes.push(("typing after fold",scene(&rt)));
+    rt.set_viewport((1120.0,720.0),1.0);
+    settles(&mut rt);
+    scenes.push(("resized",scene(&rt)));
+    rt.update(|s,_|s.settings_panel.settings.reply_size="largest".into());
+    settles(&mut rt);
+    let big=scene(&rt);
+    assert_ne!(big.paint,scenes.last().unwrap().1.paint,"the changed reply size actually changes the drawn text");
+    scenes.push(("larger replies",big));
+    rt.set_system_dark(false);
+    settles(&mut rt);
+    let light=scene(&rt);
+    assert_ne!(light.paint,scenes.last().unwrap().1.paint,"the changed system theme actually changes the drawn ink");
+    scenes.push(("light theme",light));
+    let pane=rt.state.ledger.as_ref().unwrap();
+    assert!(pane.items.iter().any(|item|matches!(item,ledger::Item::User(words) if words=="Question 0.")));
+    rt.update(|s,_|{
+        let pane=s.ledger.as_mut().unwrap();
+        let end=pane.items.iter().position(|item|matches!(item,ledger::Item::Trace(_))).unwrap();
+        pane.items.drain(..=end);
+        pane.snapshot.turn_metas.remove(0);
+        pane.snapshot.items=pane.items.clone();
+    });
+    settles(&mut rt);
+    assert!(!rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Question 0.")));
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Question 1.")));
+    assert!(rt.state.view_memo.live_register().0);
+    scenes.push(("earlier turn removed",scene(&rt)));
+    press(&mut rt,"composer");
+    key(&mut rt,rune::Key::Text("z".into()));
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("composer")&&e.focused));
+    assert_eq!(rt.state.draft.text,"seedxxxxxyz");
+    scenes.push(("typing after removal",scene(&rt)));
+    scenes
+}
+
+#[test]
+fn job243_retained_prefix_matches_a_cold_scene_through_fold_resize_font_theme_and_removal(){
+    let expected=job243_prefix_changes(true);
+    let kept=job243_prefix_changes(false);
+    assert_eq!(expected.len(),kept.len());
+    for ((label,expected),(actual_label,actual)) in expected.into_iter().zip(kept){
+        assert_eq!(label,actual_label);
+        assert!(expected.tree==actual.tree,"{label}: whole element tree");
+        assert!(expected.paint==actual.paint,"{label}: instances including actual clip/geometry");
+        assert_eq!(expected.accessibility,actual.accessibility,"{label}: accessibility");
+        assert_eq!(expected.keyboard,actual.keyboard,"{label}: keyboard focus/order");
+        assert_eq!((expected.pages,expected.register),(actual.pages,actual.register),"{label}: page and live registration");
+    }
 }

@@ -1732,7 +1732,11 @@ fn place_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, word
         .child(crate::look::controls::glyph(l, icon, PLACE_ICON, Some(l.c("text-secondary"))).group_color(l.c("text-primary")))
         .child(text(words.to_owned()).font(type_::SIDEBAR_SMALL).color(l.c("text-secondary"))
             .group_color(l.c("text-primary")).min_w(0.0).shrink().truncate())
-        .role("button")
+        // Sidebar.tsx:1168–1179,1183–1205: each place is an ordinary
+        // HTML button, including the optional pinned places. The compact
+        // rail's same controls already take keyboard focus.
+        .role("button").focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015, keyboard only
         .label(words.to_owned())
 }
 

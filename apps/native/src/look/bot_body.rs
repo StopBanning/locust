@@ -29,9 +29,20 @@ struct Unmap {
 }
 
 impl Unmap {
+    #[cfg(test)]
     fn at(&self, nx: f64, ny: f64, depth_z: f64) -> (f64, f64) {
         let rx = nx - self.ox - self.dx * depth_z;
         let ry = ny - self.oy - self.dy * depth_z;
+        (50.0 + (rx * self.cos_r + ry * self.sin_r) * self.kx, 50.0 + (-rx * self.sin_r + ry * self.cos_r) * self.ky)
+    }
+
+    // The same subtraction and multiply order as at. The first subtraction
+    // is shared across all depth layers and rows, not reassociated into an
+    // affine increment (which would round differently).
+    #[inline]
+    fn at_relative(&self, x: f64, y: f64, shift: [f64; 2]) -> (f64, f64) {
+        let rx = x - shift[0];
+        let ry = y - shift[1];
         (50.0 + (rx * self.cos_r + ry * self.sin_r) * self.kx, 50.0 + (-rx * self.sin_r + ry * self.cos_r) * self.ky)
     }
 }
@@ -156,6 +167,8 @@ fn lit_body_for(spec: &BotDrawSpec<'_>, scale: f32) -> Arc<LitBody> {
 thread_local! {
     /// Samples taken on this thread: per thread, so tests drawing bodies at the same time do not add to another's count.
     pub(crate) static SAMPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The coarse and side samples that avoided working out unused RGB.
+    static ALPHA_SAMPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `sample_lit` for a whole frame: the same taps, weights and sums in the same order (so the same bits), with the
@@ -197,6 +210,44 @@ impl<'a> LitSampler<'a> {
             acc[1] += f32::from(rgba[o + 1]) * a;
             acc[2] += f32::from(rgba[o + 2]) * a;
             acc[3] += a;
+        }
+        acc
+    }
+
+    // Coarse visibility and the extruded sides use only alpha. Do not
+    // collect RGB and throw it away. This keeps the exact same alpha taps,
+    // f32 weights, division and sum order, including the edge fallback.
+    #[inline]
+    fn alpha_at(&self, x: f64, y: f64) -> f32 {
+        #[cfg(test)]
+        SAMPLES.with(|n| n.set(n.get() + 1));
+        #[cfg(test)]
+        ALPHA_SAMPLES.with(|n| n.set(n.get() + 1));
+        let fx = (x + bot_material::MARGIN + bot_material::FUR_PAD) * self.k - 0.5;
+        let fy = (y + bot_material::MARGIN + bot_material::FUR_PAD) * self.k - 0.5;
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
+        let n = self.lit.side;
+        let mut acc = 0.0_f32;
+        if x0 >= 0.0 && y0 >= 0.0 && x0 + 1.0 < self.side && y0 + 1.0 < self.side {
+            let at = (y0 as usize * n + x0 as usize) * 4;
+            let rgba = &self.lit.rgba[at..at + n * 4 + 8];
+            for (o, w) in [(0, (1.0 - tx) * (1.0 - ty)), (4, tx * (1.0 - ty)), (n * 4, (1.0 - tx) * ty), (n * 4 + 4, tx * ty)] {
+                if w <= 0.0 { continue; }
+                acc += f32::from(rgba[o + 3]) / 255.0 * w;
+            }
+        } else {
+            for (dx, dy, w) in [
+                (0.0, 0.0, (1.0 - tx) * (1.0 - ty)),
+                (1.0, 0.0, tx * (1.0 - ty)),
+                (0.0, 1.0, (1.0 - tx) * ty),
+                (1.0, 1.0, tx * ty),
+            ] {
+                let (xi, yi) = (x0 + dx, y0 + dy);
+                if w <= 0.0 || xi < 0.0 || yi < 0.0 || xi >= self.side || yi >= self.side { continue; }
+                let at = (yi as usize * n + xi as usize) * 4;
+                acc += f32::from(self.lit.rgba[at + 3]) / 255.0 * w;
+            }
         }
         acc
     }
@@ -279,6 +330,116 @@ fn warp_body(lit: &LitBody, vt: &ViewTransform, scale: f32, sides: bool) -> Body
 const FIND_STEP: usize = 4;
 
 fn warp_body_within(lit: &LitBody, vt: &ViewTransform, scale: f32, sides: bool, only_the_body: bool) -> BodyFrame {
+    #[cfg(test)]
+    if !only_the_body { return warp_body_referee(lit, vt, scale, sides, false); }
+    debug_assert!(only_the_body); // the runtime always uses the covered region
+    let side = (vt.draw_size * scale.max(0.5) * BODY_OVERSCAN).ceil() as usize;
+    let k = f64::from(vt.draw_size * scale.max(0.5)) / 100.0;
+    let origin = -50.0 * f64::from(BODY_OVERSCAN - 1.0);
+    let turned =
+        sides && vt.pose.yaw.sin().abs().max(vt.pose.pitch.sin().abs()) * SIDE_DEPTH > 0.05;
+    let um = vt.unmapper();
+    let fast = LitSampler::new(lit);
+    // The division and pixel-centre origin are constant down a column.
+    // Keep their exact arithmetic: never step by an accumulated delta.
+    let xs: Vec<f64> = (0..side).map(|x| (x as f64 + 0.5) / k + origin - um.ox).collect();
+    let front = [um.dx * 0.0, um.dy * 0.0];
+    let back = [um.dx * -SIDE_DEPTH, um.dy * -SIDE_DEPTH];
+    // Exactly the old depth and shading expressions, once per layer.
+    let layers: [([f64; 2], [f32; 3]); SIDE_LAYERS] = std::array::from_fn(|i| {
+        let frac = (i + 1) as f64 / SIDE_LAYERS as f64;
+        let depth = -frac * SIDE_DEPTH;
+        let shade = 1.0 - (0.25 + 0.4 * frac) as f32;
+        ([um.dx * depth, um.dy * depth], lit.edge.map(|c| c * shade))
+    });
+    // A layer `frac` deep samples the lit front `frac` of the way along one fixed offset from where the front layer
+    // does: a pixel further from the body than that offset (and a pixel's worth for the bilinear taps) has no side.
+    let depth_shift = [
+        SIDE_DEPTH * um.kx * (um.dx * um.cos_r + um.dy * um.sin_r),
+        SIDE_DEPTH * um.ky * (-um.dx * um.sin_r + um.dy * um.cos_r),
+    ];
+    let side_reach = (depth_shift[0].hypot(depth_shift[1]) / lit.unit()) as f32 + 2.0;
+    let clear = if turned && only_the_body { lit.clear_reach() } else { &[] };
+    let lit_k = 1.0 / lit.unit();
+    let lit_at = |bx: f64, by: f64| -> f32 {
+        let fx = ((bx + bot_material::MARGIN + bot_material::FUR_PAD) * lit_k).round();
+        let fy = ((by + bot_material::MARGIN + bot_material::FUR_PAD) * lit_k).round();
+        if fx < 0.0 || fy < 0.0 || fx >= lit.side as f64 || fy >= lit.side as f64 {
+            return f32::INFINITY;
+        }
+        clear[fy as usize * lit.side + fx as usize] / bot_material::CHAMFER_OVER
+    };
+    let mut rgba = vec![0u8; side * side * 4];
+    // Most of the overscanned square is empty ground: a coarse pass finds where the body (and its sides, turned) can
+    // land, and only that box is sampled. Every pixel it skips is one the full pass leaves transparent too.
+    let (mut x0, mut y0, mut x1, mut y1) = (0, 0, side, side);
+    if only_the_body {
+        let seen = |ox: usize, oy: usize| {
+            let y = (oy as f64 + 0.5) / k + origin - um.oy;
+            let (bx, by) = um.at_relative(xs[ox], y, front);
+            fast.alpha_at(bx, by) > 0.0
+                || (turned && {
+                    let (sx, sy) = um.at_relative(xs[ox], y, back);
+                    fast.alpha_at(sx, sy) > 0.0
+                })
+        };
+        let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (usize::MAX, usize::MAX, 0, 0);
+        for oy in (0..side).step_by(FIND_STEP) {
+            for ox in (0..side).step_by(FIND_STEP) {
+                if seen(ox, oy) {
+                    (lo_x, lo_y, hi_x, hi_y) = (lo_x.min(ox), lo_y.min(oy), hi_x.max(ox), hi_y.max(oy));
+                }
+            }
+        }
+        if lo_x == usize::MAX {
+            return BodyFrame { side: side as u32, rgba };
+        }
+        let reach = FIND_STEP * 2;
+        (x0, y0, x1, y1) = (lo_x.saturating_sub(reach), lo_y.saturating_sub(reach), (hi_x + reach + 1).min(side), (hi_y + reach + 1).min(side));
+    }
+    for oy in y0..y1 {
+        let y = (oy as f64 + 0.5) / k + origin - um.oy;
+        for (ox, &x) in xs.iter().enumerate().take(x1).skip(x0) {
+            let (bx, by) = um.at_relative(x, y, front);
+            let mut acc = fast.at(bx, by);
+            if turned && acc[3] < 0.999 && (acc[3] > 0.0 || !only_the_body || lit_at(bx, by) <= side_reach) {
+                for &(shift, edge) in &layers {
+                    let (sx, sy) = um.at_relative(x, y, shift);
+                    let a = fast.alpha_at(sx, sy);
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let under = 1.0 - acc[3];
+                    for ch in 0..3 {
+                        acc[ch] += edge[ch] * a * under;
+                    }
+                    acc[3] += a * under;
+                    if acc[3] >= 0.999 {
+                        break;
+                    }
+                }
+            }
+            let a = acc[3].clamp(0.0, 1.0);
+            if a <= 1e-4 {
+                continue;
+            }
+            let at = (oy * side + ox) * 4;
+            rgba[at] = (acc[0] / a).clamp(0.0, 255.0).round() as u8;
+            rgba[at + 1] = (acc[1] / a).clamp(0.0, 255.0).round() as u8;
+            rgba[at + 2] = (acc[2] / a).clamp(0.0, 255.0).round() as u8;
+            rgba[at + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    BodyFrame {
+        side: side as u32,
+        rgba,
+    }
+}
+
+
+// Frozen pre-243 rendering road. The old full-square witness also uses it.
+#[cfg(test)]
+fn warp_body_referee(lit: &LitBody, vt: &ViewTransform, scale: f32, sides: bool, only_the_body: bool) -> BodyFrame {
     let side = (vt.draw_size * scale.max(0.5) * BODY_OVERSCAN).ceil() as usize;
     let k = f64::from(vt.draw_size * scale.max(0.5)) / 100.0;
     let origin = -50.0 * f64::from(BODY_OVERSCAN - 1.0);

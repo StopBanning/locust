@@ -1021,7 +1021,7 @@ struct OwnerRepair;
 impl OwnerRepair {
     fn begin() -> Option<Self> {
         use std::sync::atomic::Ordering;
-        OWNER_REPAIRS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n|
+        OWNER_REPAIRS.try_update(Ordering::AcqRel, Ordering::Acquire, |n|
             (n < MAX_OWNER_REPAIRS).then_some(n + 1)).ok()?;
         Some(Self)
     }
