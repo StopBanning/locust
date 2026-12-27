@@ -388,6 +388,17 @@ fn a_running_page_follows_the_windows_zoom() {
 }
 
 #[test]
+fn a_places_corners_and_scroll_grow_with_the_window() {
+    let place = Place { rect: [10.0, 20.0, 100.0, 80.0], through: [0.0, 40.0, 200.0, 300.0], round: Round { radius: 9.0, top: true, bottom: true } };
+    assert_eq!(place.in_window(1.0), place);
+    let large = place.in_window(2.0);
+    assert_eq!(large, Place { rect: [20.0, 40.0, 200.0, 160.0], through: [0.0, 80.0, 400.0, 600.0], round: Round { radius: 18.0, top: true, bottom: true } });
+    // Cut where the scroll cuts it, and only the corners that show are round.
+    assert_eq!(large.cut(), Some(([20.0, 80.0, 200.0, 120.0], [0.0, -40.0, 200.0, 160.0])));
+    assert_eq!(large.corners(), Round { radius: 18.0, top: false, bottom: true });
+}
+
+#[test]
 fn every_web_view_is_put_where_the_zoomed_window_shows_it() {
     // No web view is made in a test, so what is asked of WebKit is read from the source.
     let mac = include_str!("../browser_mac.rs");

@@ -671,8 +671,9 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if drawn.is_empty() && s.page_cards.cards.is_empty() && s.page_cards.kept.get_mut().is_empty() {
         return false;
     }
-    // A card whose place in the layout stays the same is told of no new one, but the window shows it elsewhere.
-    if follow_zoom(s, tx) { place(s); }
+    // A card whose place in the layout stays the same is told of no new one, but the window shows it elsewhere: `place`,
+    // below, puts it there.
+    follow_zoom(s, tx);
     s.page_cards.rects.retain(|key, _| drawn.contains_key(key));
     s.page_cards.kept.get_mut().retain(|one| drawn.get(&one.key) == Some(&one.drawn));
     let (mut changed, now) = (false, clock());
