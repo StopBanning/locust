@@ -4735,6 +4735,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .child(sidebar)
         .child(right);
+    if s.chrome_zoom.get()!=1.0 {
+        // Even an overflowing decorative drawing (e.g. the wide sidebar's
+        // negative-margin SVG wordmark) must stay below the native bar.
+        // This clip also bounds actual hit targets. Keep the 100% tree.
+        body=body.clip_rounded(0.0);
+    }
     if let Some(top) = flyout_top
         && let Some(card) = rail::flyout(s, &p, top - window_glass::titlebar_height(s))
     {
