@@ -753,3 +753,27 @@ fn job250_windows_undo_holds_the_checked_file_against_writing_until_delete() {
     assert_eq!(receipt["leftAlone"],json!([]));
     f.protected_unchanged();
 }
+
+
+#[test]
+fn job250_windows_undo_keeps_claim_when_the_successful_move_cannot_be_confirmed() {
+    use crate::checkpoints::{self,Turn,UndoState};
+    let f=Fixture::new();
+    let store=f.store();
+    let work=f.root.join("work");
+    fs::create_dir(&work).unwrap();
+    let gone=work.join("gone");
+    fs::write(&gone,b"fixture before").unwrap();
+    let turn=Turn::begin(&store,&work);
+    fs::remove_file(&gone).unwrap();
+    turn.finish(&store,"fixture_unknown").unwrap();
+    crate::store_windows::after_published_for_test(||Err(io::Error::other("fixture confirmation unavailable")));
+    let answer=checkpoints::undo_here(&store,&work,"fixture_unknown");
+    assert!(answer.unwrap_err().to_string().contains("not confirmed"));
+    assert_eq!(fs::read(&gone).unwrap(),b"fixture before","the rename really happened");
+    assert!(matches!(checkpoints::undo_state(&store,&work,"fixture_unknown"),UndoState::Unknown(_)));
+    fs::write(&gone,b"person's later bytes").unwrap();
+    assert!(checkpoints::undo_here(&store,&work,"fixture_unknown").is_err());
+    assert_eq!(fs::read(&gone).unwrap(),b"person's later bytes","unknown Undo cannot be repeated");
+    f.protected_unchanged();
+}

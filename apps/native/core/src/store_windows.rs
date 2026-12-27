@@ -429,7 +429,7 @@ thread_local!{
 #[cfg(test)]
 pub(crate) fn before_create_for_test(f:impl FnOnce()+'static){BEFORE_CREATE.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]
-fn after_published_for_test(f:impl FnOnce()->io::Result<()>+'static){AFTER_PUBLISHED.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
+pub(crate) fn after_published_for_test(f:impl FnOnce()->io::Result<()>+'static){AFTER_PUBLISHED.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]
 pub(crate) fn before_retry_for_test(f:impl FnOnce()+'static){BEFORE_RETRY.with(|v|*v.borrow_mut()=Some(Box::new(f)));}
 #[cfg(test)]

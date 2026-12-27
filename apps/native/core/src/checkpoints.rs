@@ -1010,9 +1010,9 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
                 .map(|was| {
                     #[cfg(windows)]
                     let content={
-                        let file=crate::store_windows::open_import_source(store,&dir.join("blobs"),was,false)?;
+                        let mut file=crate::store_windows::open_import_source(store,&dir.join("blobs"),was,false)?;
                         let mut bytes=Vec::new();
-                        file.take(MAX_FILE+1).read_to_end(&mut bytes)?;
+                        (&mut *file).take(MAX_FILE+1).read_to_end(&mut bytes)?;
                         if bytes.len() as u64>MAX_FILE{return Err(io::Error::other("file too large"));}
                         bytes
                     };
