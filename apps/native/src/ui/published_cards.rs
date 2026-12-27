@@ -34,6 +34,7 @@ fn found_in(body: &str) -> Vec<Published> {
 
 /// Open a reply's web address in the person's browser, or say why not (Electron's openLink).
 pub(super) fn open_web_link(s: &mut State, url: &str) {
+    s.desktop_link_request = s.desktop_link_request.wrapping_add(1);
     s.link_refusal = None;
     if !is_web_link(url) {
         s.link_refusal = Some((url.to_owned(), NOT_OPENED.into()));
@@ -54,6 +55,8 @@ pub(super) fn open_outbound_link(s: &mut State, url: &str) {
 }
 
 fn launch_visible(s: &mut State, url: &str, allowed: bool) {
+    s.desktop_link_request = s.desktop_link_request.wrapping_add(1);
+    let request = s.desktop_link_request;
     s.link_refusal = None;
     if !allowed {
         s.link_refusal = Some((url.to_owned(), NOT_OPENED.into()));
@@ -67,7 +70,7 @@ fn launch_visible(s: &mut State, url: &str, allowed: bool) {
     let draft = crate::conversation_draft_key(s);
     let address = url.to_owned();
     crate::desktop_open_ui::external(s, address.clone(), move |s, answer| {
-        if s.page_visit == visit && crate::conversation_draft_key(s) == draft && answer.is_err() {
+        if s.desktop_link_request == request && s.page_visit == visit && crate::conversation_draft_key(s) == draft && answer.is_err() {
             s.link_refusal = Some((address, NO_BROWSER.into()));
         }
     });

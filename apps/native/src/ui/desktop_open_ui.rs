@@ -54,3 +54,48 @@ pub(super) fn poll(s: &mut State) -> bool {
     next(s);
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    #[inline(never)]
+    fn fresh() -> Box<State> { Box::new(State::default()) }
+
+    #[test]
+    fn job249_desktop_open_lane_keeps_held_press_order_and_wakes_each_answer() {
+        let mut s = fresh();
+        let (woke, wakes) = mpsc::channel();
+        setup(&s, Arc::new(move || { let _ = woke.send(()); }));
+        let (entered, entries) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Arc::new(Mutex::new(held));
+        let first = entered.clone();
+        request(&mut s, move || {
+            first.send(1).unwrap();
+            held.lock().unwrap().recv().unwrap();
+            Err("first refusal".into())
+        }, |s, result| { s.status = result.unwrap_err(); });
+        assert_eq!(entries.recv_timeout(Duration::from_secs(8)).unwrap(), 1);
+        request(&mut s, move || {
+            entered.send(2).unwrap();
+            Ok(())
+        }, |s, result| { assert!(result.is_ok()); s.status = "second answer".into(); });
+        assert!(!poll(&mut s));
+        assert!(entries.try_recv().is_err(), "second press waits for first's answer");
+        release.send(()).unwrap();
+        if !poll(&mut s) {
+            wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+            assert!(poll(&mut s));
+        }
+        assert_eq!(s.status, "first refusal");
+        assert_eq!(entries.recv_timeout(Duration::from_secs(8)).unwrap(), 2);
+        loop {
+            if poll(&mut s) { break; }
+            wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+        }
+        assert_eq!(s.status, "second answer");
+        assert!(!poll(&mut s));
+    }
+}

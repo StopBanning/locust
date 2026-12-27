@@ -332,4 +332,20 @@ mod tests {
             assert!(path_target(Kind::Document, &alias).is_err(), "a document spelling cannot run a script");
         }
     }
+    #[cfg(unix)]
+    #[test]
+    fn desktop_open_fake_executable_receives_exactly_one_literal_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let helper = f.0.join("fake opener");
+        std::fs::write(&helper, "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" > \"$0.args\"\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let target = f.0.join("A folder & one; $(not-a-command)");
+        std::fs::create_dir(&target).unwrap();
+        let planned = plan("linux", Kind::Folder, target.as_os_str(), || Ok(helper.clone())).unwrap();
+        invoke(planned, Completion::Answer).unwrap();
+        let receipt = std::fs::read_to_string(f.0.join("fake opener.args")).unwrap();
+        assert_eq!(receipt, format!("1\n{}\n", target.display()));
+    }
+
 }

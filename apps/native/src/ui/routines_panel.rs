@@ -83,7 +83,7 @@ pub(super) struct Panel {
     pub(super) shelf_job: Latest<ShelfRead>,
     pub(super) write_job: Latest<WriteReceipt>,
     pub(super) copy_open_job: Latest<Result<(), String>>,
-    copy_open_root: Option<PathBuf>,
+    copy_open_root: Option<(PathBuf, PathBuf)>,
     write_pending: Option<(ShelfScope, WriteTarget, u64, u64)>,
     editor_generation: u64,
     refresh_after_write: bool,
@@ -2862,9 +2862,11 @@ pub(super) fn open_copy(s: &mut State, id: &str) {
     let Some(engine) = &s.routines.engine else { return };
     match engine.host.routine_copies().path(id) {
         Ok(path) => {
-            let root = engine.host.store().root().to_owned();
+            let held = engine.host.store();
+            let scope = (held.root().to_owned(), held.electron().to_owned());
+            if s.data.as_ref().is_none_or(|data| data.root() != scope.0.as_path() || data.electron() != scope.1.as_path()) { return; }
             let open = crate::header_menu::opener_for_press();
-            s.routines.copy_open_root = Some(root);
+            s.routines.copy_open_root = Some(scope);
             s.routines.copy_open_job.request((path, open), |(path, open)| {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if !path.is_dir() { return Err("That folder is not there.".into()); }
@@ -2879,9 +2881,10 @@ pub(super) fn open_copy(s: &mut State, id: &str) {
 
 fn land_copy_open(s: &mut State) -> bool {
     let Some(root) = s.routines.copy_open_root.as_ref() else { return false; };
+    let pending = s.routines.copy_open_job.is_pending();
     let result = s.routines.copy_open_job.take();
-    if result.is_none() && s.routines.copy_open_job.is_pending() { return false; }
-    let same_root = s.data.as_ref().is_some_and(|data| data.root() == root.as_path());
+    if result.is_none() && pending { return false; }
+    let same_root = s.data.as_ref().is_some_and(|data| data.root() == root.0.as_path() && data.electron() == root.1.as_path());
     s.routines.copy_open_root = None;
     if same_root {
         if let Some(Err(error)) = result { s.routines.error = error; }
