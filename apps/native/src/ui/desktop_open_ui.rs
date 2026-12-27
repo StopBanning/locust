@@ -1,0 +1,56 @@
+//! The window's direct desktop presses are answered on an owned worker:
+//! ShellExecute may wait on a handler's COM activation. No idle timer,
+//! no queued press is silently replaced by a newer one.
+use super::*;
+use std::collections::VecDeque;
+type Work = Box<dyn FnOnce() -> Result<(), String> + Send>;
+type Land = Box<dyn FnOnce(&mut State, Result<(), String>) + Send>;
+struct Request { work: Work, land: Land }
+type Receipt = (Land, Result<(), String>);
+
+pub(super) struct Lane {
+    pending: Latest<Receipt>,
+    active: bool,
+    queued: VecDeque<Request>,
+}
+impl Default for Lane {
+    fn default() -> Self {
+        Self { pending: Latest::default().own_workers(), active: false, queued: VecDeque::new() }
+    }
+}
+pub(super) fn setup(s: &State, waker: Waker) { s.desktop_open_ui.pending.set_waker(waker); }
+
+fn next(s: &mut State) {
+    if s.desktop_open_ui.active { return; }
+    let Some(request) = s.desktop_open_ui.queued.pop_front() else { return; };
+    s.desktop_open_ui.active = true;
+    s.desktop_open_ui.pending.request(request, |Request { work, land }| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+            .unwrap_or_else(|_| Err("The system could not open that item.".into()));
+        (land, result)
+    });
+}
+
+pub(super) fn request(s: &mut State, work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    land: impl FnOnce(&mut State, Result<(), String>) + Send + 'static) {
+    if s.desktop_open_ui.queued.len() >= 16 {
+        land(s, Err("The system could not open that item.".into()));
+        return;
+    }
+    s.desktop_open_ui.queued.push_back(Request { work: Box::new(work), land: Box::new(land) });
+    next(s);
+}
+
+pub(super) fn external(s: &mut State, url: String,
+    land: impl FnOnce(&mut State, Result<(), String>) + Send + 'static) {
+    request(s, move || locust_core::desktop_open::external(&url, locust_core::desktop_open::Completion::Started)
+        .map_err(|e| e.to_string()), land);
+}
+
+pub(super) fn poll(s: &mut State) -> bool {
+    let Some((land, result)) = s.desktop_open_ui.pending.take() else { return false; };
+    s.desktop_open_ui.active = false;
+    land(s, result);
+    next(s);
+    true
+}

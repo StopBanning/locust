@@ -305,9 +305,23 @@ fn show_artifact(s: &mut State, dir: &Path, mission: &str, path: &str) {
         .min(reports.len().saturating_sub(1));
     if reports.get(index).is_none_or(|report| report.mission_id != mission
         || !report.artifacts.iter().any(|art| art.path == path)) { return; }
-    let answer = artifact_on_disk(s, mission, path).map_err(str::to_owned)
-        .and_then(|file| crate::activity_drawers::reveal_finished_file(&file));
-    s.inspector_artifact_refusal = answer.err().map(|why| (dir.to_owned(), mission.to_owned(), why));
+    let file = match artifact_on_disk(s, mission, path) {
+        Ok(file) => file,
+        Err(why) => { s.inspector_artifact_refusal = Some((dir.to_owned(), mission.to_owned(), why.to_owned())); return; }
+    };
+    #[cfg(test)]
+    { s.inspector_artifact_refusal = crate::activity_drawers::reveal_finished_file(&file).err().map(|why| (dir.to_owned(), mission.to_owned(), why)); }
+    #[cfg(not(test))]
+    {
+        let dir = dir.to_owned();
+        let mission = mission.to_owned();
+        let visit = s.page_visit;
+        crate::desktop_open_ui::request(s, move || crate::activity_drawers::reveal_finished_file(&file), move |s, result| {
+            if s.page_visit == visit && s.ledger.as_ref().is_some_and(|pane| pane.dir == dir) {
+                s.inspector_artifact_refusal = result.err().map(|why| (dir, mission, why));
+            }
+        });
+    }
 }
 
 pub(super) fn panel(s: &State, p: &Palette) -> Option<El> { panel_with_tabs(s,p,false) }

@@ -193,7 +193,10 @@ fn open(s: &mut State, url: &str) {
         s.github.opened.push(url.to_owned());
         return;
     }
-    open_browser(s, locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started));
+    let visit = s.page_visit;
+    crate::desktop_open_ui::external(s, url.to_owned(), move |s, result| {
+        if s.page_visit == visit { open_browser(s, result.map_err(std::io::Error::other)); }
+    });
 }
 
 // GitHubAccount.tsx:113–120: report a browser launch refusal without changing the account.

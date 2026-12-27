@@ -320,6 +320,8 @@ mod draw_cache;
 mod turn_undo;
 #[path = "ui/header_menu.rs"]
 mod header_menu;
+#[path = "ui/desktop_open_ui.rs"]
+mod desktop_open_ui;
 #[path = "ui/row_notices.rs"]
 mod row_notices;
 #[path = "ui/review_action.rs"]
@@ -1445,6 +1447,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.routines.shelf_job.set_waker(waker.clone());
     s.routines.write_job.set_waker(waker.clone());
     s.routines.copy_open_job.set_waker(waker.clone());
+    desktop_open_ui::setup(s, waker.clone());
     s.tune_ledger.set_waker(waker.clone());
     s.people_panel.share_card_job.set_waker(waker.clone());
     people_panel::set_voice_preview_waker(s, waker.clone());
@@ -3624,7 +3627,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     let _answering = locust_core::diagnostic_log::answering();
     let rail_flash = prompt_rail::poll(s, now, tx);
     let exchange_stopped = exchange_strip::poll(s);
-    let folder_opened = header_menu::poll_folder_open(s);
+    let folder_opened = header_menu::poll_folder_open(s) | desktop_open_ui::poll(s);
     let terminal_resumed = terminal_panel::poll_resume(s, tx) | terminal_panel::poll_workers(s);
     let deleted = sidebar::poll_deleting(s);
     let closing = quit_guard_dialog::poll_close(s, tx);

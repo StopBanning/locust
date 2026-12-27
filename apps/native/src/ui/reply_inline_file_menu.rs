@@ -240,8 +240,21 @@ pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> boo
             tx.focus_key("composer");
             return true;
         }
-        "reveal" => file_menu::reveal_path(&real),
-        "default" => open_document(&request.path, &real),
+        "reveal" | "default" => {
+            let show = action == "reveal";
+            let display = request.path.clone();
+            let expected = request.owner;
+            crate::desktop_open_ui::request(s, move || {
+                if show { file_menu::reveal_path(&real) } else { open_document(&display, &real) }
+            }, move |s, result| {
+                let current = if let Some(activity) = &expected.activity { activity_current(s, activity) }
+                    else if expected.changes { changes_owner(s) } else if expected.viewer.is_some() { viewer_owner(s) } else { owner(s) };
+                if current.as_ref() == Some(&expected) {
+                    if let Err(why) = result { s.composer_note = Some(why); }
+                }
+            });
+            return true;
+        },
         "vscode" | "cursor" => {
             locust_core::installed_editors::installed_editors().iter().find(|e| e.id.as_str() == action)
                 .ok_or_else(|| "That editor is not on PATH.".to_owned())

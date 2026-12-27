@@ -290,7 +290,7 @@ pub(super) fn open_github_url(s: &mut State, url: &str) {
         s.pr.opened_urls.push(url.to_owned());
         return;
     }
-    let _ = locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started);
+    crate::desktop_open_ui::external(s, url.to_owned(), |_, _| {});
 }
 
 fn start_folder_read(s: &mut State, folder: PathBuf) {

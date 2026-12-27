@@ -1803,7 +1803,16 @@ fn foot_reveal(guard: &FilesPress, path: &str, scope: &str) -> impl Fn(&mut Stat
 
 fn reveal_in_folder(s: &mut State, root: Option<&str>, path: &str, scope: &str) {
     let Some(file) = root.and_then(|root| foot_file(root, path)) else { return refuse_unreachable(s, scope) };
-    s.handed_file_refusal = reveal_finished_file(&file).err().map(|err| (scope.to_owned(), err));
+    #[cfg(test)]
+    { s.handed_file_refusal = reveal_finished_file(&file).err().map(|err| (scope.to_owned(), err)); }
+    #[cfg(not(test))]
+    {
+        let visit = s.page_visit;
+        let scope = scope.to_owned();
+        crate::desktop_open_ui::request(s, move || reveal_finished_file(&file), move |s, result| {
+            if s.page_visit == visit { s.handed_file_refusal = result.err().map(|err| (scope, err)); }
+        });
+    }
 }
 
 fn finished_file_row(

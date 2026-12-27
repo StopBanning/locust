@@ -864,6 +864,7 @@ pub(super) struct State {
     pub(super) own_copy_list: Option<crate::own_copies::CopyListJob>,
     pub(super) own_copy_removals: HashMap<(String, String), Latest<Result<(), crate::own_copies::Answer>>>,
     pub(super) folder_open: crate::header_menu::FolderOpen,
+    pub(super) desktop_open_ui: crate::desktop_open_ui::Lane,
     pub(super) earlier_turn_budgets: HashMap<String, usize>,
     pub(super) peer_thread_open: HashMap<String, bool>,
     /// A Stop pressed while the run was still starting, remembered against its key until the start names it.
@@ -1318,6 +1319,7 @@ impl Default for State {
             own_copy_list: None,
             own_copy_removals: HashMap::new(),
             folder_open: Default::default(),
+            desktop_open_ui: Default::default(),
             earlier_turn_budgets: HashMap::new(),
             peer_thread_open: HashMap::new(),
             scout: crate::scout_cards::Panel::default(),

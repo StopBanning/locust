@@ -5474,7 +5474,11 @@ impl ColumnFiles {
         };
         #[cfg(test)]
         if compare_column_files_tests::capture_reveal(&file) { return; }
-        s.handed_file_refusal = crate::file_menu::reveal_path(&file).err().map(|err| (key.to_owned(), err));
+        let owner = self.clone();
+        let key = key.to_owned();
+        crate::desktop_open_ui::request(s, move || crate::file_menu::reveal_path(&file), move |s, result| {
+            if owner.active(s) { s.handed_file_refusal = result.err().map(|err| (key, err)); }
+        });
     }
 }
 

@@ -57,7 +57,12 @@ fn launch_browser_url(s: &mut State, url: &str) {
         s.opened_links.push(url.to_owned());
         return;
     }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let opened = locust_core::desktop_open::external(url, locust_core::desktop_open::Completion::Started).is_ok();
+    // Protected reply/commit call sites take the exact refusal immediately;
+    // Windows activation needs an owned asynchronous receipt before it can open.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let opened = false;
     if !opened {
         s.link_refusal = Some((url.to_owned(), NO_BROWSER.into()));
     }

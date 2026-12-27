@@ -198,7 +198,7 @@ thread_local! {
     /// Each test's opener receipt; a request captures this on the window's thread,
     /// so the actual call can record on a worker without reaching Finder.
     pub(super) static OPENED_FOLDERS: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>> = Default::default();
-    static TEST_FOLDER_OPENER: std::cell::RefCell<Option<FolderOpener>> = Default::default();
+    pub(super) static TEST_FOLDER_OPENER: std::cell::RefCell<Option<FolderOpener>> = Default::default();
 }
 
 #[cfg(test)]
