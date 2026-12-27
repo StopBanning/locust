@@ -122,7 +122,7 @@ mod tests{
         assert!(equivalent_ancestor(a,b,different).is_err());
         let one_sided=|p:&Path|if p==a{Ok(None)}else{Ok(Some(PathBuf::from("same physical directory")))};
         assert!(equivalent_ancestor(a,b,one_sided).is_err());
-        let unreadable=|p:&Path|if p==b{Err(io::Error::other("unknown directory"))}else{Ok(None)};
+        let unreadable=|p:&Path|if p==b{Err(io::Error::other("unknown directory"))}else if p==a{Ok(None)}else{Ok(Some(PathBuf::from("same physical directory")))};
         assert!(equivalent_ancestor(a,b,unreadable).is_err());
     }
     #[test]
