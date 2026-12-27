@@ -69,3 +69,25 @@ fn job248_c_native_buttons_stay_on_actual_titlebar_at_every_zoom(){
       }
     }
 }
+
+#[test]
+fn job248_c_measured_native_inset_wins_over_projected_button_metrics(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=window(false,true);
+    rt.set_view_zoom(5.0);
+    // This is the native shell's actual trailing edge, not a guessed
+    // headless pitch. The large stand-in makes a forgotten receipt visible.
+    rt.set_titlebar_inset(180.0);
+    land(&mut rt);
+    let all=rt.elements();
+    let bar=all.iter().position(|e|!e.exiting&&e.key.as_deref()==Some("titlebar")).unwrap();
+    let left=all.iter().find(|e|!e.exiting&&e.parent==Some(bar)).expect("drawn empty leading seat");
+    let actual=rt.logical_to_window(left.rect);
+    assert!(actual[0]+actual[2]>=184.0-0.1,"drawn leading clearance did not reserve the measured native edge: {actual:?}");
+    let measured_zone=[0.0,0.0,184.0,rt.logical_to_window(all[bar].rect)[3]];
+    for e in all.iter().filter(|e|!e.exiting&&!e.inert&&e.path.starts_with(&all[bar].path)&&
+        (e.text.is_some()||matches!(e.role,"icon"|"button"|"textbox"))&&e.visible[2]>0.5&&e.visible[3]>0.5) {
+        let actual=rt.logical_to_window(e.visible);
+        assert!(!intersects(measured_zone,actual),"drawn control crosses the actual native clearance: {}",e.path);
+    }
+}
