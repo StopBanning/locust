@@ -80,13 +80,27 @@ impl std::ops::Deref for OwnedChild{
 impl std::ops::DerefMut for OwnedChild{
     fn deref_mut(&mut self)->&mut Child{self.child.as_mut().expect("owned child retained")}
 }
+#[cfg(test)]
+thread_local!{
+    static START_FAIL:std::cell::Cell<Option<&'static str>>=const{std::cell::Cell::new(None)};
+}
+#[cfg(test)]
+fn fail_start(stage:&str)->io::Result<()>{
+    if START_FAIL.with(|v|v.get()==Some(stage)){Err(io::Error::other("fixture refused process ownership"))}else{Ok(())}
+}
 impl OwnedChild {
     pub(super) fn new(command:&mut Command)->io::Result<Self>{
         // Hidden probes and app runtime launches never need their own console.
         // The sole shared-spawn caller with explicit flags used CREATE_NO_WINDOW.
         let job=Arc::new(Job::new()?);
         let mut child=command.creation_flags(CREATE_SUSPENDED|super::process::WINDOWS_NO_WINDOW).spawn()?;
-        let admitted=super::process::assign_then_resume(||job.assign(&child),||{
+        let admitted=super::process::assign_then_resume(||{
+            #[cfg(test)]
+            fail_start("assign")?;
+            job.assign(&child)
+        },||{
+            #[cfg(test)]
+            fail_start("resume")?;
             let before=unsafe{ResumeThread(child.main_thread_handle().as_raw_handle())};
             if before==1{Ok(())}else if before==u32::MAX{Err(io::Error::last_os_error())}
             else{Err(io::Error::other("The owned runtime thread did not resume once."))}
@@ -128,5 +142,123 @@ impl Drop for OwnedChild{
         // before releasing the last job handle. No unbounded wait in Drop.
         let _=self.job.terminate();
         if let Some(child)=self.child.as_mut(){let _=child.try_wait();}
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::{io::{BufRead,BufReader,Write},process::Stdio,sync::{mpsc,atomic::{AtomicU64,Ordering}},time::Instant};
+    const STAGE:&str="LOCUST_JOB250_OWNED_STAGE";
+    const TEST:&str="runtime::process_windows::tests::job250_windows_tree_stop_and_drop_reach_only_the_held_job";
+    fn peer(stage:&str)->Command{
+        let mut c=Command::new(std::env::current_exe().unwrap());
+        c.env(STAGE,stage).args(["--exact",TEST,"--nocapture"]);
+        c
+    }
+    fn lines(pipe:impl std::io::Read+Send+'static)->mpsc::Receiver<String>{
+        let(tx,rx)=mpsc::channel();
+        std::thread::spawn(move||{
+            for line in BufReader::new(pipe).lines(){
+                if tx.send(line.unwrap()).is_err(){break;}
+            }
+        });
+        rx
+    }
+    fn ready(rx:&mpsc::Receiver<String>,word:&str){
+        let until=Instant::now()+crate::load_waits::UNDER_LOAD;
+        loop{
+            let got=rx.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the held peer must report ready");
+            if got.trim_end().ends_with(word){break;}
+        }
+    }
+    fn eof(rx:&mpsc::Receiver<String>){
+        let until=Instant::now()+crate::load_waits::UNDER_LOAD;
+        loop{
+            match rx.recv_timeout(until.saturating_duration_since(Instant::now())){
+                Ok(_)=>{},
+                Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+                Err(mpsc::RecvTimeoutError::Timeout)=>panic!("a job member kept the inherited pipe open"),
+            }
+        }
+    }
+    #[test]
+    fn job250_windows_tree_stop_and_drop_reach_only_the_held_job(){
+        match std::env::var(STAGE).ok().as_deref(){
+            Some("root")=>{
+                let _child=peer("leaf").spawn().unwrap();
+                return; // parent exits before the actual job member
+            }
+            Some("leaf")|Some("other")=>{
+                println!("job250-ready");
+                std::io::stdout().flush().unwrap();
+                let mut ignored=String::new();
+                std::io::stdin().read_line(&mut ignored).unwrap();
+                return;
+            }
+            _=>{}
+        }
+        let mut other=peer("other").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let other_lines=lines(other.stdout.take().unwrap());
+        ready(&other_lines,"job250-ready");
+        let mut root=super::super::process::spawn(&mut peer("root"),Stdio::piped(),Stdio::piped()).unwrap();
+        let root_lines=lines(root.stdout.take().unwrap());
+        ready(&root_lines,"job250-ready");
+        let until=Instant::now()+crate::load_waits::UNDER_LOAD;
+        while root.child.as_mut().unwrap().try_wait().unwrap().is_none(){
+            assert!(Instant::now()<until,"the root shim never exited");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(root.try_wait().unwrap().is_none(),"an exited root does not confirm the job while its child holds the pipe");
+        let old=super::super::process::signal(&root);
+        old.force();
+        assert!(super::super::process::confirm_owned_exit(&mut root,crate::load_waits::UNDER_LOAD));
+        eof(&root_lines);
+        assert!(other.try_wait().unwrap().is_none(),"an unrelated sibling was stopped");
+        drop(root);
+
+        // A late weak signal from the retired job cannot stop a new child.
+        let mut next=super::super::process::spawn(&mut peer("other"),Stdio::piped(),Stdio::piped()).unwrap();
+        let next_lines=lines(next.stdout.take().unwrap());
+        ready(&next_lines,"job250-ready");
+        old.force();
+        assert!(next.try_wait().unwrap().is_none());
+        assert!(!next.job.empty().unwrap(),"the fresh child must belong to its own job");
+        // No explicit stop; Drop owns termination. Keep its stdin open
+        // outside the owner, so EOF proves termination, not polite exit.
+        let input=next.stdin.take().unwrap();
+        drop(next);
+        eof(&next_lines);
+        drop(input);
+        let mut in_other=other.stdin.take().unwrap();
+        in_other.write_all(b"
+").unwrap();
+        drop(in_other);
+        assert!(other.wait().unwrap().success());
+    }
+
+    const START_TEST:&str="runtime::process_windows::tests::job250_windows_failed_ownership_never_runs_the_suspended_child";
+    #[test]
+    fn job250_windows_failed_ownership_never_runs_the_suspended_child(){
+        const MARKER:&str="LOCUST_JOB250_START_MARKER";
+        if let Some(path)=std::env::var_os(MARKER){
+            std::fs::write(path,b"resumed").unwrap();return;
+        }
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        let root=std::env::temp_dir().join(format!("job250-owned-start-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        std::fs::create_dir(&root).unwrap();
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture{fn drop(&mut self){START_FAIL.with(|v|v.set(None));let _=std::fs::remove_dir_all(&self.0);}}
+        let f=Fixture(root);
+        for stage in ["assign","resume"]{
+            let marker=f.0.join(stage);
+            let mut command=Command::new(std::env::current_exe().unwrap());
+            command.env(MARKER,&marker).args(["--exact",START_TEST,"--nocapture"]);
+            START_FAIL.with(|v|v.set(Some(stage)));
+            let error=super::super::process::spawn(&mut command,Stdio::null(),Stdio::null()).unwrap_err();
+            START_FAIL.with(|v|v.set(None));
+            assert!(!super::super::process::startup_exit_unconfirmed(&error),"the suspended child should have a confirmed ending");
+            assert!(!marker.exists(),"a refused suspended runtime executed");
+        }
     }
 }
