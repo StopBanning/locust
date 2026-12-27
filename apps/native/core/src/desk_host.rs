@@ -304,7 +304,7 @@ const IO_READ: &[&str] = &[
     "skill-library:preview", "session-import:list", "pets:thumbnail",
     "workspace:files", "workspace:text", "workspace:image", "pdf:pages", "reply:diagram",
     "teammate:setup", "teammates:spend", "usage:read", "connectors:list",
-    "voice:ready", "locust-mcp:get", "locust-mcp:claude-app", "agent-accounts:call", "turn-undo:state",
+    "voice:ready", "calls:list", "voice-preview:saved", "locust-mcp:get", "locust-mcp:claude-app", "agent-accounts:call", "turn-undo:state",
     "scout:log", "scout:away-status",
     "cloud-computer:folder", "cloud-computer:list", "cloud-turn:list", "cloud-turn:patch",
     "cloud:where", "cloud:folders", "cloud:list", "cloud:refresh", "cloud:diff",
@@ -324,7 +324,7 @@ const ORDERED_WAIT: &[&str] = &[
     "scout:set", "scout:look", "scout:tune", "scout:post", "scout:fix-apply",
     "scout:fix-again", "scout:fix-skip", "scout:dismiss",
     "teammates:remove", "mission:delete", "mission:restore", "turn-undo:undo",
-    "queued-messages:write", "workspace:paste", "workspace:download", "folder:switch",
+    "queued-messages:write", "calls:save", "workspace:paste", "workspace:download", "folder:switch",
 ];
 
 fn takes_time(channel: &str) -> bool {

@@ -275,6 +275,8 @@ pub struct InputSpec {
     /// `placeholder_color`, and `caret` with `selection`, came from [`El::placeholder`] and
     /// [`El::caret`]; the others follow the window's foreground ([`Cx::foreground`](crate::Cx::foreground)).
     pub(crate) placeholder_inked: bool,
+    /// [`El::fits_placeholder`]: an empty field is as tall as its placeholder's lines.
+    pub(crate) fits_placeholder: bool,
     pub(crate) caret_inked: bool,
     pub(crate) revealed_override: Option<bool>,
     pub(crate) decorations: Vec<Span>,
@@ -288,6 +290,14 @@ pub struct InputSpec {
     pub(crate) paste: Option<InputPasteFn>,
     /// `El::spellcheck`: the platform's checker marks misspelled words.
     pub(crate) spellcheck: bool,
+}
+
+impl InputSpec {
+    /// The placeholder an empty field is measured by, when it asked to fit it.
+    pub(crate) fn measured_placeholder(&self) -> Option<&str> {
+        (self.fits_placeholder && !self.single_line && self.edit.text.is_empty() && self.edit.preedit.is_none()
+            && !self.placeholder.is_empty()).then_some(self.placeholder.as_str())
+    }
 }
 
 impl std::fmt::Debug for InputSpec {
@@ -775,6 +785,7 @@ pub fn text_input(edit: &TextEdit, style: TextStyle) -> El {
         selection: DEFAULT_SELECTION,
         single_line: false,
         placeholder_inked: false,
+        fits_placeholder: false,
         caret_inked: false,
         revealed_override: None,
         decorations: Vec::new(),

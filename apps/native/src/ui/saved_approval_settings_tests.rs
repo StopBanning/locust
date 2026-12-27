@@ -354,3 +354,56 @@ fn job225_saved_rule_read_keeps_the_rows_and_never_returns_a_removed_rule(){
     assert!(rt.find("rule-remove-a").is_none(),"old read must not recreate the removed rule");
     assert!(rt.find("rule-remove-b").is_some());
 }
+
+// SavedApprovalRules.tsx:85,124–134: Remove one, then Remove all's
+// Keep and confirmed Remove. The decision reader uses the same durable
+// rule list, not whatever the old Settings window happened to draw.
+#[inline(never)]
+fn job248_rule_window(store: &RuleStore) ->
+    (Box<rune::Runtime<State>>, std::sync::mpsc::Receiver<()>) {
+    let mut s=State::default();
+    s.demo=true;
+    s.data=Some(store.clone());
+    s.browser.initialized=true;
+    crate::pages::show(&mut s,crate::pages::Page::Settings);
+    s.settings_panel.page=Some(crate::settings_pages::SettingsPageId::Teammates);
+    let (wake,heard)=std::sync::mpsc::channel();
+    s.people_panel.month_job.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    reload_rules(&mut s);
+    finish_rule_read_test(&mut s);
+    let mut rt=Box::new(rune::Runtime::new(s,|s,_|crate::settings_panel::view(s,&Palette::new(true)),
+        (1200.,3200.),rune::Env::new(true,1.)));
+    rt.frame(0.0);
+    (rt,heard)
+}
+
+#[test]
+fn job248_saved_rule_remove_one_keep_and_remove_all_change_next_decision_and_fresh_window() {
+    use locust_core::approval_rules::{RuledAction,RuleContext,RuleVerdict,decide_by_rules};
+    let (_dir,store)=temp_store();
+    let answer=|command:&str| decide_by_rules(&RuledAction::Command{command:command.into()},
+        &crate::approval_rule_store::list(&store).unwrap(),&RuleContext::default());
+    assert!(matches!(answer("echo one"),RuleVerdict::Allow{..}));
+    assert!(matches!(answer("echo two"),RuleVerdict::Allow{..}));
+    let (mut rt,wake)=job248_rule_window(&store);
+    press(&mut rt,"rule-remove-a");
+    complete(&mut rt,&wake);
+    assert!(matches!(answer("echo one"),RuleVerdict::Ask{..}));
+    assert!(matches!(answer("echo two"),RuleVerdict::Allow{..}));
+    drop(rt);
+    let (mut fresh,_)=job248_rule_window(&store);
+    assert!(fresh.find("rule-remove-a").is_none());
+    assert!(fresh.find("rule-remove-b").is_some());
+    press(&mut fresh,"ask-remove-all-rules");
+    press(&mut fresh,"keep-saved-rules");
+    assert!(matches!(answer("echo two"),RuleVerdict::Allow{..}));
+    assert!(fresh.find("rule-remove-b").is_some());
+    press(&mut fresh,"ask-remove-all-rules");
+    press(&mut fresh,"confirm-remove-all-rules");
+    assert!(crate::approval_rule_store::list(&store).unwrap().is_empty());
+    assert!(matches!(answer("echo two"),RuleVerdict::Ask{..}));
+    drop(fresh);
+    let (after,_)=job248_rule_window(&store);
+    assert!(after.find("rule-remove-b").is_none());
+    assert!(words(&after).contains("None yet."));
+}

@@ -95,6 +95,9 @@ struct ColumnLayout {
     cell_y: f32,
     body: [f32; 4],
     foot_y: f32,
+    // The unshifted laid-out x/width of the actual footer button. The
+    // footer is a clipped sibling, not a child of the horizontal port.
+    foot_action: [f32; 2],
     head_shift: rune::Live<[f32; 2]>,
     body_shift: rune::Live<[f32; 2]>,
 }
@@ -105,6 +108,7 @@ impl Default for ColumnLayout {
             cell_y: 0.0,
             body: [0.0; 4],
             foot_y: 0.0,
+            foot_action: [0.0; 2],
             head_shift: rune::Live::new([0.0; 2]),
             body_shift: rune::Live::new([0.0; 2]),
         }
@@ -144,6 +148,31 @@ impl Default for CompareScroll {
     fn default() -> Self {
         Self { port: [0.0; 4], columns: Default::default(), feet_shift: rune::Live::new([0.0; 2]) }
     }
+}
+
+/// CompareView.tsx:577–625, shell.css:15106–15125: the real footer
+/// buttons sit below their answer columns. Our footer follows the scroll
+/// port's live x offset but is not its descendant. When an actual button
+/// takes focus, reveal just its measured span in that sibling port.
+fn footer_focus_action(button: El, compare_id: &str, idx: usize) -> El {
+    let id = compare_id.to_owned();
+    button.on_layout_tx(move |s: &mut State, [x, _, width, _], tx| {
+        s.compare.scroll.columns[idx].foot_action = [x, width];
+        tx.live_only();
+    }).on_focus_change(move |s: &mut State, focused, tx| {
+        if !focused || s.compare.active_id.as_deref() != Some(id.as_str()) { return; }
+        let scroll = &s.compare.scroll;
+        let [x, width] = scroll.columns[idx].foot_action;
+        let port_width = scroll.port[2];
+        if width <= 0.0 || port_width <= 0.0 { return; }
+        let left = x - scroll.port[0];
+        let right = left + width;
+        let offset = -scroll.feet_shift.get()[0];
+        let next = offset.max(right - port_width).min(left).max(0.0);
+        if next == offset { return; }
+        tx.scroll_to_x("compare-scroll", next);
+        tx.live_only();
+    })
 }
 
 /// A panel owns one serial ledger reader for the missions it actually watches.
@@ -4868,7 +4897,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                     if s.compare.active_id.as_deref() == Some(&id) { retry_column(s, slot_id); }
                 });
             }
-            foot = foot.child(retry);
+            foot = foot.child(footer_focus_action(retry, &cmp.compare_id, idx));
         } else if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() {
             let slot_id = slot.slot;
             // CompareView.tsx:606-623: `.lc-primarybutton`.
@@ -4888,7 +4917,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 let id = cmp.compare_id.clone();
                 keep_btn = keep_btn.on_press(move |s: &mut State| keep_column(s, &id, slot_id));
             }
-            foot = foot.child(keep_btn.shrink_weight(0.0));
+            foot = foot.child(footer_focus_action(keep_btn.shrink_weight(0.0), &cmp.compare_id, idx));
         } else if !railed && cmp.rerun_of.is_none() && is_kept {
             // CompareView.tsx:624-626, `.lc-compare__kept` (shell.css): the mono caption in primary, a lime edge, radius
             // 6, 2 by 8.
@@ -5043,6 +5072,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .key("compare-judge-criteria")
                 .label("What a good answer does, one point a line")
                 .placeholder("What a good answer does, one point a line (optional)", p.muted)
+                .fits_placeholder() // shell.css:14596 `field-sizing: content`
                 // shell.css:14583–14601: 220px basis, at least one 34px line, seven lines at most.
                 .grow(1.0).flex_basis(220.0).min_w(0.0)
                 .min_h(34.0).max_h(7.0 * 18.0 + 16.0)

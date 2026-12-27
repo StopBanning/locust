@@ -162,6 +162,20 @@ pub struct CallWindow {
     pub events: Receiver<CallEvent>,
 }
 
+/// Ends one call and no other: a voice's first hello must never hang up the call that took its place.
+pub struct CallLease(Arc<AtomicBool>);
+
+impl CallLease {
+    pub fn end(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn for_test(ended: Arc<AtomicBool>) -> Self {
+        Self(ended)
+    }
+}
+
 pub struct VoiceCalls {
     host: Arc<dyn CallHost>,
     current: Mutex<Option<Active>>,
@@ -178,6 +192,10 @@ impl VoiceCalls {
     }
 
     pub fn start(&self, options: CallOptions) -> Result<CallWindow, String> {
+        self.start_leased(options).map(|(window, _)| window)
+    }
+
+    pub fn start_leased(&self, options: CallOptions) -> Result<(CallWindow, CallLease), String> {
         if !rules::is_offer(&options.offer) {
             return Err("Talk could not read this window’s audio offer.".into());
         }
@@ -232,6 +250,7 @@ impl VoiceCalls {
                 signals.event(CallEvent::Ended(Some(message)));
             }
         });
+        let lease = CallLease(stopping.clone());
         *current = Some(Active {
             preview,
             stopping,
@@ -239,7 +258,7 @@ impl VoiceCalls {
             input,
             worker,
         });
-        Ok(CallWindow { started, events })
+        Ok((CallWindow { started, events }, lease))
     }
 
     pub fn stop(&self) {

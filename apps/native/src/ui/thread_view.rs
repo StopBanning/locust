@@ -470,6 +470,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .tab_index(1)
             .disabled(composer_running(s) && has_queued)
             .placeholder(placeholder, p.muted)
+            // shell.css:8765 `field-sizing: content`: a hint that wraps in a narrow box is shown whole.
+            .fits_placeholder()
             .color(p.text)
             .w_full()
             // One line is as tall as the send circle (Electron: a 16-point line and 12 above and below, the send's 40).

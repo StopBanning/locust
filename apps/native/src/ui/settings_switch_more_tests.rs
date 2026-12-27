@@ -192,7 +192,7 @@ fn without_asking_says_its_state_inline_and_with_no_agent_picked_says_why_it_can
 fn general_with_phone_and_remote() -> Runtime<State> {
     let mut s = State::default();
     s.settings_panel.phone = Some(locust_core::phone_host::PhoneSettings::default());
-    s.remote_mcp = Some(locust_core::remote_mcp::RemoteMcpState { enabled: false, address: None, apps: vec![], asking: vec![], message: None });
+    s.remote_mcp = Some(locust_core::remote_mcp::RemoteMcpState { enabled: false, address: None, apps: vec![], pending_removals: vec![], asking: vec![], message: None });
     window(s, SettingsPageId::App)
 }
 

@@ -380,6 +380,23 @@ fn job185_sits_beside_talks_voice_in_settings() {
     assert_eq!(trace.stopped.load(SeqCst), 1);
 }
 
+// case: leaves no Windows-only gate on a call, a preview or the microphone; Talk's keys stay Windows' for now
+// The call's own gate and the microphone's are in voice_hw.rs (`call_peer`) and core voice_audio.rs; the teammate's
+// "Hear it" in new_teammate_dialog_ported_tests.rs; Talk's keys, on Windows alone, in job180_settings_basics_tests.rs.
+#[test]
+fn talk_and_its_hello_are_offered_on_windows_and_a_mac_alike() {
+    for (platform, talks) in [("darwin", true), ("win32", true), ("linux", false)] {
+        let root = dir(&format!("talk-{platform}"));
+        let (mut rt, _) = window(&root, platform);
+        rt.update(|s, _| s.voice.audio = Some(Arc::new(GreetingSound(Arc::default()))));
+        rt.frame(0.05);
+        for key in ["settings-talk-voice", "settings-talk-voice-play"] {
+            assert_eq!(keyed(&rt, key).is_some(), talks, "{key} on {platform}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// A keychain whose sealing waits until the test opens it.
 struct HeldKeychain(Mutex<bool>, std::sync::Condvar);
 impl locust_core::own_models::SecretBox for HeldKeychain {

@@ -319,3 +319,204 @@ fn job247_d_zoomed_compare_scroll_reveals_the_clipped_keep_control(){
             "horizontal comparison scroll did not reveal Keep B at {zoom}");
     }
 }
+
+// CompareView.tsx:577–625 places actual retry/keep buttons after the
+// scroll body. Focus must reveal the footer's own button by moving the
+// sibling column viewport. Never press Keep in this geometry fixture.
+fn tab_compare_footer(retry:bool){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=window("compare-two-answers",2.0736);
+    let next=if retry {
+        rt.update(|s,_|s.compare.snapshots.get_mut("m_release_b").unwrap().failed=true);
+        land(&mut rt);
+        "compare-retry-b"
+    } else { "compare-keep-b" };
+    let first=item(&rt,"compare-keep-a");
+    let mut reached=false;
+    for _ in 0..100 {
+        rt.key(Key::Tab.into());rt.frame(0.);
+        if rt.elements().iter().any(|e|e.path==first.path&&e.focused&&!e.exiting){
+            reached=true;break;
+        }
+    }
+    assert!(reached,"actual Keep A is a keyboard stop");
+    // Put the shared scroller at its left edge while A retains focus.
+    let port=item(&rt,"compare-scroll");
+    let [x,y,w,h]=port.rect;
+    rt.wheel_xy(x+w/2.0,y+h/2.0,100_000.0,0.0);
+    land(&mut rt);
+    assert!(item(&rt,"compare-keep-a").focused);
+    let feet=item(&rt,"compare-feet");
+    let b=item(&rt,next);
+    assert!(!encloses(feet.rect,b.rect),"the actual next button is clipped before Tab");
+    rt.key(Key::Tab.into());land(&mut rt);
+    let b=item(&rt,next);
+    assert!(b.focused&&b.focus_visible,"the next actual keyboard stop is the second footer action");
+    let feet=item(&rt,"compare-feet");
+    assert!(encloses(feet.rect,b.rect)&&picked(&rt,&b),
+        "focused second footer action must be entirely visible/hittable: {:?} vs {:?}",b.rect,feet.rect);
+    // Going back once reveals the earlier control in the same road.
+    let [x,y,w,h]=port.rect;
+    rt.wheel_xy(x+w/2.0,y+h/2.0,-100_000.0,0.0);
+    land(&mut rt);
+    // At this width A can already be visible even at the far edge;
+    // in either case back-Tab returns to its real hit-testable button.
+    rt.key(rune::KeyEvent{key:Key::Tab,mods:rune::Mods{shift:true,..Default::default()}});land(&mut rt);
+    let a=item(&rt,"compare-keep-a");
+    assert!(a.focused&&a.focus_visible&&encloses(feet.rect,a.rect)&&picked(&rt,&a),
+        "back-Tab must reveal Keep A and keep it focused");
+}
+
+#[test]
+fn job248_e_tab_reveals_the_next_compare_footer_button(){tab_compare_footer(false);}
+#[test]
+fn job248_e_tab_reveals_the_retry_footer_button(){tab_compare_footer(true);}
+
+// Job248 E: the four previously surviving guards need different content
+// and a more extreme whole-window scale, not assertions on their flags.
+// This reports actual geometry/hits and the result of scrolling a blank
+// browser's own placeholder, for clean and one-hot mutated builds.
+#[inline(never)]
+fn extreme_state(kind:&str)->State{
+    let mut s=seeded(if kind=="terminal"{"terminal-held"}else{"browser-held"});
+    if kind!="terminal" {
+        let mut h=crate::invariants::lock(&s.browser.host);
+        h.profiles[0].1="Made up teammate with a deliberately much longer session name for layout".into();
+        if kind=="empty" {
+            for tab in &mut h.tabs {tab.url.clear();tab.title="New tab".into();}
+            s.browser.address.text.clear();
+            s.demo=false; // mount the actual blank-page words instead of the picture stand-in
+        } else {
+            s.browser.address.text="https://example.invalid/synthetic/long/address/with/many/segments/never-opened".into();
+        }
+    }
+    s
+}
+#[inline(never)]
+fn extreme_window(kind:&str,zoom:f32,size:(f32,f32))->Box<Runtime<State>>{
+    let mut rt=Box::new(Runtime::with_text(extreme_state(kind),crate::view,size,Env::new(true,1.),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.on_key=Some(crate::on_key);
+    rt.set_view_zoom(zoom);
+    rt.set_system_reduced_motion(true);
+    rt.set_full_keyboard_access(true);
+    land(&mut rt);
+    rt
+}
+fn extreme_read(rt:&Runtime<State>,kind:&str,zoom:f32,size:(f32,f32),stage:&str){
+    const KEYS:&[&str]=&["app-panes","conversation-column","thread-header","composer-box","composer",
+        "browser-panel","browser-head","browser-partition","browser-new-tab","browser-hide","browser-bar",
+        "browser-form","browser-address","browser-go","browser-viewport","browser-empty","browser-empty-open",
+        "browser-empty-apart","terminal-panel"];
+    let els=rt.elements();
+    for key in KEYS{
+        if let Some(e)=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(*key)){
+            eprintln!("JOB248_E_EXTREME {kind} {zoom} {:?} {stage} {key} rect={:?} visible={:?} hit={} focused={} caret={:?} scrolled={:?}",
+                size,rt.logical_to_window(e.rect),rt.logical_to_window(e.visible),visible(e)&&picked(rt,e),e.focused,e.caret,e.scrolled);
+            if *key=="browser-partition" {
+                for word in els.iter().filter(|w|!w.exiting&&w.text.is_some()&&inside(w,e)){
+                    eprintln!("JOB248_E_EXTREME {kind} {zoom} {:?} {stage} partition-word rect={:?} visible={:?}",
+                        size,rt.logical_to_window(word.rect),rt.logical_to_window(word.visible));
+                }
+            }
+        } else {
+            eprintln!("JOB248_E_EXTREME {kind} {zoom} {:?} {stage} {key} absent",size);
+        }
+    }
+}
+#[test]
+#[ignore="Job248 E high-zoom geometry comparison of previously unproved guards"]
+fn job248_e_extreme_drawer_guard_census(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    for kind in ["terminal","long-browser","empty"] {
+        for size in [(1120.,720.),(1920.,1080.),(2560.,1600.)]{
+            for zoom in [3.,5.]{
+                let mut rt=extreme_window(kind,zoom,size);
+                extreme_read(&rt,kind,zoom,size,"at-rest");
+                if kind=="long-browser" {
+                    if let Some(address)=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("browser-address")&&visible(e)&&picked(&rt,e)){
+                        let [x,y,w,h]=address.visible;
+                        rt.pointer_down(x+w/2.,y+h/2.);rt.pointer_up(x+w/2.,y+h/2.);
+                        rt.key(Key::End.into());land(&mut rt);
+                        extreme_read(&rt,kind,zoom,size,"address-focused");
+                    }
+                } else if kind=="empty" {
+                    if let Some(port)=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("browser-viewport")&&visible(e)){
+                        let [x,y,w,h]=port.visible;
+                        rt.wheel(x+w/2.,y+h/2.,-100_000.);
+                        land(&mut rt);
+                        extreme_read(&rt,kind,zoom,size,"placeholder-wheel");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Job248: each of the former survivors now has a separate measured
+// witness from the 18-case sweep. These assert real geometry/hits,
+// not the presence of a source guard or perfect fit at 500%.
+#[test]
+fn job248_e_extreme_thread_does_not_cover_the_terminal(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let rt=extreme_window("terminal",5.,(1120.,720.));
+    let thread=item(&rt,"conversation-column");
+    let terminal=item(&rt,"terminal-panel");
+    let work=item(&rt,"app-panes");
+    assert!(encloses(work.rect,thread.rect)&&thread.rect[2]>1.0);
+    assert!(thread.rect[0]+thread.rect[2]<=terminal.rect[0]+0.6,
+        "the actual conversation must end before the held terminal: {:?} vs {:?}",thread.rect,terminal.rect);
+}
+
+#[test]
+fn job248_e_extreme_address_retains_a_horizontal_lane(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let rt=extreme_window("long-browser",5.,(1120.,720.));
+    let pane=item(&rt,"browser-panel");
+    let form=item(&rt,"browser-form");
+    let address=item(&rt,"browser-address");
+    // At 500% the height is exhausted and Go can still overrun. The
+    // stacked form preserves a positive width and the actual address
+    // begins inside the physical window instead of entirely to its right.
+    assert!(form.rect[2]>1.0,"the address form cannot have zero width");
+    assert!(address.rect[0]>=pane.rect[0]-0.6&&
+        address.rect[0]+address.rect[2]<=pane.rect[0]+pane.rect[2]+0.6,
+        "the address escaped the horizontal browser lane: {:?}",address.rect);
+    assert!(intersects(address.visible,[0.,0.,1120./5.,720./5.]),
+        "at least part of the real address is within the physical window");
+}
+
+#[test]
+fn job248_e_long_session_retains_real_browser_header_buttons(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let rt=extreme_window("long-browser",3.,(1120.,720.));
+    let head=item(&rt,"browser-head");
+    let partition=item(&rt,"browser-partition");
+    assert!(partition.rect[2]>1.0&&encloses(head.rect,partition.rect));
+    for key in ["browser-new-tab","browser-hide"]{
+        let button=item(&rt,key);
+        assert!(encloses(head.rect,button.rect)&&picked(&rt,&button)&&
+            !intersects(partition.visible,button.visible),
+            "a long session's name pushed {key} outside the real header: {:?}",button.rect);
+    }
+}
+
+#[test]
+fn job248_e_empty_placeholder_scrolls_in_its_own_browser_viewport(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=extreme_window("empty",3.,(1920.,1080.));
+    let port=item(&rt,"browser-viewport");
+    let before=item(&rt,"browser-empty-apart");
+    assert!(picked(&rt,&item(&rt,"browser-hide")));
+    let [x,y,w,h]=port.visible;
+    assert!(w>1.0&&h>1.0);
+    rt.wheel(x+w/2.,y+h/2.,-100_000.);
+    land(&mut rt);
+    let after=item(&rt,"browser-empty-apart");
+    let port=item(&rt,"browser-viewport");
+    assert!(after.rect[1]<before.rect[1]-1.0&&after.scrolled[1]>before.scrolled[1],
+        "scroll must move the actual blank-page explanation, not the chrome");
+    assert!(after.visible[3]>before.visible[3]+1.0&&encloses(port.rect,after.visible),
+        "more of the real explanation is visible inside its own clip");
+    assert!(picked(&rt,&item(&rt,"browser-hide")),"placeholder cannot cover the close control");
+}

@@ -80,6 +80,9 @@ enum PhoneMode {
 
 #[path = "desk_window_calls.rs"]
 mod desk_window_calls;
+#[path = "desk_voice_calls.rs"]
+mod desk_voice_calls;
+pub(crate) use desk_voice_calls::Talk as TalkFacts;
 
 #[derive(Default)]
 pub(crate) struct PhoneAnywhereLink {
@@ -136,6 +139,7 @@ pub(crate) struct PhoneAnywhereLink {
     /// has an explicit theme selected.
     desk_system_dark: std::cell::Cell<Option<bool>>,
     desk_window_calls: desk_window_calls::Shared,
+    desk_talk: desk_voice_calls::Shared,
     /// The current window scope and already-known reads for the browser.
     desk_reads: crate::desk_reads::Shared,
     desk_folder_switch: crate::desk_folder_switch::Shared,
@@ -800,6 +804,7 @@ pub(crate) fn mirror_desk(s: &mut State) {
     };
     publish_desk_view(s);
     crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    desk_voice_calls::publish(s,&s.phone_anywhere_link.desk_talk);
     crate::desk_team_actions::publish(s,&s.phone_anywhere_link.desk_team_actions);
     crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
     crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
@@ -921,6 +926,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     if !s.engine_presentation_poll {
         publish_desk_view(s);
         crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
+    desk_voice_calls::publish(s,&s.phone_anywhere_link.desk_talk);
     crate::desk_team_actions::publish(s,&s.phone_anywhere_link.desk_team_actions);
     crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
     crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
@@ -953,6 +959,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         crate::desk_team_ui::register_extras(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_team.clone(),link.waker.clone());
         crate::desk_local_extras::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_local_extras.clone(),link.waker.clone());
         crate::desk_routines::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_routines.clone());
+        desk_voice_calls::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_talk.clone());
         desk_window_calls::register(&mut handlers,store.clone(),link.desk_reads.clone(),link.desk_window_calls.clone(),link.waker.clone());
         handlers.insert("workspace-settings:change".to_owned(),
             desk_change_settings(store, link.desk_settings.clone(), link.waker.clone()));

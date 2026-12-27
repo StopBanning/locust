@@ -199,7 +199,7 @@ fn general_leaves_electrons_section_margin_between_the_standalone_settings() {
     // actual box entirely. Measure the outside gap from the painted box.
     let mut with_remote = general();
     with_remote.remote_mcp=Some(locust_core::remote_mcp::RemoteMcpState {
-        enabled:false,address:None,apps:vec![],asking:vec![],message:None,
+        enabled:false,address:None,apps:vec![],pending_removals: vec![], asking: vec![],message:None,
     });
     let rt=drawn(with_remote);
     let nodes=rt.elements();

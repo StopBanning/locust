@@ -38,7 +38,7 @@ pub(super) fn general(s: &mut State) {
         enabled: false,
         address: None,
         apps: vec![],
-        asking: vec![],
+        pending_removals: vec![], asking: vec![],
         message: None,
     });
     s.settings_panel.door = Some(locust_core::door::State {

@@ -15,10 +15,23 @@ pub trait Playback: Send {
     fn enable(&self) {}
 }
 
+/// How a call's connection stands: what the window needs of `RTCPeerConnection.connectionState` once voiceCall.ts's
+/// two waits have been applied to it (voiceCall.ts:147-187).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallLink {
+    /// The answer is in and the connection is coming up.
+    Connecting,
+    Connected,
+    /// It never came up, or dropped and did not come back; why, in a person's words.
+    Ended(&'static str),
+}
+
 pub trait AudioPeer: Send {
     /// The media peer starts with a local offer and owns its microphone and output.
     fn offer(&self) -> &str;
     fn accept(&mut self, answer: &str) -> Result<(), String>;
+    /// Asked after `accept`, which does not wait. A peer that has no connection to wait for is connected.
+    fn link(&self) -> CallLink { CallLink::Connected }
     fn set_muted(&mut self, muted: bool);
     /// Recent RMS-only signal from each direction, in the order [you, the voice].
     /// Implementations without meters (including silent fixtures) return zero.
@@ -32,6 +45,10 @@ pub trait Audio: Send + Sync {
     /// Whether `call` has anything to place a call with. Recording and playing need no peer, so having audio at all
     /// does not say.
     fn can_call(&self) -> bool { false }
+    /// A call that says `hello` (a WAV) in place of a microphone, which it neither opens nor asks for.
+    fn greeting(&self, _hello: &[u8], _cancel: &AtomicBool) -> Result<Box<dyn crate::voice_greeting::GreetingPeer>, String> {
+        Err("No voice can be called from here.".into())
+    }
     fn prepare_play(&self, audio: &[u8], cancel: Arc<AtomicBool>) -> Result<Box<dyn Playback>, String>;
     fn play(&self, audio: &[u8]) -> Result<Box<dyn Playback>, String> {
         let lease = self.prepare_play(audio, Arc::new(AtomicBool::new(false)))?;

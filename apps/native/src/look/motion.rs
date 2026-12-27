@@ -111,7 +111,9 @@ pub const THINKING_FIRST_DOT_DELAY_SECONDS: f32 = 0.0;
 pub const THINKING_SECOND_DOT_DELAY_SECONDS: f32 = 0.2;
 /// shell.css:10453–10458 (3f8b2e0b2).
 pub const THINKING_THIRD_DOT_DELAY_SECONDS: f32 = 0.4;
-pub const TITLEBAR_WORKING_DOT_CYCLE_FPS: f32 = 30.0;
+// Job248 A2: keep the six-point 1.6s fade; let the existing 20Hz band
+// own its pictures when visible. The capped loop still asks on its own.
+pub const TITLEBAR_WORKING_DOT_CYCLE_FPS: f32 = 20.0;
 /// shell.css:479.
 pub const TITLEBAR_WORKING_DOT_CYCLE_SECONDS: f32 = 1.6;
 /// A tooltip (`El::help`, look/tooltip.rs) fades in over this, on --lc-ease (tokens.css:588). Electron's one drawn
