@@ -421,18 +421,15 @@ fn apply_focus(s:&mut State,work:&Work,snapshot:FocusSnapshot){
         });
     }
     workspace_receipt(s,&accepted);
-    let mut held=s.people_panel.team["settings"].clone();
-    if !held.is_object(){held=json!({});}
-    let mut memory_changed=false;
+    let mut people_patch=json!({});
     for key in ["memoryMode","aboutYou","aboutYouSuggestions"]{
         if let Some(value)=accepted.get(key){
             // Use the rebased shown memory choice, not a queued write's
             // earlier confirmed value. Leave a typed note to its editor.
-            held[key]=if key=="memoryMode"{s.settings_panel.settings.memory_mode.clone().into()}else{value.clone()};
-            memory_changed=true;
+            people_patch[key]=if key=="memoryMode"{s.settings_panel.settings.memory_mode.clone().into()}else{value.clone()};
         }
     }
-    if memory_changed{crate::people_panel::settings_changed_elsewhere(s,&held);}
+    crate::people_panel::focus_settings_changed(s,&people_patch);
     keep_focus_stamp(s,snapshot);
 }
 
