@@ -396,11 +396,27 @@ fn startup_retry_window(refuse:bool){
     eprintln!("JOB248_MODEL_TOTAL refuse={refuse} checks=12 deadline_and_receipt_frames=24 changed_streams={draws} commits={} data_polls={}",
         rt.stats.commits-initial_commits,crate::DATA_POLLS.with(std::cell::Cell::get)-initial_polls);
 }
+// Like the history warmer's fixture, the idle picture census needs
+// its own process. Other mounted tests publish real process-wide signals
+// while running beside it; those are not this fixture's catalogue wakes.
+// No extra time or repaint tolerance: retain the exact zero assertions.
+fn startup_census_in_own_process(name:&str,refuse:bool){
+    const CHILD:&str="LOCUST_JOB248_MODEL_CHILD";
+    if std::env::var_os(CHILD).is_some(){startup_retry_window(refuse);return;}
+    let test=format!("runtime_commands_ui::claude_models_read_again_tests::{name}");
+    let out=std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact",&test,"--nocapture","--test-threads=1"])
+        .env(CHILD,"1").output().expect("start isolated startup census");
+    let stdout=String::from_utf8_lossy(&out.stdout);
+    let stderr=String::from_utf8_lossy(&out.stderr);
+    println!("{stdout}");eprintln!("{stderr}");
+    assert!(out.status.success()&&stdout.contains("1 passed"),"isolated startup census failed");
+}
 #[test]
 fn job248_unchanged_startup_catalogues_do_not_rebuild_the_finished_thread(){
-    startup_retry_window(false);
+    startup_census_in_own_process("job248_unchanged_startup_catalogues_do_not_rebuild_the_finished_thread",false);
 }
 #[test]
 fn job248_refused_startup_catalogues_do_not_rebuild_the_finished_thread(){
-    startup_retry_window(true);
+    startup_census_in_own_process("job248_refused_startup_catalogues_do_not_rebuild_the_finished_thread",true);
 }
