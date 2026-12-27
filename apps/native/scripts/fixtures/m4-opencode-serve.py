@@ -1,6 +1,7 @@
 """Scripted OpenCode 1 authenticated loopback server for native synthetic tests."""
 import base64, json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 
 args = [a for a in sys.argv[1:] if a != 'serve']
 scenario = args[0] if args else 'success'

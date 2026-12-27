@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 const SERVER: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import socket; socket.getfqdn = lambda name='': name  # load_waits.rs: a slow name lookup must not hold the server up
 HERE = os.path.dirname(os.path.abspath(__file__))
 S = json.load(open(os.path.join(HERE, 'script.json')))
 json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ)}, open(os.path.join(HERE, 'spawn.json'), 'w'))
