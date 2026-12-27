@@ -146,6 +146,9 @@ fn job249_daily_and_weekly_times_keep_the_last_valid_value_and_real_days() {
     assert_eq!(element(&rt,key).label.as_deref(), Some("Time of day"));
     replace(&mut rt,key,"17:25");
     replace(&mut rt,key,"25:99");
+    // shared/routine-schedule.ts:40: an incomplete hour is not a value
+    // even if the generic clock parser happens to accept white space.
+    replace(&mut rt,key," 9:00");
     save(&mut rt);
     assert_eq!(f.saved(),json!({"kind":"daily","at":"17:25"}));
     drop(rt);
@@ -232,6 +235,9 @@ fn job249_once_past_notice_follows_the_valid_local_date_and_time() {
     assert_eq!(fresh.state.routines.once_time.text,&future[11..]);
     replace(&mut fresh,date,&next[..10]);
     replace(&mut fresh,date,"2026-02-30");
+    // onceMoment's JS Date constructor maps years 0–99 to 1900–1999,
+    // and the subsequent exact year check refuses that rollover.
+    replace(&mut fresh,date,"0001-01-01");
     assert!(!present(&fresh,"routine-once-past"));
     save(&mut fresh);
     assert_eq!(f.saved(),json!({"kind":"once","on":next}));
