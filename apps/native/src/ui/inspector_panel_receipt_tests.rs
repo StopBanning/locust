@@ -236,6 +236,12 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     {
         show(&mut rt, "linked.txt");
         said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
+        // An internal link is no safer to probe first: its target can be
+        // exchanged for an external or network name. Refuse the link itself.
+        std::fs::remove_file(folder.join("linked.txt")).unwrap();
+        std::os::unix::fs::symlink(folder.join("made.txt"),folder.join("linked.txt")).unwrap();
+        show(&mut rt, "linked.txt");
+        said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
     }
     for outside in [outside_copy, outside_all] {
         show(&mut rt, &outside.to_string_lossy());
