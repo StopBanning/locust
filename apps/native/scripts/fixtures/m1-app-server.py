@@ -186,6 +186,13 @@ for line in sys.stdin:
                     time.sleep(0.02)
             if 'You are Codec, answering' in words:
                 reply = 'Codec room answer.'
+                if scenario == 'room-job249-journey':
+                    if 'Review the made-up release notes.\n\nYou are Codec, answering' in words:
+                        reply += '\n<locust-task>\nclaim :: Review release notes\n</locust-task>'
+                    elif 'Hand that sample review to Pip.\n\nYou are Codec, answering' in words:
+                        reply = 'I handed the sample review to Pip.\n<locust-task>\nhandoff Pip :: Review release notes\n</locust-task>'
+                    else:
+                        raise AssertionError('Unexpected made-up room prompt')
             elif 'You are Pip, answering' in words:
                 reply = 'Pip room answer.'
             else:
