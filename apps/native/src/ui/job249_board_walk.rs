@@ -165,3 +165,95 @@ fn job249_board_needs_you_real_allow_and_deny_then_open_its_answer(){
         assert!(!unseen(&p).contains(&id));
     }
 }
+
+// BoardScreen.tsx:175–178 opens a question or file-change card;
+// neither can be answered by the Board's command-only buttons.
+fn open_noncommand(rt:&mut Runtime<State>,id:&str,label:&str){
+    pump(rt,"the actual non-command card and its listed turn",|s|
+        s.home.asks.get(id).is_some_and(|a|a.command.is_none())&&s.recent.iter().any(|r|r.id==id));
+    board(rt);card(rt,id,"needs-you");assert!(words(rt,label));
+    assert!(!has(rt,&format!("board-allow-{id}")));
+    assert!(!has(rt,&format!("board-deny-{id}")));
+    click(rt,&format!("board-review-{id}"));opened(rt,id);
+}
+fn approvals(p:&Profile,id:&str)->Vec<Value>{
+    std::fs::read_to_string(p.store.ledger_dir().unwrap().join(format!("{id}.jsonl"))).unwrap()
+        .lines().filter_map(|line|serde_json::from_str::<Value>(line).ok())
+        .filter(|event|event["recordType"]=="mission.approval").collect()
+}
+fn answered_in_thread(rt:&mut Runtime<State>,p:&Profile,id:&str,reply:&str){
+    pump(rt,"the precise answer ended in the admitted turn",|s|
+        !s.pending_approvals.iter().any(|a|a.mission_id==id)
+        && s.ledger.as_ref().is_some_and(|pane|!pane.snapshot.running&&pane.items.iter()
+            .any(|i|matches!(i,ledger::Item::Assistant{text,..} if text==reply)))
+        && kinds(&p.store,id).iter().any(|k|k=="run.completed")
+        && s.recent.iter().any(|r|r.id==id&&r.state=="completed"));
+    settle(rt);assert!(words(rt,reply));
+}
+fn fresh_answer(p:&Profile,id:&str,reply:&str){
+    let mut fresh=mounted(p);listed(&mut fresh,&[id]);board(&mut fresh);
+    assert!(!has(&fresh,&format!("board-review-{id}")),"answered questions must not look live on reopening");
+    click(&mut fresh,&format!("board-card-{id}"));opened(&mut fresh,id);
+    assert!(words(&fresh,reply));assert!(fresh.find("send-answers").is_none()&&fresh.find("approve-once").is_none());
+}
+
+#[test]
+fn job249_board_answer_opens_question_then_answers_and_reopens_the_kept_reply(){
+    let p=Profile::new("ask");
+    let _guard=native::hooks::install(p.store.clone(),fake("m1-app-server.py","cards-question"));
+    let mut rt=mounted(&p);let id=external(&p,&rt);
+    open_noncommand(&mut rt,&id,"Answer");
+    pump(&mut rt,"the actual two question form",|s|s.pending_approvals.iter().any(|a|a.mission_id==id&&a.questions.len()==2));
+    settle(&mut rt);
+    assert!(words(&rt,"Which database should the fixture use?"));assert!(words(&rt,"Anything to keep?"));
+    assert!(approvals(&p,&id).is_empty(),"opening is not answering the question");
+    assert!(rt.find("approve-once").is_none());
+    let approval=rt.state.pending_approvals.iter().find(|a|a.mission_id==id).unwrap().approval_id.clone();
+    click(&mut rt,"question-database-option-0");
+    click(&mut rt,"question-notes-free");
+    rt.paste("Keep the migration names.");settle(&mut rt);
+    click(&mut rt,"send-answers");
+    let reply="Using SQLite, keeping the migration names.";
+    answered_in_thread(&mut rt,&p,&id,reply);
+    let saved=approvals(&p,&id);
+    assert_eq!(saved.len(),1);assert_eq!(saved[0]["approval"]["approvalId"],approval);
+    assert_eq!(saved[0]["approval"]["answer"],"answered");assert_eq!(saved[0]["approval"]["words"],"SQLite; Keep the migration names.");
+    drop(rt);fresh_answer(&p,&id,reply);
+    assert_eq!(approvals(&p,&id),saved,"reopening does not answer a second time");
+}
+
+#[test]
+fn job249_board_review_opens_file_permission_then_keeps_or_refuses_and_reopens(){
+    for (scenario,allow) in [("approve-edit-allow",true),("approve-edit-deny",false)]{
+        let p=Profile::new("approve-each");
+        let file=p.dirs.0.join("work/walk-edit.txt");
+        std::fs::write(&file,"before\n").unwrap();
+        let _guard=native::hooks::install(p.store.clone(),fake("m1-app-server.py",scenario));
+        let mut rt=mounted(&p);let id=external(&p,&rt);
+        open_noncommand(&mut rt,&id,"Review");
+        pump(&mut rt,"the actual file permission",|s|s.pending_approvals.iter()
+            .any(|a|a.mission_id==id&&a.kind==approval::Kind::FileChange));
+        settle(&mut rt);
+        assert!(words(&rt,"Change 1 file"));assert!(words(&rt,"walk-edit.txt"));
+        assert!(approvals(&p,&id).is_empty(),"Review opened but did not decide");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(),"before\n");
+        let approval=rt.state.pending_approvals.iter().find(|a|a.mission_id==id).unwrap().approval_id.clone();
+        if allow{
+            pump(&mut rt,"the actual fresh-card click guard",|s|s.approval_forms.get(&approval)
+                .is_some_and(|form|form.shown.elapsed().as_millis()>=500));
+            click(&mut rt,"approve-once");
+        }else{
+            click(&mut rt,"deny");assert!(rt.find("approval-reason").is_some());
+            assert!(approvals(&p,&id).is_empty());assert_eq!(std::fs::read_to_string(&file).unwrap(),"before\n");
+            click(&mut rt,"approval-confirm-denial");
+        }
+        let reply=if allow{"Edited the fixture."}else{"Left the fixture unchanged."};
+        answered_in_thread(&mut rt,&p,&id,reply);
+        let saved=approvals(&p,&id);
+        assert_eq!(saved.len(),1);assert_eq!(saved[0]["approval"]["approvalId"],approval);
+        assert_eq!(saved[0]["approval"]["answer"],if allow{"allowed"}else{"denied"});
+        assert_eq!(std::fs::read_to_string(&file).unwrap(),if allow{"after\n"}else{"before\n"});
+        drop(rt);fresh_answer(&p,&id,reply);
+        assert_eq!(approvals(&p,&id),saved);assert_eq!(std::fs::read_to_string(&file).unwrap(),if allow{"after\n"}else{"before\n"});
+    }
+}
