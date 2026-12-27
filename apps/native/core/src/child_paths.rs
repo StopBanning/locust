@@ -104,7 +104,7 @@ mod tests{
         assert_eq!(ordinary_windows(r"\\?\UNC\server\share\fixture").unwrap(),r"\\server\share\fixture");
         assert_eq!(ordinary_windows(r"\\?\C:\").unwrap(),r"C:\");
         assert_eq!(ordinary_windows(r"C:\fixture").unwrap(),r"C:\fixture");
-        for path in [r"\\?\Volume{fixture}\a",r"\\?\GLOBALROOT\Device\a",r"\\.\C:\a",r"//?/C:/a",r"//./C:/a",r"\\?\C:relative",
+        for path in [r"\\?\Volume{fixture}\a",r"\\?\GLOBALROOT\Device\a",r"\\.\C:\a",r"//?/C:/a",r"//./C:/a",r"\\?\",r"\\?\1:\a",r"\\?\C!\a",r"\\?\C:relative",
             r"\\?\UNC\server",r"\\?\UNC\\share",r"\\?\C:\a\..\b",r"\\?\C:\a\.\b",r"\\?\C:\a.\b",
             r"\\?\C:\a \b",r"\\?\C:\CON.txt",r"\\?\C:\a:stream",r"\\?\C:\a\\b",r"\\?\C:\a/b"]{
             assert!(ordinary_windows(path).is_err(),"{path}");
@@ -112,6 +112,13 @@ mod tests{
         assert!(ordinary_windows(&format!(r"\\?\C:\{}","x".repeat(257))).is_err());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn job250_child_path_does_not_replace_an_unrepresentable_windows_name(){
+        use std::os::windows::ffi::OsStringExt;
+        let name=std::ffi::OsString::from_wide(&[67,58,92,0xd800]); // unpaired UTF-16 surrogate
+        assert!(ordinary(Path::new(&name)).is_err());
+    }
     #[test]
     fn job250_child_path_refuses_unknown_or_different_ancestors_and_one_sided_absence(){
         let a=Path::new("original/parent/new");
