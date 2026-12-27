@@ -136,6 +136,12 @@ fn turn_sets_itself_up(runtime: &str, command: &std::process::Command) -> bool {
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod hooks {
     use super::*;
+    /// The two independent receipts awaited by the mounted relay witness.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn relay_owner_receipt(store: &Store, teammate: &str) -> Option<String> {
+        crate::people::hub_of(store, teammate).filter(|id|
+            crate::people::owner_of(store, id).as_deref() == Some(teammate))
+    }
     pub static LOCK: Mutex<()> = Mutex::new(());
     pub static STATE: Mutex<(Option<Store>, Option<(PathBuf, Vec<String>)>)> =
         Mutex::new((None, None));
