@@ -22,6 +22,12 @@ pub(super) fn assign_then_resume(assign:impl FnOnce()->io::Result<()>,resume:imp
     resume()
 }
 
+#[cfg(any(windows,test))]
+pub(super) fn ended_only_when_job_empty<T>(root:Option<T>,empty:impl FnOnce()->io::Result<bool>)->io::Result<Option<T>>{
+    if root.is_some()&&!empty()?{return Ok(None);}
+    Ok(root)
+}
+
 /// A delayed signal belongs to the exact owned child. On Windows it has
 /// only a weak reference to the actual job, never a numeric lookup.
 #[derive(Clone)]
@@ -932,6 +938,13 @@ mod ownership_rules_tests{
         assert!(assign_then_resume(||{order.borrow_mut().push("assign");Err(io::Error::other("refused"))},
             ||{order.borrow_mut().push("resume");Ok(())}).is_err());
         assert_eq!(*order.borrow(),vec!["assign"]);
+    }
+    #[test]
+    fn job250_root_exit_without_a_known_empty_job_is_not_confirmation(){
+        assert_eq!(ended_only_when_job_empty(Some("root ended"),||Ok(true)).unwrap(),Some("root ended"));
+        assert_eq!(ended_only_when_job_empty(Some("root ended"),||Ok(false)).unwrap(),None);
+        assert!(ended_only_when_job_empty(Some("root ended"),||Err(io::Error::other("job unknown"))).is_err());
+        assert_eq!(ended_only_when_job_empty::<u8>(None,||panic!("root still live")).unwrap(),None);
     }
     #[test]
     fn job250_startup_exit_unknown_is_not_an_ordinary_refusal(){

@@ -101,6 +101,11 @@ impl OwnedChild {
         },||{
             #[cfg(test)]
             fail_start("resume")?;
+            #[cfg(test)]
+            let pretend=START_FAIL.with(|v|v.get()==Some("resume-result"));
+            #[cfg(test)]
+            let before=if pretend{0}else{unsafe{ResumeThread(child.main_thread_handle().as_raw_handle())}};
+            #[cfg(not(test))]
             let before=unsafe{ResumeThread(child.main_thread_handle().as_raw_handle())};
             if before==1{Ok(())}else if before==u32::MAX{Err(io::Error::last_os_error())}
             else{Err(io::Error::other("The owned runtime thread did not resume once."))}
@@ -119,8 +124,7 @@ impl OwnedChild {
     pub fn try_wait(&mut self)->io::Result<Option<ExitStatus>>{
         let root=self.child.as_mut().expect("owned child retained").try_wait()?;
         // A shim may exit while the actual agent still owns the pipe.
-        if root.is_some()&&!self.job.empty()?{return Ok(None);}
-        Ok(root)
+        super::process::ended_only_when_job_empty(root,||self.job.empty())
     }
     pub fn kill(&mut self)->io::Result<()>{
         let tree=self.job.terminate();
@@ -250,7 +254,7 @@ mod tests{
         struct Fixture(std::path::PathBuf);
         impl Drop for Fixture{fn drop(&mut self){START_FAIL.with(|v|v.set(None));let _=std::fs::remove_dir_all(&self.0);}}
         let f=Fixture(root);
-        for stage in ["assign","resume"]{
+        for stage in ["assign","resume","resume-result"]{
             let marker=f.0.join(stage);
             let mut command=Command::new(std::env::current_exe().unwrap());
             command.env(MARKER,&marker).args(["--exact",START_TEST,"--nocapture"]);
