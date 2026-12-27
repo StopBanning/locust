@@ -29,29 +29,34 @@ pub(crate) fn resolved(path: &Path) -> io::Result<PathBuf> {
     Ok(out)
 }
 
-// Resolve the complete existing Windows prefix, never a drive-relative
-// intermediate "C:" while walking Path::components. The handle writer
+// Resolve the absolute Windows volume before walking its components, never
+// a drive-relative intermediate "C:". Preserve the existing dot-dot semantics. The handle writer
 // independently checks the resulting volume and held ancestor identities.
 #[cfg(windows)]
 pub(crate) fn resolved(path:&Path)->io::Result<PathBuf>{
     let absolute=if path.is_absolute(){path.to_path_buf()}else{std::env::current_dir()?.join(path)};
-    let mut missing=Vec::new();
-    let mut current=absolute.as_path();
-    loop{
-        match current.canonicalize(){
-            Ok(mut known)=>{
-                for part in missing.into_iter().rev(){known.push(part);}
-                return Ok(known);
+    let mut parts=absolute.components();
+    let Some(Component::Prefix(prefix))=parts.next() else{return Err(io::Error::other("Data path has no Windows volume"));};
+    if !matches!(parts.next(),Some(Component::RootDir)){return Err(io::Error::other("Data path is not absolute"));}
+    let mut out=PathBuf::from(prefix.as_os_str());
+    out.push(std::path::MAIN_SEPARATOR_STR);
+    out=out.canonicalize()?;
+    for part in parts{
+        match part{
+            Component::ParentDir=>{out.pop();}
+            Component::CurDir=>{}
+            Component::Normal(name)=>{
+                out.push(name);
+                match out.symlink_metadata(){
+                    Ok(_)=>out=out.canonicalize()?,
+                    Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+                    Err(e)=>return Err(e),
+                }
             }
-            Err(e) if e.kind()==io::ErrorKind::NotFound=>{
-                let Some(name)=current.file_name()else{return Err(e);};
-                if !matches!(current.symlink_metadata(),Err(err) if err.kind()==io::ErrorKind::NotFound){return Err(e);}
-                missing.push(name.to_os_string());
-                current=current.parent().ok_or(e)?;
-            }
-            Err(e)=>return Err(e),
+            _=>return Err(io::Error::other("Invalid Windows data path component")),
         }
     }
+    Ok(out)
 }
 
 /// Codex's own folders: `~/.codex` and `CODEX_HOME`. Native never writes there (Codex keeps its login and sessions in
