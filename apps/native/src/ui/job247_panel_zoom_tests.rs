@@ -168,6 +168,14 @@ fn job247_d_zoomed_browser_leaves_a_real_composer_and_close_control(){
     for name in ["browser","browser-light"] {for zoom in SCALES {
         let mut rt=window(name,zoom);
         assert_drawer_and_thread(&rt,"browser-panel");
+        // A selected folder may reduce to its icon, but the *missing*
+        // folder's warning words are information, not an expendable label
+        // (shell.css:25233, thread_view::folder_chip).
+        let missing=item(&rt,"folder-chip-name");
+        assert_eq!(missing.text.as_deref(),Some("No folder"),"fixture must retain missing folder words");
+        let width=rune::text::advance("No folder",crate::look::type_::COMPOSER_CHIP);
+        assert!(missing.visible[2]>=width-0.75,
+            "missing-folder words clipped: width {} needs {width}",missing.visible[2]);
         let pane=item(&rt,"browser-panel");
         let viewport=item(&rt,"browser-viewport");
         assert!(encloses(pane.rect,viewport.rect),"native page rectangle leaves browser pane at {zoom}");
@@ -225,6 +233,15 @@ fn job247_d_zoomed_browser_keeps_address_and_held_header_actions_reachable(){
         let header=item(&rt,"thread-header");
         let actions=item(&rt,"thread-header-actions");
         assert!(encloses(header.rect,actions.visible),"header actions outside header");
+        // At the largest factor the old one-row header reserved no width
+        // at all for these actual name/model words, even though More was hit.
+        for key in ["thread-header-name","thread-header-route"] {
+            let words=item(&rt,key);
+            assert!(words.text.as_deref().is_some_and(|t|!t.is_empty())
+                &&words.visible[2]>1.0&&encloses(header.rect,words.visible),
+                "{key} lost its visible width to header actions: {:?}",words.visible);
+            assert!(!intersects(words.visible,actions.visible),"{key} covered by header actions");
+        }
         let more=item(&rt,"thread-header-more");
         let path=more.path.clone();
         let mut reached=false;
