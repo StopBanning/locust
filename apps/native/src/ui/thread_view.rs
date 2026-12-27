@@ -1541,7 +1541,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .children(crate::exchange_strip::view_in(s, p, cx))
             .children(compare_view::kept_in_conversation(s, p))
             .child(transcript_box)
-            .child(terminal_panel::commands(s, p))
+            .child(if let Some(cap)=cx.filter(|cx|cx.view_zoom()>1.0)
+                .and_then(|cx|Some((cx.layout_with("app-panes",|r|r[3])?
+                    -cx.layout_with("thread-header",|r|r[3]).unwrap_or(0.0)
+                    -cx.layout_with("composer-column",|r|r[3])?-40.0).max(24.0))) {
+                terminal_panel::commands_with_cap(s,p,Some(cap))
+            } else {terminal_panel::commands(s,p)})
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
             .children(crate::row_notices::view(s, p))
             .children(keychain_note())

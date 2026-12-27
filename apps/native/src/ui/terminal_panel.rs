@@ -746,6 +746,9 @@ pub(super) fn read_command_cap(s: &State, cx: &mut Cx<State>) {
 }
 
 pub(super) fn commands(s: &State, p: &Palette) -> El {
+    commands_with_cap(s,p,None)
+}
+pub(super) fn commands_with_cap(s: &State,p: &Palette,cap:Option<f32>)->El {
     let l = crate::look::controls::Look::of(p);
     let mut out = col()
         .key("command-log")
@@ -817,7 +820,16 @@ pub(super) fn commands(s: &State, p: &Palette) -> El {
         out = out.child(row().w_full().justify_end()
             .child(row().key(format!("command-width-{i}")).w_frac(0.78).justify_end().child(entry)));
     }
-    row().w_full().justify_center().child(out.max_w(s.terminal.command_log_cap.get().unwrap_or(840.0)))
+    // The log already scrolls. At an enlarged, short logical viewport,
+    // bound that scroll seat rather than push the composer beneath the window.
+    let out=out.max_w(s.terminal.command_log_cap.get().unwrap_or(840.0));
+    let mut lane=row().w_full().justify_center();
+    if let Some(cap)=cap {
+        lane=lane.min_h(0.0).max_h(cap).child(out.max_h(cap));
+    } else {
+        lane=lane.child(out);
+    }
+    lane
 }
 /// The words the end of a shell writes into its tab (TerminalPanel.tsx:146).
 pub(super) fn exit_line(code: u32) -> String {
