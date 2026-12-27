@@ -941,6 +941,8 @@ pub struct Continuation {
 }
 pub struct LedgerWriter {
     file: std::sync::Arc<File>,
+    #[cfg(windows)]
+    _checked_parent: (Option<crate::store_windows::Chain>,Vec<crate::store_windows::Chain>),
     /// What was written and not yet synced (O72): text and progress wait for the flusher, at most `SYNC_WITHIN`.
     unsynced: std::sync::Arc<Unsynced>,
     pub path: PathBuf,
@@ -1231,8 +1233,12 @@ impl LedgerWriter {
         // The directory is created and walked without following any symlink (`Store::create_new_file_in`), so the
         // ancestor race closes: no file is ever created through a swapped component.
         let file = open_checked(store, &path)?;
+        #[cfg(windows)]
+        let (file,parent,protected)=file.into_parts();
         let mut writer = Self {
             file: std::sync::Arc::new(file),
+            #[cfg(windows)]
+            _checked_parent:(parent,protected),
             unsynced: std::sync::Arc::default(),
             path,
             mission: id.into(),
@@ -1626,11 +1632,20 @@ fn append_peer_links_after_tail(path: &std::path::Path, links: &[(&str, &str, &s
 // Keep opening and descriptor validation together: no ledger byte precedes this check. The file is created by
 // `openat` relative to a directory descriptor walked without following symlinks, so nothing is created through a
 // swapped path component; `check_open_file` then confirms the descriptor's own location (defence in depth).
+#[cfg(not(windows))]
 fn open_checked(store: &Store, path: &std::path::Path) -> io::Result<File> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
         return Err(io::Error::other("Invalid ledger path"));
     };
     let file = store.create_new_file_in(dir, name)?;
+    store.check_open_file(&file)?;
+    Ok(file)
+}
+#[cfg(windows)]
+fn open_checked(store:&Store,path:&std::path::Path)->io::Result<crate::store_windows::Held>{
+    let dir=path.parent().ok_or_else(||io::Error::other("Invalid ledger path"))?;
+    let name=path.file_name().and_then(|s|s.to_str()).ok_or_else(||io::Error::other("Invalid ledger name"))?;
+    let file=crate::store_windows::create(store,dir,name,false)?;
     store.check_open_file(&file)?;
     Ok(file)
 }

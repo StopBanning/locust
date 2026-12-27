@@ -3,19 +3,26 @@
 //! two different files with the same name. An open descriptor holds the lock,
 //! which the OS gives up on close or process death.
 use crate::store::Store;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
 use std::io;
 use std::time::{Duration, Instant};
 
 /// A file held under its lock. Letting go unlocks it, rather than leaving that to the file closing: a program Locust is
 /// starting at that moment holds a copy of every open file until it is running, and the lock would look taken for as
 /// long ("Another Locust…" with no other Locust there).
+#[cfg(windows)]
+pub(crate) type LockFile=crate::store_windows::Held;
+#[cfg(not(windows))]
+pub(crate) type LockFile=File;
+
 #[derive(Debug)]
-pub struct Locked(File);
+pub struct Locked(LockFile);
 
 impl Locked {
     /// `file` is already locked by the caller, or is locked through this later.
-    pub(crate) fn new(file: File) -> Self { Self(file) }
+    pub(crate) fn new(file: impl Into<LockFile>) -> Self { Self(file.into()) }
     /// A successful exec inherited this exact locked file description. Close
     /// our copy without explicitly unlocking the child's. This is only for
     /// update handoff; ordinary writers always unlock in Drop.
@@ -40,13 +47,13 @@ impl std::ops::DerefMut for Locked {
 
 /// The lock file beside an index. Creation uses Store's anchored writer; an
 /// existing file is opened without creating or truncating anything.
-pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
+pub(crate) fn open(store: &Store, name: &str) -> Result<LockFile, String> {
     open_at(store, store.root(), name)
 }
 
 /// A bounded index may give each member its own operation lock in a
 /// dedicated directory; keep the same checked creation and OS lock.
-pub(crate) fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Result<File, String> {
+pub(crate) fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Result<LockFile, String> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
         return Err("Invalid data lock name. Nothing was changed.".into());
     }
@@ -56,6 +63,12 @@ pub(crate) fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Resul
     if safe != path {
         return Err("The data lock moved. Nothing was changed.".into());
     }
+    #[cfg(windows)]
+    {
+        return crate::store_windows::open_lock(store,dir,&leaf).map_err(|e|e.to_string());
+    }
+    #[cfg(not(windows))]
+    {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     #[cfg(unix)]
@@ -82,6 +95,7 @@ pub(crate) fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Resul
         return Err("The data lock moved. Nothing was changed.".into());
     }
     Ok(file)
+    }
 }
 
 /// Immediate variant for repairing an empty legacy seed: no wait during a

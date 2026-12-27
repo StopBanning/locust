@@ -339,6 +339,8 @@ pub mod skills;
 pub mod spend;
 pub mod stop_press;
 pub mod store;
+#[cfg(windows)]
+pub(crate) mod store_windows;
 mod shared_write;
 #[cfg(test)]
 mod shared_write_tests;
