@@ -1177,6 +1177,9 @@ fn drag_terminal(s:&mut State,d:&mut rune::Drag,tx:&mut Tx,cell_w:f32,cell_h:f32
 }
 
 pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
+    view_with_width(s,p,panel_width(window))
+}
+pub(super) fn view_with_width(s: &State,p: &Palette,width:f32) -> El {
     observe_theme(s,p);
     let l = crate::look::controls::Look::of(p);
     let opening = s.terminal.open_job.is_some();
@@ -1363,7 +1366,6 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         panel = panel.child(crate::window_glass::frosted_surface(s, p.dark, shell_menu(&l, &shells)));
     }
     // `.lc-viewer` (shell.css:20883-20903): its width, never flexing, a hairline down its left edge, the chrome ground.
-    let width = panel_width(window);
     // Every box is `box-sizing: border-box` (shell.css:11-14 at 3f8b2e0b2), so the content sits inside the 1-point edge.
     let viewer = panel.key("terminal-panel").w(width).pl(1.).border_sides([1., 0., 0., 0.], l.c("border-hairline"))
         .role("complementary").label("Terminal panel");
