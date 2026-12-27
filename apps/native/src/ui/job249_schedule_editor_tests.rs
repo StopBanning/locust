@@ -174,7 +174,7 @@ fn job249_invalid_file_folder_is_said_in_mono_before_save_and_keeps_last_valid()
     replace(&mut rt,key,"../other");
     let warning = element(&rt,"routine-files-invalid");
     assert_eq!(warning.text.as_deref(),Some("A folder inside the project, by name, such as inbox."));
-    assert_eq!(warning.text_style,Some(type_::BODY.mono()));
+    assert_eq!(warning.text_style,Some(type_::BODY_INHERITED.mono().lh(type_::BODY_INHERITED.size * 1.55)));
     assert_eq!(warning.text_color,Some(crate::look::controls::Look::new(true).c("text-muted")));
     assert_eq!(element(&rt,key).path,before);
     assert!(element(&rt,key).focused);

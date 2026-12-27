@@ -1245,7 +1245,10 @@ fn schedule_parameter_edit(s: &mut State) -> &mut TextEdit {
 }
 
 fn schedule_detail(l: &crate::look::controls::Look, words: &str) -> El {
-    text(words).font(type_::BODY.mono()).color(l.c("text-muted")).wrap()
+    // shell.css:24–29,54–56,4053–4058: inherited 13.5px body and
+    // prose leading, with the mono family; not the smaller dialog note.
+    text(words).font(type_::BODY_INHERITED.mono().lh(type_::BODY_INHERITED.size * 1.55))
+        .color(l.c("text-muted")).wrap()
 }
 /// Shared typed local-clock field for daily/weekly/once. No timezone suffix,
 /// no conversion to UTC; browser calendar popup is not fabricated.
