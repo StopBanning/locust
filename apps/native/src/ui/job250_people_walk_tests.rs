@@ -283,3 +283,38 @@ fn teammate_walk(keyboard:bool){
 }
 #[test]fn job250_teammate_create_edit_route_look_limit_remove_pointer(){if !in_child("job250_teammate_create_edit_route_look_limit_remove_pointer"){teammate_walk(false);}}
 #[test]fn job250_teammate_create_edit_route_look_limit_remove_keyboard(){if !in_child("job250_teammate_create_edit_route_look_limit_remove_keyboard"){teammate_walk(true);}}
+
+// Electron NewTeammateDialog.tsx:967–969 formats a valid decimal at
+// the end of a field visit, but never turns invalid typing into a value.
+#[test]
+fn job250_monthly_limit_formats_on_real_blur_only_when_numeric(){
+    if in_child("job250_monthly_limit_formats_on_real_blur_only_when_numeric"){return;}
+    let (dirs,store,_hook)=setup();
+    let _catalog=RestoreCatalog(crate::MODEL_REQUEST.with(|r|r.replace(Some(synthetic_catalog))));
+    let mut rt=mounted(&dirs.0,&store,false);
+    team_page(&mut rt,false,1);
+    press(&mut rt,"team-new",false);
+    fill(&mut rt,"person-field-0",MADE,false);
+    let shown=|rt:&Runtime<State>| {
+        let tree=rt.accessibility_tree();
+        let field=&tree.nodes.iter().find(|(_,n)|n.author_id()==Some("team-monthly-limit")).expect("mounted limit field").1;
+        field.value().unwrap_or("").to_owned()
+    };
+    fill(&mut rt,"team-monthly-limit","12.5",false);
+    assert_eq!(shown(&rt),"12.5","while typing the exact text is kept");
+    key(&mut rt,Key::Tab);settle(&mut rt);
+    assert!(!focused(&rt,"team-monthly-limit"),"Tab actually leaves the limit");
+    assert_eq!(shown(&rt),"12.50","a numeric amount receives its decimal places when the focus leaves");
+    fill(&mut rt,"team-monthly-limit","bad",false);
+    assert_eq!(shown(&rt),"bad");
+    key(&mut rt,Key::Tab);settle(&mut rt);
+    assert!(!focused(&rt,"team-monthly-limit"));
+    assert_eq!(shown(&rt),"bad","invalid text stays available for correction");
+    seen(&rt,"Enter an amount like 5 or 12.50, or leave it empty for no limit.");
+    fill(&mut rt,"team-monthly-limit","",false);
+    // A blank number is absence of a cap, not zero.
+    key(&mut rt,Key::Tab);settle(&mut rt);
+    assert_eq!(shown(&rt),"");
+    assert!(!focused(&rt,"team-monthly-limit"));
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1,"no blur saved the unfinished form");
+}
