@@ -551,7 +551,6 @@ fn point_button(l: &crate::look::controls::Look, c: locust_core::browser_point::
 /// BrowserPanel.tsx in `.lc-viewer.lc-browser`: the head (Browser, whose sign-ins, New tab, Hide), the whose-tab row
 /// when there are teammates with their own sign-ins and it was asked for, the tab strip, the address bar, the notes,
 /// the error, the pointing hint, and the page's place.
-#[cfg(test)]
 pub(super) fn view(s: &State,p: &Palette)->Option<El>{view_with_width(s,p,None)}
 
 pub(super) fn view_with_width(s: &State, p: &Palette, width: Option<f32>) -> Option<El> {

@@ -4641,7 +4641,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let thread = if thread_view::reply_rewraps(s, reply_width) { thread.instant_changes() } else { thread };
     let thread = pages::pane(s, thread, cx);
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
-    if browser_shown && let Some(browser) = browser_panel::view_with_width(s, &p, zoomed_panes.map(|_| fit_drawer(terminal_panel::panel_width(window)))) {
+    let browser = if browser_shown {
+        if zoomed_panes.is_some() {
+            browser_panel::view_with_width(s, &p, Some(fit_drawer(terminal_panel::panel_width(window))))
+        } else {
+            browser_panel::view(s, &p)
+        }
+    } else { None };
+    if let Some(browser) = browser {
         // BrowserPanel.tsx:202 mounts .lc-viewer; its parent's
         // .has-changes sets the same viewport clamp as Terminal.
         let width=fit_drawer(terminal_panel::panel_width(window));
@@ -4649,7 +4656,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         right=right.child(compact_side_drawer(browser,compact,&p));
     }
     if terminal_shown {
-        right = right.child(terminal_panel::view_with_width(s, &p, fit_drawer(terminal_panel::panel_width(window))));
+        let terminal = if zoomed_panes.is_some() {
+            terminal_panel::view_with_width(s, &p, fit_drawer(terminal_panel::panel_width(window)))
+        } else {
+            terminal_panel::view_in(s, &p, window)
+        };
+        right = right.child(terminal);
     }
     // App.tsx:11180 and the following alternatives put the file first.
     // Terminal and Browser are independent siblings at :11144–11167.
