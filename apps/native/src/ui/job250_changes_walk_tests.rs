@@ -131,7 +131,7 @@ fn job250_b3_write_it_from_changes_then_commit_the_generated_message(){
     assert_eq!(git(&work,&["rev-parse","HEAD"]),before,"the writing press did not commit");
     click(&mut rt,"commit-action-commit");
     pump(&mut rt,"commit answer",|s|s.commit.result.is_some());settle(&mut rt);
-    assert!(matches!(rt.state.commit.result.as_ref(),Some(crate::folder_commit::CommitResult::Done{..})));
+    assert!(matches!(rt.state.commit.result.as_ref(),Some(crate::folder_commit::CommitResult::Done{..})),"commit receipt: {:?}",rt.state.commit.result);
     assert!(all_words(&rt).contains("Committed"));
     assert_eq!(git(&work,&["log","-1","--format=%B"]),message);
     assert_eq!(git(&work,&["show","HEAD:note.txt"]),"after");
