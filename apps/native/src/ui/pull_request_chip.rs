@@ -1002,7 +1002,7 @@ fn linked_words_in(s:Option<&State>,body:&str,style:rune::TextStyle,p:&Palette)-
     let source=body.to_owned();
     let visible=words.clone();
     let mut drawn = text(words).font(style).color(p.text).shrink().wrap_anywhere().selectable(true)
-        .spans(spans).on_link(|s: &mut State, url, _| crate::published_cards::open_web_link(s, url))
+        .spans(spans).on_link(|s: &mut State, url, _| crate::published_cards::open_web_link_later(s, url))
         .selection_copy(move |sel|{
             let picked=sel.texts().iter().find(|t|t.is_selected())?.range();
             let mut copied=String::new();

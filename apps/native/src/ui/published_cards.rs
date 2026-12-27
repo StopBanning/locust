@@ -42,14 +42,35 @@ pub(super) fn open_web_link(s: &mut State, url: &str) {
     launch_browser_url(s, url);
 }
 
-/// Open one of the app's own fixed outbound links (Electron's `isOutboundLink` guard).
+/// Open a visible web link whose receipt is drawn by this surface (not the
+/// protected reply/commit handler that consumes its immediate return).
+pub(super) fn open_web_link_later(s: &mut State, url: &str) {
+    launch_visible(s, url, is_web_link(url));
+}
+
+/// Open one of the app's own fixed outbound links (Electron's isOutboundLink guard).
 pub(super) fn open_outbound_link(s: &mut State, url: &str) {
+    launch_visible(s, url, locust_core::published_links::is_outbound_link(url));
+}
+
+fn launch_visible(s: &mut State, url: &str, allowed: bool) {
     s.link_refusal = None;
-    if !locust_core::published_links::is_outbound_link(url) {
+    if !allowed {
         s.link_refusal = Some((url.to_owned(), NOT_OPENED.into()));
         return;
     }
-    launch_browser_url(s, url);
+    if cfg!(test) {
+        s.opened_links.push(url.to_owned());
+        return;
+    }
+    let visit = s.page_visit;
+    let draft = crate::conversation_draft_key(s);
+    let address = url.to_owned();
+    crate::desktop_open_ui::external(s, address.clone(), move |s, answer| {
+        if s.page_visit == visit && crate::conversation_draft_key(s) == draft && answer.is_err() {
+            s.link_refusal = Some((address, NO_BROWSER.into()));
+        }
+    });
 }
 
 fn launch_browser_url(s: &mut State, url: &str) {
@@ -109,7 +130,7 @@ fn card_for_reply(s: &State, l: &crate::look::controls::Look, index: usize, item
         .on_press(move |s: &mut State| {
             // A drawn link belongs to this conversation. Do not open it after navigation but before redraw.
             if crate::conversation_draft_key(s) == context {
-                open_web_link(s, &url);
+                open_web_link_later(s, &url);
             }
         });
 

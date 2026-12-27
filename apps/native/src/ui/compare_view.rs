@@ -5667,7 +5667,7 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
                             .link_image(move |url| names_files.then(|| crate::reply_actions::file_label_icon(url, dark)).flatten())
                             .on_link(|s: &mut State, url| {
                                 if url.starts_with("https://") || url.starts_with("http://") {
-                                    crate::published_cards::open_web_link(s, url);
+                                    crate::published_cards::open_web_link_later(s, url);
                                 }
                             })
                             .link_help(crate::markdown_prep::link_host)

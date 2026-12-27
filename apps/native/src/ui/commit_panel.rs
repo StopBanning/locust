@@ -337,14 +337,26 @@ fn open_pull_request_link(s: &mut State, folder: &PathBuf, result: &CommitResult
         s.commit.link_refusal = open(s, url).err();
         return;
     }
-    let previous = s.link_refusal.take();
-    crate::published_cards::open_web_link(s, url);
-    s.commit.link_refusal = s.link_refusal.take().map(|(_, why)| {
-        if why == locust_core::published_links::NO_BROWSER {
-            "That link could not be opened. Nothing on this machine changed.".into()
-        } else { why }
-    });
-    s.link_refusal = previous;
+    if !locust_core::published_links::is_web_link(url) {
+        s.commit.link_refusal = Some(locust_core::published_links::NOT_OPENED.into());
+        return;
+    }
+    s.commit.link_refusal = None;
+    #[cfg(test)]
+    {
+        s.opened_links.push(url.to_owned());
+        return;
+    }
+    #[cfg(not(test))]
+    {
+        let folder = folder.clone();
+        let result = result.clone();
+        crate::desktop_open_ui::external(s, url.to_owned(), move |s, answer| {
+            if s.commit.open && s.commit.folder == folder && s.commit.result.as_ref() == Some(&result) {
+                s.commit.link_refusal = answer.err().map(|_| "That link could not be opened. Nothing on this machine changed.".into());
+            }
+        });
+    }
 }
 
 /// The panel under the header (the dialog Electron opens below its Commit button).
