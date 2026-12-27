@@ -949,11 +949,19 @@ pub(super) fn view_with_width(s: &State, p: &Palette, width: Option<f32>) -> Opt
     let mut viewport = col()
         .key("browser-viewport")
         .grow(1.)
-        .min_h(240.)
+        // At whole-window zoom the chrome can leave less than Electron's
+        // 240pt minimum. The native page's actual rectangle must stay in
+        // the workroom, not extend below the window.
+        .min_h(if width.is_some() {0.0} else {240.0})
         .w_full()
         .center()
         .fill(l.c("bg-chrome"))
         .on_layout(|s: &mut State, r| crate::invariants::lock(&s.browser.host).rect = r);
+    if width.is_some_and(|w|w<320.0) && (s.demo || active.is_none_or(|t|t.url.is_empty())) {
+        // This is placeholder text only. Never scroll a native WebView
+        // around a retained rectangle.
+        viewport=viewport.justify_start().scroll(rune::ScrollSpec {stick_bottom:false});
+    }
     if s.demo {
         viewport=viewport.padding(20.).gap(12.).child(text("Example Domain").color(p.text)).child(text("This region is reserved for the native web page. Headless scenes show panel chrome only.").font(type_::LABEL).color(p.muted).w_full().wrap());
     } else if active.is_none_or(|t| t.url.is_empty()) {

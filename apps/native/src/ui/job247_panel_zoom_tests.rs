@@ -168,6 +168,14 @@ fn job247_d_zoomed_browser_leaves_a_real_composer_and_close_control(){
     for name in ["browser","browser-light"] {for zoom in SCALES {
         let mut rt=window(name,zoom);
         assert_drawer_and_thread(&rt,"browser-panel");
+        let pane=item(&rt,"browser-panel");
+        let viewport=item(&rt,"browser-viewport");
+        assert!(encloses(pane.rect,viewport.rect),"native page rectangle leaves browser pane at {zoom}");
+        let host_rect=crate::invariants::lock(&rt.state.browser.host).rect;
+        assert!(encloses(pane.rect,host_rect),"actual native page placement leaves pane");
+        for words in rt.elements().iter().filter(|e|inside(e,&viewport)&&e.text.is_some()&&visible(e)) {
+            assert!(encloses(pane.rect,words.visible),"placeholder words leave browser pane");
+        }
         // The measured field is an actual editable input, not an invisible
         // clipped text seat behind the native browser panel.
         let composer=item(&rt,"composer");
