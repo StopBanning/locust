@@ -160,6 +160,7 @@ fn job249_board_needs_you_real_allow_and_deny_then_open_its_answer(){
         // writes any terminal event. A mismatched decision fails that run.
         pump(&mut rt,"one accepted decision and actual completed run",|s|!s.home.asks.contains_key(&id)&&kinds(&p.store,&id).iter().any(|k|k=="run.completed"));
         let body=std::fs::read_to_string(p.store.ledger_dir().unwrap().join(format!("{id}.jsonl"))).unwrap();
+        assert!(body.contains("Hello world"),"the stand-in's exact reply is present in the saved run before opening");
         let decisions=body.lines().filter_map(|l|serde_json::from_str::<Value>(l).ok())
             .filter(|r|r["recordType"]=="mission.approval").collect::<Vec<_>>();
         assert_eq!(decisions.len(),1,"one actual card answer written");
