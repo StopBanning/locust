@@ -135,6 +135,7 @@ struct FakeSlackServer {
     hellos: AtomicU64,
     next_seq: AtomicU64,
     active_ws: Mutex<Option<Arc<dyn WsCallbacks>>>,
+    http_calls: AtomicU64,
 }
 
 impl FakeSlackServer {
@@ -151,6 +152,7 @@ impl FakeSlackServer {
             hellos: AtomicU64::new(0),
             next_seq: AtomicU64::new(1),
             active_ws: Mutex::new(None),
+            http_calls: AtomicU64::new(0),
         })
     }
 
@@ -230,6 +232,7 @@ impl FakeSlackServer {
 
 impl HttpClient for FakeSlackServer {
     fn send(&self, req: HttpRequest) -> Result<HttpResponse, String> {
+        self.http_calls.fetch_add(1, Ordering::SeqCst);
         let method = req.url.rsplit('/').next().unwrap_or("");
         let auth = req
             .headers
@@ -1127,4 +1130,30 @@ fn slack_reconnects_when_a_connection_closes_before_it_is_handed_back() {
     callbacks.on_message(slack_guard_event("env_after", "after the lost one"));
     assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after the lost one");
     transport.stop();
+}
+
+
+#[test]
+fn job249_c0_slack_entropy_refuses_before_transport_or_save_and_keeps_old_code() {
+    let h = Harness::new(vec![ada(), wren()]);
+    let tokens = || TokenInput::Slack(SlackTokens {
+        bot: h.sl.bot_token.clone(), app: h.sl.app_token.clone(),
+    });
+    let refused = crate::secure_random::failing(|| h.link.set_token(tokens()));
+    assert_eq!(refused.message.as_deref(), Some("Locust could not make a new pairing code. Nothing changed."));
+    assert!(refused.bot.is_none() && refused.code.is_none() && !refused.connected);
+    assert!(!h.dir.join(SLACK_FILE).exists());
+    assert!(h.sl.active_ws.lock().unwrap().is_none());
+    assert_eq!(h.sl.http_calls.load(Ordering::SeqCst), 0);
+
+    let good = h.link.set_token(tokens());
+    let code = good.code.unwrap().code;
+    wait_until(|| h.link.settings().connected, "connected");
+    let before = std::fs::read(h.dir.join(SLACK_FILE)).unwrap();
+    let refused = crate::secure_random::failing(|| h.link.new_link());
+    assert_eq!(refused.message.as_deref(), Some("Locust could not make a new pairing code. Nothing changed."));
+    assert_eq!(refused.code.unwrap().code, code);
+    assert_eq!(h.link.settings().code.unwrap().code, code);
+    assert_eq!(std::fs::read(h.dir.join(SLACK_FILE)).unwrap(), before);
+    assert!(h.link.settings().connected);
 }
