@@ -452,3 +452,71 @@ fn job248_e_extreme_drawer_guard_census(){
         }
     }
 }
+
+// Job248: each of the former survivors now has a separate measured
+// witness from the 18-case sweep. These assert real geometry/hits,
+// not the presence of a source guard or perfect fit at 500%.
+#[test]
+fn job248_e_extreme_thread_does_not_cover_the_terminal(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let rt=extreme_window("terminal",5.,(1120.,720.));
+    let thread=item(&rt,"conversation-column");
+    let terminal=item(&rt,"terminal-panel");
+    let work=item(&rt,"app-panes");
+    assert!(encloses(work.rect,thread.rect)&&thread.rect[2]>1.0);
+    assert!(thread.rect[0]+thread.rect[2]<=terminal.rect[0]+0.6,
+        "the actual conversation must end before the held terminal: {:?} vs {:?}",thread.rect,terminal.rect);
+}
+
+#[test]
+fn job248_e_extreme_address_retains_a_horizontal_lane(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let rt=extreme_window("long-browser",5.,(1120.,720.));
+    let pane=item(&rt,"browser-panel");
+    let form=item(&rt,"browser-form");
+    let address=item(&rt,"browser-address");
+    // At 500% the height is exhausted and Go can still overrun. The
+    // stacked form preserves a positive width and the actual address
+    // begins inside the physical window instead of entirely to its right.
+    assert!(form.rect[2]>1.0,"the address form cannot have zero width");
+    assert!(address.rect[0]>=pane.rect[0]-0.6&&
+        address.rect[0]+address.rect[2]<=pane.rect[0]+pane.rect[2]+0.6,
+        "the address escaped the horizontal browser lane: {:?}",address.rect);
+    assert!(intersects(address.visible,[0.,0.,1120./5.,720./5.]),
+        "at least part of the real address is within the physical window");
+}
+
+#[test]
+fn job248_e_long_session_retains_real_browser_header_buttons(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let rt=extreme_window("long-browser",3.,(1120.,720.));
+    let head=item(&rt,"browser-head");
+    let partition=item(&rt,"browser-partition");
+    assert!(partition.rect[2]>1.0&&encloses(head.rect,partition.rect));
+    for key in ["browser-new-tab","browser-hide"]{
+        let button=item(&rt,key);
+        assert!(encloses(head.rect,button.rect)&&picked(&rt,&button)&&
+            !intersects(partition.visible,button.visible),
+            "a long session's name pushed {key} outside the real header: {:?}",button.rect);
+    }
+}
+
+#[test]
+fn job248_e_empty_placeholder_scrolls_in_its_own_browser_viewport(){
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    let mut rt=extreme_window("empty",3.,(1920.,1080.));
+    let port=item(&rt,"browser-viewport");
+    let before=item(&rt,"browser-empty-apart");
+    assert!(picked(&rt,&item(&rt,"browser-hide")));
+    let [x,y,w,h]=port.visible;
+    assert!(w>1.0&&h>1.0);
+    rt.wheel(x+w/2.,y+h/2.,-100_000.);
+    land(&mut rt);
+    let after=item(&rt,"browser-empty-apart");
+    let port=item(&rt,"browser-viewport");
+    assert!(after.rect[1]<before.rect[1]-1.0&&after.scrolled[1]>before.scrolled[1],
+        "scroll must move the actual blank-page explanation, not the chrome");
+    assert!(after.visible[3]>before.visible[3]+1.0&&encloses(port.rect,after.visible),
+        "more of the real explanation is visible inside its own clip");
+    assert!(picked(&rt,&item(&rt,"browser-hide")),"placeholder cannot cover the close control");
+}
