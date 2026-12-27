@@ -4604,7 +4604,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         window.map(|w| (w - window_glass::rail_width(s)).max(0.0))
     }).flatten();
     let fit_drawer = |width: f32| zoomed_panes.map_or(width, |available| {
-        width.min(available - 380.0_f32.min(available * 0.5))
+        // The mounted 2.0736 case has a usable 238pt thread. Keep the
+        // nominal viewer whenever it leaves at least that much (~240pt);
+        // otherwise make room. Don't widen an already usable narrow box
+        // simply to avoid its existing under-row wrapping.
+        if available - width >= 240.0 {width} else {width.min(available - 380.0_f32.min(available * 0.5))}
     });
     let compact_inset = if !compact {
         None
