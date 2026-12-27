@@ -196,6 +196,8 @@ fn job226_checkpoint_child(){
         }
         "reader-held"=>{let _=checkpoints::turn_diffs(&store,&work,"old_before").unwrap();}
         "undo-claimed"|"undo-written"=>{let _=checkpoints::undo_here(&store,&work,"old_before").unwrap();}
+        #[cfg(windows)]
+        "job250-undo-file-written"=>{let _=checkpoints::undo_here(&store,&work,"partial_undo").unwrap();}
         "put-back-written"=>{let _=checkpoints::put_back_here(&store,&work,&["old_before".into()]).unwrap();}
         _=>{
             let turn=Turn::begin(&store,&work);
@@ -585,4 +587,24 @@ fn an_interrupted_copy_keeps_the_turn_it_names(){
     f.collect().unwrap();
     assert!(f.row_path("old_before").exists(),"the copy names it");
     assert!(!f.row_path("old_after").exists(),"its neighbour, as old, goes");
+}
+
+#[cfg(windows)]
+#[test]
+fn job250_windows_kill_between_undo_files_leaves_unknown_and_never_repeats(){
+    let f=Fixture::new();
+    let turn=Turn::begin(&f.store,&f.work);
+    fs::write(f.work.join("a-made"),b"first fixture").unwrap();
+    fs::write(f.work.join("z-made"),b"second fixture").unwrap();
+    turn.finish(&f.store,"partial_undo").unwrap();
+    let child=HeldChild::spawn(&f,"job250-undo-file-written");
+    assert!(!f.work.join("a-made").exists());
+    assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"second fixture");
+    assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"partial_undo"),UndoState::Unknown(_)));
+    child.kill();
+    assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"partial_undo"),UndoState::Unknown(why) if why==CLAIMED));
+    let result=checkpoints::undo_here(&f.store,&f.work,"partial_undo");
+    assert!(result.unwrap_err().to_string().contains("not confirmed"));
+    assert!(!f.work.join("a-made").exists());
+    assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"second fixture");
 }

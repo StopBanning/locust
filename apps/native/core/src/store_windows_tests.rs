@@ -648,3 +648,108 @@ fn job250_windows_page_reads_only_ordinary_members_of_its_held_folder() {
     fs::remove_dir(site.join("escape")).unwrap();
     f.protected_unchanged();
 }
+
+
+#[test]
+fn job250_windows_undo_receipt_names_only_the_files_actually_restored() {
+    use crate::checkpoints::{self,Turn};
+    let f=Fixture::new();
+    let store=f.store();
+    let work=f.root.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("gone"),b"before fixture").unwrap();
+    fs::write(work.join("edited"),b"before edit").unwrap();
+    let turn=Turn::begin(&store,&work);
+    fs::remove_file(work.join("gone")).unwrap();
+    fs::write(work.join("edited"),b"after edit").unwrap();
+    fs::write(work.join("made"),b"made by turn").unwrap();
+    fs::write(work.join("changed"),b"made by turn").unwrap();
+    fs::write(work.join("busy"),b"made by turn").unwrap();
+    turn.finish(&store,"fixture_undo").unwrap();
+    fs::write(work.join("changed"),b"changed later").unwrap();
+    let held=OpenOptions::new().read(true).share_mode(0).open(work.join("busy")).unwrap();
+    let receipt=checkpoints::undo_here(&store,&work,"fixture_undo").unwrap();
+    assert_eq!(receipt["restored"],json!(["gone","made"]));
+    let left=receipt["leftAlone"].as_array().unwrap();
+    assert_eq!(left.iter().map(|row|row["path"].as_str().unwrap()).collect::<Vec<_>>(),vec!["busy","changed","edited"]);
+    assert_eq!(left[1]["why"],"changed since the turn");
+    assert_eq!(left[2]["why"],"Safe Undo cannot replace an existing file on Windows.");
+    drop(held);
+    assert_eq!(fs::read(work.join("gone")).unwrap(),b"before fixture");
+    assert!(!work.join("made").exists());
+    assert_eq!(fs::read(work.join("edited")).unwrap(),b"after edit");
+    assert_eq!(fs::read(work.join("changed")).unwrap(),b"changed later");
+    assert_eq!(fs::read(work.join("busy")).unwrap(),b"made by turn");
+    assert_eq!(checkpoints::undo_here(&store,&work,"fixture_undo").unwrap(),receipt);
+    assert_eq!(fs::read(work.join("busy")).unwrap(),b"made by turn","a second call only reads the receipt");
+    f.protected_unchanged();
+}
+
+#[test]
+fn job250_windows_undo_refuses_a_junction_replacing_its_recorded_parent() {
+    use crate::checkpoints::{self,Turn};
+    let f=Fixture::new();
+    let store=f.store();
+    let work=f.root.join("work");
+    let outside=f.root.join("outside");
+    fs::create_dir_all(work.join("sub")).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let turn=Turn::begin(&store,&work);
+    fs::write(work.join("sub").join("made"),b"fixture bytes").unwrap();
+    turn.finish(&store,"fixture_junction").unwrap();
+    fs::rename(work.join("sub"),work.join("kept")).unwrap();
+    fs::write(outside.join("made"),b"fixture bytes").unwrap();
+    junction(&work.join("sub"),&outside);
+    let receipt=checkpoints::undo_here(&store,&work,"fixture_junction").unwrap();
+    assert_eq!(receipt["restored"],json!([]));
+    assert_eq!(Path::new(receipt["leftAlone"][0]["path"].as_str().unwrap()),Path::new("sub").join("made"));
+    assert_eq!(fs::read(outside.join("made")).unwrap(),b"fixture bytes");
+    assert_eq!(fs::read(work.join("kept").join("made")).unwrap(),b"fixture bytes");
+    fs::remove_dir(work.join("sub")).unwrap();
+    f.protected_unchanged();
+}
+
+#[test]
+fn job250_windows_undo_never_replaces_a_file_that_arrives_at_missing_restore() {
+    use crate::checkpoints::{self,Turn};
+    let f=Fixture::new();
+    let store=f.store();
+    let work=f.root.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("gone"),b"fixture before").unwrap();
+    let turn=Turn::begin(&store,&work);
+    fs::remove_file(work.join("gone")).unwrap();
+    turn.finish(&store,"fixture_arrived").unwrap();
+    let name=work.join("gone");
+    let planted=name.clone();
+    crate::store_windows::before_undo_publish_for_test(move||fs::write(planted,b"arrived meanwhile").unwrap());
+    let receipt=checkpoints::undo_here(&store,&work,"fixture_arrived").unwrap();
+    assert_eq!(receipt["restored"],json!([]));
+    assert_eq!(receipt["leftAlone"][0]["path"],"gone");
+    assert_eq!(fs::read(name).unwrap(),b"arrived meanwhile");
+    assert_eq!(fs::read_dir(&work).unwrap().count(),1,"no incomplete sibling left");
+    f.protected_unchanged();
+}
+
+#[test]
+fn job250_windows_undo_holds_the_checked_file_against_writing_until_delete() {
+    use crate::checkpoints::{self,Turn};
+    let f=Fixture::new();
+    let store=f.store();
+    let work=f.root.join("work");
+    fs::create_dir(&work).unwrap();
+    let turn=Turn::begin(&store,&work);
+    let made=work.join("made");
+    fs::write(&made,b"fixture created").unwrap();
+    turn.finish(&store,"fixture_held").unwrap();
+    let writer=made.clone();
+    crate::store_windows::before_undo_delete_for_test(move||{
+        let attempt=fs::write(writer,b"writer during Undo");
+        assert!(attempt.is_err(),"the checked file must deny a write until it is removed");
+    });
+    let receipt=checkpoints::undo_here(&store,&work,"fixture_held").unwrap();
+    assert_eq!(receipt["restored"],json!(["made"]));
+    assert!(!made.exists());
+    assert_eq!(receipt["leftAlone"],json!([]));
+    f.protected_unchanged();
+}
