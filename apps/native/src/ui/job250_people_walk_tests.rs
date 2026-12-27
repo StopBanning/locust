@@ -221,7 +221,8 @@ fn teammate_walk(keyboard:bool){
     // Invalid limit is refused in the actual form, then corrected.
     fill(&mut rt,"team-monthly-limit","bad",keyboard);
     seen(&rt,"Enter an amount like 5 or 12.50, or leave it empty for no limit.");
-    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("team-save")&&e.disabled));
+    assert!(rt.accessibility_tree().nodes.iter().any(|(_,e)|e.author_id()==Some("team-save")&&e.is_disabled()));
+    if !keyboard {click_into_view(&mut rt,"team-save");assert!(rt.find("team-form").is_some());}
     assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1);
     fill(&mut rt,"team-monthly-limit","12.50",keyboard);
     press(&mut rt,"team-save",keyboard);
