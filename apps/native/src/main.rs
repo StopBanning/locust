@@ -4471,9 +4471,18 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.bot_stage.begin_frame();
     let _pet_frame = s.pet_faces.begin_frame(s.data.as_ref().map(|store| store.root()));
     look::faces::set_plush(s.settings_panel.settings.plush);
-    // The lights move for the glass whatever page is open, and move back once no view asks (mac-glass.ts `apply`).
+    // The same scale receipt drives the physical frame and every drawn
+    // titlebar-height anchor. A headless Chrome simulation has a leading
+    // inset too; a real non-Mac native frame does not.
+    s.chrome_zoom.set(if cfg!(target_os="macos") || s.mac_glass || cx.titlebar_inset()>0.0 {
+        cx.view_zoom()
+    } else {1.0});
+    // The lights move for the glass whatever page is open, and move back
+    // to the approved Standard origin at 100% (mac-glass.ts `apply`).
     if let Some(titlebar) = window_glass::liquid_titlebar(s) {
         cx.set_titlebar(titlebar);
+    } else if s.chrome_zoom.get()!=1.0 {
+        cx.set_titlebar(window_glass::drawn_titlebar(s));
     }
     if s.icon_gallery {
         return look::gallery::icons_view(s.appearance.unwrap_or_else(|| cx.system_dark()));

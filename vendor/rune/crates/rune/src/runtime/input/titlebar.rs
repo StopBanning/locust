@@ -106,6 +106,16 @@ impl<S: 'static> Runtime<S> {
         self.dirty = true;
     }
 
+    /// Traffic-light rectangles in native window points for the current
+    /// drawn titlebar. The headless --chrome overlay deliberately simulates
+    /// AppKit even on other platforms; use the same mac_chrome road as the
+    /// real window and preserve the frame's own request at capture time.
+    pub fn traffic_light_rects(&self, chrome: crate::Chrome, base:Option<crate::Titlebar>)->Option<[[f32;4];3]> {
+        let set=self.titlebar_set();
+        let bar=base.or(set.titlebar).map(|t|set.over(t));
+        bar.map_or(chrome, |t|t.mac_chrome(chrome)).traffic_light_rects()
+    }
+
     /// What a run without a window reports and draws for `App::titlebar` on this platform, as
     /// its window would at rest: `Cx::titlebar_inset`, `Cx::chrome_insets` and the caption
     /// buttons. Returns the frame the headless traffic-light checks see.

@@ -539,6 +539,8 @@ pub(super) struct State {
     pub(super) text_attachment_jobs: Vec<crate::composer_wiring::TextAttachmentJob>,
     pub(super) layout_pref: String,
     pub(super) layout_compact: std::cell::Cell<bool>,
+    /// Current whole-window scale for native traffic-light clearance and anchors.
+    pub(super) chrome_zoom: std::cell::Cell<f32>,
     pub(super) rail_open: Option<String>,
     pub(super) rail_pinned: bool,
     pub(super) rail_over_face: Option<String>,
@@ -1067,6 +1069,7 @@ impl Default for State {
             text_attachment_jobs: Vec::new(),
             layout_pref: "auto".into(),
             layout_compact: std::cell::Cell::new(false),
+            chrome_zoom: std::cell::Cell::new(1.0),
             rail_open: None,
             rail_pinned: false,
             rail_over_face: None,

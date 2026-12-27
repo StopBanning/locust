@@ -117,14 +117,39 @@ pub(crate) fn rail_width(s: &State) -> f32 {
 /// The title bar's height: in Liquid glass as tall as macOS 26's own, so the lights sit inside the panel's corner
 /// (shell.css:25395-25396 `--lc-titlebar-height: 50px`), else Standard's 38 (tokens.css:607).
 pub(crate) fn titlebar_height(s: &State) -> f32 {
-    if liquid(s) { LIQUID_TITLEBAR_HEIGHT } else { crate::rail::TITLEBAR_HEIGHT }
+    let base=if liquid(s) { LIQUID_TITLEBAR_HEIGHT } else { crate::rail::TITLEBAR_HEIGHT };
+    let zoom=s.chrome_zoom.get();
+    // Native buttons cannot shrink with app content. Below 100%, keep the
+    // approved physical bar height and let the contents/body reflow around it.
+    base / zoom.min(1.0)
+}
+
+/// The same physical frame that the native lights and the headless overlay
+/// see. At 100% the Electron-approved origin (including Standard's one-point
+/// centre bias) is exact; at other scales only height and vertical origin move.
+pub(crate) fn drawn_titlebar(s:&State)->rune::Titlebar {
+    let zoom=s.chrome_zoom.get();
+    let base=if liquid(s){LIQUID_TITLEBAR_HEIGHT}else{crate::rail::TITLEBAR_HEIGHT};
+    let height=titlebar_height(s)*zoom;
+    let (x,y)=if liquid(s){LIQUID_LIGHTS}else{crate::WINDOW_CHROME.traffic_lights.expect("standard traffic lights")};
+    rune::Titlebar::new(height).traffic_lights(x,y+(height-base)*0.5)
+}
+
+/// The native lights stay at fixed window-point width. The titlebar's
+/// drawn leading seat is in content points, including the tool's four-point
+/// clearance. Only enlarged/reduced Mac-chrome views need the extra seat.
+pub(crate) fn zoomed_leading_seat(s:&State)->Option<f32> {
+    let zoom=s.chrome_zoom.get();
+    if zoom==1.0{return None;}
+    let (x,_)=drawn_titlebar(s).traffic_lights_origin().expect("explicit light origin");
+    Some((x+2.0*rune::Chrome::TRAFFIC_PITCH+rune::Chrome::TRAFFIC_LIGHT+4.0)/zoom)
 }
 
 /// The title bar the window takes while it is drawn in Liquid glass, its lights moved into the panel (mac-glass.ts:33
 /// `LIQUID_LIGHTS`). None in any other look: the window's own, `standard_titlebar`, comes back with its lights where
 /// the window was made with them (mac-glass.ts `apply`, `STANDARD_LIGHTS`).
 pub(crate) fn liquid_titlebar(s: &State) -> Option<rune::Titlebar> {
-    liquid(s).then(|| rune::Titlebar::new(LIQUID_TITLEBAR_HEIGHT).traffic_lights(LIQUID_LIGHTS.0, LIQUID_LIGHTS.1))
+    liquid(s).then(|| drawn_titlebar(s))
 }
 
 /// The title bar the main window is made with. It names no lights, so they stay where `WINDOW_CHROME` puts them; it is
@@ -423,3 +448,7 @@ mod liquid_glass_tests;
 #[cfg(test)]
 #[path = "the_sidebar_is_electrons_width_tests.rs"]
 mod the_sidebar_is_electrons_width_tests;
+
+#[cfg(test)]
+#[path="job248_traffic_lights_tests.rs"]
+mod job248_traffic_lights_tests;

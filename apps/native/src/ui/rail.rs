@@ -971,6 +971,17 @@ fn build_title_bar(
                     .key("titlebar-running-words")),
         );
     }
+    let mut left=el().w(0.0).grow(1.0);
+    let mut title=text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate();
+    let mut controls=row().w(0.0).grow(1.0).justify_end();
+    if let Some(seat)=crate::window_glass::zoomed_leading_seat(s) {
+        // The twelve-point padding is already outside the seat. At extreme
+        // zoom the title and right controls must give way, not paint or hit
+        // under the OS buttons. Controls remain in a real scroll lane.
+        left=left.min_w((seat-12.0).max(0.0));
+        title=title.min_w(0.0).shrink();
+        controls=controls.min_w(0.0).scroll_x();
+    }
     row()
         .key("titlebar")
         .w_full()
@@ -980,9 +991,9 @@ fn build_title_bar(
         .fill(crate::window_glass::title_bar_ground(s, p, &l))
         .border_sides([0.0, 0.0, 1.0, 0.0], crate::window_glass::edge(s, l.c("border-hairline")))
         .window_drag()
-        .child(el().w(0.0).grow(1.0))
-        .child(text(name).key("titlebar-workspace-name").font(rune::TextStyle::new(crate::look::type_::RAIL_WINDOW_MENU_LABEL_PX, 600.0)).color(l.c("text-muted")).truncate())
-        .child(row().w(0.0).grow(1.0).justify_end().child(right.no_window_drag()))
+        .child(left)
+        .child(title)
+        .child(controls.child(right.no_window_drag()))
 }
 
 #[cfg(test)]
