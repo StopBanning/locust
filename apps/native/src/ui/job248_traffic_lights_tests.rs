@@ -45,7 +45,8 @@ fn job248_c_native_buttons_stay_on_actual_titlebar_at_every_zoom(){
             let bar=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("titlebar")).unwrap();
             let rect=rt.logical_to_window(bar.rect);
             let base=if liquid {50.0}else{38.0};
-            let origin=if liquid {(20.0,18.0)}else{(14.0,13.0)};
+            // In Liquid glass the first light stays 12 points inside the panel, whose own 8-point inset grows with the view.
+            let origin=if liquid {(12.0+8.0*zoom.max(1.0),18.0)}else{(14.0,13.0)};
             assert!(near(rect[3],base*zoom.max(1.0)),"drawn bar has wrong physical height: {liquid} {zoom} {rect:?}");
             // Same Runtime receipt consumed by --chrome for each captured frame.
             let lights=rt.traffic_light_rects(crate::WINDOW_CHROME,Some(standard_titlebar())).unwrap();
@@ -54,7 +55,7 @@ fn job248_c_native_buttons_stay_on_actual_titlebar_at_every_zoom(){
                 assert!(near(light[1],origin.1+(rect[3]-base)*0.5),"light outside approved centre at {zoom}: {light:?} vs {rect:?}");
                 assert_eq!((light[2],light[3]),(14.0,14.0));
                 assert!(light[1]>=rect[1]&&light[1]+light[3]<=rect[1]+rect[3],"native button outside actual titlebar");
-                if zoom==1.0 {assert_eq!(light[1],origin.1);assert_eq!(light[0],origin.0+i as f32*23.0);}
+                if zoom==1.0 {assert_eq!(light[1],origin.1);assert_eq!(light[0],if liquid {20.0}else{14.0}+i as f32*23.0);}
             }
             // Check actual clipped bounds of visible content, not the old
             // unscaled static chrome inset or a guessed sidebar width.

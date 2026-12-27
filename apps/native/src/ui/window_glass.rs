@@ -126,12 +126,16 @@ pub(crate) fn titlebar_height(s: &State) -> f32 {
 
 /// The same physical frame that the native lights and the headless overlay
 /// see. At 100% the Electron-approved origin (including Standard's one-point
-/// centre bias) is exact; at other scales only height and vertical origin move.
+/// centre bias) is exact; at other scales the height and vertical origin move, and in Liquid glass the lights step in
+/// with the growing panel.
 pub(crate) fn drawn_titlebar(s:&State)->rune::Titlebar {
     let zoom=s.chrome_zoom.get();
     let base=if liquid(s){LIQUID_TITLEBAR_HEIGHT}else{crate::rail::TITLEBAR_HEIGHT};
     let height=titlebar_height(s)*zoom;
     let (x,y)=if liquid(s){LIQUID_LIGHTS}else{crate::WINDOW_CHROME.traffic_lights.expect("standard traffic lights")};
+    // The glass panel's own inset grows with the view, so the lights keep their distance from its edge. Below 100% they
+    // stay: the panel only moves away from them.
+    let x=if liquid(s){x+GLASS_INSET*(zoom.max(1.0)-1.0)}else{x};
     rune::Titlebar::new(height).traffic_lights(x,y+(height-base)*0.5)
 }
 
