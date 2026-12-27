@@ -510,6 +510,13 @@ fn job250_the_at_and_slash_lists_take_the_real_field_keys_without_sending() {
     rt.key(rune::Key::Tab.into());rt.frame(0.016);
     assert_eq!(rt.state.tagged,["argon"]);
     still_typing_after_completion(&mut rt,"Ask ");
+    let untag=find(&rt.elements(),"untag-argon").clone();
+    assert_eq!(untag.label.as_deref(),Some("Untag Argon"));
+    completion_press(&mut rt,untag.rect);
+    assert!(rt.state.tagged.is_empty());
+    assert!(rt.find("untag-argon").is_none());
+    let field=find(&rt.elements(),"composer").rect;
+    completion_press(&mut rt,field);
     rt.key(rune::KeyEvent{key:rune::Key::Command('a'),mods:rune::Mods{cmd:true,ctrl:!cfg!(target_os="macos"),..Default::default()}});
     rt.frame(0.016);rt.key(rune::Key::Backspace.into());rt.frame(0.016);
     completion_type(&mut rt,"@README");

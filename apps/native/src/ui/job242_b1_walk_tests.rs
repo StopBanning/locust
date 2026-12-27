@@ -296,6 +296,17 @@ fn job242_b1_picture_paste_drop_and_refusal() {
     assert!(rt.find(&format!("attachment-tile-{dropped}")).is_some());
     assert_ne!(pasted, dropped);
     assert_eq!(std::fs::read(work.join(&dropped)).unwrap(), bytes);
+    // Composer.tsx:2205–2209 uses an actual picture rather than the
+    // document glyph when decoding succeeds. Wait for the existing reader,
+    // not a sleep or a scene image standing in for the selected file.
+    pump(&mut rt, "both actual composer pictures decoded", |s|
+        [&pasted,&dropped].iter().all(|path| crate::step_pictures::thread_picture(s,path).is_some()));
+    settle(&mut rt);
+    for path in [&pasted,&dropped] {
+        let key=format!("attachment-image-{path}");
+        let image=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key.as_str())).expect("the decoded preview is mounted");
+        assert!(image.rect[2]>0.0 && image.rect[3]>0.0,"decoded preview {key} is drawn");
+    }
     let mut large = bytes.clone();
     large.resize(crate::composer::MAX_PASTED_BYTES+1, 0);
     let too_large = rune::clipboard::ClipboardImage::from_png(large).expect("Rune's larger limit admits this app-level refusal");
