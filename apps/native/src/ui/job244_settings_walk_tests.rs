@@ -273,7 +273,7 @@ fn job246_a_damaged_check_map_refuses_save_without_losing_the_draft_or_other_pre
     rt.paste("cargo test");
     settle(&mut rt);
     press(&mut rt,"settings-check-save");
-    assert!(pane_has(&rt,"The folder’s check settings could not be read."));
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("The folder’s check settings could not be read.")));
     assert!(node(&rt,"settings-check-save").focusable,"the typed but unsaved command stays available");
     let saved=locust_core::people::team(&p.store).unwrap();
     assert_eq!(saved["settings"]["checkCommands"],"not a map");
