@@ -33,17 +33,38 @@ fn job241_c2_task11_send_two_answers_and_keep_one_with_the_durable_receipt(){
 // Both agents make their own pages in the two real copies, then the actual
 // Keep press brings only the chosen copy home and retires the other stage.
 #[test]
-fn job242_b2_task12_compare_two_made_pages_and_keep_one(){
+fn job242_b2_task12_compare_two_made_pages_and_keep_one(){walk_task12(false);}
+#[test]
+fn job243_c2_task12_keyboard(){walk_task12(true);}
+
+fn compare_tab(rt:&mut Runtime<State>,key:&str){
+    for _ in 0..180{
+        if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some(key)){return;}
+        rt.key(Key::Tab.into());rt.frame(0.016);
+    }
+    panic!("Tab could not reach {key}: {:?}",rt.elements().into_iter().filter(|e|e.focused&&!e.exiting).map(|e|e.key).collect::<Vec<_>>());
+}
+fn compare_activate(rt:&mut Runtime<State>,key:&str,keyboard:bool){
+    if keyboard{compare_tab(rt,key);rt.key(Key::Text(" ".into()).into());settle(rt);}
+    else{click(rt,key);}
+}
+fn walk_task12(keyboard:bool){
     use locust_core::compare::{CompareSlotId,CompareStore,ChangesIn};
     let (dirs,store,mut rt)=boxed_window();
     let _g=native::hooks::install(store.clone(),fake("m1-app-server.py","cards-job242-page"));
     let project=dirs.0.join("work").canonicalize().unwrap();
+    if keyboard {rt.on_key=Some(crate::on_key);}
     rt.state.page_cards.here=true; // stand-in for Mac web view, real confined preview host
-    click(&mut rt,"compare-mode-chip");
-    click(&mut rt,"compare-mode-compare");
-    click(&mut rt,"mode-chip");
-    click(&mut rt,"comparison-mode-auto");
-    type_and_send(&mut rt,"Build a sample page");
+    compare_activate(&mut rt,"compare-mode-chip",keyboard);
+    compare_activate(&mut rt,"compare-mode-compare",keyboard);
+    compare_activate(&mut rt,"mode-chip",keyboard);
+    compare_activate(&mut rt,"comparison-mode-auto",keyboard);
+    if keyboard{
+        compare_tab(&mut rt,"composer");
+        rt.paste("Build a sample page");rt.frame(0.016);
+        assert_eq!(rt.state.draft.text,"Build a sample page");
+        rt.key(Key::Enter.into());rt.frame(0.016);
+    }else{type_and_send(&mut rt,"Build a sample page");}
     pump(&mut rt,"two completed page-making turns",all_slots_answered);
     settle(&mut rt);
     let id=rt.state.compare.active_id.clone().unwrap();
@@ -73,7 +94,7 @@ fn job242_b2_task12_compare_two_made_pages_and_keep_one(){
     };
     pump(&mut rt,"both actual compare stage pages owned",|s|bodies(s).len()==2);
     assert!(bodies(&rt.state).contains(&want_a)&&bodies(&rt.state).contains(&want_b));
-    click(&mut rt,"compare-keep-a");
+    compare_activate(&mut rt,"compare-keep-a",keyboard);
     wait_for_compare_file_work(&mut rt);
     assert_eq!(cmp.get(&id).unwrap().unwrap().kept.unwrap().slot,CompareSlotId::A);
     assert_eq!(std::fs::read_to_string(project.join("index.html")).unwrap(),want_a);
