@@ -3,3 +3,11 @@ runner = ["python3", "scripts/isolated-test-runner.py"]
 
 [target.'cfg(windows)']
 runner = ["python", "scripts/isolated-test-runner.py"]
+
+# Windows gives a program's first thread 1 MB of stack, a Mac 8 MB. The window is laid out and drawn on that thread,
+# and with 1 MB it ended before its first picture ("thread 'main' has overflowed its stack").
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/STACK:8388608"]
+
+[target.'cfg(all(windows, target_env = "gnu"))']
+rustflags = ["-C", "link-arg=-Wl,--stack,8388608"]
