@@ -311,7 +311,11 @@ fn job250_monthly_limit_formats_on_real_blur_only_when_numeric(){
     assert!(!focused(&rt,"team-monthly-limit"));
     assert_eq!(shown(&rt),"bad","invalid text stays available for correction");
     seen(&rt,"Enter an amount like 5 or 12.50, or leave it empty for no limit.");
-    fill(&mut rt,"team-monthly-limit","",false);
+    click_into_view(&mut rt,"team-monthly-limit");
+    assert!(focused(&rt,"team-monthly-limit"));
+    rt.key(KeyEvent{key:Key::Command('a'),mods:rune::Mods{cmd:true,..Default::default()}});
+    key(&mut rt,Key::Backspace);
+    assert_eq!(shown(&rt),"");
     // A blank number is absence of a cap, not zero.
     key(&mut rt,Key::Tab);settle(&mut rt);
     assert_eq!(shown(&rt),"");
