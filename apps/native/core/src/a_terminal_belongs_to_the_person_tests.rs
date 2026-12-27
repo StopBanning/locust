@@ -267,3 +267,48 @@ fn non_windows_shells_keep_login_shell_or_bin_sh_fallback() {
     let fallback = terminal_shells_with("darwin", &|k| (k == "SHELL").then(|| "relative/zsh".into()), &|_| true, &|_| panic!("no registry on mac"));
     assert_eq!(fallback, vec![TerminalShell { id: "login".into(), name: "sh".into(), file: PathBuf::from("/bin/sh"), args: vec!["-l".into()] }]);
 }
+
+// Electron: apps/desktop/src/main/organization-policy.ts:43-55 and an-organization-policy-is-read-before-work-starts.test.ts:23-29.
+#[test]
+fn terminal_policy_check_reads_each_platforms_machine_wide_path_and_fails_closed_on_windows_error() {
+    use crate::org_policy::PolicyOptions;
+    let seen = RefCell::new(Vec::<String>::new());
+    let read_refuse = |path: &str| -> std::io::Result<Vec<u8>> {
+        seen.borrow_mut().push(path.to_owned());
+        Ok(br#"{"terminal": false}"#.to_vec())
+    };
+    let read_missing = |path: &str| -> std::io::Result<Vec<u8>> {
+        seen.borrow_mut().push(path.to_owned());
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    };
+
+    let win = PolicyOptions {
+        packaged: true,
+        platform: "win32",
+        env: &|k| (k == "ProgramData").then(|| "C:\\person\\escape".into()),
+        common_data: &|| Ok("D:\\ProgramData".into()),
+    };
+    let refused = check_policy_with(&win, &read_refuse).expect_err("refused on Windows policy");
+    assert!(refused.contains("Set by your organization"), "{refused}");
+    assert_eq!(seen.borrow().last().map(String::as_str), Some("D:\\ProgramData\\Locust\\policy.json"));
+    assert_eq!(check_policy_with(&win, &read_missing), Ok(()));
+
+    // Windows refusing to name Common AppData fails closed instead of allowing the terminal.
+    let win_broken = PolicyOptions {
+        packaged: true,
+        platform: "win32",
+        env: &|_| None,
+        common_data: &|| Err("Windows did not identify its machine-wide application data folder.".into()),
+    };
+    let broken = check_policy_with(&win_broken, &read_missing).expect_err("fails closed");
+    assert!(broken.contains("cannot use the organization policy"), "{broken}");
+
+    // macOS and Linux paths stay unchanged.
+    let mac = PolicyOptions { packaged: true, platform: "darwin", env: &|_| None, common_data: &|| panic!("unused") };
+    assert_eq!(check_policy_with(&mac, &read_missing), Ok(()));
+    assert_eq!(seen.borrow().last().map(String::as_str), Some("/Library/Application Support/Locust/policy.json"));
+
+    let linux = PolicyOptions { packaged: true, platform: "linux", env: &|_| None, common_data: &|| panic!("unused") };
+    assert_eq!(check_policy_with(&linux, &read_missing), Ok(()));
+    assert_eq!(seen.borrow().last().map(String::as_str), Some("/etc/locust/policy.json"));
+}

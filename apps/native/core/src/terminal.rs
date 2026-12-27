@@ -636,10 +636,31 @@ pub fn parser(rows: u16, cols: u16) -> vt100::Parser {
 /// (`policyTerminalRefusal` over Electron's policy reader): refused, in words, when the terminal is off, when the policy
 /// limits agents, models, spend or modes a shell cannot enforce, or when the policy cannot be used.
 pub fn check_policy() -> Result<(), String> {
-    check_policy_at(&crate::org_policy::policy_path(if cfg!(target_os = "macos") { "darwin" } else { "linux" }, None))
+    let state = crate::org_policy::read_machine_policy(
+        &|key| std::env::var(key).ok(),
+        &|p| std::fs::read(p),
+        &mut |_| {},
+    );
+    match crate::org_policy::terminal_refusal(Some(&state)) {
+        Some(refused) => Err(refused),
+        None => Ok(()),
+    }
+}
+
+/// [`check_policy`] over an explicit platform, environment, Windows common data lookup, and file reader.
+pub fn check_policy_with(
+    options: &crate::org_policy::PolicyOptions,
+    read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
+) -> Result<(), String> {
+    let state = crate::org_policy::read_organization_policy(options, read, &mut |_| {});
+    match crate::org_policy::terminal_refusal(Some(&state)) {
+        Some(refused) => Err(refused),
+        None => Ok(()),
+    }
 }
 
 /// [`check_policy`] over the policy file at `path`.
+#[cfg(test)]
 pub(crate) fn check_policy_at(path: &str) -> Result<(), String> {
     let state = crate::org_policy::read_policy(path, &|p| std::fs::read(p), &mut |_| {});
     match crate::org_policy::terminal_refusal(Some(&state)) {
