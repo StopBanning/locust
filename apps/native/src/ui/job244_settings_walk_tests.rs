@@ -330,3 +330,27 @@ fn job246_startup_refused_background_and_session_awake_have_different_receipts()
     assert_eq!(checked(&again.accessibility_json(),"settings-stay-awake"),Some(true));
     assert!(pane_has(&again,crate::quit_guard_dialog::STAY_AWAKE_LEAVES));
 }
+
+// App.tsx:1841–1861 reads workspace settings again when the app is looked at.
+// The existing native Settings read must land on both the chosen row and
+// the actual sidebar, not merely on a second Settings-only string.
+#[test]
+fn job246_another_windows_sidebar_choice_lands_in_the_open_window(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide","memoryMode":"off"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
+    let mut another=window(&p,SettingsPageId::Appearance);
+    press(&mut another,"settings-sidebar-compact");
+    chosen(&another,"settings-sidebar-compact");
+    assert!(another.find("rail").is_some()&&another.find("sidebar").is_none());
+    assert_eq!(workspace_settings::load(&p.store).unwrap().layout,"compact");
+    drop(another);
+    // The ordered read is the real worker used when Settings opens.
+    rt.update(|s,_|settings_io::reload(s));
+    finish_io_test(&mut rt.state);rt.invalidate();settle(&mut rt);
+    chosen(&rt,"settings-sidebar-compact");
+    assert!(rt.find("rail").is_some()&&rt.find("sidebar").is_none(),"the real window uses the accepted layout");
+    assert_eq!(workspace_settings::load(&p.store).unwrap().memory_mode,"off");
+}
