@@ -1736,6 +1736,7 @@ fn place_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, word
         // HTML button, including the optional pinned places. The compact
         // rail's same controls already take keyboard focus.
         .role("button").focusable(true)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015, keyboard only
         .label(words.to_owned())
 }
 
