@@ -407,7 +407,7 @@ fn job249_board_read_settled_again(p:&Profile,id:&str,value:&str,copy:&Path) {
 
 #[test]
 fn job249_board_staged_routine_keep_writes_its_own_copy_and_reopens_settled() {
-    let id="rt_job249_board_keep";
+    let id="rt_job249boardkeep";
     let (p,_guard,mut rt,work,copy)=job249_board_staged_routine(id);
     // The Board title is the real way to inspect its exact staged files.
     click(&mut rt,&format!("board-routine-open-{id}"));
@@ -428,7 +428,7 @@ fn job249_board_staged_routine_keep_writes_its_own_copy_and_reopens_settled() {
 
 #[test]
 fn job249_board_staged_routine_discard_asks_then_preserves_original_and_reopens() {
-    let id="rt_job249_board_discard";
+    let id="rt_job249boarddiscard";
     let (p,_guard,mut rt,work,copy)=job249_board_staged_routine(id);
     let before=routine_now(&p.store,id)["staged"].clone();
     let key=format!("board-routine-discard-{id}");
