@@ -41,7 +41,7 @@ const DISK:u32=1;
 const FILE_ATTRIBUTE_TAG_INFO:i32=9;
 const FILE_STANDARD_INFO:i32=1;
 const FILE_ID_INFO:i32=18;
-const FILE_RENAME_INFO:i32=3;
+const NT_FILE_RENAME_INFORMATION:i32=10;
 const FILE_DISPOSITION_INFO:i32=4;
 
 #[repr(C)]
@@ -61,6 +61,7 @@ struct RenameInfo { replace:u32, root:Handle, bytes:u32, name:[u16;1] }
 unsafe extern "system" {
     fn NtCreateFile(out:*mut Handle, access:u32, attrs:*mut ObjectAttributes, status:*mut IoStatus,
         size:*mut i64, attributes:u32, share:u32, disposition:u32, options:u32, ea:*mut c_void, ea_len:u32)->i32;
+    fn NtSetInformationFile(file:Handle, status:*mut IoStatus, buffer:*const c_void, len:u32, class:i32)->i32;
     fn RtlNtStatusToDosError(status:i32)->u32;
 }
 #[link(name="kernel32")]
@@ -438,8 +439,10 @@ pub(crate) fn publish(held:&Held,name:&OsStr,replace:bool)->io::Result<()>{
     BEFORE_PUBLISH.with(|v|if let Some(f)=v.borrow_mut().take(){f();});
     held.verify()?;
     if !same_target(before,check_target()?){return Err(refused());}
-    // FILE_RENAME_INFO: aligned flexible buffer, non-null held destination
+    // FILE_RENAME_INFORMATION: aligned flexible buffer, non-null held destination
     // parent and a single relative name; source is the handle that was written.
+    // The native call, not SetFileInformationByHandle: on Windows Server 2025 that
+    // one answered ERROR_INVALID_PARAMETER to every move with a destination handle.
     let offset=std::mem::offset_of!(RenameInfo,name);
     let total=(offset+name_bytes.len()*2).max(size_of::<RenameInfo>());
     let mut buffer=vec![0usize;total.div_ceil(size_of::<usize>())];
@@ -448,7 +451,10 @@ pub(crate) fn publish(held:&Held,name:&OsStr,replace:bool)->io::Result<()>{
         (*info).replace=u32::from(replace);(*info).root=handle(chain.top());(*info).bytes=(name_bytes.len()*2) as u32;
         ptr::copy_nonoverlapping(name_bytes.as_ptr(),buffer.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>(),name_bytes.len());
     }
-    os(unsafe{SetFileInformationByHandle(handle(&held.file),FILE_RENAME_INFO,buffer.as_ptr().cast(),total as u32)})?;
+    let mut status=IoStatus{status:0,information:0};
+    // SAFETY: the buffer, the source and the destination parent live across this synchronous call.
+    let answer=unsafe{NtSetInformationFile(handle(&held.file),&mut status,buffer.as_ptr().cast(),total as u32,NT_FILE_RENAME_INFORMATION)};
+    if answer<0{return Err(io::Error::from_raw_os_error(unsafe{RtlNtStatusToDosError(answer)} as i32));}
     held.published.store(true,std::sync::atomic::Ordering::Release);
     // A successful rename is not replayed. All errors in its receipt
     // inspection must now say unknown, never that nothing changed.
