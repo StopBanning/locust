@@ -105,7 +105,7 @@ fn external_target(link: &str) -> io::Result<&str> {
     let url = url::Url::parse(link).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Locust does not open that address."))?;
     let valid = match url.scheme() {
         "http" | "https" => url.host().is_some() && link.split_once(':').is_some_and(|(_, tail)| tail.starts_with("//")),
-        "mailto" => !url.path().is_empty() && !url.path().starts_with("//"),
+        "mailto" => !url.path().is_empty() && link.split_once(':').is_some_and(|(_, tail)| !tail.starts_with("//")),
         _ => false,
     };
     if valid { Ok(link) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "Locust does not open that address.")) }
@@ -315,7 +315,7 @@ mod tests {
                 Plan::WindowsAssociation { verb: "open", target: target.to_owned() });
         }
         for bad in ["", "file:///tmp/script.sh", "claude://open", "javascript:alert(1)", "https://", "https:example.invalid",
-            "https://example.invalid/a\nmore", "https://example.invalid/a b", "https://example.invalid/\\bad", "mailto:", "mailto://example.invalid"] {
+            "https://example.invalid/a\nmore", "https://example.invalid/a b", "https://example.invalid/\\bad", "mailto:", "mailto://example.invalid", "mailto://example.invalid/a"] {
             assert!(external_target(bad).is_err(), "must refuse {bad:?}");
         }
         assert!(external_target(&format!("https://example.invalid/{}", "x".repeat(8192))).is_err());
