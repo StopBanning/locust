@@ -318,6 +318,8 @@ mod tests {
             "https://example.invalid/a\nmore", "https://example.invalid/a b", "https://example.invalid/\\bad", "mailto:", "mailto://example.invalid"] {
             assert!(external_target(bad).is_err(), "must refuse {bad:?}");
         }
+        assert!(external_target(&format!("https://example.invalid/{}", "x".repeat(8192))).is_err());
+        assert!(external_target("https://example.invalid/\0bad").is_err());
     }
 
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -343,8 +345,12 @@ mod tests {
         assert_eq!(path_target(Kind::Document, &doc).unwrap(), doc.canonicalize().unwrap());
         assert!(path_target(Kind::Folder, &doc).is_err());
         assert!(path_target(Kind::Document, &f.0).is_err());
+        let doc_named_dir = f.0.join("folder.md");
+        std::fs::create_dir(&doc_named_dir).unwrap();
+        assert!(path_target(Kind::Document, &doc_named_dir).is_err());
         assert!(path_target(Kind::Document, &script).is_err());
         assert!(path_target(Kind::Document, Path::new("-file.txt")).is_err());
+        assert!(path_target(Kind::Folder, Path::new(".")).is_err(), "an existing relative folder is not an authorized absolute path");
         assert!(path_target(Kind::Folder, &f.0.join("absent")).is_err());
         // Reveal a script without opening its default app.
         assert_eq!(path_target(Kind::Reveal, &script).unwrap(), script.canonicalize().unwrap());
@@ -353,6 +359,9 @@ mod tests {
             let alias = f.0.join("document.md");
             std::os::unix::fs::symlink(&script, &alias).unwrap();
             assert!(path_target(Kind::Document, &alias).is_err(), "a document spelling cannot run a script");
+            let script_named_alias = f.0.join("script spelling.ps1");
+            std::os::unix::fs::symlink(&doc, &script_named_alias).unwrap();
+            assert!(path_target(Kind::Document, &script_named_alias).is_err());
             let safe_alias = f.0.join("read alias.md");
             std::os::unix::fs::symlink(&doc, &safe_alias).unwrap();
             let checked = path_target(Kind::Document, &safe_alias).unwrap();

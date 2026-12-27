@@ -221,3 +221,36 @@ fn job249_visible_link_late_refusal_does_not_land_on_a_new_press() {
     assert_eq!(s.link_refusal, Some((refused.into(), locust_core::published_links::NO_BROWSER.into())));
     crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| { slot.borrow_mut().take(); });
 }
+
+#[test]
+fn job249_visible_link_refusal_cannot_follow_a_page_visit_with_the_same_draft() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let mut s = Box::new(State::default());
+    let before = crate::conversation_draft_key(&s);
+    let visit = s.page_visit;
+    let (entered, entries) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Arc::new(Mutex::new(held));
+    crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::new(move |url| {
+            entered.send(url.to_owned()).unwrap();
+            held.lock().unwrap().recv().unwrap();
+            Err("late".into())
+        }));
+    });
+    let (woke, wakes) = mpsc::channel();
+    crate::desktop_open_ui::setup(&s, Arc::new(move || { let _ = woke.send(()); }));
+    let url = "https://example.invalid/old-page";
+    super::open_web_link_later(&mut s, url);
+    assert_eq!(entries.recv_timeout(Duration::from_secs(8)).unwrap(), url);
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    assert_ne!(s.page_visit, visit);
+    assert_eq!(crate::conversation_draft_key(&s), before, "only the page visit changed");
+    release.send(()).unwrap();
+    if !crate::desktop_open_ui::poll(&mut s) {
+        wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert!(crate::desktop_open_ui::poll(&mut s));
+    }
+    assert!(s.link_refusal.is_none());
+    crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| { slot.borrow_mut().take(); });
+}
