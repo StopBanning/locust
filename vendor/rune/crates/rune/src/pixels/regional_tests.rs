@@ -104,6 +104,12 @@ fn job244_regional_planner_handles_ties_gaps_overflow_invalidation_and_unknown()
     check(&[[1,12,7,9],[700,90,5,9]], vec![[1,12,7,9],[700,90,5,9]]);
     check(&[[0,0,1024,2]], vec![[0,0,1024,2]]);
     check(&[[7,9,8,9],[7,9,8,9]], vec![[7,9,8,9]]);
+    // Equal payload: retain the original one-row command, not the regional road.
+    page.record_upload([0,0,1024,3]);
+    assert!(matches!(page.take_upload(true), Some(ImageUpload::Rows([0,0,1024,3]))));
+    // Repeated same-slot publishes in one frame must not exhaust the bounded receipt.
+    for _ in 0..80 { page.record_upload([90,7,8,4]); }
+    assert!(matches!(page.take_upload(true), Some(ImageUpload::Regions(rects)) if rects==vec![[90,7,8,4]]));
     // Private proof missing or inconsistent: the public row receipt wins.
     page.dirty = Some((0,99));
     page.record_upload([10,10,10,10]);
