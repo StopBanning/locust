@@ -280,6 +280,46 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
     chain.verify()?;
     Ok(chain)
 }
+// Read-only filesystem primitives for a page's separately authorized
+// folder. This is not Store's profile authority: it never takes a Store,
+// never creates, never follows a reparse point, and accepts only a held
+// root or one normal child component. The page layer retains its own
+// capability and verifies its chosen root on every read.
+pub(crate) fn open_preview_root(path: &Path) -> io::Result<File> {
+    let held = walk(path, false, &[], &[])?;
+    held.top().try_clone()
+}
+
+pub(crate) fn open_preview_beneath(root: &File, path: &Path) -> io::Result<File> {
+    let root_id = checked_kind(root, true)?;
+    let mut held = root.try_clone()?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else { return Err(refused()); };
+        if !valid_leaf(name) { return Err(refused()); }
+        let file = open_relative(Some(&held), name, READ_ATTR|READ_DATA|TRAVERSE,
+            SHARE_READ|SHARE_WRITE, FILE_OPEN, OPEN_REPARSE, false)?;
+        let dir = file.metadata()?.is_dir();
+        if parts.peek().is_some() && !dir { return Err(refused()); }
+        let found = checked_kind(&file, dir)?;
+        if found.volume != root_id.volume { return Err(refused()); }
+        // NTFS short aliases can otherwise spell a hidden or secret
+        // resource without naming it. Require the actual opened name;
+        // ordinary case variations remain valid. Never reopen this path.
+        let actual = final_name(&file)?;
+        let actual_name = actual.file_name().and_then(OsStr::to_str).ok_or_else(refused)?;
+        let requested = name.to_str().ok_or_else(refused)?;
+        if ordinal_same(actual_name, requested) != Some(true) { return Err(refused()); }
+        held = file;
+    }
+    Ok(held)
+}
+
+pub(crate) fn preview_root_matches(path: &Path, root: &File) -> bool {
+    let Ok(current) = open_preview_root(path).and_then(|file| checked_kind(&file, true)) else { return false; };
+    checked_kind(root, true).is_ok_and(|held| held == current)
+}
+
 fn path_key(path:&Path)->io::Result<String>{
     let (d,parts)=parse(path)?;
     Ok(format!("{}:/{}",d as char,parts.iter().map(|p|p.to_string_lossy().to_lowercase()).collect::<Vec<_>>().join("/")))
@@ -354,6 +394,7 @@ thread_local!{
     static BEFORE_CREATE:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
     static AFTER_PUBLISHED:std::cell::RefCell<Option<Box<dyn FnOnce()->io::Result<()>>>>=const{std::cell::RefCell::new(None)};
     static BEFORE_RETRY:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
+    static BEFORE_IMPORT_SOURCE:std::cell::RefCell<Option<(String,Box<dyn FnOnce()>)>>=const{std::cell::RefCell::new(None)};
     static BEFORE_PUBLISH:std::cell::RefCell<Option<Box<dyn FnOnce()>>>=const{std::cell::RefCell::new(None)};
 }
 #[cfg(test)]
@@ -378,6 +419,56 @@ pub(crate) fn create(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<
     // Publisher must have DELETE to rename this exact newly written source.
     let access=READ_ATTR|READ_CONTROL|WRITE_ATTR|WRITE_EA|APPEND_DATA|if publish{WRITE_DATA|DELETE}else{0};
     let file=open_relative(Some(chain.top()),OsStr::new(name),access,SHARE_READ|if publish{0}else{SHARE_WRITE},FILE_CREATE,NON_DIRECTORY|OPEN_REPARSE,true)?;
+    let id=checked_kind(&file,false)?;
+    if id.volume!=chain.held[0].1.volume{return Err(refused());}
+    Ok(Held{file,chain:Some(chain),protected,id:Some(id),temporary:publish.then(||OsString::from(name)),published:std::sync::atomic::AtomicBool::new(false)})
+}
+
+/// Direct, exclusively created file. Retain the same checked source and
+/// ancestor handles as a publisher. DELETE permits cleaning only this
+/// actual incomplete file if the callback fails; no pathname removal.
+pub(crate) fn write_new(
+    store:&Store, dir:&Path, name:&str, write:impl FnOnce(&mut File)->io::Result<()>,
+)->io::Result<()>{
+    // This direct write has no recoverable pending journal. On every
+    // unsuccessful exit, including unwinding the writer, withdraw only
+    // the exact file held here. Held itself must not have this behavior:
+    // interrupted imports deliberately keep their staged source.
+    struct DirectWrite{held:Held,complete:bool}
+    impl Drop for DirectWrite{
+        fn drop(&mut self){
+            if !self.complete{cleanup(&self.held);}
+        }
+    }
+    let mut pending=DirectWrite{held:create(store,dir,name,true)?,complete:false};
+    write(&mut pending.held)?;
+    pending.held.verify()?;
+    pending.complete=true;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn before_import_source_for_test(name:String,f:impl FnOnce()+'static){BEFORE_IMPORT_SOURCE.with(|v|*v.borrow_mut()=Some((name,Box::new(f))));}
+
+/// Reopen a staged import through the same no-reparse directory authority
+/// after restart. No write/delete sharing; it is the exact held source
+/// whose digest is read and, if requested, whose name may be moved. Never
+/// reopen a journal's staged path with an unchecked pathname rename.
+pub(crate) fn open_import_source(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<Held>{
+    #[cfg(test)]
+    if publish{BEFORE_IMPORT_SOURCE.with(|v|{
+        if v.borrow().as_ref().is_some_and(|(wanted,_)|wanted==name){
+            if let Some((_,f))=v.borrow_mut().take(){f();}
+        }
+    });}
+    if !valid_leaf(OsStr::new(name)){return Err(refused());}
+    let (ids,reserved,protected)=protected(store,dir)?;
+    let chain=walk(dir,false,&ids,&reserved)?;
+    chain.check_leaf(OsStr::new(name))?;
+    chain.verify()?;
+    for p in &protected{p.verify()?;}
+    let access=READ_DATA|READ_ATTR|READ_CONTROL|if publish{DELETE}else{0};
+    let file=open_relative(Some(chain.top()),OsStr::new(name),access,SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false)?;
     let id=checked_kind(&file,false)?;
     if id.volume!=chain.held[0].1.volume{return Err(refused());}
     Ok(Held{file,chain:Some(chain),protected,id:Some(id),temporary:publish.then(||OsString::from(name)),published:std::sync::atomic::AtomicBool::new(false)})

@@ -2,9 +2,9 @@
 //! Discovery through `agents::discover_one("kilo", ..)` with Electron's runner answers; the run through the command
 //! the app builds (`command_at`, which `command` calls with the found `kilo` and this process's PATH) and `Kilo`.
 //!
-//! The native app runs on macOS and Linux, where the shim is a `git` shell script run with stdin from /dev/null:
-//! Electron's Windows-only choice between `git.exe` and `git.cmd` has nothing to carry here, and its `git.cmd` case is
-//! carried as the same promise for the `git` shim (first on the child's PATH, this process's PATH left alone).
+//! The Unix shim is a git shell script with stdin from /dev/null; the
+//! Windows shim is the pinned git.cmd with stdin from NUL. Both are first
+//! on the child's PATH, not this process's.
 use super::*;
 use crate::agents::{Answer, Found, Probe, Seams, discover_one};
 #[cfg(unix)]
@@ -111,11 +111,16 @@ struct Place {
 }
 impl Place {
     fn new() -> Self {
-        let t = Temp(std::env::temp_dir().join(format!("locust-kilo-case-{}", crate::invariants::unique_nanos())));
+        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+        let t = Temp(std::env::temp_dir().join(format!("locust-kilo-case-{}-{}",std::process::id(),
+            NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed))));
         for dir in ["bin", "scratch", "kilo-config", "gitbin"] {
             std::fs::create_dir_all(t.0.join(dir)).unwrap();
         }
+        #[cfg(not(windows))]
         std::fs::write(t.0.join("gitbin/git"), "").unwrap();
+        #[cfg(windows)]
+        std::fs::write(t.0.join("gitbin/git.exe"), "").unwrap();
         let store = Store::new(t.0.join("native"), t.0.join("electron")).unwrap();
         std::fs::create_dir_all(store.electron()).unwrap();
         Self { t, store }
@@ -152,14 +157,30 @@ fn puts_git_cmd_first_on_the_child_path_and_leaves_the_process_path_alone() {
     // case: puts git.cmd first on the child PATH and leaves the process PATH alone
     let before = std::env::var_os("PATH");
     let place = Place::new();
+    #[cfg(not(windows))]
     let given = format!("{}:/usr/bin", place.path("gitbin").display());
+    #[cfg(windows)]
+    let given = std::env::join_paths([place.path("gitbin"),place.path("bin")]).unwrap().into_string().unwrap();
     let command = place.command(PathBuf::from(INSTALLED), given.as_ref());
     assert_eq!(env_of(&command, "KILO_CONFIG_DIR"), Some(place.path("kilo-config").to_string_lossy().into_owned()));
     let path = env_of(&command, "PATH").unwrap();
-    let (shim, rest) = path.split_once(':').unwrap();
-    assert_eq!(rest, given);
-    assert!(Path::new(shim).join("git").is_file());
-    assert_ne!(shim, place.path("gitbin").to_string_lossy());
+    #[cfg(not(windows))]
+    {
+        let (shim, rest) = path.split_once(':').unwrap();
+        assert_eq!(rest, given);
+        assert!(Path::new(shim).join("git").is_file());
+        assert_ne!(shim, place.path("gitbin").to_string_lossy());
+    }
+    #[cfg(windows)]
+    {
+        let mut parts=std::env::split_paths(&path);
+        let shim=parts.next().unwrap();
+        assert_eq!(parts.collect::<Vec<_>>(),std::env::split_paths(&given).collect::<Vec<_>>());
+        assert!(!shim.to_string_lossy().starts_with(r"\\?\"));
+        assert_ne!(shim,place.path("gitbin"));
+        let expected=format!("@echo off\r\n@\"{}\" %* < NUL\r\n",place.path("gitbin").join("git.exe").display());
+        assert_eq!(std::fs::read_to_string(shim.join("git.cmd")).unwrap(),expected);
+    }
     assert_eq!(std::env::var_os("PATH"), before);
 }
 
@@ -168,14 +189,21 @@ fn does_not_write_a_shim_whose_path_could_be_read_as_a_command() {
     // case: does not write a shim whose path could be read as a command
     // Electron's `git&.exe` is a Windows shell's command; a `$` is the shell script's.
     let place = Place::new();
+    #[cfg(not(windows))]
     let unsafe_dir = place.path("git$bin");
+    #[cfg(windows)]
+    let unsafe_dir = place.path("git&bin");
     std::fs::create_dir_all(&unsafe_dir).unwrap();
+    #[cfg(not(windows))]
     std::fs::write(unsafe_dir.join("git"), "").unwrap();
+    #[cfg(windows)]
+    std::fs::write(unsafe_dir.join("git.exe"), "").unwrap();
     let command = place.command(PathBuf::from(INSTALLED), unsafe_dir.as_os_str());
     assert_eq!(env_of(&command, "PATH"), None);
     assert_eq!(env_of(&command, "KILO_CONFIG_DIR"), Some(place.path("kilo-config").to_string_lossy().into_owned()));
     // And it is not swapped for a later git on that PATH: the shim would run a git PATH does not.
-    let both = format!("{}:{}", unsafe_dir.display(), place.path("gitbin").display());
+    let both = std::env::join_paths([unsafe_dir.clone(),place.path("gitbin")]).unwrap();
+
     assert_eq!(env_of(&place.command(PathBuf::from(INSTALLED), both.as_ref()), "PATH"), None);
     let root = place.store.ledger_dir().unwrap().parent().unwrap().to_path_buf();
     // The profile folder a shim would go in may not even exist.
@@ -185,6 +213,7 @@ fn does_not_write_a_shim_whose_path_could_be_read_as_a_command() {
     assert!(shims.is_empty(), "no shim is written");
 }
 
+#[cfg(unix)] // kilo-is-discovered-and-starts-on-auto-free.test.ts:144–155 is the POSIX-only counterpart.
 #[test]
 fn on_another_platform_redirects_stdin_from_dev_null() {
     // case: on another platform redirects stdin from /dev/null
@@ -201,6 +230,25 @@ fn on_another_platform_redirects_stdin_from_dev_null() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn job250_windows_git_exe_wins_even_after_git_cmd_and_unsafe_paths_never_become_a_script(){
+    let place=Place::new();
+    let cmd=place.path("older cmd");
+    std::fs::create_dir_all(&cmd).unwrap();
+    std::fs::write(cmd.join("git.cmd"),"").unwrap();
+    let both=std::env::join_paths([cmd.clone(),place.path("gitbin")]).unwrap();
+    assert_eq!(git_on(&both),Some(place.path("gitbin/git.exe")));
+    assert_eq!(git_on(cmd.as_os_str()),Some(cmd.join("git.cmd")));
+    for unsafe_name in ["git&bin","git%bin","git!bin"] {
+        let unsafe_dir=place.path(unsafe_name);
+        std::fs::create_dir_all(&unsafe_dir).unwrap();
+        std::fs::write(unsafe_dir.join("git.exe"),"").unwrap();
+        let both=std::env::join_paths([unsafe_dir.clone(),place.path("gitbin")]).unwrap();
+        assert_eq!(git_on(&both),Some(unsafe_dir.join("git.exe")));
+        assert!(write_git_shim(&place.store,&both).unwrap().is_none());
+    }
+}
 /// A Kilo ACP peer that keeps every line written to it, as written, and answers as Electron's spawn stand-in does.
 #[cfg(unix)]
 const PEER: &str = r#"#!/usr/bin/env python3

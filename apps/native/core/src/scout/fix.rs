@@ -159,7 +159,7 @@ pub fn default_fix_git(args: &[&str], cwd: &Path) -> Result<String, String> {
     let (lock_key, lock_value) = crate::git_quiet::NO_OPTIONAL_LOCKS;
     let out = Command::new("git")
         .args(args)
-        .current_dir(cwd)
+        .current_dir(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env(lock_key, lock_value)
         .output()

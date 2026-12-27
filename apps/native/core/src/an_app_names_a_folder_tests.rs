@@ -15,7 +15,7 @@ impl Drop for Place {
 }
 
 fn git(args: &[&str], cwd: &Path) {
-    let out = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    let out = std::process::Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -32,7 +32,7 @@ fn place() -> Place {
     git(&["-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", "README.md"], &project);
     git(&["-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "one"], &project);
     std::fs::create_dir_all(root.join("locust-wt")).unwrap();
-    git(&["worktree", "add", "-q", "-b", "exec/readme-pass", worktree.to_str().unwrap(), "HEAD"], &project);
+    git(&["worktree", "add", "-q", "-b", "exec/readme-pass", &crate::child_paths::text(&worktree).unwrap(), "HEAD"], &project);
     git(&["init", "-q", "-b", "main"], &stranger);
     Place { root, project, worktree, stranger }
 }

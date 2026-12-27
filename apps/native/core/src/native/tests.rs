@@ -5094,7 +5094,7 @@ fn issue_branch_fixture(own:bool)->(Temp,Store,PathBuf) {
     issue_branch_git(&work,&["config","user.name","Fixture"]);
     let empty_hooks=t.0.join("empty-hooks");
     fs::create_dir_all(&empty_hooks).unwrap();
-    issue_branch_git(&work,&["config","core.hooksPath",empty_hooks.to_str().unwrap()]);
+    issue_branch_git(&work,&["config","core.hooksPath",&crate::child_paths::text(&empty_hooks).unwrap()]);
     fs::write(work.join("README.md"),"project\n").unwrap();
     issue_branch_git(&work,&["add","README.md"]);
     issue_branch_git(&work,&["commit","-q","-m","initial"]);
@@ -5153,7 +5153,7 @@ fn job217_issue_admission_does_not_checkout_in_the_shared_project_or_from_an_inv
 fn job217_issue_admission_keeps_the_ordinary_turn_when_git_refuses_the_checkout() {
     let (t,store,work)=issue_branch_fixture(true);
     let reserved=t.0.join("other-copy");
-    issue_branch_git(&work,&["worktree","add","-q","-b","fix/23-fix-note",reserved.to_str().unwrap()]);
+    issue_branch_git(&work,&["worktree","add","-q","-b","fix/23-fix-note",&crate::child_paths::text(&reserved).unwrap()]);
     let _hook=hooks::install(store.clone(),fake("success"));
     let issue=started_issue_for_branch();
     let (started,_,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,issue:Some(issue.clone()),..Default::default()},None);

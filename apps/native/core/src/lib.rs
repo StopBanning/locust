@@ -520,6 +520,7 @@ pub mod buddy_moves;
 pub mod teammate_tooltip;
 
 pub mod git_quiet;
+pub mod child_paths;
 pub mod git_reads;
 
 pub mod face_status;

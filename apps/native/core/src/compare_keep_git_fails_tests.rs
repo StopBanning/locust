@@ -9,7 +9,7 @@ impl Drop for Temp {
     }
 }
 fn git(args: &[&str], cwd: &Path) -> String {
-    let out = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    let out = std::process::Command::new("git").args(args).current_dir(crate::child_paths::ordinary(cwd).unwrap()).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
 }

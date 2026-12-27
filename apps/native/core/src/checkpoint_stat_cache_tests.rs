@@ -168,8 +168,8 @@ fn legacy_copy(s:&Store,w:&Path)->Files{
     assert!(stat_cache::git(w,&["--version"]).is_ok());
     let git_dir=dir.join("listing.git");
     save(s,&git_dir,"locust-owner",b"native").unwrap();
-    stat_cache::git(w,&["init","-q","--bare",&git_dir.to_string_lossy()]).unwrap();
-    let listed=stat_cache::git(w,&[&format!("--git-dir={}",git_dir.display()),&format!("--work-tree={}",w.display()),"ls-files","--others","--exclude-standard","-z"]).unwrap();
+    stat_cache::git(w,&["init","-q","--bare",&crate::child_paths::text(&git_dir).unwrap()]).unwrap();
+    let listed=stat_cache::git(w,&[&format!("--git-dir={}",crate::child_paths::text(&git_dir).unwrap()),&format!("--work-tree={}",crate::child_paths::text(w).unwrap()),"ls-files","--others","--exclude-standard","-z"]).unwrap();
     let mut kept=vec![];let mut total=0;
     for name in listed.split('\0').filter(|s|!s.is_empty()){
         let full=safe(w,name).unwrap();let meta=fs::symlink_metadata(&full).unwrap();

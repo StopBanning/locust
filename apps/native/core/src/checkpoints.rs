@@ -303,12 +303,14 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
     // exactly as Electron's checkpoint store does. No project filters are executed.
     if git_here {
         let git_dir = dir.join("listing.git");
+        let git_arg=crate::child_paths::text(&git_dir)?;
+        let work_arg=crate::child_paths::text(workspace)?;
         stat_cache::ensure_listing(store,workspace,&git_dir)?;
         let output = stat_cache::git(
             workspace,
             &[
-                &format!("--git-dir={}", git_dir.display()),
-                &format!("--work-tree={}", workspace.display()),
+                &format!("--git-dir={git_arg}"),
+                &format!("--work-tree={work_arg}"),
                 "ls-files",
                 "--others",
                 "--exclude-standard",

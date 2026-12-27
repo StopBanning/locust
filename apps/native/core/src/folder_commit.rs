@@ -284,6 +284,8 @@ pub fn status_entries(porcelain_z: &str) -> Vec<(String, String)> {
 /// One program run to its end: stdout on success, stderr (or stdout) as the error otherwise. Never succeeds on a
 /// non-zero exit (unlike changes::git, which keeps a diff's output): a refused commit must read as refused.
 fn run(program: &str, args: &[String], cwd: &Path, timeout: Duration, quiet_network: bool) -> Result<String, String> {
+    let ordinary=if program=="git"{Some(crate::child_paths::ordinary(cwd).map_err(|e|e.to_string())?)}else{None};
+    let cwd=ordinary.as_deref().unwrap_or(cwd);
     let mut command = Command::new(program);
     command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if program == "git" {

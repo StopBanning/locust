@@ -216,7 +216,7 @@ fn git_run(folder: &Path, args: &[&str]) -> Result<String, GitFailed> {
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .env(lock_key, lock_value)
-        .current_dir(folder)
+        .current_dir(crate::child_paths::ordinary(folder).map_err(|e| e.to_string())?)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -278,8 +278,20 @@ fn repository_with(folder: &Path, git: &dyn Fn(&[&str]) -> Result<String, GitFai
             return Ok(false);
         }
         let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
-        let plain = |path: &str| path.trim_end_matches('/').to_lowercase();
-        git(&["rev-parse", "--show-toplevel"]).map(|top| !top.trim().is_empty() && plain(top.trim()) == plain(&folder.to_string_lossy()))
+        git(&["rev-parse", "--show-toplevel"]).and_then(|top|{
+            if top.trim().is_empty(){return Ok(false);}
+            #[cfg(windows)]
+            {
+                let top=Path::new(top.trim()).canonicalize().map_err(|e|e.to_string())?;
+                let folder=folder.canonicalize().map_err(|e|e.to_string())?;
+                Ok(top==folder)
+            }
+            #[cfg(not(windows))]
+            {
+                let plain=|path:&str|path.trim_end_matches('/').to_lowercase();
+                Ok(plain(top.trim())==plain(&folder.to_string_lossy()))
+            }
+        })
     });
     match asked {
         Ok(top) => Some(top),

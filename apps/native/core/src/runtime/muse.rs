@@ -380,9 +380,7 @@ pub fn prepare_prompt_file(
             crate::invariants::unique_nanos()
         ));
     let path = dir.join("prompt.txt");
-    store
-        .create_new_file_in(&dir, "prompt.txt")?
-        .write_all(prompt.as_bytes())?;
+    store.write_new_file_in(&dir, "prompt.txt", |file| file.write_all(prompt.as_bytes()))?;
     let args: Vec<_> = command
         .get_args()
         .map(|a| {

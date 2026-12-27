@@ -901,17 +901,16 @@ impl<'a> ClaudeCloud<'a> {
         let Some(where_) = self.worktree_of(folder, &format!("{name}-here")) else {
             return failed("This folder is not a git checkout. Open this session on claude.ai.");
         };
-        let Some(where_) = where_.to_str() else {
-            return failed("This folder is not a git checkout. Open this session on claude.ai.");
-        };
-        if (self.git)(&["worktree", "add", "--detach", where_, "HEAD"], folder, None).code != 0 {
+        let Some(canonical)=where_.to_str() else{return failed("This folder is not a git checkout. Open this session on claude.ai.");};
+        let where_=match crate::child_paths::text(&where_){Ok(path)=>path,Err(error)=>return failed(&error.to_string())};
+        if (self.git)(&["worktree", "add", "--detach", &where_, "HEAD"], folder, None).code != 0 {
             return failed("The terminal worktree could not be created. An earlier copy may still be open; finish there or open the session on claude.ai.");
         }
-        match self.open_discovered(where_, CloudAction::Home, None, Some(shown_session_id), None, launch) {
+        match self.open_discovered(canonical, CloudAction::Home, None, Some(shown_session_id), None, launch) {
             Ok(()) => CloudSendResult::Ok,
             Err(message) => {
                 // Do not force away anything a person or a partially started terminal has written.
-                (self.git)(&["worktree", "remove", where_], folder, None);
+                (self.git)(&["worktree", "remove", &where_], folder, None);
                 CloudSendResult::Err { message }
             }
         }
@@ -937,7 +936,7 @@ impl<'a> ClaudeCloud<'a> {
         let Some(place) = self.worktree_of(folder, name) else {
             return;
         };
-        let place = place.to_string_lossy().into_owned();
+        let Ok(place)=crate::child_paths::text(&place) else{return;};
         (self.git)(&["worktree", "remove", "--force", "--force", &place], folder, None);
         (self.git)(&["worktree", "prune"], folder, None);
         (self.git)(&["branch", "-D", &format!("worktree-{name}")], folder, None);
@@ -1560,6 +1559,9 @@ pub fn run_exec(file: &str, args: &[String], options: &ExecOptions) -> ExecReply
 fn git_run(args: &[&str], cwd: &str, input: Option<&str>) -> GitRan {
     use std::io::Write;
     use std::process::{Command, Stdio};
+    let cwd=match crate::child_paths::ordinary(Path::new(cwd)){
+        Ok(path)=>path,Err(error)=>return GitRan{code:-1,stdout:String::new(),stderr:error.to_string()},
+    };
     let child = Command::new("git")
         .args(args)
         .current_dir(cwd)
@@ -1588,7 +1590,7 @@ fn git_changes_in(folder: &str) -> Option<usize> {
     let out = std::process::Command::new("git")
         .args(["status", "--porcelain"])
         .env(crate::git_quiet::NO_OPTIONAL_LOCKS.0, crate::git_quiet::NO_OPTIONAL_LOCKS.1)
-        .current_dir(folder)
+        .current_dir(crate::child_paths::ordinary(Path::new(folder)).ok()?)
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;

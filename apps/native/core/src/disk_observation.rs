@@ -108,7 +108,7 @@ impl DiskObservationHost for DefaultDiskHost<'_> {
             "core.untrackedCache=false",
         ]);
         cmd.args(args);
-        cmd.current_dir(cwd);
+        cmd.current_dir(crate::child_paths::ordinary(cwd).map_err(|e|GitOutputError{stdout:String::new(),message:e.to_string()})?);
         let out = cmd.output().map_err(|e| GitOutputError {
             stdout: String::new(),
             message: e.to_string(),

@@ -16,6 +16,16 @@ use std::time::{Duration, Instant};
 
 const FOLDER: &str = r"C:\Users\person\project";
 
+// These scope fixtures represent folders on the machine running the test.
+#[cfg(windows)]
+const SAVED_FOLDER:&str="C:/home/person/project";
+#[cfg(not(windows))]
+const SAVED_FOLDER:&str="/home/person/project";
+#[cfg(windows)]
+const OTHER_FOLDER:&str="C:/home/person/other";
+#[cfg(not(windows))]
+const OTHER_FOLDER:&str="/home/person/other";
+
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct Host {
@@ -318,13 +328,13 @@ fn a_rule_for_one_teammate_or_one_folder_does_not_speak_for_another() {
     // A saved folder is absolute on this machine; the scope is the point, not the folder's style.
     let h = host();
     h.ch.register_teammate("mission_juno", "tm_juno");
-    save(&h, RuleEffect::Allow, RuleKind::Command, "git status", Some("tm_wren"), Some("/home/person/project"));
+    save(&h, RuleEffect::Allow, RuleKind::Command, "git status", Some("tm_wren"), Some(SAVED_FOLDER));
     let ask = |mission: &str, cwd: Option<&str>| {
         decided(&h, request(mission, "codex", Kind::Command, "Run a command", "git status", cwd)).0
     };
-    assert_eq!(ask("mission_wren", Some("/home/person/project")), "allow");
-    assert_eq!(ask("mission_juno", Some("/home/person/project")), "ask");
-    assert_eq!(ask("mission_wren", Some("/home/person/other")), "ask");
+    assert_eq!(ask("mission_wren", Some(SAVED_FOLDER)), "allow");
+    assert_eq!(ask("mission_juno", Some(SAVED_FOLDER)), "ask");
+    assert_eq!(ask("mission_wren", Some(OTHER_FOLDER)), "ask");
     assert_eq!(ask("mission_wren", None), "ask");
 }
 
@@ -443,7 +453,7 @@ fn is_the_exact_command_the_exact_file_inside_the_folder_or_the_one_connector_to
     // Through the card's "Yes, and don't ask again": the exact command, scoped to its teammate and folder.
     let h = host();
     let raised = h.ch.clone();
-    let card = request("mission_wren", "codex", Kind::Command, "Run a command", "git  status", Some("/home/person/project"));
+    let card = request("mission_wren", "codex", Kind::Command, "Run a command", "git  status", Some(SAVED_FOLDER));
     let id = card.approval_id.clone();
     let asking = std::thread::spawn(move || raised.ask_by(card, &|| false));
     let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
@@ -463,7 +473,7 @@ fn is_the_exact_command_the_exact_file_inside_the_folder_or_the_one_connector_to
     assert_eq!(saved.len(), 1);
     assert_eq!(
         (&saved[0].effect, &saved[0].kind, saved[0].pattern.as_str(), saved[0].teammate_id.as_deref(), saved[0].folder.as_deref()),
-        (&RuleEffect::Allow, &RuleKind::Command, "git status", Some("tm_wren"), Some("/home/person/project"))
+        (&RuleEffect::Allow, &RuleKind::Command, "git status", Some("tm_wren"), Some(SAVED_FOLDER))
     );
 }
 
@@ -484,12 +494,12 @@ fn a_saved_candidate_allows_exactly_what_it_was_made_from_and_no_more() {
     let h = host();
     let draft = rule_candidate_of(
         &RuledAction::Command { command: "git status".into() },
-        &RuleContext { teammate_id: Some("tm_wren".into()), folder: Some("/home/person/project".into()) },
+        &RuleContext { teammate_id: Some("tm_wren".into()), folder: Some(SAVED_FOLDER.into()) },
     )
     .unwrap();
     crate::approval_rule_store::add(&h.store, draft).unwrap();
     let ask = |command: &str| {
-        decided(&h, request("mission_wren", "codex", Kind::Command, "Run a command", command, Some("/home/person/project"))).0
+        decided(&h, request("mission_wren", "codex", Kind::Command, "Run a command", command, Some(SAVED_FOLDER))).0
     };
     assert_eq!(ask("git status"), "allow");
     assert_eq!(ask("git status --short"), "ask");
@@ -580,7 +590,7 @@ fn refuses_a_rule_for_such_a_command_with_the_cards_own_sentence_and_none_for_an
         .starts_with("Not saved as a rule"));
     // Through the card: saving the rule is refused with that sentence, and nothing is saved.
     let h = host();
-    let card = request("mission_wren", "codex", Kind::Command, "Run a command", taskkill, Some("/home/person/project"));
+    let card = request("mission_wren", "codex", Kind::Command, "Run a command", taskkill, Some(SAVED_FOLDER));
     let id = card.approval_id.clone();
     let raised = h.ch.clone();
     let asking = std::thread::spawn(move || raised.ask_by(card, &|| false));
