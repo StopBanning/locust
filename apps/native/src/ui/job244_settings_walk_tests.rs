@@ -580,8 +580,11 @@ fn job247_a_held_focus_read_rebases_queued_local_choices_without_erasing_them(){
 
 #[test]
 fn job247_a_focus_taken_after_the_account_chip_press_waits_for_its_own_receipt(){
-    use locust_core::agent_accounts::{Account,AccountState,Agent};
+    use locust_core::agent_accounts::{Account,AccountState,Agent,Accounts,Cancel};
     let p=Profile::new();
+    let _accounts=crate::agent_accounts_card::test_guard();
+    crate::agent_accounts_card::use_accounts(Accounts::new(&p.root.join("accounts"),
+        std::sync::Arc::new(|_,_,_,_|Ok(Box::new(||{}) as Cancel)),Box::new(||None),Box::new(|_,_|false)));
     let mut rt=window(&p,SettingsPageId::Runtimes);
     // The ordinary added-account card, with a stand-in ready account;
     // this preference does not start an agent or sign in.

@@ -407,6 +407,27 @@ fn keep_focus_stamp(s:&mut State, snapshot:FocusSnapshot){
         if let Some(store)=&s.data{s.settings_panel.io.focus_stamp=Some((store.root().to_owned(),snapshot.stamp));}
     }else{s.settings_panel.io.focus_stamp=None;}
 }
+// A receipt of our own preceding focus is not a newer local choice.
+// Advance only the waiting read fields which still observed the values
+// this receipt replaced. Do not touch its local generations/revision,
+// nor a value that was already different when the next focus was asked.
+fn rebase_following_focus(s:&mut State,before:&Value,people_before:&Value){
+    let root=s.data.as_ref().map(|store|store.root().to_path_buf());
+    let after=focus_values(&s.settings_panel.settings,&s.people_panel.team["settings"]);
+    let people_after=focus_people(s);
+    for job in &mut s.settings_panel.io.queued{
+        if job.root()!=root.as_deref(){continue;}
+        if let Work::Focus{seen,people,..}=&mut job.work{
+            for (held,old,new) in [(seen,before,&after),(people,people_before,&people_after)]{
+                if let Some(fields)=held.as_object_mut(){
+                    for (key,value) in fields{
+                        if *value==old[key] {*value=new[key].clone();}
+                    }
+                }
+            }
+        }
+    }
+}
 fn apply_focus(s:&mut State,work:&Work,snapshot:FocusSnapshot){
     let Work::Focus{seen,people,revision,local,..}=work else{return};
     // A newer browser receipt is already authoritative for the whole
@@ -438,6 +459,7 @@ fn apply_focus(s:&mut State,work:&Work,snapshot:FocusSnapshot){
         }
     }
     crate::people_panel::focus_settings_changed(s,&people_patch);
+    rebase_following_focus(s,&current,&current_people);
     keep_focus_stamp(s,snapshot);
 }
 
