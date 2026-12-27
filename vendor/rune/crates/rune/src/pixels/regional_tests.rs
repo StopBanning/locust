@@ -120,12 +120,17 @@ fn job244_regional_planner_handles_ties_gaps_overflow_invalidation_and_unknown()
     for x in 0..65 { page.record_upload([x,5,1,4]); }
     page.record_upload([100,2,1,1]);
     assert!(matches!(page.take_upload(true), Some(ImageUpload::Rows([0,2,1024,7]))));
-    page.record_upload([10,4,10,11]);
+    // A narrow full-height patch cannot certify the entire invalidated texture.
+    page.record_upload([10,0,10,1024]);
     page.invalidate_upload();
     page.record_upload([11,6,10,11]);
     assert!(matches!(page.take_upload(true), Some(ImageUpload::Rows([0,0,1024,1024]))));
     page.record_upload([11,6,10,11]);
     assert!(matches!(page.take_upload(false), Some(ImageUpload::Rows([0,6,1024,11]))));
+    let mut off = ImagePage::new(10,10,false);
+    off.record_upload([11,6,10,11]);
+    assert!(off.regions.is_none(), "the disabled atlas makes no regional receipt");
+    assert!(matches!(off.take_upload(false), Some(ImageUpload::Rows([0,6,1024,11]))));
 }
 
 #[test]
