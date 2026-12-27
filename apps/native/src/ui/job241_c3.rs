@@ -214,10 +214,9 @@ fn task20_two_mounted_windows_start_hold_and_stop_only_their_own_turn(){
     // turn deliberately does not wait for that gate (people.rs:1101–1157).
     // Prove the mount's old ready predicate before that later write, then
     // release the actual writer; no time-based assumption about repair.
-    let owner_gate=std::fs::OpenOptions::new().read(true).write(true).create(true)
-        .truncate(false).open(p.1.root().join("teammates.json.lock")).unwrap();
-    // Let go by name below, before the file closes.
-    assert!(owner_gate.try_lock().is_ok(), "nobody else holds it yet");
+    // The product's actual file gate also unlocks explicitly on unwind.
+    // A fork still holding this file cannot prolong a failed witness.
+    let owner_gate=locust_core::people::hold_writes_for(&p.1).unwrap();
     start_from_composer(&mut a,false,"Synthetic prompt");
     pump(&mut a,"window one's held run",|rt|crate::can_stop(&rt.state)&&rt.state.ledger.as_ref().is_some_and(|p|p.snapshot.running&&!p.snapshot.tip.is_empty()));
     let first=mission(&a);assert!(record(&p,&first).contains("Synthetic prompt"));

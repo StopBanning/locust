@@ -175,3 +175,265 @@ fn job244_b_settings_local_preferences_survive_categories_and_reopen(){
     assert!(pane_has(&fresh,PLANS_OFF)&&pane_has(&fresh,AUTO_ON)&&pane_has(&fresh,OWN_SKILLS_ON));
     assert!(!brief().contains("KEEP A TODO LIST"));
 }
+
+// Electron CheckAfterEditsRow on Screens.tsx:2185–2194: the editor saves
+// the folder's command and its optional fix limit. A fresh native window
+// must read the saved entry, while the next real turn reads the same key.
+#[test]
+fn job246_project_check_and_fix_receipt_reopen_and_reach_the_turn_reader(){
+    let p=Profile::new();
+    let ws=workspace_settings::workspace_id_for(&p.root.join("work"));
+    let other=p.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let other_ws=workspace_settings::workspace_id_for(&other);
+    workspace_settings::write_settings(&p.store,&serde_json::json!({
+        "checkCommands":{(other_ws.clone()):"make check"},"checkFixes":{(other_ws.clone()):1},
+        "memoryMode":"off","replySize":"large"
+    })).unwrap();
+    let mut rt=window(&p,SettingsPageId::Workspace);
+    // The actual input's paste and actual Save, not direct draft assignment.
+    press(&mut rt,"settings-check-command");
+    rt.paste("cargo test");
+    settle(&mut rt);
+    press(&mut rt,"settings-check-save");
+    assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)).as_deref(),Some("cargo test"));
+    press(&mut rt,"settings-check-fix-on");
+    press(&mut rt,"settings-check-fix-3");
+    assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&ws)),Some(3));
+    assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&other_ws)).as_deref(),Some("make check"));
+    assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&other_ws)),Some(1));
+    drop(rt);
+    let mut fresh=window(&p,SettingsPageId::Workspace);
+    // The ordinary ordered Settings read fills the editor from disk.
+    fresh.update(|s,_|settings_io::reload(s));
+    finish_io_test(&mut fresh.state);fresh.invalidate();settle(&mut fresh);
+    assert!(!node(&fresh,"settings-check-save").focusable,"the kept command is already in the fresh editor");
+    assert_eq!(node(&fresh,"settings-check-fix-3").label.as_deref(),Some("3 fixes, chosen"));
+    fn field<'a>(tree:&'a serde_json::Value)->Option<&'a serde_json::Value>{
+        if tree["key"]=="settings-check-command"{return Some(tree)}
+        tree["children"].as_array()?.iter().find_map(field)
+    }
+    assert_eq!(field(&fresh.accessibility_json()).unwrap()["value"],"cargo test");
+    press(&mut fresh,"settings-check-fix-off");
+    assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&ws)),None);
+    assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&other_ws)),Some(1));
+    let saved=workspace_settings::load(&p.store).unwrap();
+    assert_eq!(saved.memory_mode,"off");assert_eq!(saved.reply_size,"large");
+}
+
+// A hand-edited older settings bag and another window's more recent write
+// must survive a stale window's one-field preference press. The parser
+// defaults malformed values, not the whole bag. Electron teammate-store.ts
+// parsedSettings/writeSettings is the matching persisted authority.
+#[test]
+fn job246_an_older_hand_edited_profile_and_a_second_window_keep_unrelated_choices(){
+    let p=Profile::new();
+    let mut team=locust_core::people::team(&p.store).unwrap();
+    team["settings"]=serde_json::json!({
+        "relay":false,"relayHopCap":99,"keepATodoList":false,"replySize":"made-up-size",
+        "memoryMode":"off","codeFont":"paper","futurePreference":{"kept":17}
+    });
+    p.store.save_json("teammates.json",&team).unwrap();
+    let mut stale=window(&p,SettingsPageId::Teammates);
+    assert!(pane_has(&stale,PLANS_OFF));
+    page(&mut stale,"appearance");chosen(&stale,"settings-reply-size-standard");chosen(&stale,"settings-code-font-paper");
+    page(&mut stale,"teammates");
+    let mut other=window(&p,SettingsPageId::Memory);
+    chosen(&other,"settings-memory-mode-off");
+    press(&mut other,"settings-memory-mode-ask");
+    assert_eq!(workspace_settings::load(&p.store).unwrap().memory_mode,"ask");
+    drop(other);
+    // This is still the first window's old printed choice. Its press may
+    // not copy back Off from the first read and lose the second window's Ask.
+    press(&mut stale,"settings-plans");
+    assert!(pane_has(&stale,PLANS_ON));
+    let saved=workspace_settings::load(&p.store).unwrap();
+    assert_eq!(saved.memory_mode,"ask");assert!(saved.keep_a_todo_list);
+    assert!(!saved.relay);assert_eq!(saved.reply_size,"standard");assert_eq!(saved.code_font,"paper");
+    assert_eq!(locust_core::people::team(&p.store).unwrap()["settings"]["futurePreference"]["kept"],17);
+    drop(stale);
+    let mut fresh=window(&p,SettingsPageId::Memory);
+    chosen(&fresh,"settings-memory-mode-ask");
+    page(&mut fresh,"appearance");chosen(&fresh,"settings-reply-size-standard");chosen(&fresh,"settings-code-font-paper");
+    page(&mut fresh,"teammates");assert!(pane_has(&fresh,PLANS_ON));
+    let brief=locust_core::people::turn_brief(&p.store,"tm_settings",&p.root.join("work"),"Read the sample.",None,Some("codex"),&[],0).unwrap().0;
+    assert!(brief.contains("KEEP A TODO LIST"));
+}
+
+// A damaged per-folder settings map is not permission to replace it with
+// the newly typed command. Keep both the person's draft and other choices.
+#[test]
+fn job246_a_damaged_check_map_refuses_save_without_losing_the_draft_or_other_preferences(){
+    let p=Profile::new();
+    let mut team=locust_core::people::team(&p.store).unwrap();
+    team["settings"]=serde_json::json!({"checkCommands":"not a map","memoryMode":"off","replySize":"largest"});
+    p.store.save_json("teammates.json",&team).unwrap();
+    let mut rt=window(&p,SettingsPageId::Workspace);
+    press(&mut rt,"settings-check-command");
+    rt.paste("cargo test");
+    settle(&mut rt);
+    press(&mut rt,"settings-check-save");
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("The folder’s check settings could not be read.")));
+    assert!(node(&rt,"settings-check-save").focusable,"the typed but unsaved command stays available");
+    let saved=locust_core::people::team(&p.store).unwrap();
+    assert_eq!(saved["settings"]["checkCommands"],"not a map");
+    assert_eq!(saved["settings"]["memoryMode"],"off");
+    assert_eq!(saved["settings"]["replySize"],"largest");
+    let ws=workspace_settings::workspace_id_for(&p.root.join("work"));
+    assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)),None);
+}
+
+// The two Startup switches deliberately differ on failure. Electron
+// App.tsx:9754–9756 reverses a refused background write, while
+// main/index.ts:3215–3224 retains Stay awake for this run only.
+#[test]
+fn job246_startup_refused_background_and_session_awake_have_different_receipts(){
+    use locust_core::keep_awake;
+    let p=Profile::new();
+    let background=p.store.root().join(keep_awake::BACKGROUND_FILE);
+    let awake=p.store.root().join(keep_awake::AWAKE_FILE);
+    // Directories at the receipt names deterministically refuse rename,
+    // even under a privileged test runner; no real OS setting is touched.
+    std::fs::create_dir_all(&background).unwrap();
+    std::fs::create_dir_all(&awake).unwrap();
+    let mut rt=window(&p,SettingsPageId::App);
+    press(&mut rt,"settings-keep-running");
+    fn checked(tree:&serde_json::Value,key:&str)->Option<bool>{
+        if tree["key"]==key{
+            return Some(tree["states"].as_array().is_some_and(|states|states.iter().any(|state|state=="checked")))
+        }
+        tree["children"].as_array()?.iter().find_map(|child|checked(child,key))
+    }
+    assert_eq!(checked(&rt.accessibility_json(),"settings-keep-running"),Some(false));
+    assert!(!keep_awake::read_keep_running(&background));
+    press(&mut rt,"settings-stay-awake");
+    assert_eq!(checked(&rt.accessibility_json(),"settings-stay-awake"),Some(true));
+    assert!(pane_has(&rt,crate::quit_guard_dialog::STAY_AWAKE_LEAVES));
+    assert!(!keep_awake::read_stay_awake(&awake));
+    drop(rt);
+    std::fs::remove_dir(&background).unwrap();
+    std::fs::remove_dir(&awake).unwrap();
+    let mut fresh=window(&p,SettingsPageId::App);
+    fresh.update(|s,_|settings_io::reload(s));
+    finish_io_test(&mut fresh.state);fresh.invalidate();settle(&mut fresh);
+    assert_eq!(checked(&fresh.accessibility_json(),"settings-keep-running"),Some(false));
+    assert_eq!(checked(&fresh.accessibility_json(),"settings-stay-awake"),Some(false));
+    press(&mut fresh,"settings-keep-running");
+    press(&mut fresh,"settings-stay-awake");
+    assert!(keep_awake::read_keep_running(&background));
+    assert!(keep_awake::read_stay_awake(&awake));
+    drop(fresh);
+    let mut again=window(&p,SettingsPageId::App);
+    again.update(|s,_|settings_io::reload(s));
+    finish_io_test(&mut again.state);again.invalidate();settle(&mut again);
+    assert_eq!(checked(&again.accessibility_json(),"settings-keep-running"),Some(true));
+    assert_eq!(checked(&again.accessibility_json(),"settings-stay-awake"),Some(true));
+    assert!(pane_has(&again,crate::quit_guard_dialog::STAY_AWAKE_LEAVES));
+}
+
+// App.tsx:1841–1861 reads workspace settings again when the app is looked at.
+// The existing native Settings read must land on both the chosen row and
+// the actual sidebar, not merely on a second Settings-only string.
+#[test]
+fn job246_another_windows_sidebar_choice_lands_in_the_open_window(){
+    let p=Profile::new();
+    workspace_settings::write_settings(&p.store,&serde_json::json!({"layout":"wide","memoryMode":"off"})).unwrap();
+    let mut rt=window(&p,SettingsPageId::Appearance);
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none());
+    let mut another=window(&p,SettingsPageId::Appearance);
+    press(&mut another,"settings-sidebar-compact");
+    chosen(&another,"settings-sidebar-compact");
+    assert!(another.find("rail").is_some()&&another.find("sidebar").is_none());
+    assert_eq!(workspace_settings::load(&p.store).unwrap().layout,"compact");
+    drop(another);
+    // The ordered read is the real worker used when Settings opens.
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.before_io=Some(std::sync::Arc::new(move|write|{
+        assert!(!write);
+        let _=entered.send(());
+        let _=held.lock().unwrap().recv();
+    }));
+    rt.update(|s,_|settings_io::reload(s));
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.invalidate();settle(&mut rt);
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none(),"held read keeps last known sidebar");
+    release.send(()).unwrap();
+    finish_io_test(&mut rt.state);rt.invalidate();settle(&mut rt);
+    chosen(&rt,"settings-sidebar-compact");
+    assert!(rt.find("rail").is_some()&&rt.find("sidebar").is_none(),"the real window uses the accepted layout");
+    assert_eq!(workspace_settings::load(&p.store).unwrap().memory_mode,"off");
+}
+
+// Electron App.tsx:1764–1780 only updates the saved check command/fix
+// limit from its own receipt. The native synchronous project writer
+// may answer while another field's ordered settings worker is held.
+fn held_plans_during_project_edit(fixes:bool){
+    let p=Profile::new();
+    let ws=workspace_settings::workspace_id_for(&p.root.join("work"));
+    workspace_settings::write_settings(&p.store,&serde_json::json!({
+        "keepATodoList":false,"checkCommands":{(ws.clone()):"npm test"}
+    })).unwrap();
+    let mut rt=window(&p,SettingsPageId::Teammates);
+    assert!(pane_has(&rt,PLANS_OFF));
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let held=std::sync::Mutex::new(held);
+    let first=std::sync::atomic::AtomicBool::new(true);
+    rt.state.settings_panel.io.before_io=Some(std::sync::Arc::new(move|write|{
+        if write&&first.swap(false,Ordering::SeqCst){
+            let _=entered.send(());
+            // A panic in the witness drops the release sender too.
+            let _=held.lock().unwrap().recv();
+        }
+    }));
+    // The existing press helper deliberately waits for the whole write;
+    // here a real click must leave that write held until both pages draw.
+    let click=|rt:&mut Runtime<State>,key:&str|{
+        settle(rt);
+        let (x,y)=rt.find(key).unwrap_or_else(||panic!("not drawn: {key}"));
+        rt.pointer_down(x,y);rt.pointer_up(x,y);settle(rt);
+    };
+    click(&mut rt,"settings-plans");
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert!(pane_has(&rt,PLANS_ON));
+    assert!(!workspace_settings::load(&p.store).unwrap().keep_a_todo_list);
+    click(&mut rt,"settings-nav-workspace");
+    if fixes{
+        // The project row reads the saved map, so the checkbox is
+        // available before the unrelated Plans request reaches disk.
+        click(&mut rt,"settings-check-fix-on");
+        assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&ws)),Some(2));
+    }else{
+        click(&mut rt,"settings-check-command");
+        rt.paste("cargo test");
+        settle(&mut rt);
+        click(&mut rt,"settings-check-save");
+        assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)).as_deref(),Some("cargo test"));
+    }
+    click(&mut rt,"settings-nav-teammates");
+    assert!(pane_has(&rt,PLANS_ON),"the actual Plans row must keep its pending choice across the other receipt");
+    assert!(!workspace_settings::load(&p.store).unwrap().keep_a_todo_list,"the held request has not written yet");
+    release.send(()).unwrap();
+    finish_io_test(&mut rt.state);rt.invalidate();settle(&mut rt);
+    assert!(pane_has(&rt,PLANS_ON));
+    assert!(workspace_settings::load(&p.store).unwrap().keep_a_todo_list);
+    if fixes{
+        assert_eq!(locust_core::edit_check::most_fixes_for(&p.store,Some(&ws)),Some(2));
+    }else{
+        assert_eq!(locust_core::edit_check::check_command_for(&p.store,Some(&ws)).as_deref(),Some("cargo test"));
+    }
+}
+
+#[test]
+fn job246_a_check_save_does_not_retract_the_held_plans_press(){
+    held_plans_during_project_edit(false);
+}
+
+#[test]
+fn job246_a_check_fix_receipt_does_not_retract_the_held_plans_press(){
+    held_plans_during_project_edit(true);
+}
