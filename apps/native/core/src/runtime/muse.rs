@@ -9,7 +9,7 @@ use std::{
     collections::VecDeque,
     io::{self, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -29,7 +29,7 @@ pub const MUSE_EFFORTS: &[&str] = &[
 ];
 
 pub struct Muse {
-    child: Child,
+    child: super::process::OwnedChild,
     control: Arc<Control>,
     /// Each line Muse Code printed, as text: the normalizer reads it, so one that is not JSON is a warning, not the end.
     lines: Receiver<io::Result<String>>,
@@ -159,8 +159,7 @@ impl Muse {
         let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
         let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         // spawn configured a piped stdout; no prior take occurs.
         let output = child
             .stdout
@@ -312,7 +311,7 @@ impl Runtime for Muse {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            self.control.force(self.child.id());
+            self.control.force(&self.child);
             self.queued.extend(self.normal.finish(true, self.exit_code));
             return Ok(self.queued.pop_front());
         }
@@ -352,7 +351,7 @@ impl Runtime for Muse {
         let now = Instant::now();
         self.stopping = Some(now);
         self.control.cancel_at(now + Duration::from_secs(5));
-        self.control.interrupt(self.child.id());
+        self.control.interrupt(&self.child);
         Ok(())
     }
 }

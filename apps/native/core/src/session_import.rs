@@ -1299,7 +1299,7 @@ const OPENCODE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 fn output_within(command: &mut Command, limit: std::time::Duration) -> Option<std::process::Output> {
     use std::process::Stdio;
     let child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped()).ok()?;
-    let pid = child.id();
+    let target=crate::runtime::process::signal(&child);
     let (done, said) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(child.wait_with_output());
@@ -1307,7 +1307,7 @@ fn output_within(command: &mut Command, limit: std::time::Duration) -> Option<st
     match said.recv_timeout(limit) {
         Ok(output) => output.ok(),
         Err(_) => {
-            crate::runtime::process::end_terminal_tree(pid);
+            target.terminal();
             None
         }
     }

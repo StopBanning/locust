@@ -16,7 +16,7 @@ use std::{
     collections::VecDeque,
     io::{self, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, LazyLock, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -360,7 +360,7 @@ enum HelperRecord {
 }
 
 pub struct Apple {
-    child: Child,
+    child: super::process::OwnedChild,
     control: Arc<Control>,
     lines: Receiver<io::Result<HelperRecord>>,
     normal: AppleNormalizer,
@@ -380,7 +380,7 @@ impl Apple {
         let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
         let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
-        control.watch(child.id());
+        control.watch(&child);
         let output = child.stdout.take().expect("spawn configured this pipe and it has not been taken");
         let (tx, lines) = mpsc::sync_channel(MAX_QUEUED_RECORDS);
         let reader_control = control.clone();
@@ -515,7 +515,7 @@ impl Runtime for Apple {
             return Ok(Some(e));
         }
         if self.stopping.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
-            self.control.force(self.child.id());
+            self.control.force(&self.child);
             self.finish();
             return Ok(self.queued.pop_front());
         }
@@ -546,7 +546,7 @@ impl Runtime for Apple {
             let now = Instant::now();
             self.stopping = Some(now);
             self.control.cancel_at(now + Duration::from_secs(5));
-            self.control.interrupt(self.child.id());
+            self.control.interrupt(&self.child);
         }
         Ok(())
     }

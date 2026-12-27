@@ -32,6 +32,8 @@ pub mod opencode_commands;
 #[cfg(test)]
 mod opencode_serve_queue_tests;
 pub mod process;
+#[cfg(windows)]
+mod process_windows;
 pub mod records;
 pub mod safety;
 pub mod version;

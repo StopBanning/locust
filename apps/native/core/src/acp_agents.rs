@@ -10,7 +10,7 @@ use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
@@ -381,14 +381,14 @@ enum LineEvent {
 }
 
 struct TestChildGuard {
-    child: Child,
+    child: crate::runtime::process::OwnedChild,
     cwd: PathBuf,
 }
 
 impl Drop for TestChildGuard {
     fn drop(&mut self) {
-        crate::runtime::process::kill(self.child.id());
-        crate::runtime::process::kill_reap(&mut self.child);
+        crate::runtime::process::signal(&self.child).group();
+        crate::runtime::process::kill_owned_reap(&mut self.child);
         let _ = std::fs::remove_dir_all(&self.cwd);
     }
 }
