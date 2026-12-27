@@ -1,0 +1,109 @@
+//! Job247 D: mount the existing real window fixtures. No hosts, providers, terminal children.
+use super::*;
+use rune::{Env, Key, Runtime};
+use std::collections::BTreeSet;
+
+const SCALES:[f32;5]=[1.,1.2,1.44,1.728,2.0736];
+
+#[inline(never)]
+fn seeded(name:&str)->State {
+    let mut s=State::default();
+    match name {
+        "activity"|"activity-light"=>{
+            crate::scenes::ledger_transcript_scene(&mut s);
+            s.inspector_open=true;
+            if name.ends_with("-light"){s.appearance=Some(false);}
+        },
+        _=>{
+            let (_,seed)=crate::SCENES.iter().find(|(scene,_)|*scene==name).unwrap();
+            seed(&mut s);
+        }
+    }
+    s.demo=true;s.browser.initialized=true;s.layout_pref="auto".into();
+    s
+}
+#[inline(never)]
+fn window(name:&str,zoom:f32)->Box<Runtime<State>>{
+    let dark=!name.ends_with("-light");
+    let mut rt=Box::new(Runtime::with_text(seeded(name),crate::view,(1120.,720.),Env::new(dark,1.),
+        rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES)));
+    rt.on_key=Some(crate::on_key);
+    rt.set_view_zoom(zoom);
+    rt.set_system_reduced_motion(true);
+    rt.set_full_keyboard_access(true);
+    land(&mut rt);
+    rt
+}
+fn land(rt:&mut Runtime<State>){for _ in 0..12{rt.frame(0.05);}}
+fn item(rt:&Runtime<State>,k:&str)->rune::ElementInfo {
+    rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(k)).unwrap_or_else(||panic!("missing {k}"))
+}
+fn encloses(a:[f32;4],b:[f32;4])->bool{
+    let d=0.6;
+    b[0]>=a[0]-d&&b[1]>=a[1]-d&&b[0]+b[2]<=a[0]+a[2]+d&&b[1]+b[3]<=a[1]+a[3]+d
+}
+fn intersects(a:[f32;4],b:[f32;4])->bool{
+    (a[0]+a[2]).min(b[0]+b[2])-a[0].max(b[0])>0.6 &&
+        (a[1]+a[3]).min(b[1]+b[3])-a[1].max(b[1])>0.6
+}
+fn inside(e:&rune::ElementInfo,p:&rune::ElementInfo)->bool{e.path.starts_with(&(p.path.clone()+"/"))}
+fn visible(e:&rune::ElementInfo)->bool{!e.exiting&&!e.inert&&e.opacity>0.01&&e.visible[2]>0.5&&e.visible[3]>0.5}
+fn picked(rt:&Runtime<State>,e:&rune::ElementInfo)->bool{
+    let [x,y,w,h]=e.visible;
+    let r=rt.logical_to_window([x+w/2.,y+h/2.,0.,0.]);
+    let (x,y)=rt.window_to_logical((r[0],r[1]));
+    rt.element_at(x,y).is_some_and(|p|p.path()==e.path||p.path().starts_with(&(e.path.clone()+"/")))
+}
+const SCENES_D:[&str;12]=["browser","browser-light","terminal","terminal-light","file-viewer","file-viewer-light",
+    "file-viewer-code","file-viewer-code-light","activity","activity-light","compare-two-answers","compare-two-answers-light"];
+const GROUPS:[&str;7]=["thread-header","composer-box","composer-footer","browser-head","browser-bar","terminal-panel","inspector-head"];
+const MEASURES:[&str;26]=["app-window","app-body","app-panes","conversation-column","thread-header","thread-header-actions",
+    "thread-header-who","thread-header-name","thread-header-route","messages","composer-column","composer-box","composer",
+    "composer-footer","mode-chip","folder-chip","model-chip","model-chip-name","composer-voice-send","browser-panel","browser-head",
+    "browser-bar","terminal-panel","file-reader","inspector-panel","compare-scroll"];
+
+#[test]
+#[ignore="Job247 D baseline/after complete geometry and focus census"]
+fn job247_d_sweep_panel_geometry_and_tab() {
+    let _families=rune::text::with_families("Figtree","Geist Mono");
+    for name in SCENES_D {
+       for zoom in SCALES {
+          if std::env::var("JOB247_D_SCENE").ok().is_some_and(|s|s!=name){continue;}
+          let mut rt=window(name,zoom);
+          assert_eq!(rt.window_viewport(),(1120.,720.));
+          let els=rt.elements();
+          for e in els.iter().filter(|e|!e.exiting&&e.key.as_deref().is_some_and(|k|MEASURES.contains(&k))){
+              eprintln!("JOB247_D_RECT {name} {zoom:.4} {} rect={:?} visible={:?}",e.key.as_deref().unwrap(),rt.logical_to_window(e.rect),rt.logical_to_window(e.visible));
+          }
+          for group in GROUPS {
+             let Some(p)=els.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(group))else{continue};
+             let controls:Vec<_>=els.iter().filter(|e|inside(e,p)&&visible(e)&&e.focusable&&matches!(e.role,"button"|"tab"|"textbox")).collect();
+             for e in &controls{
+                if !encloses(p.rect,e.rect)||!picked(&rt,e){
+                    eprintln!("JOB247_D_BAD_CONTROL {name} {zoom:.4} {group} {} contained={} picked={}",e.key.as_deref().unwrap_or(&e.path),encloses(p.rect,e.rect),picked(&rt,e));
+                }
+             }
+             for (i,a) in controls.iter().enumerate(){for b in &controls[i+1..]{
+                if !inside(a,b)&&!inside(b,a)&&intersects(a.visible,b.visible){
+                    eprintln!("JOB247_D_OVERLAP {name} {zoom:.4} {group} {} {}",a.key.as_deref().unwrap_or(&a.path),b.key.as_deref().unwrap_or(&b.path));
+                }
+             }}
+          }
+          let want:BTreeSet<_>=els.iter().filter(|e|visible(e)&&e.focusable&&matches!(e.role,"button"|"tab"|"textbox")
+               && GROUPS.iter().any(|key|els.iter().find(|p|p.key.as_deref()==Some(key)&&!p.exiting).is_some_and(|p|inside(e,p))))
+              .map(|e|e.path.clone()).collect();
+          let mut visited=BTreeSet::new();
+          let mut first=None;
+          for _ in 0..(els.iter().filter(|e|e.focusable&&!e.inert).count()+6).min(200){
+              rt.key(Key::Tab.into());rt.frame(0.);
+              if let Some(e)=rt.elements().into_iter().find(|e|e.focused&&!e.exiting){
+                  if first.as_ref()==Some(&e.path){break;}
+                  if first.is_none(){first=Some(e.path.clone());}
+                  visited.insert(e.path);
+              }
+          }
+          for path in want.difference(&visited){eprintln!("JOB247_D_TAB_MISS {name} {zoom:.4} {path}");}
+          eprintln!("JOB247_D_CASE {name} {zoom:.4} visible_controls={} visited={}",want.len(),want.intersection(&visited).count());
+       }
+    }
+}
