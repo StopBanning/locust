@@ -108,6 +108,19 @@ fn job245_b_zoom_bounds_half_steps_and_menu_callbacks_survive_restart() {
     near(rt.view_zoom(),1.2_f32.powf(0.5));
     for _ in 0..20 {rt.update(larger);}
     settle(&mut rt); near(rt.view_zoom(),5.0);
+    // Report the actual clipped controls at the maximum; never conflate the
+    // clamp and a usable 224x144 layout. The existing minimum workroom width
+    // is 380 logical points; only the real mounted rectangles can tell what
+    // remains accessible in this state.
+    assert_eq!(rt.window_viewport(),(1120.,720.));
+    for key in ["rail","composer","send","mode-chip","model-chip","plus"] {
+        let element=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key));
+        if let Some(e)=element {
+            let rect=rt.logical_to_window(e.rect);
+            let visible=rt.logical_to_window(e.visible);
+            eprintln!("job245 maximum zoom {key}: drawn {rect:?}, visible {visible:?}");
+        } else { eprintln!("job245 maximum zoom {key}: not drawn"); }
+    }
     rt.update(smaller); settle(&mut rt); near(rt.view_zoom(),5.0/1.2_f32.sqrt());
     for _ in 0..40 {rt.update(smaller);}
     settle(&mut rt); near(rt.view_zoom(),0.25);
@@ -123,6 +136,7 @@ fn job245_b_zoom_bounds_half_steps_and_menu_callbacks_survive_restart() {
     let mut fresh=window(&p);
     near(fresh.view_zoom(),expected);
     rt_reset(&mut fresh);
+    assert!(has(&fresh,"composer")&&has(&fresh,"rail"),"Actual Size makes the normal controls reachable again");
     crate::settings_panel::finish_io_test(&mut fresh.state);
     assert_eq!(workspace_settings::load_view_zoom(&p.store),0.);
 }

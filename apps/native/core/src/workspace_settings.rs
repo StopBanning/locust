@@ -1173,6 +1173,11 @@ mod tests {
         let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(value.get("nativeViewZoom").is_none());
         assert_eq!(value["theme"], "light");
+        let unreadable = b"not a JSON object";
+        std::fs::write(&path, unreadable).unwrap();
+        assert_eq!(load_view_zoom(&store), 0.0);
+        assert!(save_view_zoom(&store, 1.0).is_err(), "a damaged preference is not an empty file");
+        assert_eq!(std::fs::read(path).unwrap(), unreadable);
     }
 
     #[test]
