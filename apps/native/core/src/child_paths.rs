@@ -41,6 +41,30 @@ pub(crate) fn ordinary_windows(text:&str)->io::Result<String>{
     Ok(output)
 }
 
+// Both names must describe the same existing object. An uncreated suffix
+// may be walked back on both sides, but never on just one. Unreadable is
+// neither absent nor equivalent. The inspected names are not returned as
+// new path authority; only the original checked spelling's child form is.
+#[cfg(any(windows,test))]
+fn equivalent_ancestor(
+    mut original:&Path,mut candidate:&Path,
+    inspect:impl Fn(&Path)->io::Result<Option<PathBuf>>,
+)->io::Result<()>{
+    loop{
+        match(inspect(original)?,inspect(candidate)?){
+            (Some(a),Some(b))=>{
+                if a!=b{return Err(refused());}
+                return Ok(());
+            }
+            (None,None)=>{
+                original=original.parent().ok_or_else(refused)?;
+                candidate=candidate.parent().ok_or_else(refused)?;
+            }
+            _=>return Err(refused()),
+        }
+    }
+}
+
 /// For a child-program cwd or typed path argument only. On Unix unchanged.
 pub fn ordinary(path:&Path)->io::Result<PathBuf>{
     #[cfg(not(windows))]
@@ -54,20 +78,12 @@ pub fn ordinary(path:&Path)->io::Result<PathBuf>{
         // A worktree or bare repo may not exist yet. Walk both spellings
         // back together, accepting absence only when BOTH say NotFound.
         // Any other error is unknown, not permission to use another path.
-        let(mut a,mut b)=(path,&*candidate);
-        loop{
-            match(a.symlink_metadata(),b.symlink_metadata()){
-                (Ok(_),Ok(_))=>{
-                    if a.canonicalize()?!=b.canonicalize()?{return Err(refused());}
-                    return Ok(candidate);
-                }
-                (Err(x),Err(y)) if x.kind()==io::ErrorKind::NotFound&&y.kind()==io::ErrorKind::NotFound=>{
-                    a=a.parent().ok_or_else(refused)?;
-                    b=b.parent().ok_or_else(refused)?;
-                }
-                _=>return Err(refused()),
-            }
-        }
+        equivalent_ancestor(path,&candidate,|name|match name.symlink_metadata(){
+            Ok(_)=>name.canonicalize().map(Some),
+            Err(error) if error.kind()==io::ErrorKind::NotFound=>Ok(None),
+            Err(error)=>Err(error),
+        })?;
+        Ok(candidate)
     }
 }
 
@@ -96,6 +112,19 @@ mod tests{
         assert!(ordinary_windows(&format!(r"\\?\C:\{}","x".repeat(257))).is_err());
     }
 
+    #[test]
+    fn job250_child_path_refuses_unknown_or_different_ancestors_and_one_sided_absence(){
+        let a=Path::new("original/parent/new");
+        let b=Path::new("converted/parent/new");
+        let parents=|p:&Path|if p.ends_with("new"){Ok(None)}else{Ok(Some(PathBuf::from("same physical directory")))};
+        equivalent_ancestor(a,b,parents).unwrap();
+        let different=|p:&Path|if p.ends_with("new"){Ok(None)}else{Ok(Some(p.to_owned()))};
+        assert!(equivalent_ancestor(a,b,different).is_err());
+        let one_sided=|p:&Path|if p==a{Ok(None)}else{Ok(Some(PathBuf::from("same physical directory")))};
+        assert!(equivalent_ancestor(a,b,one_sided).is_err());
+        let unreadable=|p:&Path|if p==b{Err(io::Error::other("unknown directory"))}else{Ok(None)};
+        assert!(equivalent_ancestor(a,b,unreadable).is_err());
+    }
     #[test]
     fn job250_checked_child_path_runs_real_git_in_a_canonical_fixture_and_new_worktree(){
         use std::{fs,process::Command,sync::atomic::{AtomicU64,Ordering}};
