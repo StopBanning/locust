@@ -526,3 +526,46 @@ fn job246_update_second_process_cannot_download_over_a_held_stage(){
     assert_eq!(f.downloads.load(Ordering::Relaxed),1);
     assert_eq!(launch(&f.stage()),NEW);
 }
+
+#[test]
+fn job246_update_a_nonregular_stage_lock_refuses_without_download(){
+    use std::os::unix::ffi::OsStrExt;
+    let f=Fixture::new();
+    let lock=f.stage().with_extension("lock");
+    let name=std::ffi::CString::new(lock.as_os_str().as_bytes()).unwrap();
+    // A FIFO really opens read/write nonblocking (unlike a symlink, or a
+    // directory opened for writing). The regular-file test must reject it.
+    assert_eq!(unsafe{libc::mkfifo(name.as_ptr(),0o600)},0);
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    assert_eq!(check_direct(&mut updater).unwrap_err(),"The update folder could not be opened. Locust was not changed.");
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.downloads.load(Ordering::Relaxed),0);
+    assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+    assert_eq!(launch(&f.app()),OLD);
+}
+
+#[test]
+fn job246_update_swap_refuses_without_an_original_app_directory(){
+    let f=Fixture::new();
+    write_app(&f.stage(),NEW);
+    let script=f.root.join("swap.sh");
+    std::fs::write(&script,SWAP_SCRIPT).unwrap();
+    let args=vec!["999999".to_owned(),f.app().display().to_string(),f.stage().display().to_string()];
+    let backup=f.root.join("Locust.app.replaced");
+    std::fs::remove_dir_all(f.app()).unwrap();
+    // An unknown non-directory at the backup name is not evidence of an
+    // original app. A refused script must not remove it or open the new app.
+    std::fs::write(&backup,"made-up file at backup name").unwrap();
+    assert!(!run_script(&script,&args,&f.root).success());
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(),"made-up file at backup name");
+    assert_eq!(launch(&f.stage()),NEW);
+    assert!(!f.app().exists());
+    assert!(!f.root.join("opened").exists());
+    std::fs::remove_file(backup).unwrap();
+    // Nor is an unrelated regular file at APP a bundle that may be replaced.
+    std::fs::write(f.app(),"made-up original name collision").unwrap();
+    assert!(!run_script(&script,&args,&f.root).success());
+    assert_eq!(std::fs::read_to_string(f.app()).unwrap(),"made-up original name collision");
+    assert_eq!(launch(&f.stage()),NEW);
+    assert!(!f.root.join("opened").exists());
+}
