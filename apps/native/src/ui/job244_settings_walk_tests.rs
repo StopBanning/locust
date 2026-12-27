@@ -357,7 +357,7 @@ fn job246_another_windows_sidebar_choice_lands_in_the_open_window(){
         let _=held.lock().unwrap().recv();
     }));
     rt.update(|s,_|settings_io::reload(s));
-    seen.recv_timeout(locust_core::load_waits::UNDER_LOAD).unwrap();
+    seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     rt.invalidate();settle(&mut rt);
     chosen(&rt,"settings-sidebar-wide");
     assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none(),"held read keeps last known sidebar");
