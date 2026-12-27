@@ -431,3 +431,98 @@ fn job246_update_a_quiet_check_and_a_changed_ready_receipt_cannot_admit_install(
     assert!(worker.join().unwrap().error().is_some());
     assert_eq!(quits.load(Ordering::Relaxed),0);
 }
+
+// The actual filesystem can refuse the staged sibling lock before a single
+// byte is downloaded. A privileged test process may be able to write through
+// mode bits; in that case exercise the same refusal with a directory where
+// the regular lock file is expected rather than assert that chmod denied it.
+#[test]
+fn job246_update_read_only_app_folder_leaves_the_old_app_running() {
+    use std::os::unix::fs::PermissionsExt;
+    struct RestorePermissions(PathBuf,std::fs::Permissions);
+    impl Drop for RestorePermissions {
+        fn drop(&mut self){let _=std::fs::set_permissions(&self.0,self.1.clone());}
+    }
+    let f=Fixture::new();
+    let original=std::fs::metadata(&f.root).unwrap().permissions();
+    let permissions=RestorePermissions(f.root.clone(),original);
+    std::fs::set_permissions(&f.root,std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe=f.root.join("permission-probe");
+    let probe_result=std::fs::File::create(&probe);
+    let privileged=probe_result.is_ok();
+    if privileged {
+        drop(probe_result);
+        drop(permissions);
+        std::fs::remove_file(probe).unwrap();
+        std::fs::create_dir(f.stage().with_extension("lock")).unwrap();
+    } else {
+        assert_eq!(probe_result.unwrap_err().kind(),std::io::ErrorKind::PermissionDenied);
+        // Keep the guard alive through the updater's real lock-file open.
+        let mut updater=f.updater(OLD,"cache",false,full(false));
+        assert_eq!(check_direct(&mut updater).unwrap_err(),"The update folder could not be opened. Locust was not changed.");
+        updater.quit_and_install(Some(true),Some(true));
+        assert_eq!(f.downloads.load(Ordering::Relaxed),0);
+        assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+        assert_eq!(launch(&f.app()),OLD);
+        drop(permissions);
+        return;
+    }
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    assert_eq!(check_direct(&mut updater).unwrap_err(),"The update folder could not be opened. Locust was not changed.");
+    updater.quit_and_install(Some(true),Some(true));
+    assert_eq!(f.downloads.load(Ordering::Relaxed),0);
+    assert_eq!(f.swaps.load(Ordering::Relaxed),0);
+    assert_eq!(launch(&f.app()),OLD);
+}
+
+#[test]
+fn job246_update_stage_lease_child(){
+    let Some(stage)=std::env::var_os("LOCUST_JOB246_STAGE_LEASE_CHILD") else{return;};
+    // The lock path derives from the actual stage path, exactly as the live
+    // updater does. No feed, download or command is invoked by this child.
+    let f=Fixture::new();
+    let mut updater=f.updater(OLD,"child-cache",false,full(false));
+    updater.staged=PathBuf::from(stage);
+    updater.claim_stage().unwrap();
+    println!("UPDATE-STAGE-READY");
+    std::io::stdout().flush().unwrap();
+    let mut line=String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    drop(updater);
+}
+
+#[test]
+fn job246_update_second_process_cannot_download_over_a_held_stage(){
+    use std::io::BufRead;
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}
+    }
+    let f=Fixture::new();
+    let mut child=ChildGuard(std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact","mac_self_update::job246_tests::job246_update_stage_lease_child","--nocapture","--test-threads=1"])
+        .env("LOCUST_JOB246_STAGE_LEASE_CHILD",f.stage())
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap());
+    let output=child.0.stdout.take().unwrap();
+    let (ready,held)=mpsc::channel();
+    let reader=std::thread::spawn(move||{
+        for line in std::io::BufReader::new(output).lines(){
+            let Ok(line)=line else{break;};
+            // The single-thread harness can prefix the test name on this line.
+            if line.trim_end().ends_with("UPDATE-STAGE-READY"){let _=ready.send(());}
+        }
+    });
+    held.recv_timeout(Duration::from_secs(15)).unwrap();
+    let mut updater=f.updater(OLD,"cache",false,full(false));
+    let result=check_direct(&mut updater);
+    assert_eq!(launch(&f.app()),OLD);
+    assert!(result.unwrap_err().contains("Another Locust"));
+    assert_eq!(f.downloads.load(Ordering::Relaxed),0);
+    assert!(!f.stage().exists());
+    child.0.stdin.take().unwrap().write_all(b"release\n").unwrap();
+    assert!(child.0.wait().unwrap().success());
+    reader.join().unwrap();
+    check_direct(&mut updater).unwrap();
+    assert_eq!(f.downloads.load(Ordering::Relaxed),1);
+    assert_eq!(launch(&f.stage()),NEW);
+}
