@@ -508,6 +508,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 // An oversized clipboard file was handled even when not attached.
                 !files.is_empty()
             }));
+        // Composer.tsx:715–719: editing a recalled message leaves the history.
+        // Keep the ordinary typing path's certified memo edit unchanged while
+        // there is no recall; the callback observes actual edits (including
+        // paste/undo) only while the person is walking the history.
+        let field = if s.recall_at >= 0 {
+            field.on_input_change(|s: &mut State, _| s.recall_at = -1)
+        } else { field };
         let l = crate::look::controls::Look::of(p);
         let composer = apart(|| rune::auto_grow(
             field,
