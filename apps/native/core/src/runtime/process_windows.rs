@@ -261,4 +261,56 @@ mod tests{
             assert!(!marker.exists(),"a refused suspended runtime executed");
         }
     }
+    #[test]
+    fn job250_windows_owner_exit_closes_the_job_even_without_destructors(){
+        const CRASH:&str="LOCUST_JOB250_CRASH_OWNER";
+        const CRASH_TEST:&str="runtime::process_windows::tests::job250_windows_owner_exit_closes_the_job_even_without_destructors";
+        match std::env::var(CRASH).ok().as_deref(){
+            Some("linger")=>{std::thread::sleep(Duration::from_secs(120));return;}
+            Some("owner")=>{
+                let mut command=Command::new(std::env::current_exe().unwrap());
+                command.env(CRASH,"linger").args(["--exact",CRASH_TEST,"--nocapture"]);
+                let child=super::super::process::spawn(&mut command,Stdio::null(),Stdio::null()).unwrap();
+                println!("job250-owner-handle:{}",child.as_raw_handle() as usize);
+                std::io::stdout().flush().unwrap();
+                let mut line=String::new();
+                std::io::stdin().read_line(&mut line).unwrap();
+                // Exit without Rust Drop, as a killed engine would close all handles.
+                std::process::exit(0);
+            }
+            _=>{}
+        }
+        #[link(name="kernel32")]
+        unsafe extern "system"{
+            fn GetCurrentProcess()->Handle;
+            fn DuplicateHandle(source_process:Handle,source:Handle,dest_process:Handle,out:*mut Handle,
+                access:u32,inheritable:i32,options:u32)->i32;
+            fn WaitForSingleObject(handle:Handle,millis:u32)->u32;
+            fn TerminateProcess(process:Handle,exit:u32)->i32;
+        }
+        let mut command=Command::new(std::env::current_exe().unwrap());
+        command.env(CRASH,"owner").args(["--exact",CRASH_TEST,"--nocapture"]);
+        let mut owner=command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let rx=lines(owner.stdout.take().unwrap());
+        let until=Instant::now()+crate::load_waits::UNDER_LOAD;
+        let child=loop{
+            let line=rx.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap();
+            if let Some((_,tail))=line.split_once("job250-owner-handle:"){break tail.trim().parse::<usize>().unwrap() as Handle;}
+        };
+        let mut duplicated=std::ptr::null_mut();
+        // Duplicate the actual child handle from the still-live owning process,
+        // not a PID read or a handle value interpreted in our process.
+        ok(unsafe{DuplicateHandle(owner.as_raw_handle(),child,GetCurrentProcess(),&mut duplicated,0,0,2)}).unwrap();
+        let held=unsafe{OwnedHandle::from_raw_handle(duplicated)};
+        owner.stdin.take().unwrap().write_all(b"exit
+").unwrap();
+        assert!(owner.wait().unwrap().success());
+        let ended=unsafe{WaitForSingleObject(held.as_raw_handle(),3000)}==0;
+        if !ended{
+            // Mutation cleanup: terminate only our exact duplicated handle.
+            let _=unsafe{TerminateProcess(held.as_raw_handle(),1)};
+        }
+        assert!(ended,"closing the job must end the child even when user-space destructors did not run");
+    }
+
 }

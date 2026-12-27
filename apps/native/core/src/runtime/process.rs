@@ -201,12 +201,16 @@ impl Drop for Process {
 
 /// Kill the owned process group. ACP/OpenCode intentionally signal only the group.
 pub fn kill(pid: u32) {
+    #[cfg(not(unix))]
+    let _=pid;
     #[cfg(unix)]
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
 }
 pub fn kill_process(pid: u32) {
+    #[cfg(not(unix))]
+    let _=pid;
     // Read detached descendants before signaling the parent: once the parent exits, detached children are reparented.
     #[cfg(unix)]
     unsafe {
@@ -219,6 +223,8 @@ pub fn kill_process(pid: u32) {
     }
 }
 pub fn interrupt_process(pid: u32) {
+    #[cfg(not(unix))]
+    let _=pid;
     // Read detached descendants before signaling the parent: a CLI that obeys SIGINT exits at once, orphaning them.
     #[cfg(unix)]
     unsafe {
@@ -832,6 +838,7 @@ fn descendants_outside_group(snapshot: &str, root: u32) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(unix)]
 fn read_descendants_outside_group(root: u32) -> Vec<u32> {
     if root <= 1 {
         return Vec::new();

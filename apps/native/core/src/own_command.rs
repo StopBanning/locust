@@ -61,6 +61,7 @@ pub struct Running {
     pub stopped: bool,
     began: Instant,
     /// How a stop releases everything the command started (own-command-host.ts:75 `release`).
+    #[cfg(not(windows))]
     release: fn(u32) -> bool,
 }
 pub struct ResultRow {
@@ -84,6 +85,8 @@ impl Running {
     ) -> Result<Self, String> {
         validate(command, Some(folder))?;
         refusal()?;
+        #[cfg(windows)]
+        let _=release;
         let mut cmd = Command::new(crate::terminal::shell());
         cmd.args(["-l", "-c", command]).current_dir(folder);
         let mut child =
@@ -133,6 +136,7 @@ impl Running {
             reaped: false,
             stopped: false,
             began: Instant::now(),
+            #[cfg(not(windows))]
             release,
         })
     }
