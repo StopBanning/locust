@@ -86,14 +86,46 @@ pub struct WorktreeInfo {
     pub branch: String,
 }
 
+// std::fs::canonicalize on Windows returns a verbatim DOS or UNC name,
+// while git's porcelain normally spells the same name without that prefix.
+// Remove only those two proven spellings for git arguments/comparisons.
+// Keep the actual held PathBuf for filesystem access; device/volume names
+// are not aliases of arbitrary DOS paths.
+fn windows_git_spelling(text: &str) -> String {
+    let slashed = text.replace('\\', "/");
+    let Some(rest) = slashed.strip_prefix("//?/") else { return slashed; };
+    if rest.get(..4).is_some_and(|prefix|prefix.eq_ignore_ascii_case("UNC/")) {
+        return format!("//{}", &rest[4..]);
+    }
+    let bytes=rest.as_bytes();
+    if bytes.len()>=3 && bytes[0].is_ascii_alphabetic() && bytes[1]==b':' && bytes[2]==b'/' {
+        return rest.to_owned();
+    }
+    slashed
+}
+
+fn git_path_argument(path: &Path) -> String {
+    git_path_argument_for_platform(path, cfg!(windows))
+}
+
+fn git_path_argument_for_platform(path: &Path, windows: bool) -> String {
+    let text=path.to_string_lossy();
+    if windows { windows_git_spelling(&text) } else { text.into_owned() }
+}
+
 /// parseWorktreeList: only the trees Locust made under the folder, out of `git worktree list --porcelain`.
 pub fn parse_worktree_list(output: &str, root: &Path, directory: &str) -> Vec<WorktreeInfo> {
-    let base = root.join(directory).to_string_lossy().replace('\\', "/").to_lowercase();
+    parse_worktree_list_for_platform(output, root, directory, cfg!(windows))
+}
+
+fn parse_worktree_list_for_platform(output: &str, root: &Path, directory: &str, windows: bool) -> Vec<WorktreeInfo> {
+    let spelling = |text:&str| if windows { windows_git_spelling(text) } else {text.replace('\\', "/")};
+    let base = spelling(&root.join(directory).to_string_lossy()).to_lowercase();
     let mut out = Vec::new();
     let (mut path, mut branch): (Option<String>, Option<String>) = (None, None);
     let mut flush = |path: &mut Option<String>, branch: &mut Option<String>| {
         if let Some(p) = path.take() {
-            let normal = p.replace('\\', "/");
+            let normal = spelling(&p);
             if normal.to_lowercase().starts_with(&format!("{base}/")) {
                 let teammate_id = normal[base.len() + 1..].split('/').next().unwrap_or("").to_string();
                 if !teammate_id.is_empty() {
@@ -119,10 +151,14 @@ pub fn parse_worktree_list(output: &str, root: &Path, directory: &str) -> Vec<Wo
 
 /// recordedBranchOf: the branch git records for the tree at `path`, or "".
 pub fn recorded_branch_of(porcelain: &str, path: &Path) -> String {
+    recorded_branch_of_for_platform(porcelain, path, cfg!(windows))
+}
+
+fn recorded_branch_of_for_platform(porcelain: &str, path: &Path, windows: bool) -> String {
     // Electron worktrees.ts:62–71 compares resolved paths. Git can spell
-    // separators differently from the caller on Windows.
-    let path_key = |text: &str| if cfg!(windows) {
-        text.replace('\\', "/").to_lowercase()
+    // separators and verbatim DOS/UNC paths differently on Windows.
+    let path_key = |text: &str| if windows {
+        windows_git_spelling(text).to_lowercase()
     } else {
         text.to_lowercase()
     };
@@ -428,7 +464,11 @@ fn safe_teammate_directory(teammate_id: &str) -> Result<&str, String> {
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
-    let spell = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().replace('\\', "/").to_lowercase();
+    let spell = |p: &Path| {
+        let real=std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if cfg!(windows) { windows_git_spelling(&real.to_string_lossy()).to_lowercase() }
+        else {real.to_string_lossy().replace('\\', "/").to_lowercase()}
+    };
     spell(a) == spell(b)
 }
 
@@ -537,7 +577,7 @@ impl Manager {
         if !missing.trim().is_empty() {
             return Err("This teammate's own branch was left half-made, and Locust could not finish it. Remove it on the Worktrees screen and it will be made again.".into());
         }
-        self.git(&["worktree", "unlock", &path.to_string_lossy()], &self.root).map(|_| ())
+        self.git(&["worktree", "unlock", &git_path_argument(path)], &self.root).map(|_| ())
     }
 
     fn locked_initializing(admin: &Path) -> bool {
@@ -571,7 +611,7 @@ impl Manager {
             .unwrap_or_default();
         let branch = if checked_out.contains(&named) { distinct_branch_name_for(name, teammate_id) } else { named };
         let branch_exists = self.git(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")], &self.root).is_ok();
-        let path_text = path.to_string_lossy().into_owned();
+        let path_text = git_path_argument(&path);
         let args = worktree_add_args(&path_text, &branch, branch_exists, from.unwrap_or("HEAD"))?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         if let Err(error) = run_git_with(&self.git_program, &args, &self.root, self.checkout_timeout) {
@@ -611,7 +651,7 @@ impl Manager {
     pub fn remove(&self, teammate_id: &str, discard: Option<&[String]>) -> Result<(), String> {
         let path = self.tree_path(teammate_id)?;
         let changes = changed_paths_of(&self.git(&["status", "--porcelain", "--untracked-files=all"], &path)?);
-        let path_text = path.to_string_lossy().into_owned();
+        let path_text = git_path_argument(&path);
         if changes.is_empty() {
             return self.git(&["worktree", "remove", &path_text], &self.root).map(|_| ());
         }
