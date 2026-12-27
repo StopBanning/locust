@@ -245,8 +245,9 @@ mod tests {
         let huge = json!({"tool_name":"mcp__fixture__read","input":{"text":"x".repeat(FRAME)}});
         assert!(ask_with_token(&name, &token, &huge).is_err());
         assert!(ch.waiting().is_empty());
-        let raw = std::io::Cursor::new(vec![b'x'; FRAME+1]);
-        assert!(bounded_lines(raw).next().unwrap().is_err());
+        let mut raw = std::io::Cursor::new(vec![b'x'; FRAME*2]);
+        assert!(bounded_lines(&mut raw).next().unwrap().is_err());
+        assert_eq!(raw.position(), (FRAME+1) as u64, "the reader may not consume an unbounded line");
     }
 
     #[test]
@@ -311,6 +312,11 @@ mod tests {
         let wanted = call(name.clone(), token.clone());
         let _ = card(&ch);
         cancel.store(true, Ordering::Relaxed);
+        let end = Instant::now()+crate::load_waits::UNDER_LOAD;
+        while !wanted.is_finished() {
+            assert!(Instant::now()<end, "Stop did not withdraw the permission");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(wanted.join().unwrap()["behavior"], "deny");
         no_card(&ch);
         let config = PathBuf::from(bridge.config());
