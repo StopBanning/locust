@@ -233,6 +233,9 @@ pub struct ImagePage {
     pub dirty: Option<(u32, u32)>,
     // None means the row receipt has no complete regional proof (or the switch is off).
     regions: Option<Vec<[u32; 4]>>,
+    // Whether a complete upload has established that all CPU/GPU texels agree.
+    // A page may be replaced at the same index across CPU frames without a GPU look.
+    regional_base: bool,
     regional: bool,
     shelf_x: u32,
     shelf_y: u32,
@@ -338,6 +341,7 @@ impl ImageAtlas {
             page.shown = std::mem::take(&mut page.touched);
             if !self.slots.values().any(|slot| slot.page == i) {
                 (page.shelf_x, page.shelf_y, page.shelf_h) = (0, 0, 0);
+                if page.dirty.is_some() { page.regional_base = false; }
                 page.dirty = None;
                 page.regions = None;
                 if page.width > IMAGE_ATLAS_SIZE || page.height > IMAGE_ATLAS_SIZE {
@@ -382,14 +386,14 @@ impl ImagePage {
         let (width, height) = if w > IMAGE_ATLAS_SIZE || h > IMAGE_ATLAS_SIZE { (w, h) }
             else { (IMAGE_ATLAS_SIZE, IMAGE_ATLAS_SIZE) };
         Self { width, height, data: vec![0; width as usize * height as usize * 4],
-            dirty: None, regions: None, regional, shelf_x: 0, shelf_y: 0, shelf_h: 0, shown: false, touched: false }
+            dirty: None, regions: None, regional_base: false, regional, shelf_x: 0, shelf_y: 0, shelf_h: 0, shown: false, touched: false }
     }
 
     /// Rows remain the authoritative receipt. A bounded list is only supplementary evidence;
     /// a missing/incomplete list, invalidation or too many writes falls back to rows.
     fn record_upload(&mut self, rect: [u32; 4]) {
         let [_, y, _, h] = rect;
-        if self.regional {
+        if self.regional && self.regional_base {
             if self.dirty.is_none() { self.regions = Some(Vec::new()); }
             if let Some(regions) = &mut self.regions {
                 if !regions.contains(&rect) {
@@ -415,6 +419,12 @@ impl ImagePage {
         let rows = [0, y0, self.width, y1 - y0];
         let row_upload = ImageUpload::Rows(rows);
         if !regional || !self.regional { return Some(row_upload); }
+        if !self.regional_base {
+            // Match legacy rows until a full upload has established the baseline. In
+            // particular, a skipped presentation may have discarded other dirty rows.
+            self.regional_base = y0 == 0 && y1 == self.height;
+            return Some(row_upload);
+        }
         let Some(mut rects) = regions.filter(|r| !r.is_empty()) else { return Some(row_upload); };
         let min_x = rects.iter().map(|r| r[0]).min().unwrap();
         let min_y = rects.iter().map(|r| r[1]).min().unwrap();

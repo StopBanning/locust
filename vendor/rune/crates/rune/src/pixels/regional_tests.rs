@@ -92,6 +92,8 @@ fn job244_regional_dirty_mirrors_keep_whole_textures_identical() {
 #[test]
 fn job244_regional_planner_handles_ties_gaps_overflow_invalidation_and_unknown() {
     let mut page = ImagePage::new(10,10,true);
+    page.invalidate_upload();
+    assert!(matches!(page.take_upload(true), Some(ImageUpload::Rows([0,0,1024,1024]))));
     let mut check = |rects:&[[u32;4]], expected:Vec<[u32;4]>| {
         for &r in rects { page.record_upload(r); }
         let got = match page.take_upload(true).unwrap() {
@@ -159,4 +161,41 @@ fn job244_recycled_shelf_and_growing_page_keep_exact_pixels() {
     a.upload(&mut old,false,false); b.upload(&mut new,true,false);
     assert!(a.pages==b.pages);
     assert_eq!(new.pages.len(),2);
+}
+
+
+#[test]
+fn job244_a_cpu_frame_discarded_before_presentation_cannot_claim_a_regional_base() {
+    let mut old=ImageAtlas::with_regional(false);
+    let mut new=ImageAtlas::with_regional(true);
+    let (mut a,mut b)=(Mirror::default(),Mirror::default());
+    let full=Pixels::new();set(&full,1024,1024,1);
+    let moving=Pixels::new();set(&moving,512,512,2);
+    let far=Pixels::new();set(&far,1200,1,3);
+    let small=Pixels::new();set(&small,32,32,4);
+    for atlas in [&mut old,&mut new] {
+        atlas.place(&full,[1024.;2]);
+        assert_eq!(atlas.place(&moving,[512.;2]).unwrap().page,1);
+        atlas.place(&far,[1200.,1.]);
+        atlas.end_frame();
+    }
+    a.upload(&mut old,false,false);b.upload(&mut new,true,false);
+    // A first CPU frame copied an update but was never presented.
+    set(&moving,512,512,99);
+    for atlas in [&mut old,&mut new] {
+        atlas.place(&full,[1024.;2]);atlas.place(&moving,[512.;2]);atlas.place(&far,[1200.,1.]);
+        atlas.end_frame();
+    }
+    // The next CPU frame moves the only slot off page 1, so end_frame discards
+    // its pending row receipt. CPU bytes still contain that unsent picture.
+    set(&moving,1201,2,100);
+    for atlas in [&mut old,&mut new] {
+        atlas.place(&full,[1024.;2]);atlas.place(&moving,[1201.,2.]);atlas.place(&far,[1200.,1.]);
+        atlas.end_frame();
+        assert!(atlas.pages[1].dirty.is_none());
+        assert_eq!(atlas.place(&small,[32.;2]).unwrap().page,1);
+        atlas.end_frame();
+    }
+    a.upload(&mut old,false,false);b.upload(&mut new,true,false);
+    assert!(a.pages==b.pages,"only old full rows are safe without an established CPU/GPU base");
 }
