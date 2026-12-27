@@ -1,0 +1,31 @@
+# Weekly notes
+
+A short **review** of the *local* inventory.
+Use `report.json` as the input.
+
+## Steps
+
+1. Open the folder.
+2. Check the report.
+3. Save the changes.
+
+- [x] Gather files
+- [ ] Review names
+
+> Keep unfinished tasks in view.
+> Do not remove the original.
+
+| Item | Done |
+| --- | --- |
+| Draft | yes |
+| Review | no |
+
+See [the notes](./notes.md).
+
+```js
+const count = 2
+console.log(`Total: ${count}`)
+```
+
+---
+End of report.

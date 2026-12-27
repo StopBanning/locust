@@ -16,6 +16,9 @@ const EXAMPLES:&[(&str,&str)]=&[
     ("xychart","xychart-beta\n x-axis [A, B]\n bar [1, 2]"),
     ("sankey","sankey-beta\n Alpha,Beta,5"),
     ("block","block-beta\n columns 2\n Alpha Beta"),
+    ("packet","packet-beta\n0-7: \"Header\"\n+24: \"Data\""),
+    ("kanban","kanban\nTodo\n  Read files\nDone"),
+    ("treeView","treeView-beta\nsrc/\n  app.rs"),
     ("requirement","requirementDiagram\n requirement test {\n id: 1\n text: Hello\n risk: low\n verifymethod: test\n }"),
     ("c4","C4Context\n Person(user, \"User\")\n System(app, \"App\")\n Rel(user, app, \"Uses\")"),
 ];
@@ -81,7 +84,7 @@ fn job224_c_labels_are_actual_measured_text_with_escaped_words_and_ink(){
 #[test]
 fn job224_c_svg_refuses_unknown_huge_and_unbounded_scene(){
     let paint=DiagramStyle::neutral(true);
-    for source in ["","kanban\nTodo","flowchart TD\n"]{assert!(picture(source,&paint).is_none());}
+    for source in ["","architecture-beta\nservice todo(server)[Todo]","flowchart TD\n"]{assert!(picture(source,&paint).is_none());}
     assert!(picture(&format!("flowchart TD\nA[{}]","a".repeat(MAX_SOURCE)),&paint).is_none());
     let mut scene=crate::scene(EXAMPLES[0].1,&paint,None).unwrap();
     scene.size[0]=MAX_SIDE+1.0;

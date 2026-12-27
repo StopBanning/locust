@@ -1,0 +1,30 @@
+@echo off
+setlocal EnableDelayedExpansion
+rem Save a short local inventory.
+set "root=%~1"
+if "%root%"=="" set "root=."
+set "output=%~2"
+if "%output%"=="" set "output=report.txt"
+if not exist "%root%\." (
+  echo Folder not found
+  exit /b 1
+)
+set /a count=0
+(
+  echo Report
+  for %%f in ("%root%\*.txt") do (
+    if exist "%%f" (
+      echo %%~nxf
+      set /a count+=1
+    )
+  )
+  echo Files: !count!
+) > "%output%"
+if errorlevel 1 goto failed
+echo Saved %output%
+endlocal
+exit /b 0
+:failed
+echo Could not save the report
+endlocal
+exit /b 1

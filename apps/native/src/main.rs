@@ -4798,6 +4798,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
         .on_window_focus(|s: &mut State, focused: bool, _tx: &mut Tx| {
             s.window_focused = focused;
+            if !focused { terminal_panel::clear_active_announcement(s); }
             #[cfg(not(test))]
             if !s.demo && s.engine == Some(Kind::Native) {
                 locust_core::chat_host::window_away(!focused || !_tx.shown());
@@ -5440,6 +5441,8 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("composer-blocked-light", composer_blocked_light_scene),
     ("diagram", diagram_scene),
     ("diagram-light", diagram_light_scene),
+    ("diagram-kinds", diagram_kinds_scene),
+    ("diagram-kinds-light", diagram_kinds_light_scene),
     ("math", math_scene),
     ("math-light", math_light_scene),
     ("documents", documents_scene),

@@ -141,12 +141,44 @@ pub(crate) struct Built {
     pub(crate) reusable: bool,
     pub(crate) root: El,
     pub(crate) children: Rc<Shared>,
+    // Flattened ids of the independent direct children created by
+    // cached_prefix. They live and retire with their parent entry.
+    prefix_children: Vec<u64>,
+    #[cfg(any(test,feature="frame-profile"))]
+    pub(crate) prefix_child: bool,
 }
 
 static NEXT_BUILT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Built {
-    fn new(mut el: El, scale: f32) -> (Rc<Built>, Option<String>) {
+    fn new(el: El, scale: f32) -> (Rc<Built>, Option<String>) {
+        Self::build(el,scale,Vec::new(),false)
+    }
+
+    /// Make the original children independently reusable when the parent
+    /// will gain a fresh suffix. No new element, key or layout container.
+    fn prefix(mut el:El,scale:f32)->(Rc<Built>,Option<String>){
+        // The normal builder handles a root which was already retained or
+        // contains virtual rows. Do not split its ownership here.
+        if el.memo_children.is_some() || el.has_virtual ||
+            crate::input::key_diagnostics::memo_children_have_duplicates(&el,&el.children) {
+            return Self::new(el,scale);
+        }
+        let mut ids=Vec::new();
+        el.children=std::mem::take(&mut el.children).into_iter().map(|child|{
+            // An existing memo has its own owner. Ineligible children
+            // keep the exact ordinary flattening road.
+            if child.memo_built.is_some() || !el_flatten_reusable(&child) {return child;}
+            let (built,key)=Self::build(child,scale,Vec::new(),true);
+            if built.reusable {
+                ids.push(built.id);
+            }
+            built.placeholder(key)
+        }).collect();
+        Self::build(el,scale,ids,false)
+    }
+
+    fn build(mut el: El, scale: f32, prefix_children:Vec<u64>, _prefix_child:bool) -> (Rc<Built>, Option<String>) {
         let key = el.key.take();
         el.memo_built = None;
         let shared = if el.children.is_empty() && let Some(shared) = el.memo_children.take() {
@@ -165,7 +197,8 @@ impl Built {
         el.has_virtual = el.virtual_estimate.is_some();
         let reusable = shared.reusable && !shared.duplicate_keys && el_flatten_reusable(&el);
         let id = NEXT_BUILT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        (Rc::new(Built { id, reusable, root: el, children: shared }), key)
+        (Rc::new(Built { id, reusable, root: el, children: shared,prefix_children,
+            #[cfg(any(test,feature="frame-profile"))] prefix_child:_prefix_child }), key)
     }
 
     /// The root, with its children shared rather than copied.
@@ -289,7 +322,7 @@ impl MemoCache {
         let before = self.entries.len();
         self.entries.retain(|id, _| !(id.starts_with(prefix) || id.match_indices('/').any(|(i, _)| id[i + 1..].starts_with(prefix))));
         if self.entries.len() < before {
-            let live: crate::runtime::HashSet<u64> = self.entries.values().map(|e| e.built.id).collect();
+            let live: crate::runtime::HashSet<u64> = self.entries.values().flat_map(|e| std::iter::once(e.built.id).chain(e.built.prefix_children.iter().copied())).collect();
             self.flattened.retain(|id, _| live.contains(id));
         }
     }
@@ -302,7 +335,7 @@ impl MemoCache {
         let before = self.entries.len();
         self.entries.retain(|_, e| e.pass >= since);
         if self.entries.len() < before && !self.flattened.is_empty() {
-            let live: crate::runtime::HashSet<u64> = self.entries.values().map(|e| e.built.id).collect();
+            let live: crate::runtime::HashSet<u64> = self.entries.values().flat_map(|e| std::iter::once(e.built.id).chain(e.built.prefix_children.iter().copied())).collect();
             self.flattened.retain(|id, _| live.contains(id));
         }
     }
@@ -701,7 +734,47 @@ pub fn digest(input: &(impl Hash + ?Sized)) -> (u64, u64) {
 /// Caches a pure-data subtree by a 128-bit [`digest`] and its occurrence ordinal in the
 /// current view pass (or `virtual_rows` row), preserving `el.key` (`None` when unkeyed).
 #[doc(hidden)]
-pub fn cached((h1, h2): (u64, u64), build: impl FnOnce() -> El) -> El {
+pub fn cached(digest: (u64, u64), build: impl FnOnce() -> El) -> El {
+    cached_with_prefix(digest,false,build)
+}
+
+/// Retains a root and each eligible direct child independently. Appending
+/// ordinary new children to the returned root keeps the exact existing
+/// sibling seats, and permits the retained children to reuse their own
+/// flattened nodes. A caller proves the same version as for `cached`.
+#[doc(hidden)]
+pub fn cached_prefix(digest:(u64,u64),build:impl FnOnce()->El)->El {
+    cached_with_prefix(digest,true,build)
+}
+
+/// Actual flattened-node moves of independently retained prefix children,
+/// and old moved slots whose empty layouts did not need releasing.
+#[cfg(any(test,feature="frame-profile"))]
+#[derive(Clone,Copy,Debug,Default)]
+pub struct PrefixReuseStats {
+    pub moved_prefix_nodes:usize,
+    pub skipped_release_nodes:usize,
+}
+#[cfg(any(test,feature="frame-profile"))]
+thread_local! {
+    static PREFIX_REUSE_STATS:std::cell::Cell<PrefixReuseStats>=const{
+        std::cell::Cell::new(PrefixReuseStats{moved_prefix_nodes:0,skipped_release_nodes:0})
+    };
+}
+#[cfg(any(test,feature="frame-profile"))]
+pub(crate) fn note_prefix_move(len:usize){
+    PREFIX_REUSE_STATS.with(|c|{let mut stats=c.get();stats.moved_prefix_nodes+=len;c.set(stats);});
+}
+#[cfg(any(test,feature="frame-profile"))]
+pub(crate) fn note_release_skip(len:usize){
+    PREFIX_REUSE_STATS.with(|c|{let mut stats=c.get();stats.skipped_release_nodes+=len;c.set(stats);});
+}
+#[cfg(any(test,feature="frame-profile"))]
+pub fn take_prefix_reuse_stats()->PrefixReuseStats {
+    PREFIX_REUSE_STATS.with(|c|c.replace(PrefixReuseStats::default()))
+}
+
+fn cached_with_prefix((h1,h2):(u64,u64),prefix:bool,build:impl FnOnce()->El)->El {
     enum Step {
         Reuse(Rc<Built>, Option<String>),
         Build { id: Rc<str>, version: u64 },
@@ -715,7 +788,7 @@ pub fn cached((h1, h2): (u64, u64), build: impl FnOnce() -> El) -> El {
             .entry((s.virtual_row, h1, h2))
             .and_modify(|c| *c += 1)
             .or_insert(0);
-        let version = hash_of(&(h1, h2, s.env));
+        let version=if prefix {hash_of(&(h1,h2,s.env,true))}else{hash_of(&(h1,h2,s.env))};
         {
             use std::fmt::Write;
             s.cache.id_scratch.clear();
@@ -786,7 +859,7 @@ pub fn cached((h1, h2): (u64, u64), build: impl FnOnce() -> El) -> El {
         {
             s.cache.builds += 1;
         }
-        let (built, key) = Built::new(el, s.scale);
+        let (built,key)=if prefix{Built::prefix(el,s.scale)}else{Built::new(el,s.scale)};
         let el = built.placeholder(key.clone());
         let pass = s.cache.pass;
         let virtual_row = s.virtual_row;

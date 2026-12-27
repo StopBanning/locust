@@ -1,0 +1,30 @@
+-- Local report schema.
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    done BOOLEAN DEFAULT FALSE,
+    score REAL CHECK (score >= 0)
+);
+
+INSERT INTO tasks (id, title, done, score)
+VALUES (7, 'Café', FALSE, 1.5),
+       (8, 'Review', TRUE, 2.0);
+
+BEGIN TRANSACTION;
+UPDATE tasks
+SET done = TRUE
+WHERE id = 7;
+
+WITH pending AS (
+    SELECT id, title, score
+    FROM tasks
+    WHERE done = FALSE
+)
+SELECT title, COUNT(*) AS total
+FROM pending
+GROUP BY title
+ORDER BY total DESC;
+
+COMMIT;
+-- A report uses the exact task IDs.
+SELECT * FROM tasks WHERE title LIKE '%review%';

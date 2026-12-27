@@ -26,6 +26,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 fancy-regex = "0.14"
 portable-pty = "0.9"
 vt100 = "0.18"
+vte = { version = "0.15.0", default-features = false }
 sha2 = "0.10"
 hmac = "0.12"
 hkdf = "0.12"

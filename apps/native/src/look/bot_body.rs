@@ -380,8 +380,21 @@ pub fn paint_bot_body(pixels: &rune::Pixels, spec: &BotDrawSpec<'_>, scale: f32)
     pixels.set(frame.side, frame.side, frame.rgba);
 }
 
+/// How many still faces' pictures are kept.
+const STILL_LIMIT: usize = 64;
+
+/// The pictures by body, each with the moment it was last asked for, and the count those moments come from.
+type Still = (u64, std::collections::HashMap<BodyKey, (u64, rune::Pixels)>);
+static STILL: std::sync::OnceLock<std::sync::Mutex<Still>> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn kept_still_bodies() -> usize {
+    STILL.get().map_or(0, |kept| kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1.len())
+}
+
 /// A still face's lit body (`static_bot_shape`'s), drawn once per body, size and scale and then shared, so a view
-/// that is rebuilt hands the same picture back and nothing is uploaded again.
+/// that is rebuilt hands the same picture back and nothing is uploaded again. Past `STILL_LIMIT` the least recently
+/// used goes, alone: a face on screen is not painted and uploaded again because another one came.
 pub fn static_bot_body(
     shape: &str,
     hue: &str,
@@ -390,9 +403,6 @@ pub fn static_bot_body(
     light_theme: bool,
     scale: f32,
 ) -> rune::Pixels {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static STILL: OnceLock<Mutex<HashMap<BodyKey, rune::Pixels>>> = OnceLock::new();
     let snap = still_snapshot(false, plush);
     let spec = BotDrawSpec {
         shape,
@@ -405,19 +415,24 @@ pub fn static_bot_body(
         snap: &snap,
     };
     let (key, _) = body_key(&spec, scale);
-    let mut still = STILL
-        .get_or_init(|| Mutex::new(HashMap::new()))
+    let mut kept = STILL
+        .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(pixels) = still.get(&key) {
+    let (clock, still) = &mut *kept;
+    *clock += 1;
+    if let Some((used, pixels)) = still.get_mut(&key) {
+        *used = *clock;
         return pixels.clone();
     }
     let pixels = rune::Pixels::new();
     paint_bot_body(&pixels, &spec, scale);
-    if still.len() >= 64 {
-        still.clear();
+    if still.len() >= STILL_LIMIT
+        && let Some(oldest) = still.iter().min_by_key(|(_, (used, _))| *used).map(|(key, _)| key.clone())
+    {
+        still.remove(&oldest);
     }
-    still.insert(key, pixels.clone());
+    still.insert(key, (*clock, pixels.clone()));
     pixels
 }
 

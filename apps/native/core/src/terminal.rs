@@ -17,7 +17,7 @@ pub use terminal_protocol::{LiveParser, TerminalColors};
 #[path = "terminal_mouse.rs"]
 mod terminal_mouse;
 pub use terminal_mouse::{MouseAction,MouseEncoding,MouseEvent,MouseMode,MouseModifiers,MouseProtocol};
-use terminal_protocol::{InputPipe, Responses};
+use terminal_protocol::{InputPipe, Responses, Spoken};
 #[cfg(test)]
 use terminal_protocol::{test_protocol, MAX_PENDING_INPUT};
 #[cfg(test)]
@@ -35,6 +35,7 @@ pub struct Terminal {
     pub screen: Arc<Mutex<LiveParser>>,
     master: Box<dyn MasterPty + Send>,
     writer: InputPipe,
+    spoken: Arc<Mutex<Spoken>>,
     colors: Arc<Mutex<TerminalColors>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     eof: Arc<AtomicBool>,
@@ -76,7 +77,9 @@ impl Terminal {
         let writer=InputPipe::start(writer);
         let responses=Responses::new(writer.clone(),colors);
         let colors=responses.colors();
-        let screen=Arc::new(Mutex::new(LiveParser::new(responses)));
+        let parser = LiveParser::new(responses);
+        let spoken = parser.spoken();
+        let screen=Arc::new(Mutex::new(parser));
         let drawn = screen.clone();
         let eof = Arc::new(AtomicBool::new(false));
         let ended = eof.clone();
@@ -90,6 +93,7 @@ impl Terminal {
             screen,
             master: pair.master,
             writer,
+            spoken,
             colors,
             child,
             eof,
@@ -103,6 +107,12 @@ impl Terminal {
     pub fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
         if !self.live() { return Ok(()); }
         self.writer.input(bytes)
+    }
+    /// Keyboard/paste echo is expected, never itself announced. Mouse reports
+    /// continue through input(), without changing an announcement.
+    pub fn key_input(&mut self, bytes: &[u8], echo: &str) -> Result<(), String> {
+        if !self.live() { return Ok(()); }
+        terminal_protocol::send_key(&self.spoken, &self.writer, bytes, echo)
     }
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
         if !self.live() { return Ok(()); }

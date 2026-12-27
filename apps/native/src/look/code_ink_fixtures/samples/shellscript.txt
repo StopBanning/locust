@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Produce a report from an existing directory.
+root="${1:-.}"
+output="${2:-./report.txt}"
+if [[ ! -d "$root" ]]; then
+  printf 'Missing folder: %s\n' "$root" >&2
+  exit 1
+fi
+count=0
+scan() {
+  local path="$1"
+  while IFS= read -r name; do
+    case "$name" in
+      *.txt|*.md) printf '%s\n' "$name" ;;
+      *) continue ;;
+    esac
+    count=$((count + 1))
+  done < <(find "$path" -maxdepth 1 -type f)
+}
+{
+  printf 'Report for %s\n' "$root"
+  scan "$root"
+  printf 'Files: %d\n' "$count"
+} > "$output"
+if test -s "$output"; then
+  echo "Saved to $output"
+else
+  echo 'Nothing saved'
+fi

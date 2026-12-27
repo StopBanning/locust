@@ -1,0 +1,33 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+
+record Task(int Id, string Name, bool Done = false)
+{
+    public string Label => $"{Id}: {Name}";
+}
+
+class Report
+{
+    // Save unfinished rows.
+    static void Save(string path, IEnumerable<Task> rows)
+    {
+        var lines = rows.Where(row => !row.Done).Select(row => row.Label);
+        File.WriteAllLines(path, lines);
+    }
+
+    static void Main()
+    {
+        Task[] rows = { new(7, "Café"), new(8, "Review", true) };
+        try
+        {
+            Save("./report.txt", rows);
+            Console.WriteLine($"Saved {rows.Length} rows");
+        }
+        catch (IOException error)
+        {
+            Console.Error.WriteLine(error.Message);
+        }
+    }
+}

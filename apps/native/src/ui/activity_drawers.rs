@@ -996,6 +996,14 @@ fn shell_output_view(s: &State) -> ShellOutputView {
     }
 }
 
+#[cfg(test)]
+pub(super) fn job240_hold_shell_copy_for_guard(s:&mut State) {
+    let view=shell_output_view(s);
+    s.shell_output_copied.insert("synthetic-output".into(),ShellOutputCopy {
+        body:"made-up printed words".into(),view,token:std::rc::Rc::new(()),clock:ShellCopyClock::Asked,
+    });
+}
+
 pub(super) fn poll_shell_output_copies(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let before = s.shell_output_copied.len();
     if before == 0 { return false; }

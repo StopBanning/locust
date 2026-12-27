@@ -55,8 +55,8 @@ pub(crate) fn highlight_reply_code(
         if is(&["bash", "sh", "shell", "zsh", "console", "shellscript"]) {
             return rune_kit::syntax::shell_with_arguments(code);
         }
-        let highlighted = rune_kit::syntax::highlight(language, code);
         if is(&["json", "jsonc"]) {
+            let highlighted = rune_kit::syntax::highlight(language, code);
             // The Shiki JSON grammars make keys keywords, colon/comma punctuation, and
             // leave the enclosing braces/brackets in the code block's foreground.
             let mut tokens = Vec::with_capacity(highlighted.len());
@@ -76,8 +76,16 @@ pub(crate) fn highlight_reply_code(
             }
             return tokens;
         }
-        highlighted.to_vec()
+        crate::look::code_ink::reply_scopes(language, code)
     }
+}
+
+/// Shared by the thread and Compare. A closure's captured live state is
+/// not part of Rune's type-based highlighter identity unless named here.
+pub(crate) fn reply_highlighter(live: bool) -> rune_kit::syntax::Highlighter {
+    rune_kit::syntax::Highlighter::new(move |language, code| {
+        highlight_reply_code(live, language, code)
+    }).key(live)
 }
 
 /// A file's language from its name (`codeColors.ts` `languageOfPath`): `cart.py` -> `Some("py")`,
@@ -1854,7 +1862,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                 let _ = image.wait();
                 Some(image)
             })
-            .highlight(move |language, code| highlight_reply_code(live, language, code))
+            .highlighter(reply_highlighter(live))
             .diagram_frame({
                 let tabs = diagram_tabs.clone();
                 let side_key=side.map(|side|side.key_prefix());

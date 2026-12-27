@@ -1,0 +1,30 @@
+interface Task {
+  id: number
+  label: string
+  done?: boolean
+}
+type Change = Partial<Task>
+const sample: Task = { id: 7, label: "Café" }
+export function update(task: Task, patch: Change): Task {
+  // Preserve the task identifier.
+  return { ...task, ...patch, id: task.id }
+}
+async function load(url: URL): Promise<Task[]> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error("load failed")
+  return await response.json() as Task[]
+}
+class Queue<T> {
+  #items: T[] = []
+  push(item: T): void { this.#items.push(item) }
+  get count(): number { return this.#items.length }
+  *[Symbol.iterator](): IterableIterator<T> {
+    yield* this.#items
+  }
+}
+const queue = new Queue<Task>()
+queue.push(update(sample, { done: true }))
+const message = `Saved ${queue.count} task(s)`
+const matcher = /^task-(\d+)$/i
+const result = matcher.exec("task-7")?.[1] ?? "0"
+console.log(message, result)

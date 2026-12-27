@@ -377,7 +377,7 @@ fn live_plan_key(s: &State, live: &locust_core::thread_view::LiveLine) -> String
 }
 
 pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s: &State) -> El {
-    message_column_at(items,name,p,s,None)
+    message_column_at(items,name,p,s,None,None)
 }
 
 /// The mounted main column may skip its build only during a certified
@@ -386,9 +386,18 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
 pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,s:&State,width:f32)->El {
     let build=||message_column(items,name,p,s).max_w(width+48.0);
     let Some(pane)=s.ledger.as_ref() else {return build()};
+    // A known admitted flight has no unsent words and its exact ledger
+    // pane already holds the running turn. A provisional/foreign flight
+    // still cannot authorize reuse.
+    let known_running=pane.snapshot.running && pane.snapshot.live.is_some()
+        && !pane.snapshot.tip.is_empty() && pane.after_tip.is_none()
+        && s.opening_teammate.is_none()
+        && s.flight.as_ref().is_none_or(|flight|flight.teammate_id==pane.header.id
+            && flight.conversation_id==pane.conversation.conversation_id
+            && flight.message.is_none() && flight.after_tip.is_none());
     // Never retain a provisional prompt or borrowed fall-back slice.
     if !std::ptr::eq(items,pane.items.as_slice()) || pane.loading
-        || turn_running(s) || s.flight.is_some() || s.sending.is_pending()
+        || (s.flight.is_some()&&!known_running) || s.sending.is_pending()
         || !s.pending_approvals.is_empty() || s.copy_feedback.is_some()
         || !s.shell_output_copied.is_empty() || s.plan_peek_hover.is_some()
         || s.status_change.is_some() || s.selection_ask.is_some() || s.find_open
@@ -417,6 +426,16 @@ pub(super) fn message_column_mounted(items:&[ledger::Item],name:&str,p:&Palette,
         (width.to_bits(),p.dark,p.glass,s.layout_compact.get()),
         (&s.settings_panel.settings.reply_size,&s.settings_panel.settings.reply_font,
             &s.settings_panel.settings.code_font)));
+    // Running work never reuses the live tail. Only an already-known
+    // admitted running pane can attempt a complete, settled prefix.
+    // A changed event/clock/poll uses a new version, just as any unknown
+    // handler does; an ordinary certified draft key may keep it.
+    if turn_running(s) {
+        if known_running && !s.stopping.is_pending() && !s.stopping_receipt_pending {
+            return message_column_at(items,name,p,s,None,Some(version)).max_w(width+48.0);
+        }
+        return build();
+    }
     // This classification is about the exact ledger and input generation,
     // not the letters in the box. Avoid parsing every recorded patch and
     // Markdown fence again at each certified key.
@@ -499,10 +518,21 @@ fn static_recorded_tool(item:&ledger::Item,name:&str,status:ledger::Status,summa
             |r|r.kind==locust_core::steps_line::Kind::Shell)
 }
 pub(super) fn message_column_beside(s:&State,beside:&crate::beside::BesideState,owner:Option<&Teammate>,p:&Palette)->El{
-    message_column_at(&beside.items,owner.map_or("Conversation",|mate|mate.name.as_str()),p,s,Some((beside,owner)))
+    message_column_at(&beside.items,owner.map_or("Conversation",|mate|mate.name.as_str()),p,s,Some((beside,owner)),None)
 }
+/// Plain state at a logical turn boundary; never an element or callback.
+#[derive(Clone,Copy)]
+pub(super) struct ColumnBorder {
+    column_opened:bool,
+    time_marker_painted:bool,
+    user_index:usize,
+    memory_next:usize,
+    memory_current:Option<usize>,
+}
+pub(super) type PrefixDraw=(El,ColumnBorder,Option<El>,Option<El>);
+
 fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
-    side:Option<(&crate::beside::BesideState,Option<&Teammate>)>)->El{
+    side:Option<(&crate::beside::BesideState,Option<&Teammate>)>,prefix_version:Option<(u64,u64)>)->El{
     let middle=side.is_none();
     let snapshot=match side{Some((beside,_))=>beside.snapshot.as_ref(),None=>s.ledger.as_ref().map(|pane|&pane.snapshot)};
     let metas=match side{Some((beside,_))=>beside.metas.as_slice(),None=>snapshot.map_or(&[][..],|snap|snap.turn_metas.as_slice())};
@@ -528,7 +558,6 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     };
     // Whether anything is in the column above the first bubble, which then opens its turn the turn gap down.
     let mut column_opened = false;
-    let mut time_marker_painted = false;
     let refused_note = refused_by_mode(items, s).map(|(at, _)| at);
     // Thread.tsx:296, 584-589 `lastBusy`: only the newest busy note carries the press.
     let busy_note = s.ledger.as_ref().and_then(|pane| pane.snapshot.busy_note.as_deref())
@@ -602,7 +631,6 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 }
             })));
     }
-    let mut user_index = hidden_turns;
     let cloud_places = if middle{cloud_places(s)}else{CloudPlaces::default()};
     let cloud_readout = |ui: usize| {
         if !middle{return None;}
@@ -691,12 +719,14 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     // next bubble or the conversation's foot. A fix sent by Locust has its
     // own turn even though it does not increment the person's bubble index.
     let starts_turn = |item: &ledger::Item| matches!(item, ledger::Item::User(_) | ledger::Item::CheckFix { .. });
-    let mut memory_turns = metas.iter()
-        .skip(items[..first_item].iter().filter(|item| starts_turn(item)).count());
-    let mut memory_mission = None;
     let memory_receipt = |mission| if middle{crate::memory_card::view(s,mission,p)}else{None};
-    let mut stopped_receipt = None;
-    let mut historical_carry = None;
+    // The only facts the next range needs from the one before it. A
+    // deferred carry-on/Stop receipt is never allowed across the cut.
+    let initial=ColumnBorder{
+        column_opened,time_marker_painted:false,user_index:hidden_turns,
+        memory_next:items[..first_item].iter().filter(|item|starts_turn(item)).count(),
+        memory_current:None,
+    };
     // A turn's limit card is drawn above the turn's work (missionView.ts :3803-3836 pushes it before the steps lines at
     // :4071; `steps_fold::thread_pieces` puts it there): at the place of the piece that now follows it, not its own.
     let anchor = |piece: &locust_core::steps_fold::Piece| match piece {
@@ -722,10 +752,29 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     let order: Vec<usize> = (first_item..items.len()).filter(|i| !moved.contains(i))
         .flat_map(|i| limits_before.get(&i).into_iter().flatten().copied().chain(std::iter::once(i)))
         .collect();
-    for index in order {
+    // A User/CheckFix is a real ledger turn boundary. Keep the old
+    // unsplit traversal when reordered quota items cross that boundary
+    // or a pending visual receipt could travel across it.
+    let cut=order.iter().position(|&index|index>=last_turn_start)
+        .filter(|&cut|middle && cut>0 && order[..cut].iter().all(|&i|i<last_turn_start)
+            && order[cut..].iter().all(|&i|i>=last_turn_start)
+            && !items[first_item..last_turn_start].iter().any(|item|match item {
+                ledger::Item::CarryOn{..}=>true,
+                ledger::Item::Note{level,text}=>level.is_empty() && text=="Stopped",
+                _=>false,
+            }))
+        .unwrap_or(0);
+    #[cfg(test)]
+    let cut=if s.view_memo.column_cold.get(){0}else{cut};
+    let draw_rows=|mut messages:El, indices:&[usize], border:ColumnBorder, mut stopped_receipt:Option<El>,mut historical_carry:Option<El>| {
+        let ColumnBorder{mut column_opened,mut time_marker_painted,mut user_index,mut memory_next,mut memory_current}=border;
+        let mut memory_mission=memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
+        for &index in indices {
         let item = &items[index];
         if starts_turn(item) {
-            let next = memory_turns.next().map(|meta| meta.mission_id.as_str());
+            memory_current=(memory_next<metas.len()).then_some(memory_next);
+            let next = memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
+            memory_next=memory_next.saturating_add(1);
             messages = messages.children(memory_receipt(std::mem::replace(&mut memory_mission, next)));
         }
         for marker in markers.iter().filter(|m| m.before_item == index) {
@@ -747,7 +796,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         if matches!(item,ledger::Item::Plan {steps,..} if steps.is_empty()) {
             continue;
         }
-        if let Some(lines) = steps_after_quota.remove(&index) {
+        if let Some(&lines) = steps_after_quota.get(&index) {
             messages = messages.child(crate::failed_turn_cards::limit(s, items, index, &key, p).key(key));
             for line in lines {
                 let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
@@ -1303,7 +1352,37 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                 messages = messages.children(historical_carry.take());
             }
         }
-    }
+        }
+        (messages,ColumnBorder{column_opened,time_marker_painted,user_index,memory_next,memory_current},
+            stopped_receipt,historical_carry)
+    };
+    // Append both ranges to the exact same column, with no wrapper or
+    // new key. Earlier ordinary rows carry only Border into the tail.
+    let (messages,border,stopped,carry)=if cut==0{(messages,initial,None,None)}else{
+        let draw=|| {
+            #[cfg(test)]
+            s.view_memo.prefix_rows.set(s.view_memo.prefix_rows.get()+cut);
+            super::thread_view::apart(||draw_rows(messages,&order[..cut],initial,None,None))
+        };
+        let held=prefix_version.filter(|_|running
+            && matches!(items.get(last_turn_start),Some(ledger::Item::User(_)))
+            && matches!(items.get(last_turn_start.saturating_sub(1)),Some(ledger::Item::Trace(_)))
+            && full_plan.as_ref().is_none_or(|(at,_)|*at>=last_turn_start));
+        if let Some(version)=held {
+            let version=rune::memo::digest(&("finished-thread-prefix",version,first_item,last_turn_start,cut));
+            if s.view_memo.column_eligible(version,||items[first_item..last_turn_start].iter().all(static_column_item)) {
+                s.view_memo.finished_prefix(version,draw)
+            }else {draw()}
+        } else {draw()}
+    };
+    // The split predicate refuses a historical CarryOn/Stopped receipt.
+    // If a future builder nonetheless defers an element, pass it along
+    // rather than panic or drop it; finished_prefix never retains it.
+    #[cfg(test)]
+    if cut>0 {s.view_memo.tail_rows.set(s.view_memo.tail_rows.get()+order.len()-cut);}
+    let (mut messages,border,stopped_receipt,historical_carry)=super::thread_view::apart(||draw_rows(messages,&order[cut..],border,stopped,carry));
+    let user_index=border.user_index;
+    let memory_mission=border.memory_current.and_then(|at|metas.get(at)).map(|meta|meta.mission_id.as_str());
     messages = messages.children(historical_carry);
     if user_index > hidden_turns && !running {
         messages = messages.children(cloud_readout(user_index - 1));
@@ -1565,6 +1644,22 @@ pub(super) struct PlanPeekHover {
     button: bool,
     card: bool,
     deadline: Option<PeekDeadline>,
+}
+
+#[cfg(test)]
+pub(super) fn job240_hold_plan_peek_for_guard(s: &mut State) {
+    // A live plan may have arrived before the full record's Plan item.
+    // Without a recorded full plan, the actual live peek remains its
+    // control. Its observer must not reap this corresponding hover.
+    let pane=s.ledger.as_mut().unwrap();
+    pane.items.retain(|item|!matches!(item,ledger::Item::Plan{..}));
+    pane.snapshot.items=pane.items.clone();
+    let live=pane.snapshot.live.as_mut().unwrap();
+    live.detail=Some("step 1 of 2".into());
+    live.plan=Some(vec![locust_core::thread_view::PlanStepView{text:"Inspect the fixture".into(),state:"running"},
+        locust_core::thread_view::PlanStepView{text:"Report the result".into(),state:"pending"}]);
+    let key=live_plan_key(s,&live_for_thread(s).expect("actual live plan"));
+    s.plan_peek_hover=Some(PlanPeekHover {key,full_plan:None,button:true,card:false,deadline:None});
 }
 
 const PLAN_PEEK_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -2771,9 +2866,8 @@ mod tests {
             "the generated dot has its own nonempty box ahead of the clock");
     }
 
-    #[test]
-    fn live_line_places_the_clock_before_the_plan_step_and_shows_just_after_send() {
-        // Clock before "step N of M" by x-coordinate on screen.
+    #[inline(never)]
+    fn live_clock_plan_window() -> Box<rune::Runtime<(State, Vec<ledger::Item>)>> {
         let items = [ledger::Item::User("run the tests".into())];
         let mut s = composition_state(None, true);
         let events = [
@@ -2782,12 +2876,26 @@ mod tests {
             serde_json::json!({"type": "tool.started", "payload": {"itemId": "t", "toolKind": "command_execution", "name": "shell", "command": "npm test"}}),
         ];
         s.ledger.as_mut().unwrap().snapshot.live = locust_core::thread_view::live_line(&events, true, "2026-09-04T21:47:00.000Z", false);
-        let mut rt = rune::Runtime::new(
+        Box::new(rune::Runtime::new(
             (s, items.to_vec()),
             |(s, items), _| message_column(items, "Codec", &Palette::new(true), s),
             (800.0, 800.0),
             rune::Env::new(true, 1.0),
-        );
+        ))
+    }
+
+    #[inline(never)]
+    fn live_before_ledger_window() -> Box<rune::Runtime<State>> {
+        let mut after_send = State::default();
+        live_after_send_scene(&mut after_send);
+        assert!(live_sweeping(&after_send));
+        Box::new(rune::Runtime::new(after_send, |s, cx| crate::view(s, cx), (1215.0, 800.0), rune::Env::new(true, 1.0)))
+    }
+
+    #[test]
+    fn live_line_places_the_clock_before_the_plan_step_and_shows_just_after_send() {
+        // Clock before "step N of M" by x-coordinate on screen.
+        let mut rt = live_clock_plan_window();
         rt.frame(0.0);
         let els = rt.elements();
         let time = els.iter().find(|e| e.key.as_deref() == Some("live-step-time")).expect("live-step-time");
@@ -2795,10 +2903,8 @@ mod tests {
         assert!(time.rect[0] < peek.rect[0], "clock x={} should precede step x={}", time.rect[0], peek.rect[0]);
 
         // Just after Send (flight active, no ledger pane yet): draws the breathing orb and "Starting…".
-        let mut after_send = State::default();
-        live_after_send_scene(&mut after_send);
-        assert!(live_sweeping(&after_send));
-        let mut rt2 = rune::Runtime::new(after_send, |s, cx| crate::view(s, cx), (1215.0, 800.0), rune::Env::new(true, 1.0));
+        drop(rt);
+        let mut rt2 = live_before_ledger_window();
         rt2.frame(0.0);
         rt2.frame(0.016);
         let els2 = rt2.elements();
@@ -3419,3 +3525,7 @@ mod shown_text_rebuild_tests;
 #[cfg(test)]
 #[path = "thread_time_marker_tests.rs"]
 mod thread_time_marker_tests;
+
+#[cfg(test)]
+#[path = "job240_prefix_memo_tests.rs"]
+mod job240_prefix_memo_tests;

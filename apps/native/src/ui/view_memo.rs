@@ -42,6 +42,20 @@ pub(crate) struct ViewMemo {
     /// The exact generation/ledger/aperture classifier is independent of
     /// ordinary draft letters. Never retain its answer across that version.
     column_eligibility: Cell<Option<((u64,u64),bool)>>,
+    // The prefix may retain the same root's earlier siblings, but the
+    // suffix always builds. Only this plain cursor crosses the retained
+    // boundary; no deferred card or registration is ever retained.
+    prefix_border: Cell<Option<((u64,u64),crate::messages::ColumnBorder)>>,
+    prefix_unreusable: Cell<Option<(u64,u64)>>,
+    #[cfg(test)]
+    pub(super) prefix_hits: Cell<usize>,
+    #[cfg(test)]
+    pub(super) prefix_attempts: Cell<usize>,
+    #[cfg(test)]
+    pub(super) prefix_rows: Cell<usize>,
+    #[cfg(test)]
+    pub(super) tail_rows: Cell<usize>,
+
     // Every registration call, not merely the final map's length or value.
     column_registrations: Cell<u64>,
     #[cfg(test)]
@@ -89,6 +103,48 @@ impl ViewMemo {
         let eligible=check();
         self.column_eligibility.set(Some((version,eligible)));
         eligible
+    }
+
+    /// Retains the earlier children of the original column root. The
+    /// caller appends the live tail to that root; Rune's cached(root)
+    /// shares prior children and El::child appends the new siblings.
+    pub(super) fn finished_prefix(&self,version:(u64,u64),build:impl FnOnce()->crate::messages::PrefixDraw)
+        -> crate::messages::PrefixDraw
+    {
+        #[cfg(test)]
+        self.prefix_attempts.set(self.prefix_attempts.get()+1);
+        if !self.open.get() || self.prefix_unreusable.get()==Some(version) {
+            return build();
+        }
+        #[cfg(test)]
+        if self.column_cold.get(){return build();}
+        let registered=self.column_registrations.get();
+        let Some((_,held))=self.prefix_border.get().filter(|(v,_)|*v==version) else {
+            // Establish the actual border in a cold build before a memo
+            // can possibly return retained children.
+            let result=build();
+            if result.2.is_some() || result.3.is_some() || self.column_registrations.get()!=registered {
+                self.prefix_unreusable.set(Some(version));
+            } else {self.prefix_border.set(Some((version,result.1)));}
+            return result;
+        };
+        let border=Cell::new(held);
+        let deferred=RefCell::new((None,None));
+        let built=Cell::new(false);
+        let root=rune::memo::cached_prefix(version,|| {
+            built.set(true);
+            let (root,next,stopped,carry)=build();
+            border.set(next);
+            if stopped.is_some() || carry.is_some() || self.column_registrations.get()!=registered {
+                self.prefix_unreusable.set(Some(version));
+                *deferred.borrow_mut()=(stopped,carry);
+            } else {self.prefix_border.set(Some((version,next)));}
+            root
+        });
+        #[cfg(test)]
+        if !built.get(){self.prefix_hits.set(self.prefix_hits.get()+1);}
+        let (stopped,carry)=deferred.into_inner();
+        (root,border.get(),stopped,carry)
     }
 
     /// Only the main static column calls this. Rune preserves the original

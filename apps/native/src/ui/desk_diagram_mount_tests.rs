@@ -11,7 +11,7 @@ fn job224_c_paired_diagram_returns_the_real_picture_and_refusals(){
     let source="flowchart TD\nA[Start &amp; &lt;finish&gt;] --> B[Done]";
     let ask=|id:&str,args:serde_json::Value|json!({"kind":"call","id":id,"channel":"reply:diagram","args":args.to_string()});
     desk_frame(&relay,&browser,1,json!([
-        ask("dark",json!([source])),ask("bad",json!([false])),ask("unsupported",json!(["kanban\nTodo"])),
+        ask("dark",json!([source])),ask("bad",json!([false])),ask("unsupported",json!(["architecture-beta\nservice todo(server)[Todo]"])),
         ask("empty",json!([" "])),ask("huge",json!(["x".repeat(40_001)]))
     ]));
     pump_until(&mut rt,"diagram answers",|_|["dark","bad","unsupported","empty","huge"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));

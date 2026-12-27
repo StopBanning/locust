@@ -1024,3 +1024,85 @@ fn job238_same_time_home_drawn_shapes_and_paint_signatures() {
         "this is moving actual Home paint and its rig, not a static control");
     for (n,paint,shape,pose) in signatures { eprintln!("JOB238_HOME_SAME_TIME {n} {paint} {shape} {pose}"); }
 }
+
+// Bot.tsx:2012–2029 and frameBeat.ts:43–51: the active thread's
+// full-sized rig must not double the painted rate of the faces beside
+// names. Count actual published shape changes in the mounted window.
+#[test]
+fn job240_thread_full_face_does_not_double_the_side_face_drawing_rate() {
+    use locust_core::bot_rig::{BotMotionLevel, FaceActivity};
+    let _clock = CoverClock::new();
+    let mut rt = job236_thread_window(false);
+    let mut side = Vec::new();
+    for e in rt.elements() {
+        if e.inert || e.exiting || e.visible[2] <= 0.5 || e.visible[3] <= 0.5 { continue; }
+        let Some(slot) = e.key.as_deref().and_then(|k| k.strip_prefix("bot-")) else { continue; };
+        if matches!(rt.state.bot_stage.desired_activity(slot),
+            Some(FaceActivity::Working | FaceActivity::Responding | FaceActivity::Thinking))
+            && crate::look::faces::take_drawn_motion(slot) == Some(BotMotionLevel::Subtle)
+        {
+            side.push(slot.to_owned());
+        }
+    }
+    assert!(!side.is_empty(), "a real working face beside a name is drawn");
+    let mut slots = vec!["thread-live".to_owned()];
+    slots.extend(side);
+    let shape = |slot: &str| format!("{:?}", crate::look::faces::drawn_shape(slot).expect("real face shape"));
+    let mut previous: Vec<_> = slots.iter().map(|slot| shape(slot)).collect();
+    let mut changes = vec![0usize; slots.len()];
+    for _ in 0..120 {
+        frame(&mut rt, FRAME);
+        for (index, slot) in slots.iter().enumerate() {
+            let next = shape(slot);
+            if previous[index] != next {
+                changes[index] += 1;
+                previous[index] = next;
+            }
+        }
+    }
+    eprintln!("JOB240_FACE_RATE {:?} {:?}", slots, changes);
+    assert!(changes[0] > 35, "the full conversation face keeps its live 30 Hz drawing beat: {:?}", changes);
+    for n in &changes[1..] {
+        assert!((10..=32).contains(n), "a side canvas draws on its own 15 Hz beat, not the active face's beat: {:?}", changes);
+    }
+}
+
+// Bot.tsx:2012: the cover rigs and sleeping marks share one paint wake,
+// retaining the existing banked cover-clock cadence. The sleeping CSS
+// marks still sample the actual cover age at
+// every real frame (shell.css:5204–5232), including a non-beat frame.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore="names the paint request site")]
+fn job240_cover_uses_one_window_beat_and_does_not_turn_motion_into_data_poll() {
+    let _clock = CoverClock::new();
+    let mut rt = job235_home_work_window();
+    let now = 1000.0 + rt.clock;
+    rt.state.home.cover_clock = locust_core::cover_script::CoverClock::at(0.013);
+    rt.state.home.cover_clock.set_playing(true, now);
+    let mut asked = 0;
+    let mut short_data = 0;
+    for _ in 0..90 {
+        let (_, requests) = frame(&mut rt, FRAME);
+        let elapsed = rt.state.home.cover_clock.elapsed(1000.0 + rt.clock);
+        if let Some(since) = rt.state.home.cover_zzz.since {
+            for i in 0..3 {
+                let expected=locust_core::home_cover::zzz_frame(i, elapsed-since, false);
+                assert_eq!(rt.state.home.cover_zzz.opacity[i].get(), expected.opacity as f32,
+                    "sleeping marks keep the authored cover age, not a capped copy");
+            }
+        }
+        for (file, _, paint, duration) in requests {
+            if !file.ends_with("home_panel.rs") || duration.as_secs_f64() > 0.034 { continue; }
+            if paint {
+                asked += 1;
+                let slot = (elapsed + duration.as_secs_f64()) * 30.0;
+                assert!((slot-slot.round()).abs()<1e-4, "cover paint must retain the original banked-clock beat");
+            } else { short_data += 1; }
+        }
+    }
+    eprintln!("JOB240_COVER_REQUESTS paint={asked} data={short_data}");
+    assert!((40..=46).contains(&asked), "one cover paint request per existing cover drawing beat: {asked}");
+    // A finite beat or sleeper transition can land close to its endpoint;
+    // the per-frame animation itself must never start another data chain.
+    assert!(short_data <= 2, "animation-only clock repeatedly requests data: {short_data}");
+}
