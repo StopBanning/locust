@@ -1133,7 +1133,7 @@ fn terminates_a_timed_out_probe() {
     cmd.arg("30");
     let mut child = process::spawn(&mut cmd, std::process::Stdio::null(), std::process::Stdio::null()).unwrap();
     let control = Arc::new(process::Control::default());
-    control.watch(child.id());
+    control.watch(&child);
     control.cancel_at(std::time::Instant::now() + std::time::Duration::from_millis(40));
     assert!(process::confirm_exit(&mut child, std::time::Duration::from_secs(3)));
     assert!(control.forced());

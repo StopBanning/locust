@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{self, BufReader, Write},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -60,7 +60,7 @@ struct CloudWire {
 
 pub struct Codex {
     cloud: Option<CloudWire>,
-    child: Child,
+    child: super::process::OwnedChild,
     /// The end of the server's stderr (app-server-process.ts, N10): always drained, its last 4,096 characters kept.
     stderr: Arc<Mutex<String>>,
     stderr_reader: Option<std::thread::JoinHandle<()>>,
@@ -190,8 +190,7 @@ impl Codex {
             // Invariant: spawn configured this pipe and it has not been taken.
             .expect("spawn configured this pipe and it has not been taken");
         let control = Arc::new(Control::default());
-        let pid = child.id();
-        control.watch(pid);
+        control.watch(&child);
         let (input, writes) = mpsc::sync_channel::<Vec<u8>>(256);
         let writer_control = control.clone();
         std::thread::spawn(move || {
@@ -1310,7 +1309,7 @@ mod tests {
         let pid = child.id();
         assert_ne!(unsafe { libc::getpgid(pid as i32) }, pid as i32);
         let control = Arc::new(Control::default());
-        control.watch(pid);
+        control.watch_with(pid,super::super::process::kill_process);
         control.cancel_at(Instant::now());
         let exited = super::super::process::confirm_exit(&mut child, Duration::from_secs(3));
         if !exited {

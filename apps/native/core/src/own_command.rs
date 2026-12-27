@@ -3,7 +3,7 @@ use crate::runtime::process;
 use std::{
     io::Read,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -53,7 +53,7 @@ pub fn omitted_note(omitted_lines: usize, omitted_bytes: usize) -> Option<String
     Some(format!("Left out {} from the start.", parts.join(" and ")))
 }
 pub struct Running {
-    child: Child,
+    child: crate::runtime::process::OwnedChild,
     raw: Arc<Mutex<Vec<u8>>>,
     dropped: Arc<std::sync::atomic::AtomicUsize>,
     done: Arc<std::sync::atomic::AtomicUsize>,
@@ -141,9 +141,12 @@ impl Running {
             self.stopped = true;
             // Everything the command started, then the shell itself only when that fails (own-command-host.ts:86-87):
             // `!npm run dev` kept its server after Stop when only the shell was killed (0.797).
+            #[cfg(not(windows))]
             if !(self.release)(self.child.id()) {
                 let _ = self.child.kill();
             }
+            #[cfg(windows)]
+            {let _=self.child.kill();}
         }
     }
     pub fn poll(&mut self) -> Result<Option<ResultRow>, String> {
@@ -169,8 +172,8 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         if !self.reaped {
-            process::end_terminal_tree(self.child.id());
-            process::kill_reap(&mut self.child);
+            process::signal(&self.child).terminal();
+            process::kill_owned_reap(&mut self.child);
         }
     }
 }
