@@ -302,6 +302,15 @@ fn job247_scout_window(store: &crate::store::Store) -> (
     std::sync::Arc<locust_core::scout::scheduler::FakeScheduler>,
     std::sync::mpsc::Receiver<()>,
 ) {
+    job248_scout_window_with_view(store, false)
+}
+
+#[inline(never)]
+fn job248_scout_window_with_view(store: &crate::store::Store, full: bool) -> (
+    Box<rune::Runtime<State>>,
+    std::sync::Arc<locust_core::scout::scheduler::FakeScheduler>,
+    std::sync::mpsc::Receiver<()>,
+) {
     use std::sync::Arc;
     let scheduler = locust_core::scout::scheduler::FakeScheduler::new(0);
     let mut s = State::default();
@@ -326,8 +335,11 @@ fn job247_scout_window(store: &crate::store::Store) -> (
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
-    let mut rt = Box::new(rune::Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
-        (1240.0, 4800.0), rune::Env::new(true, 1.0), fonts));
+    let view: fn(&State, &mut rune::Cx<State>) -> rune::El = if full { crate::view } else {
+        |s, _| crate::settings_panel::view(s, &Palette::new(true))
+    };
+    let size = if full { (1400.0, 1200.0) } else { (1240.0, 4800.0) };
+    let mut rt = Box::new(rune::Runtime::with_text(s, view, size, rune::Env::new(true, 1.0), fonts));
     rt.frame(0.0);
     (rt, scheduler, heard)
 }
@@ -484,8 +496,8 @@ fn job248_scout_other_watches_quiet_brief_and_real_log_pages_survive_fresh_setti
         "notify":true,"waitWhileWorking":true
     }}).to_string()).unwrap();
     let roster=serde_json::json!({"schemaVersion":1,"teammates":[
-        {"teammateId":"tm_fixture","name":"Fixture Scout","role":"Scout","hue":"teal","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}},
-        {"teammateId":"tm_helper","name":"Fixture helper","role":"Code & Migrations","hue":"orange","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}}
+        {"teammateId":"tm_fixture","name":"Fixture Scout","role":"Custom","roleTitle":"Scout","hue":"teal","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}},
+        {"teammateId":"tm_helper","name":"Fixture helper","role":"Code & Migrations","hue":"coral","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}}
     ],"missionOwners":{},"settings":{}});
     store.save_json("teammates.json",&roster).unwrap();
     let workspace=locust_core::workspace_settings::workspace_id_for(&work);
@@ -563,4 +575,78 @@ fn job248_scout_other_watches_quiet_brief_and_real_log_pages_survive_fresh_setti
     heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     assert!(collect_rt_text(&fresh).contains("Last look: Fixture look answered"));
     assert!(heard.try_recv().is_err(),"one look press");
+}
+
+// ScoutSetting.tsx:247 enters the existing teammate editor; :42 saves the
+// selected fixes teammate. Exercise both through the real window and reopen
+// the profile, not by assigning the resulting in-memory selection.
+#[test]
+fn job248_scout_change_model_and_choose_different_fixes_teammate_reopen(){
+    static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+    let root=Job247ScoutProfile(std::env::temp_dir().join(format!("locust-job248-scout-model-{}-{}",
+        std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed))));
+    let store=crate::store::Store::new(root.0.join("native"),root.0.join("electron")).unwrap();
+    std::fs::create_dir_all(store.root()).unwrap();
+    let work=root.0.join("work");std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(store.root().join("scout.json"),serde_json::json!({"settings":{
+        "on":true,"teammateId":"tm_fixture","everyMinutes":10,
+        "watches":{"comments":false,"github":false,"teammates":false,"check":true},
+        "fixes":{"on":true,"teammateId":"tm_helper","perDay":2}
+    }}).to_string()).unwrap();
+    let roster=serde_json::json!({"schemaVersion":1,"teammates":[
+        {"teammateId":"tm_fixture","name":"Fixture Scout","role":"Custom","roleTitle":"Scout","hue":"teal","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"fixture-old","mode":"ask"}},
+        {"teammateId":"tm_helper","name":"Fixture helper","role":"Code & Migrations","hue":"coral","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}},
+        {"teammateId":"tm_other","name":"Fixture alternate","role":"Docs & QA","hue":"blue","createdAt":"2026-11-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}}
+    ],"missionOwners":{},"settings":{}});
+    store.save_json("teammates.json",&roster).unwrap();
+    let workspace=locust_core::workspace_settings::workspace_id_for(&work);
+    locust_core::workspace_settings::write_settings(&store,&serde_json::json!({"checkCommands":{(workspace):"fixture-check"}})).unwrap();
+    let setup=|rt:&mut rune::Runtime<State>|{
+        rt.state.engine=Some(locust_core::engine::Kind::Native);
+        rt.state.home.folder_path=Some(work.to_string_lossy().into_owned());
+        rt.state.settings_panel.settings=locust_core::workspace_settings::load(&store).unwrap();
+        let saved=locust_core::people::team(&store).unwrap();
+        rt.state.teammates=locust_core::native::parse_roster(&saved.to_string()).unwrap();
+        assert_eq!(rt.state.teammates.len(),3,"fixture roster is valid");
+        rt.state.models.insert(crate::LEDGER_TARGET.into(),vec![locust_core::engine::Models{
+            teammate:None,runtime:"codex".into(),model:None,effort:None,
+            models:vec![
+                locust_core::engine::Model{id:"fixture-old".into(),name:"Fixture old model".into(),efforts:vec![]},
+                locust_core::engine::Model{id:"gpt-6-luna".into(),name:"GPT-6 Luna".into(),efforts:vec!["low".into(),"medium".into(),"high".into()]},
+            ]
+        }]);
+        rt.invalidate();rt.frame(0.016);
+    };
+    let (mut rt,_timer,wake)=job248_scout_window_with_view(&store,true);
+    setup(&mut rt);
+    assert!(collect_rt_text(&rt).contains("Fixture old model"));
+    job248_scout_choice(&mut rt,"scout-fixes-mate","scout-fixes-mate-tm_other");
+    job247_scout_answer(&mut rt,&wake);
+    assert_eq!(rt.state.scout.host.as_ref().unwrap().scout.state_checked().unwrap()
+        .settings.fixes.unwrap().teammate_id.as_deref(),Some("tm_other"));
+    assert!(collect_rt_text(&rt).contains("Fixture alternate"));
+    job247_scout_press(&mut rt,"scout-setting-change-model");
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Team));
+    assert!(rt.find("team-model-change").is_some(),"real teammate editor");
+    job247_scout_press(&mut rt,"team-model-change");
+    rt.settle_all();
+    for _ in 0..10 {rt.frame(0.05);}
+    job247_scout_press(&mut rt,"model-codex-gpt-6-luna");
+    assert!(collect_rt_text(&rt).contains("GPT-6 Luna"));
+    job247_scout_press(&mut rt,"team-save");
+    let saved=locust_core::people::team(&store).unwrap();
+    let picked=saved["teammates"].as_array().unwrap().iter()
+        .find(|entry|entry["teammateId"]=="tm_fixture").unwrap();
+    assert_eq!(picked["route"]["model"],"gpt-6-luna");
+    assert!(rt.find("team-save").is_none(),"saved editor closes");
+    assert!(saved["teammates"].as_array().unwrap().iter().filter(|entry|entry["teammateId"]!="tm_fixture")
+        .all(|entry|entry["route"]["model"]=="account-default"),"only Scout's route changed");
+    drop(rt);
+    let (mut fresh,_timer,_wake)=job248_scout_window_with_view(&store,true);
+    setup(&mut fresh);
+    assert!(collect_rt_text(&fresh).contains("GPT-6 Luna"));
+    assert!(!collect_rt_text(&fresh).contains("Fixture old model"));
+    assert!(collect_rt_text(&fresh).contains("Fixture alternate"));
+    assert_eq!(fresh.state.scout.host.as_ref().unwrap().scout.state_checked().unwrap()
+        .settings.fixes.unwrap().teammate_id.as_deref(),Some("tm_other"));
 }
