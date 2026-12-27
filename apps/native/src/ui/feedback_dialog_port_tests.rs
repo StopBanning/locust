@@ -2,6 +2,7 @@
 //! The production window is driven without an external mail app, web browser or OS file picker.
 use super::*;
 use rune::{ElementInfo, Env, Mods, Runtime};
+use std::time::Duration;
 
 fn window(conversation: Option<&str>, suppress: bool) -> Runtime<State> {
     let mut s = State::default();

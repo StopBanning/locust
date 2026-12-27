@@ -141,7 +141,7 @@ fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
     let mut rt = Box::new(viewer_open(alias.to_str().unwrap(), root.to_str().unwrap(), platform, &[]));
     let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
     let seen = opened.clone();
-    crate::reply_inline_file_menu::TEST_INLINE_OPEN.with(|slot| {
+    super::inline_file_menu::TEST_INLINE_OPEN.with(|slot| {
         *slot.borrow_mut() = Some(Arc::new(move |path| { seen.lock().unwrap().push(path.to_owned()); Ok(()) }));
     });
     let (woke,wakes) = mpsc::channel();
@@ -175,5 +175,5 @@ fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
     assert!(rt.state.composer_note.as_deref().is_some_and(|why| why.contains("outside the folders")));
     assert_eq!(std::fs::read_to_string(&safe).unwrap(), "inside");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
-    crate::reply_inline_file_menu::TEST_INLINE_OPEN.with(|slot| { slot.borrow_mut().take(); });
+    super::inline_file_menu::TEST_INLINE_OPEN.with(|slot| { slot.borrow_mut().take(); });
 }
