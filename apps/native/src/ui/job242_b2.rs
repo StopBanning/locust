@@ -220,7 +220,9 @@ fn walk_task14_routine_failure_reason_then_deliberate_retry(keyboard:bool){
     pump(&mut rt,"the routine row",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id)));
     settle(&mut rt);
     activate_day_two(&mut rt,&format!("routine-run-{id}"),keyboard);
-    pump(&mut rt,"first routine failure held for review",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id&&r["execution"]["status"]=="held")));
+    pump(&mut rt,"first routine failure held for review",|s|s.routines.file["routines"].as_array().is_some_and(|a|a.iter().any(|r|r["routineId"]==id&&r["execution"]["status"]=="held"
+        // Held first with the bare "that run failed", then with the whole sentence once the engine has read its record.
+        &&r["execution"]["reason"].as_str().is_some_and(|w|w.starts_with("Review required: ")))));
     settle(&mut rt);
     let held=routine_now(&store,&id);
     assert_eq!(held["execution"]["reason"],"Review required: that run failed. Nothing will be replayed.");
