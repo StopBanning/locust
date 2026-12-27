@@ -980,7 +980,7 @@ mod interrupted_imports {
         changed.extend_from_slice(b"\n");
         let planted=stage.clone();
         let bytes=changed.clone();
-        crate::store_windows::before_import_source_for_test(move||fs::write(planted,bytes).unwrap());
+        crate::store_windows::before_import_source_for_test(format!(".{missing}.tmp"),move||fs::write(planted,bytes).unwrap());
         let refused=import_session(&store,&places,&session,Some(&|_|panic!("pending import must not read source")));
         assert!(refused.unwrap_err().contains("nothing was imported again"));
         assert!(!final_path.exists());
@@ -1007,7 +1007,7 @@ mod interrupted_imports {
         let staged=fs::read(&stage).unwrap();
         let final_path=store.write_path(missing).unwrap();
         let planted=final_path.clone();
-        crate::store_windows::before_import_source_for_test(move||fs::write(planted,b"another fixture's file").unwrap());
+        crate::store_windows::before_import_source_for_test(format!(".{missing}.tmp"),move||fs::write(planted,b"another fixture's file").unwrap());
         let refused=import_session(&store,&places,&session,Some(&|_|panic!("pending import must not read source")));
         assert!(refused.unwrap_err().contains("nothing was imported again"));
         assert_eq!(fs::read(final_path).unwrap(),b"another fixture's file");
