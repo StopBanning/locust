@@ -138,6 +138,19 @@ fn final_name_for(file:&File,flags:u32)->io::Result<PathBuf>{
     Ok(PathBuf::from(OsString::from_wide(&text[..len as usize])))
 }
 fn final_name(file:&File)->io::Result<PathBuf>{final_name_for(file,0)}
+/// Actual held name, never a pathname canonicalization of a reply request.
+pub(crate) fn preview_final_path(file:&File)->io::Result<PathBuf>{
+    final_name(file)
+}
+/// A name already held by a checked caller may have the DOS verbatim
+/// spelling. Convert only the local drive form; never resolve a UNC/device.
+pub(crate) fn preview_local_spelling(actual:&Path)->io::Result<PathBuf>{
+    let (drive,parts)=parse(actual)?;
+    let mut path=PathBuf::from(format!("{}:\\",drive as char));
+    for name in parts{path.push(name);}
+    Ok(path)
+}
+
 fn real_volume_root(file:&File)->io::Result<()> {
     // A drive letter can be SUBST to a protected subdirectory. The GUID
     // spelling of an actual volume root has no additional components.

@@ -677,12 +677,12 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
 /// reads it (`text_files::read_for_copy`); a file that cannot be read says why.
 fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFileAuthority, key: &str) {
     let folder = selected_conversation(s).and_then(|(t, _)| t.folder.clone());
-    let file = if let Some(side)=&authority.beside {
+    let (file,roots) = if let Some(side)=&authority.beside {
         super::handed_files::copy_beside_file(s,side,key,path);
         return;
     }else if let Some(column) = &authority.column {
-        match column.file_for_copy(s, path) {
-            Ok(file) => file,
+        match column.file_for_copy_with_root(s, path) {
+            Ok((file,root)) => (file,vec![root]),
             Err(Some(why)) => return refuse_foot_copy(s, tx, key, why),
             Err(None) => return,
         }
@@ -692,14 +692,14 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
             None => std::path::PathBuf::from(path),
         };
         let roots: Vec<std::path::PathBuf> = folder.iter().map(std::path::PathBuf::from).collect();
-        if !roots.is_empty() && !crate::file_menu::inside_on_disk(&file, &roots) {
+        if roots.is_empty() || !crate::file_menu::inside_on_disk(&file, &roots) {
             return refuse_foot_copy(s, tx, key, UNREACHABLE_FILE);
         }
-        file
+        (file,roots)
     };
     // ActivityCard.tsx:65–75,630–633 and CopyButton.tsx:31–50:
     // the row owns the receipt, not the words read from the file.
-    match locust_core::text_files::read_for_copy(path, &file) {
+    match locust_core::text_files::read_for_copy_checked(path, &file,&roots) {
         Ok(text) => crate::reply_actions::request_copy_for(tx, text, key.to_owned()),
         Err(why) => refuse_foot_copy(s, tx, key, &why),
     }
@@ -1700,9 +1700,8 @@ impl FilesPress {
 
 /// Resolve the recorded path on disk. A display alias for a cloud or compare copy is not file authority.
 fn foot_file(root: &str, path: &str) -> Option<PathBuf> {
-    let root = Path::new(root).canonicalize().ok()?;
-    let resolved = Path::new(root.as_path()).join(path).canonicalize().ok()?;
-    resolved.starts_with(&root).then_some(resolved)
+    let root=PathBuf::from(root);
+    locust_core::file_authority::checked_regular_file(&root.join(path),&[root]).ok()
 }
 
 fn files_chevron(l: &crate::look::controls::Look, open: bool, key: &str) -> El {

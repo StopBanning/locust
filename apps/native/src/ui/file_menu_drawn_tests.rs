@@ -136,7 +136,10 @@ fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
     let alias = root.join("visible.md");
     std::fs::write(&safe, "inside").unwrap();
     std::fs::write(&outside, "outside").unwrap();
-    std::os::unix::fs::symlink(&safe, &alias).unwrap();
+    // D2: no reply-controlled link is tried, even one that leads inside.
+    // Begin with an ordinary allowed file so the original held-worker
+    // witness still exercises the later substitution, not initial refusal.
+    std::fs::write(&alias, "inside").unwrap();
     let platform = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
     let mut rt = Box::new(viewer_open(alias.to_str().unwrap(), root.to_str().unwrap(), platform, &[]));
     let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
@@ -153,7 +156,7 @@ fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
     }, |_, _| {});
     enters.recv_timeout(Duration::from_secs(8)).unwrap();
     // Press the actual mounted default-app menu item; its first check
-    // still sees the valid inside alias, then it queues behind the held job.
+    // still sees the ordinary inside file, then it queues behind the held job.
     let key = rt.elements().iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some("Open in the default app"))
         .and_then(|e| e.key.clone()).expect("default app offered");
     let (x,y) = rt.find(&key).unwrap();
@@ -176,4 +179,45 @@ fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
     assert_eq!(std::fs::read_to_string(&safe).unwrap(), "inside");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
     super::inline_file_menu::TEST_INLINE_OPEN.with(|slot| { slot.borrow_mut().take(); });
+}
+
+#[cfg(unix)]
+#[test]
+fn job250_inline_menu_refuses_a_reply_link_before_the_opener_is_asked(){
+    use std::{path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicU64,Ordering}}};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let root=std::env::temp_dir().join(format!("inline-link-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    let _cleanup=Cleanup(root.clone());
+    std::fs::create_dir_all(root.join("real")).unwrap();
+    std::fs::write(root.join("real/notes.md"),"inside").unwrap();
+    std::os::unix::fs::symlink(root.join("real"),root.join("alias")).unwrap();
+    let asked=root.join("alias/notes.md");
+    let platform=if cfg!(target_os="macos"){"darwin"}else{"linux"};
+    #[inline(never)]
+    fn mounted(path:&str,root:&str,platform:&'static str)->Box<Runtime<State>>{Box::new(viewer_open(path,root,platform,&[]))}
+    let mut rt=mounted(asked.to_str().unwrap(),root.to_str().unwrap(),platform);
+    let opened=Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let seen=opened.clone();
+    let (woke,wakes)=std::sync::mpsc::channel();
+    super::inline_file_menu::TEST_INLINE_OPEN.with(|slot|*slot.borrow_mut()=Some(Arc::new(move|path|{seen.lock().unwrap().push(path.to_owned());Ok(())})));
+    struct Reset;
+    impl Drop for Reset{fn drop(&mut self){super::inline_file_menu::TEST_INLINE_OPEN.with(|slot|{slot.borrow_mut().take();});}}
+    let _reset=Reset;
+    crate::desktop_open_ui::setup(&rt.state,Arc::new(move||{let _=woke.send(());}));
+    let key=rt.elements().into_iter().find(|e|e.role=="menuitem"&&e.label.as_deref()==Some("Open in the default app"))
+        .and_then(|e|e.key).expect("actual default-app menu item");
+    let (x,y)=rt.find(&key).unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    // A mutation that follows the local stand-in link reaches the fake
+    // opener instead, so it cannot pass merely by returning another error.
+    if rt.state.composer_note.is_none(){
+        if !crate::desktop_open_ui::poll(&mut rt.state){
+            wakes.recv_timeout(std::time::Duration::from_secs(8)).unwrap();
+            assert!(crate::desktop_open_ui::poll(&mut rt.state));
+        }
+    }
+    assert!(rt.state.composer_note.as_deref().is_some_and(|why|why.contains("outside the folders")));
+    assert!(opened.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(root.join("real/notes.md")).unwrap(),"inside");
 }
