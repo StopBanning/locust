@@ -1204,3 +1204,55 @@ fn job248_remote_renewal_and_removal_hold_one_gate_through_their_saved_grants() 
     assert_eq!(room.rpc(next_access,"tools/list",None,Some(2)).0,401);
     assert!(serde_json::from_str::<Value>(&room.file()).unwrap()["grants"].as_array().unwrap().is_empty());
 }
+
+// The routine-hook RNG also supplies the remote MCP protocol. Its existing
+// 500/server_error path must be taken before a card, a code or a grant is made.
+#[test]
+fn job249_c0_remote_mcp_entropy_failure_keeps_cards_and_grants_unchanged() {
+    let room = world("secure-entropy");
+    assert!(room.remote.set_enabled(&json!(true)).enabled);
+    let before = room.file();
+    let told = room.told.lock().unwrap().len();
+    let shared = room.relay.shared.lock().unwrap().len();
+    let proof = verifier();
+    let ask = RemoteMcpAsk {
+        ask: "rng-connect".into(), kind: AskKind::Connect,
+        body: json!({"client_id":"client_1","client":"Fixture app","redirect":REDIRECT,
+                     "challenge":challenge_of(&proof),"match":"123456"}).to_string(),
+        auth: None,
+    };
+    let refused = crate::secure_random::failing(|| room.remote.answer(&ask));
+    assert_eq!((refused.status, body(&refused)), (500, json!({"error":"server_error"})));
+    assert!(room.remote.settings().asking.is_empty());
+    assert!(room.remote.settings().apps.is_empty());
+    assert!(room.said.lock().unwrap().is_empty());
+    assert_eq!(room.told.lock().unwrap().len(), told);
+    assert_eq!(room.relay.shared.lock().unwrap().len(), shared);
+    assert!(room.file()==before, "no grant write before a card can exist");
+
+    let sign_in = room.start_sign_in(json!({"challenge":challenge_of(&proof)}));
+    room.remote.answer_sign_in(&room.card().request, true);
+    let code = body(&sign_in.join().unwrap())["code"].as_str().unwrap().to_owned();
+    let exchange = form(&[("grant_type","authorization_code"),("code",&code),("code_verifier",&proof),
+                         ("client_id","client_1"),("redirect_uri",REDIRECT)]);
+    let before = room.file();
+    let shared = room.relay.shared.lock().unwrap().len();
+    let refused = crate::secure_random::failing(|| room.token(&exchange));
+    assert_eq!((refused.status, body(&refused)), (500, json!({"error":"server_error"})));
+    assert!(room.remote.settings().apps.is_empty());
+    assert!(room.file()==before, "an authorization code spent without entropy does not create a grant");
+    assert_eq!(room.relay.shared.lock().unwrap().len(), shared);
+    // Existing protocol rule: an authorization code is single-use, right or wrong.
+    assert_eq!(body(&room.token(&exchange))["error"], "invalid_grant");
+
+    let (keys, _) = room.connected();
+    let before = room.file();
+    let shared = room.relay.shared.lock().unwrap().len();
+    let renew = form(&[("grant_type","refresh_token"),("refresh_token",keys["refresh_token"].as_str().unwrap())]);
+    let refused = crate::secure_random::failing(|| room.token(&renew));
+    assert_eq!((refused.status, body(&refused)), (500, json!({"error":"server_error"})));
+    assert!(room.file()==before, "failed renewal must not replace the old grant");
+    assert_eq!(room.relay.shared.lock().unwrap().len(), shared);
+    assert_eq!(room.remote.settings().apps.len(), 1);
+    assert_eq!(room.token(&renew).status, 200, "the old refresh key still works after a definite failure");
+}
