@@ -84,13 +84,21 @@ fn release_image(root: &Path, marker: &str, rust: bool) -> PathBuf {
     .unwrap();
     write_executable(&app.join("MacOS/locust-native"), marker);
     let image = root.join(format!("Locust-{NEW_VERSION}-mac-{}.dmg", arch()));
-    let made = Command::new("/usr/bin/hdiutil")
-        .args(["create", "-quiet", "-volname", "Locust", "-format", "UDZO", "-ov", "-srcfolder"])
-        .arg(&source)
-        .arg(&image)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    // macOS refuses one now and then with "Directory not empty" while other images are being made, and makes it when asked
+    // again (as scripts/bundle-mac.sh does). Not -quiet: that hides why.
+    for tries_left in (0..5).rev() {
+        let made = Command::new("/usr/bin/hdiutil")
+            .args(["create", "-volname", "Locust", "-format", "UDZO", "-ov", "-srcfolder"])
+            .arg(&source)
+            .arg(&image)
+            .output()
+            .unwrap();
+        if made.status.success() {
+            break;
+        }
+        let said = String::from_utf8_lossy(&made.stderr).into_owned();
+        assert!(tries_left > 0 && said.contains("Directory not empty"), "{said}");
+    }
     image
 }
 
