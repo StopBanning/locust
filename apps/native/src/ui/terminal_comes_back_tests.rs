@@ -340,7 +340,16 @@ fi
         s.data = Some(store.clone());
         let pane = s.ledger.as_mut().unwrap();
         pane.dir = store.ledger_dir().unwrap();
-        pane.worker = Some(native::session_for(pane.dir.clone(), MISSION.into(), None));
+        // A real settled pane has already read its initial ledger. A fresh
+        // Session has no stamps to check (ledger.rs changed_on_disk/disk_probe),
+        // so marking an unread Session settled would disable its ordinary probe.
+        let mut worker = native::session_for(pane.dir.clone(), MISSION.into(), None);
+        pane.snapshot = worker.poll().unwrap();
+        pane.items = pane.snapshot.items.clone();
+        assert_eq!(pane.snapshot.tip, MISSION);
+        assert!(!pane.snapshot.running);
+        assert!(!worker.changed_on_disk(), "the initial settled receipt is current");
+        pane.worker = Some(worker);
         pane.due = f64::INFINITY; // The settled pane isn't polling the disk any more.
         let mut rt = window(s);
         rt.window_focus(true);
