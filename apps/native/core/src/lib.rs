@@ -341,6 +341,8 @@ pub mod stop_press;
 pub mod store;
 #[cfg(windows)]
 pub(crate) mod store_windows;
+#[cfg(any(windows,test))]
+mod store_windows_rules;
 mod shared_write;
 #[cfg(test)]
 mod shared_write_tests;

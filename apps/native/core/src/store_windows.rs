@@ -9,6 +9,7 @@
 //! refuses the operation rather than falling back to a path-based mkdir.
 use std::{ffi::{c_void, OsStr, OsString}, fs::File, io, mem::{size_of, MaybeUninit}, os::windows::{ffi::{OsStrExt, OsStringExt}, io::{AsRawHandle, FromRawHandle, RawHandle, OwnedHandle}}, path::{Component, Path, PathBuf, Prefix}, ptr};
 use crate::store::Store;
+use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordinary_volume_root,reserved_parent,same_target};
 
 type Handle = *mut c_void;
 const READ_ATTR:u32=0x80;
@@ -32,7 +33,6 @@ const NON_DIRECTORY:u32=0x40;
 const OPEN_REPARSE:u32=0x200000;
 const OBJ_CASE_INSENSITIVE:u32=0x40;
 const OBJ_DONT_REPARSE:u32=0x1000;
-const REPARSE:u32=0x400;
 const DISK:u32=1;
 const FILE_ATTRIBUTE_TAG_INFO:i32=9;
 const FILE_STANDARD_INFO:i32=1;
@@ -46,9 +46,6 @@ struct UnicodeString { length:u16, maximum_length:u16, buffer:*mut u16 }
 struct ObjectAttributes { length:u32, root:Handle, name:*mut UnicodeString, attributes:u32, security:*mut c_void, qos:*mut c_void }
 #[repr(C)]
 struct IoStatus { status:usize, information:usize }
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Identity { volume:u64, id:[u8;16] }
 #[repr(C)]
 struct Tag { attributes:u32, tag:u32 }
 #[repr(C)]
@@ -95,13 +92,13 @@ fn info<T>(file:&File,class:i32)->io::Result<T>{
 }
 fn identity(file:&File)->io::Result<Identity>{
     let got:Identity=info(file,FILE_ID_INFO)?;
-    if got.id==[0;16] {return Err(refused());} Ok(got)
+    if !known_id(got) {return Err(refused());} Ok(got)
 }
 fn checked_kind(file:&File,dir:bool)->io::Result<Identity>{
     let tag:Tag=info(file,FILE_ATTRIBUTE_TAG_INFO)?;
     let size:Standard=info(file,FILE_STANDARD_INFO)?;
-    if unsafe{GetFileType(handle(file))}!=DISK || tag.attributes&REPARSE!=0 || tag.tag!=0 ||
-        size.delete_pending!=0 || (size.directory!=0)!=dir || (!dir && size.links!=1) {
+    if !allowed_kind(unsafe{GetFileType(handle(file))}==DISK,tag.attributes,tag.tag,
+        size.delete_pending!=0,size.directory!=0,dir,size.links) {
         return Err(refused());
     }
     identity(file)
@@ -128,15 +125,8 @@ fn real_volume_root(file:&File)->io::Result<()> {
     // spelling of an actual volume root has no additional components.
     let path=final_name_for(file,1)?;
     let text=path.to_str().ok_or_else(refused)?;
-    let Some(guid)=text.strip_prefix(r"\\?\Volume{").and_then(|s|s.strip_suffix("}\\")) else{return Err(refused());};
-    if guid.len()!=36||!guid.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'){return Err(refused());}
+    if !ordinary_volume_root(text){return Err(refused());}
     Ok(())
-}
-fn valid_leaf(name:&OsStr)->bool{
-    let Some(name)=name.to_str() else{return false;};
-    if name.is_empty()||name=="."||name==".."||name.ends_with(['.',' '])||name.chars().any(|c|matches!(c,'/'|'\\'|':'|'<'|'>'|'"'|'|'|'?'|'*')||c.is_control()){return false;}
-    let base=name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    !matches!(base.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9"|"COM¹"|"COM²"|"COM³"|"LPT¹"|"LPT²"|"LPT³")
 }
 fn parse(path:&Path)->io::Result<(u8,Vec<OsString>)>{
     let mut parts=path.components();
@@ -228,7 +218,7 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[(Identity,String
         chain.verify()?;
         let parent=chain.held.last().ok_or_else(refused)?.1;
         let leaf=name.to_str().ok_or_else(refused)?.to_lowercase();
-        if reserved.iter().any(|(id,name)|*id==parent&&*name==leaf){return Err(refused());}
+        if reserved_parent(reserved,parent,&leaf){return Err(refused());}
         // RootDirectory relative open asks the filesystem to authorize the
         // new child. Do not request write access to every ancestor.
         let access=READ_ATTR|TRAVERSE;
@@ -400,7 +390,7 @@ pub(crate) fn publish(held:&Held,name:&OsStr,replace:bool)->io::Result<()>{
     #[cfg(test)]
     BEFORE_PUBLISH.with(|v|if let Some(f)=v.borrow_mut().take(){f();});
     held.verify()?;
-    if check_target()?!=before{return Err(refused());}
+    if !same_target(before,check_target()?){return Err(refused());}
     // FILE_RENAME_INFO: aligned flexible buffer, non-null held destination
     // parent and a single relative name; source is the handle that was written.
     let offset=std::mem::offset_of!(RenameInfo,name);
