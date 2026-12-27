@@ -112,4 +112,27 @@ mod tests {
         assert_eq!(s.status, "second answer");
         assert!(!poll(&mut s));
     }
+    #[test]
+    fn job249_desktop_open_lane_refuses_over_capacity_and_does_not_drop_admitted_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut s = fresh();
+        let (woke, wakes) = mpsc::channel();
+        setup(&s, Arc::new(move || { let _ = woke.send(()); }));
+        let (release, held) = mpsc::channel();
+        let done = Arc::new(AtomicUsize::new(0));
+        let first = done.clone();
+        request(&mut s, move || { held.recv().unwrap(); first.fetch_add(1, Ordering::SeqCst); Ok(()) }, |_, answer| assert!(answer.is_ok()));
+        for _ in 0..16 {
+            let done = done.clone();
+            request(&mut s, move || { done.fetch_add(1, Ordering::SeqCst); Ok(()) }, |_, answer| assert!(answer.is_ok()));
+        }
+        request(&mut s, || panic!("overflow must not reach the opener"), |s, answer| { s.status = answer.unwrap_err(); });
+        assert_eq!(s.status, "The system could not open that item.");
+        release.send(()).unwrap();
+        while s.desktop_open_ui.active || !s.desktop_open_ui.queued.is_empty() {
+            if !poll(&mut s) { wakes.recv_timeout(Duration::from_secs(8)).unwrap(); }
+        }
+        assert_eq!(done.load(Ordering::SeqCst), 17);
+    }
+
 }

@@ -189,7 +189,7 @@ fn job249_visible_link_late_refusal_does_not_land_on_a_new_press() {
         *slot.borrow_mut() = Some(Arc::new(move |url| {
             entered.send(url.to_owned()).unwrap();
             if url.ends_with("/first") { held.lock().unwrap().recv().unwrap(); Err("late".into()) }
-            else { Ok(()) }
+            else if url.ends_with("/refused") { Err("refused".into()) } else { Ok(()) }
         }));
     });
     let (woke, wakes) = mpsc::channel();
@@ -211,5 +211,13 @@ fn job249_visible_link_late_refusal_does_not_land_on_a_new_press() {
         wakes.recv_timeout(Duration::from_secs(8)).unwrap();
     }
     assert!(s.link_refusal.is_none());
+    let refused = "https://example.invalid/refused";
+    super::open_web_link_later(&mut s, refused);
+    assert_eq!(entries.recv_timeout(Duration::from_secs(8)).unwrap(), refused);
+    loop {
+        if crate::desktop_open_ui::poll(&mut s) { break; }
+        wakes.recv_timeout(Duration::from_secs(8)).unwrap();
+    }
+    assert_eq!(s.link_refusal, Some((refused.into(), locust_core::published_links::NO_BROWSER.into())));
     crate::desktop_open_ui::TEST_EXTERNAL.with(|slot| { slot.borrow_mut().take(); });
 }
