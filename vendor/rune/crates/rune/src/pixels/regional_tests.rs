@@ -127,6 +127,8 @@ fn job244_regional_planner_handles_ties_gaps_overflow_invalidation_and_unknown()
     assert!(matches!(page.take_upload(true), Some(ImageUpload::Rows([0,0,1024,1024]))));
     page.record_upload([11,6,10,11]);
     assert!(matches!(page.take_upload(false), Some(ImageUpload::Rows([0,6,1024,11]))));
+    page.dirty = Some((100,99));
+    assert!(page.take_upload(true).is_none());
     let mut off = ImagePage::new(10,10,false);
     off.record_upload([11,6,10,11]);
     assert!(off.regions.is_none(), "the disabled atlas makes no regional receipt");

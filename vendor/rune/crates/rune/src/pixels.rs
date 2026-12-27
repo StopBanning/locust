@@ -411,6 +411,7 @@ impl ImagePage {
     pub(crate) fn take_upload(&mut self, regional: bool) -> Option<ImageUpload> {
         let regions = self.regions.take();
         let (y0, y1) = self.dirty.take()?;
+        if y1 <= y0 { return None; } // The old write_rows ignored empty ranges.
         let rows = [0, y0, self.width, y1 - y0];
         let row_upload = ImageUpload::Rows(rows);
         if !regional || !self.regional { return Some(row_upload); }
