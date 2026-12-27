@@ -657,6 +657,8 @@ struct HomeWorkWakes {
     frames: usize,
     paints: usize,
     stage: usize,
+    /// Steps the working face was drawn at, whoever asked for the picture.
+    faces: usize,
     shimmer: usize,
     loop_deadlines: usize,
     span: f64,
@@ -704,6 +706,7 @@ fn job235_home_work_sample(rt: &mut Runtime<State>) -> [HomeWorkWakes; 3] {
         let duration = next - rt.clock;
         let loop_due = rt.wake_audit_deadlines()[2].is_some_and(|at| at <= next + 1e-8);
         let band_wake = rt.state.band_wake;
+        let face = rt.state.bot_stage.newest_drawing_s();
         let (_, requests) = frame(rt, duration);
         let after = phase(rt);
         // 46%–100% is the exact stationary interval (shell.css:5495–5500).
@@ -720,6 +723,7 @@ fn job235_home_work_sample(rt: &mut Runtime<State>) -> [HomeWorkWakes; 3] {
         c.paints += usize::from(signature != previous);
         previous = signature;
         c.stage += source_count(&requests, "bot_stage.rs");
+        c.faces += usize::from(rt.state.bot_stage.newest_drawing_s() != face);
         // The real band request comes from poll_visual_tail in main.rs.
         if rt.state.band_wake.is_some() && rt.state.band_wake != band_wake {
             assert!(requests.iter().any(|(source,_,paint,delay)|
@@ -742,7 +746,10 @@ fn job235_home_work_elsewhere_counts_moving_and_still_wakes_and_shimmer_without_
     let focused = job235_home_work_sample(&mut rt);
     eprintln!("JOB235_HOME_FOCUSED moving={:?} still={:?} edges={:?}", focused[0], focused[1], focused[2]);
     assert!(focused[0].frames > 0 && focused[1].frames > 0, "sample includes actual lift and long rest");
-    assert!(focused[1].stage > 0, "the stage already steps the working rig during the CSS wrapper's rest");
+    // The shimmer's own wake serves the face: it steps 20 times a second, and asks for no picture of its own.
+    let steps = focused[1].faces as f64 / focused[1].span;
+    assert!((17.0..=21.0).contains(&steps), "the working rig still steps during the CSS wrapper's rest: {steps:.1} a second");
+    assert_eq!(focused.iter().map(|c| c.stage).sum::<usize>(), 0, "the shimmer's wake serves the face");
     rt.window_focus(false);
     rt.settle_all();
     for _ in 0..4 { frame(&mut rt, FRAME); }
@@ -751,6 +758,7 @@ fn job235_home_work_elsewhere_counts_moving_and_still_wakes_and_shimmer_without_
     eprintln!("JOB235_HOME_UNFOCUSED moving={:?} still={:?} edges={:?}", held[0], held[1], held[2]);
     let total = |f: fn(&HomeWorkWakes) -> usize| held.iter().map(f).sum::<usize>();
     assert_eq!(total(|c| c.stage), 0, "the unfocused face stage asks no frame");
+    assert_eq!(total(|c| c.faces), 0, "an unfocused window's faces stand still");
     assert_eq!(total(|c| c.loop_deadlines), 0, "declarative loops are held");
     assert!(total(|c| c.shimmer) > 10, "the unchanged visible sidebar band asks repeatedly without the face");
     assert!(total(|c| c.paints) > 10, "the still-visible band's actual glyph paint moves");
@@ -1184,7 +1192,8 @@ fn job248_a2_dot_does_not_ask_between_the_shimmer_and_face_deadlines(){
         let dt=next-rt.clock;frame(&mut rt,dt);requests+=1;
         let now=paint_signature(&rt);changed+=usize::from(previous!=now);previous=now;
     }
-    assert!(requests>60&&requests<=124,"the actual 15/20Hz owners supply at most 30fps: {requests}");
+    // On two rates, 15 and 20, the face and the shimmer met on only some steps and made 30 pictures a second.
+    assert!(requests>60&&requests<=84,"the face takes the shimmer's 20 steps a second while it runs: {requests} pictures in 4 s");
     assert!(changed>60,"real paint is still changing");
 }
 
