@@ -199,7 +199,7 @@ fn job244_a_refused_reply_copy_does_not_claim_a_matching_old_clipboard() {
     board.set_text(BODY);
     board.fail_writes(Some("fixture: write refused"));
     rt.use_clipboard(&board);
-    let press = |rt: &mut Runtime<State>| {
+    let press = |rt: &mut rune::Runtime<State>| {
         let (x, y) = rt.find("copy").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
