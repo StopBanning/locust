@@ -253,3 +253,61 @@ fn job249_once_past_notice_follows_the_valid_local_date_and_time() {
     save(&mut fresh);
     assert_eq!(f.saved(),json!({"kind":"once","on":past}));
 }
+
+// A real assistive client may queue several SetValue requests before the
+// next draw. Unlike keyboard/paste routing, Rune does not commit between
+// these accessibility requests (frame.rs:568–587). Its focus synchronization
+// visits every input accessor at commit, which would otherwise hide the need
+// for the focused time seat to retain its own previous complete value.
+fn ax_value(rt: &mut Runtime<State>, key: &str, value: &str) {
+    assert!(rt.accessibility_action(key, rune::accesskit::Action::SetValue,
+        Some(rune::accesskit::ActionData::Value(value.into()))));
+}
+fn ax_save_in_this_frame(rt: &mut Runtime<State>) {
+    assert!(rt.accessibility_action("routine-save", rune::accesskit::Action::Click, None));
+    rt.frame(0.04);
+    rt.update(|s,_| wait_for_write_test(s));
+    settle(rt);
+    assert!(!present(rt,"routine-editor"), "Save must land: {}", rt.state.routines.error);
+}
+
+#[test]
+fn job249_once_accessible_edits_before_a_draw_keep_the_intervening_valid_time() {
+    let date = (chrono::Local::now().date_naive() + chrono::Duration::days(2))
+        .format("%Y-%m-%d").to_string();
+    let f = Fixture::new(json!({"kind":"once","on":format!("{date}T09:00")}));
+    let mut rt = window(&f);
+    open(&mut rt);
+    let time = "routine-schedule-once-time";
+    press(&mut rt,time);
+    assert!(element(&rt,time).focused);
+    // Keep focus on the time; neither AX action requires a focus transition.
+    // The next valid parse must survive the very next invalid edit.
+    ax_value(&mut rt,time,"18:45");
+    ax_value(&mut rt,time,"25:99");
+    ax_save_in_this_frame(&mut rt);
+    assert_eq!(f.saved(),json!({"kind":"once","on":format!("{date}T18:45")}));
+    drop(rt);
+    let mut fresh = window(&f);
+    open(&mut fresh);
+    assert_eq!(fresh.state.routines.once_time.text,"18:45");
+}
+
+#[test]
+fn job249_accessible_save_before_a_draw_uses_the_current_valid_clock() {
+    let f = Fixture::new(json!({"kind":"daily","at":"09:00"}));
+    let mut rt = window(&f);
+    open(&mut rt);
+    let key = "routine-schedule-value-daily";
+    press(&mut rt,key);
+    assert!(element(&rt,key).focused);
+    // AX Click uses the actual Save press handler and does not move focus
+    // first (a11y/actions.rs:60; runtime/input/action.rs:450–455).
+    ax_value(&mut rt,key,"16:35");
+    ax_save_in_this_frame(&mut rt);
+    assert_eq!(f.saved(),json!({"kind":"daily","at":"16:35"}));
+    drop(rt);
+    let mut fresh = window(&f);
+    open(&mut fresh);
+    assert_eq!(fresh.state.routines.fields[1].text,"16:35");
+}
