@@ -495,6 +495,72 @@ mod planted_executable_tests {
         assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "the child test actually ran");
     }
 
+    // The cmd.exe search witness below does not prove what Rust's direct
+    // Command::new("git") does. In a separate process, make the project
+    // both the parent's cwd and the child's cwd; each possible git is
+    // this same harmless test program, not a real git executable.
+    #[cfg(windows)]
+    #[test]
+    fn job249_windows_direct_rust_git_uses_path_not_the_working_folder() {
+        use std::{fs,path::PathBuf,sync::atomic::{AtomicU64,Ordering}};
+        const STAGE:&str="LOCUST_JOB249_DIRECT_GIT_STAGE";
+        const PROJECT:&str="LOCUST_JOB249_DIRECT_GIT_PROJECT";
+        const TRUSTED:&str="LOCUST_JOB249_DIRECT_GIT_TRUSTED";
+        const TEST:&str="runtime::records::planted_executable_tests::job249_windows_direct_rust_git_uses_path_not_the_working_folder";
+        let stage=std::env::var(STAGE).ok();
+        if stage.as_deref()==Some("git"){
+            let expected=PathBuf::from(std::env::var_os(TRUSTED).unwrap()).join("git.exe");
+            let actual=std::env::current_exe().unwrap();
+            assert!(actual.canonicalize().unwrap()==expected.canonicalize().unwrap(),"the planted Git executable ran");
+            return;
+        }
+        if stage.as_deref()==Some("outer"){
+            let project=PathBuf::from(std::env::var_os(PROJECT).unwrap());
+            let trusted=PathBuf::from(std::env::var_os(TRUSTED).unwrap());
+            assert!(std::env::current_dir().unwrap().canonicalize().unwrap()==project.canonicalize().unwrap());
+            assert!(std::env::var_os("PATH").as_deref()==Some(trusted.as_os_str()));
+            // Rust 1.101.0 resolves both inherited and explicit child PATH
+            // without implicitly searching cwd. Check both, with and without
+            // the separate Windows shell-search switch.
+            for explicit in [false,true] {
+                let mut child=Command::new("git");
+                child.current_dir(&project).env(STAGE,"git").args(["--exact",TEST,"--nocapture"]);
+                if explicit{child.env("PATH",&trusted);}
+                let answer=child.output().unwrap();
+                assert!(answer.status.success(),"the direct Git stand-in failed");
+                assert!(String::from_utf8_lossy(&answer.stdout).contains("1 passed"),"the known stand-in did not run");
+            }
+            return;
+        }
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        let root=std::env::temp_dir().join(format!("locust-direct-git-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        struct Fixture(PathBuf);
+        impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let f=Fixture(root);
+        let project=f.0.join("project");
+        let trusted=f.0.join("trusted");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir(&trusted).unwrap();
+        let me=std::env::current_exe().unwrap();
+        // Inherited PATH is searched after executable/system directories.
+        // Refuse to start this witness if any of those holds a real git.
+        let system=PathBuf::from(std::env::var_os("SystemRoot").expect("Windows root"));
+        for directory in [me.parent().unwrap(),system.as_path(),system.join("System32").as_path(),system.join("SysWOW64").as_path()]{
+            assert!(!directory.join("git.exe").exists(),"another Git executable would make this fixture ambiguous");
+        }
+        fs::copy(&me,project.join("git.exe")).unwrap();
+        fs::copy(&me,trusted.join("git.exe")).unwrap();
+        for guard in [false,true]{
+            let mut outer=Command::new(&me);
+            outer.current_dir(&project).env("PATH",&trusted).env(PROJECT,&project).env(TRUSTED,&trusted)
+                .env(STAGE,"outer").env_remove("NoDefaultCurrentDirectoryInExePath").args(["--exact",TEST,"--nocapture"]);
+            if guard{let (key,value)=cwd_search_switch(true).unwrap();outer.env(key,value);}
+            let answer=outer.output().unwrap();
+            assert!(answer.status.success(),"the direct Git witness failed");
+            assert!(String::from_utf8_lossy(&answer.stdout).contains("1 passed"),"the isolated witness did not run");
+        }
+    }
+
     // Electron's planted-git test uses Windows alone to witness its search
     // semantics. Both candidates here are harmless batch-file stand-ins.
     #[cfg(windows)]
