@@ -285,7 +285,25 @@ fn job207_plus_satellite_press_is_not_an_outside_press() {
 // the composer's press target.
 #[test]
 fn job208_attachment_picker_holds_plus_until_its_answer() {
+    use std::sync::{Arc,mpsc,atomic::{AtomicU64,Ordering}};
+    use std::time::{Duration,Instant};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    struct Project(std::path::PathBuf);
+    impl Drop for Project { fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); } }
+    let project=Project(std::env::temp_dir().join(format!("locust-plus-pick-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed))));
+    std::fs::create_dir_all(&project.0).unwrap();
+    let picked=project.0.join("fixture.png");
+    ::image::RgbaImage::from_pixel(4,3,::image::Rgba([210,20,60,255])).save(&picked).unwrap();
     let mut rt = drawn(true, false);
+    let (wake,ready)=mpsc::channel();
+    rt.update(|s,_| {
+        // Electron main/index.ts:7243–7247 returns a workspace-relative
+        // name for an existing file in the chosen folder. The real native
+        // picture intake now checks that file on its worker as well.
+        s.home.folder_path=Some(project.0.to_string_lossy().into_owned());
+        s.waiting.set_waker(Arc::new(move || {let _=wake.send(());}));
+    });
+    rt.frame(0.016);
     click_plus_control(&mut rt, "plus-attach", |_| {});
     assert_eq!(rt.file_dialog().unwrap().1.title, "Attach a file");
     let disabled = |rt: &Rt| rt.accessibility_tree().nodes.iter()
@@ -313,10 +331,18 @@ fn job208_attachment_picker_holds_plus_until_its_answer() {
     assert!(!disabled(&rt), "cancelling the picker restores the +");
     click_plus_control(&mut rt, "plus", |_| {});
     click_plus_control(&mut rt, "plus-attach", |_| {});
-    let picked = std::path::PathBuf::from("fixture.png");
-    rt.resolve_file_dialog(Some(picked)).unwrap();
+    rt.resolve_file_dialog(Some(picked.clone())).unwrap();
     rt.frame(0.016);
+    let until=Instant::now()+Duration::from_secs(20);
+    loop {
+        rt.update_if(|s,_|crate::composer_wiring::poll_text_attachments(s));
+        rt.frame(0.016);
+        if !rt.state.attaching { break; }
+        ready.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the checked picture pick answers");
+    }
     assert!(rt.state.attached.iter().any(|a| a == "fixture.png"), "an answer for the current draft attaches");
+    assert!(picked.is_file(),"the in-project file stays where it was");
+    assert!(!project.0.join(".locust/attachments/fixture.png").exists(),"an in-project pick is not copied");
     assert!(!disabled(&rt), "a successful pick also restores the +");
 }
 
