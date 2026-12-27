@@ -320,6 +320,16 @@ fi
         fs::write(path, format!("{typed}\n{answer}\n")).unwrap();
     }
 
+    fn terminal_answer_displayed(rt: &rune::Runtime<State>, latest: &str) -> bool {
+        rt.state.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == latest
+            && pane.items.iter().any(|item| matches!(item, ledger::Item::Assistant { text, .. } if text == "Added three tests; all pass.")))
+    }
+
+    fn terminal_answer_and_owner(rt: &rune::Runtime<State>, store: &locust_core::store::Store, latest: &str) -> bool {
+        terminal_answer_displayed(rt, latest)
+            && locust_core::people::owner_of(store, latest).as_deref() == Some("tm_wren")
+    }
+
     // The focus side of the Electron case in what-happens-in-the-terminal-comes-back.test.ts:210.
     #[test]
     fn terminal_focus_during_a_pending_read_brings_back_the_real_exchange() {
@@ -358,14 +368,27 @@ fi
         assert!(rt.state.window_focused);
         app_tick(&mut rt);
         assert_eq!(rt.state.terminal.asks, 1, "don't discard the read in flight");
+        // The real import worker stops only after renaming the new ledger
+        // and saving its watermark, before assigning this exact turn's owner.
+        // Dropping the sender on an assertion unwinds the held worker too.
+        let (published, receipt) = std::sync::mpsc::channel();
+        let (resume_owner, hold_owner) = std::sync::mpsc::channel();
+        locust_core::runtime_terminal::after_terminal_ledger_for_test(&store, move |id| {
+            published.send(id.to_owned()).unwrap();
+            let _ = hold_owner.recv();
+        });
+        let mut resume_owner = Some(resume_owner);
+        let mut imported = None;
         release.send(()).unwrap();
 
         // The next poll should still honor the focus change, using the actual local store and runtime reader.
         until(|| {
             app_tick(&mut rt);
-            native::real_tip(MISSION).is_ok_and(|id| id != MISSION)
+            if imported.is_none() { imported = receipt.try_recv().ok(); }
+            imported.as_ref().is_some_and(|id| native::real_tip(MISSION).is_ok_and(|tip| &tip == id && tip != MISSION))
         }, "focus returned while a read was pending, but the terminal turn never reached disk");
         let latest = native::real_tip(MISSION).unwrap();
+        assert_eq!(imported.as_deref(), Some(latest.as_str()));
         let turn = native::turn_records(&latest).unwrap();
         assert!(!turn.incomplete);
         assert_eq!(turn.metadata["prompt"], "Now add tests for the migrations.");
@@ -375,9 +398,18 @@ fi
         assert!(turn.events.iter().any(|e| e["type"] == "message.delta" && e["payload"]["text"] == "Added three tests; all pass."));
         until(|| {
             app_tick(&mut rt);
-            rt.state.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == latest
-                && pane.items.iter().any(|item| matches!(item, ledger::Item::Assistant { text, .. } if text == "Added three tests; all pass.")))
-        }, "the settled thread never showed the imported answer");
+            if terminal_answer_displayed(&rt, &latest) && resume_owner.is_some() {
+                assert!(rt.state.terminal.catchup.is_pending(), "the terminal worker is still held after publishing the ledger");
+                assert_eq!(locust_core::people::owner_of(&store, &latest), None);
+                assert!(!terminal_answer_and_owner(&rt, &store, &latest),
+                    "the imported answer is visible before its own owner receipt; do not end the wait here");
+                resume_owner.take().unwrap().send(()).unwrap();
+            }
+            // Same three-second wait: keep it on the actual later receipt,
+            // not on the earlier visible pane alone.
+            terminal_answer_and_owner(&rt, &store, &latest)
+        }, "the settled thread never showed the imported answer and its owner");
+        assert!(resume_owner.is_none(), "the real mounted answer crossed the held stage");
         assert_eq!(locust_core::people::owner_of(&store, &latest).as_deref(), Some("tm_wren"));
         assert!(rt.elements().into_iter().any(|el| el.text.is_some_and(|text| text.contains("Added three tests; all pass."))),
             "the real window draws the imported answer");
