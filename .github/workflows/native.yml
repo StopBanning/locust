@@ -100,10 +100,11 @@ jobs:
       - name: No build that ships has core's test hooks
         run: sh scripts/test-hooks-check.sh
       # Tests build the window with its test tooling (the `tooling` feature): scenes, pictures and the headless replay.
+      # In parts: the window's 8,000 tests in one program do not fit this machine's memory (scripts/mac-tests.sh).
       - name: Tests
         env:
           LOCUST_TEST_TS_READER: ${{ github.workspace }}/packages/mission-store/dist/index.js
-        run: cargo test --release --workspace --features locust-native/tooling
+        run: bash scripts/mac-tests.sh
       - name: The engine does not depend on the UI toolkit
         run: |
           if cargo tree -p locust-core -e normal,build,dev | grep -i rune; then
