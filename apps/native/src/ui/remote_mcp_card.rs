@@ -489,7 +489,9 @@ fn toggle(s: &mut State) {
 }
 
 fn remove(s: &mut State, id: &str) {
-    if !s.remote_mcp.as_ref().is_some_and(|state| state.enabled && state.apps.iter().any(|app| app.id == id)) { return; }
+    if !s.remote_mcp.as_ref().is_some_and(|state|
+        (state.enabled && state.apps.iter().any(|app| app.id == id))
+        || state.pending_removals.iter().any(|app| app.id == id)) { return; }
     let id = id.to_owned();
     change(s, move |service| service.remove(&id));
 }
@@ -636,6 +638,24 @@ fn section(s: &State, p: &Palette) -> Option<El> {
                         .child(text(app_line(app)).font(l.ty.body).color(l.c("text-muted")).wrap()))
                     .child(remove_button),
             ).child(el().w_full().h(1.0).fill(l.c("border-hairline")));
+        }
+        out = out.child(list);
+    }
+    // Failed revocations are not drawn among authorized apps. Keep the same
+    // Remove road available even after the service is turned off.
+    if !state.pending_removals.is_empty() {
+        let mut list = col().w_full().mt(l.t.px("space-4")).key("remote-mcp-revocations")
+            .role("list").label("Apps blocked for now");
+        for app in &state.pending_removals {
+            let id = app.id.clone();
+            let retry = button(&l, "Remove", format!("remote-mcp-remove-{}", app.id), true, busy);
+            let retry = if busy { retry } else { retry.on_press(move |s: &mut State| remove(s, &id)) };
+            list = list.child(row().w_full().gap(l.t.px("space-4")).py(l.t.px("space-3"))
+                .flex_wrap().center_y().role("listitem")
+                .child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+                    .child(text(app.name.clone()).font(l.ty.control).color(l.c("text-primary")))
+                    .child(settings_note(&l, "Blocked for now")))
+                .child(retry));
         }
         out = out.child(list);
     }
@@ -871,7 +891,7 @@ mod tests {
             enabled: true,
             address: Some("https://app.locust.lol/v1/room/abc/mcp".into()),
             apps: Vec::new(),
-            asking: vec![RemoteMcpAsking {
+            pending_removals: vec![], asking: vec![RemoteMcpAsking {
                 request: "rq".into(),
                 name: "Claude".into(),
                 host: "claude.ai".into(),
@@ -904,7 +924,7 @@ mod tests {
             enabled: true,
             address: None,
             apps: Vec::new(),
-            asking: Vec::new(),
+            pending_removals: vec![], asking: Vec::new(),
             message: None,
         });
         assert!(card(&empty, &Palette::new(true)).is_none());
@@ -932,7 +952,7 @@ mod tests {
                 enabled: true,
                 address: Some("https://app.locust.lol/v1/room/abc/mcp".into()),
                 apps: Vec::new(),
-                asking: asking.clone(),
+                pending_removals: vec![], asking: asking.clone(),
                 message: None,
             });
             let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 900.0), rune::Env::new(true, 1.0));
@@ -954,7 +974,7 @@ mod tests {
         s.remote_mcp = Some(RemoteMcpState {
             enabled: true,
             address: Some("https://app.locust.lol/v1/room/abc/mcp".into()),
-            asking: Vec::new(),
+            pending_removals: vec![], asking: Vec::new(),
             apps: vec![RemoteMcpApp {
                 id: "g1".into(),
                 name: "Claude".into(),
@@ -980,7 +1000,7 @@ mod tests {
             enabled: false,
             address: None,
             apps: Vec::new(),
-            asking: Vec::new(),
+            pending_removals: vec![], asking: Vec::new(),
             message: None,
         });
         let mut rt = rune::Runtime::new(
@@ -1002,7 +1022,7 @@ mod tests {
         s.remote_mcp = Some(RemoteMcpState {
             enabled: true,
             address: Some("https://app.locust.lol/v1/room/abc/mcp".into()),
-            asking: Vec::new(),
+            pending_removals: vec![], asking: Vec::new(),
             apps: Vec::new(),
             message: None,
         });

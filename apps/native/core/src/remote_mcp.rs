@@ -53,6 +53,8 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const NEEDS_FROM_ANYWHERE: &str = "Turn on From anywhere under Your phone first: apps reach Locust through the same relay.";
 pub const RELAY_UNREACHED: &str = "The relay could not be reached. Nothing was turned on; try again in a moment.";
 pub const NOT_SAVED: &str = "The setting could not be saved. It may change back when Locust restarts.";
+/// Native-only: revocation stopped authorization, but the old disk record may remain.
+pub const REMOVAL_NOT_SAVED: &str = "This app is blocked for now, but its removal could not be saved. It may return when Locust restarts. Try Remove again.";
 pub const TOO_LONG: &str = "That answer is too long to send through Locust\u{2019}s relay. Read it in Locust.";
 pub const NOT_COMPLETED: &str = "Locust could not complete that request. Nothing was retried.";
 
@@ -152,6 +154,8 @@ pub struct RemoteMcpState {
     /// The address an app is given, while this and From anywhere are both on.
     pub address: Option<String>,
     pub apps: Vec<RemoteMcpApp>,
+    /// Retry receipts for blocked apps. Never grants or public apps JSON.
+    pub pending_removals: Vec<RemoteMcpApp>,
     pub asking: Vec<RemoteMcpAsking>,
     pub message: Option<String>,
 }
@@ -400,6 +404,7 @@ struct Inner {
     enabled: bool,
     occupied: bool,
     grants: Vec<Grant>,
+    pending_removals: Vec<RemoteMcpApp>,
     message: Option<String>,
     codes: Vec<Code>,
     asking: Vec<Asking>,
@@ -452,6 +457,8 @@ pub struct RemoteMcp {
     inner: Mutex<Inner>,
     // Do not send an old enabled snapshot after a newer settings change.
     relay_transition: Mutex<()>,
+    /// Serializes grant decisions and durable snapshots, not waiting for a person or tool.
+    grant_changes: Mutex<()>,
     /// Writes to the file one at a time, in order.
     writing: Mutex<()>,
 }
@@ -460,8 +467,9 @@ impl RemoteMcp {
     pub fn new(options: Options) -> Self {
         Self {
             options,
-            inner: Mutex::new(Inner { enabled: false, occupied: false, grants: Vec::new(), message: None, codes: Vec::new(), asking: Vec::new(), used_due: None }),
+            inner: Mutex::new(Inner { enabled: false, occupied: false, grants: Vec::new(), pending_removals: Vec::new(), message: None, codes: Vec::new(), asking: Vec::new(), used_due: None }),
             relay_transition: Mutex::new(()),
+            grant_changes: Mutex::new(()),
             writing: Mutex::new(()),
         }
     }
@@ -490,13 +498,15 @@ impl RemoteMcp {
                 .iter()
                 .map(|g| RemoteMcpApp { id: g.id.clone(), name: g.name.clone(), host: g.host.clone(), added: iso_millis(g.added), used: g.used.map(iso_millis) })
                 .collect(),
+            pending_removals: inner.pending_removals.clone(),
             asking: inner
                 .asking
                 .iter()
                 .filter(|a| !occupied && a.until > now)
                 .map(|a| RemoteMcpAsking { request: a.request.clone(), name: a.name.clone(), host: a.host.clone(), match_digits: a.match_digits.clone(), until: a.until })
                 .collect(),
-            message: if occupied { Some(OTHER_LOCUST.into()) } else { inner.message.clone() },
+            message: if !inner.pending_removals.is_empty() { Some(REMOVAL_NOT_SAVED.into()) }
+                else if occupied { Some(OTHER_LOCUST.into()) } else { inner.message.clone() },
         }
     }
     /// What the settings are now, without the due write: the window reads them through `look`.
@@ -534,7 +544,9 @@ impl RemoteMcp {
             inner.used_due = None;
             (inner.enabled, inner.grants.clone())
         };
-        self.write(enabled, &grants)
+        self.write(enabled, &grants)?;
+        self.lock().pending_removals.clear();
+        Ok(())
     }
 
     /// A card the person answers: Allow makes a code the app trades for keys; Deny, or no answer, makes none.
@@ -626,15 +638,23 @@ impl RemoteMcp {
         {
             let mut inner = self.lock();
             inner.grants = next;
+            inner.pending_removals.clear();
             inner.used_due = None;
         }
-        self.tell();
         self.share_keys();
         reply(200, json!({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_MS / 1000, "refresh_token": refresh, "scope": "locust"}))
     }
 
     /// RFC 6749 with PKCE: a code for keys, once; or a refresh key for new keys, the old ones gone.
     fn token(&self, body: &str) -> RemoteMcpReply {
+        let changes = self.grant_changes.lock().unwrap_or_else(|p| p.into_inner());
+        let answer = self.token_locked(body);
+        drop(changes);
+        if answer.status == 200 { self.tell(); }
+        answer
+    }
+
+    fn token_locked(&self, body: &str) -> RemoteMcpReply {
         if !self.lock().enabled || (self.options.refusal)().is_some() {
             return oauth_error("invalid_grant", "This Locust no longer takes apps from anywhere.");
         }
@@ -695,6 +715,7 @@ impl RemoteMcp {
 
     /// The app's last use, kept at most once a minute: a call is not a disk write ([`RemoteMcp::tick`] writes it).
     fn note_use(&self, id: &str) {
+        let _changes = self.grant_changes.lock().unwrap_or_else(|p| p.into_inner());
         let at = self.now();
         let mut inner = self.lock();
         for one in inner.grants.iter_mut().filter(|one| one.id == id) {
@@ -716,11 +737,11 @@ impl RemoteMcp {
 
     /// Called now and then by whoever owns this: writes an app's last use once it is a minute old, and tells the window.
     pub fn tick(&self) {
+        let changes = self.grant_changes.lock().unwrap_or_else(|p| p.into_inner());
         let due = { self.lock().used_due.is_some_and(|due| due <= self.now()) };
-        if due {
-            let _ = self.persist();
-            self.tell();
-        }
+        if due { let _ = self.persist(); }
+        drop(changes);
+        if due { self.tell(); }
     }
 
     fn rpc(&self, id: Option<&Value>, result: Value) -> RemoteMcpReply {
@@ -799,14 +820,16 @@ impl RemoteMcp {
 
     /// The saved state, read when Locust starts; an expired app is not kept.
     pub fn load(&self) -> RemoteMcpState {
+        let _changes = self.grant_changes.lock().unwrap_or_else(|p| p.into_inner());
         if let Ok(text) = std::fs::read_to_string(&self.options.file)
             && let Ok(read) = serde_json::from_str::<Value>(&text)
         {
             let now = self.now();
-            let grants = read["grants"].as_array().map(|all| all.iter().filter_map(Grant::from_json).filter(|g| g.refresh_until > now).collect()).unwrap_or_default();
+            let grants: Vec<Grant> = read["grants"].as_array().map(|all| all.iter().filter_map(Grant::from_json).filter(|g| g.refresh_until > now).collect()).unwrap_or_default();
             let mut inner = self.lock();
             inner.enabled = read["enabled"] == json!(true) && (self.options.refusal)().is_none();
-            inner.grants = grants;
+            // Reloading this owner cannot revive a failed revocation.
+            inner.grants = grants.into_iter().filter(|g| !inner.pending_removals.iter().any(|app| app.id == g.id)).collect();
         }
         self.settings()
     }
@@ -842,6 +865,7 @@ impl RemoteMcp {
             settle(&decision, false);
         }
         if answer == McpOpening::Accepted {
+            let _changes = self.grant_changes.lock().unwrap_or_else(|p| p.into_inner());
             self.share_keys();
         }
         drop(transition);
@@ -895,13 +919,20 @@ impl RemoteMcp {
                     return self.settings();
                 }
                 McpOpening::Accepted => {
-                    let mut inner = self.lock();
-                    inner.occupied = false;
-                    inner.enabled = true;
+                    let _changes = self.grant_changes.lock().unwrap_or_else(|p| p.into_inner());
+                    {
+                        let mut inner = self.lock();
+                        inner.occupied = false;
+                        inner.enabled = true;
+                    }
+                    if self.persist().is_err() { self.lock().message = Some(NOT_SAVED.into()); }
+                    self.share_keys();
                 }
             }
         } else {
-            // Off takes every app's keys away, here and at the relay.
+            // Off takes every app's keys away. Keep decision/write together, but
+            // do not hold the grant gate over the relay's request/answer.
+            let changes = self.grant_changes.lock().unwrap_or_else(|p| p.into_inner());
             let waiting: Vec<Decision> = {
                 let mut inner = self.lock();
                 let waiting = inner.asking.drain(..).map(|a| a.decision).collect();
@@ -913,15 +944,12 @@ impl RemoteMcp {
             for decision in waiting {
                 settle(&decision, false);
             }
+            self.share_keys();
+            if self.persist().is_err() { self.lock().message = Some(NOT_SAVED.into()); }
+            drop(changes);
             if !self.occupied(&self.lock()) {
                 self.options.relay.open(false);
             }
-        }
-        if self.persist().is_err() {
-            self.lock().message = Some(NOT_SAVED.into());
-        }
-        if self.lock().enabled {
-            self.share_keys();
         }
         drop(transition);
         self.tell();
@@ -929,10 +957,19 @@ impl RemoteMcp {
     }
 
     pub fn remove(&self, id: &str) -> RemoteMcpState {
-        self.lock().grants.retain(|grant| grant.id != id);
-        let _ = self.persist();
-        // The relay stops answering this app's hello too, even if the computer is off from now on.
+        let changes = self.grant_changes.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut inner = self.lock();
+            if let Some(at) = inner.grants.iter().position(|grant| grant.id == id) {
+                let grant = inner.grants.remove(at);
+                inner.pending_removals.push(RemoteMcpApp { id: grant.id, name: grant.name, host: grant.host,
+                    added: iso_millis(grant.added), used: grant.used.map(iso_millis) });
+            }
+        }
+        // Even a failed write must not leave the relay answering with the revoked app's keys.
         self.share_keys();
+        let _ = self.persist(); // On failure the retry receipt stays, never a live grant.
+        drop(changes);
         self.tell();
         self.settings()
     }
