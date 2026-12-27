@@ -224,6 +224,15 @@ impl ModelCatalogues {
         }))
     }
 
+    // A catalogue may be asked repeatedly before a slow runtime lists its
+    // models. Equality of the complete held answer (not merely its count)
+    // lets this receipt leave every derived name and picker cache alone.
+    pub(super) fn replace_if_changed(&mut self,id:String,models:Vec<engine::Models>)->bool{
+        if self.listed.get(&id)==Some(&models){return false;}
+        self.insert(id,models);
+        true
+    }
+
     pub(super) fn insert(&mut self, id: String, models: Vec<engine::Models>) {
         self.scout_route.take();
         self.visible.insert(id.clone(), self.visible_models(models.clone()));

@@ -3821,14 +3821,14 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         changed = true;
     }
     if let Some((id, result)) = s.model_job.take() {
-        changed = true;
         let retry = runtime_commands_ui::model_retry_answered(s, &id);
         match result {
             Ok(models) => {
-                s.models.insert(id, models);
+                changed |= s.models.replace_if_changed(id, models);
                 if s.compare.composer_mode != compare_view::CompareComposerMode::Direct && s.compare.picks.is_empty() {
                     compare_view::ensure_default_picks(s);
                     if !s.compare.picks.is_empty() {
+                        changed = true;
                         s.compare.model_menu = None;
                     }
                 }
@@ -3837,8 +3837,9 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
             // keeps the old list and the account-default route available.
             Err(_) if retry => {}
             Err(error) => {
-                s.models.insert(id.clone(), Vec::new());
+                changed |= s.models.replace_if_changed(id.clone(), Vec::new());
                 if s.model_menu.as_ref() == Some(&id) {
+                    changed = true;
                     s.status = error;
                     s.status_tone = StatusTone::Red;
                     s.model_menu = None;
