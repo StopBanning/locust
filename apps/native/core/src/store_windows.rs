@@ -9,7 +9,7 @@
 //! refuses the operation rather than falling back to a path-based mkdir.
 use std::{ffi::{c_void, OsStr, OsString}, fs::File, io, mem::{size_of, MaybeUninit}, os::windows::{ffi::{OsStrExt, OsStringExt}, io::{AsRawHandle, FromRawHandle, RawHandle, OwnedHandle}}, path::{Component, Path, PathBuf, Prefix}, ptr};
 use crate::store::Store;
-use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordinary_volume_root,reserved_parent,same_target};
+use crate::store_windows_rules::{Identity,known_id,allowed_kind,valid_leaf,ordinary_volume_root,reserved_parent,reservation_step,Reservation,same_target};
 
 type Handle = *mut c_void;
 const READ_ATTR:u32=0x80;
@@ -194,15 +194,20 @@ fn open_relative(parent:Option<&File>,name:&OsStr,access:u32,share:u32,dispositi
     Ok(file)
 }
 #[derive(Debug)]
-pub(crate) struct Chain{held:Vec<(File,Identity)>}
+pub(crate) struct Chain{held:Vec<(File,Identity)>,reserved:Vec<Reservation>}
 impl Chain{
     fn top(&self)->&File{&self.held.last().unwrap().0}
+    fn check_leaf(&self,name:&OsStr)->io::Result<()>{
+        let name=name.to_str().ok_or_else(refused)?;
+        if reserved_parent(&self.reserved,self.held.last().ok_or_else(refused)?.1,name){return Err(refused());}
+        Ok(())
+    }
     fn verify(&self)->io::Result<()>{
         for (file,id) in &self.held {if checked_kind(file,true)?!=*id{return Err(refused());}}
         Ok(())
     }
 }
-fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[(Identity,String)])->io::Result<Chain>{
+fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->io::Result<Chain>{
     let (drive,names)=parse(path)?;
     let root=format!("{}:\\",drive as char);
     if unsafe{GetDriveTypeW(terminated(OsStr::new(&root)).as_ptr())}!=3{return Err(refused());}
@@ -213,12 +218,11 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[(Identity,String
     real_volume_root(&file)?;
     let id=checked_kind(&file,true)?;
     if forbidden.contains(&id){return Err(refused());}
-    let mut chain=Chain{held:vec![(file,id)]};
+    let mut chain=Chain{held:vec![(file,id)],reserved:reserved.to_vec()};
     for name in &names{
         chain.verify()?;
         let parent=chain.held.last().ok_or_else(refused)?.1;
-        let leaf=name.to_str().ok_or_else(refused)?.to_lowercase();
-        if reserved_parent(reserved,parent,&leaf){return Err(refused());}
+        chain.check_leaf(name)?;
         // RootDirectory relative open asks the filesystem to authorize the
         // new child. Do not request write access to every ancestor.
         let access=READ_ATTR|TRAVERSE;
@@ -236,6 +240,23 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[(Identity,String
         };
         let found=checked_kind(&file,true)?;
         if found.volume!=id.volume||forbidden.contains(&found){return Err(refused());}
+        // If a formerly absent common ancestor is now present, follow
+        // the still-reserved suffix by the opened identities, not spelling.
+        // The terminal match is refused before any child can be created there.
+        let mut advanced=vec![];
+        for (base,names) in &chain.reserved {
+            if *base!=parent{continue;}
+            let expected=match open_relative(Some(chain.top()),OsStr::new(&names[0]),READ_ATTR|TRAVERSE,SHARE_READ|SHARE_WRITE,FILE_OPEN,OPEN_REPARSE,false){
+                Ok(expected)=>Some(checked_kind(&expected,true)?),
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>None,
+                Err(e)=>return Err(e),
+            };
+            if let Some(rest)=reservation_step(names,expected,found){
+                if rest.is_empty(){return Err(refused());}
+                advanced.push((found,rest));
+            }
+        }
+        chain.reserved.extend(advanced);
         chain.held.push((file,found));
     }
     chain.verify()?;
@@ -248,7 +269,7 @@ fn path_key(path:&Path)->io::Result<String>{
 fn inside(candidate:&str,other:&str)->bool{
     candidate==other||candidate.starts_with(&format!("{}/",other.trim_end_matches('/')))
 }
-fn protected(store:&Store,path:&Path)->io::Result<(Vec<Identity>,Vec<(Identity,String)>,Vec<Chain>)>{
+fn protected(store:&Store,path:&Path)->io::Result<(Vec<Identity>,Vec<Reservation>,Vec<Chain>)>{
     let candidate=path_key(path)?;
     let mut ids=vec![];
     let mut reserved=vec![];
@@ -265,17 +286,20 @@ fn protected(store:&Store,path:&Path)->io::Result<(Vec<Identity>,Vec<(Identity,S
             Err(e) if e.kind()==io::ErrorKind::NotFound=>{
                 // A dangling reparse or unreadable root is not a genuinely missing directory.
                 if !matches!(std::fs::symlink_metadata(other),Err(e) if e.kind()==io::ErrorKind::NotFound){return Err(refused());}
-                // Hold the nearest existing, verified parent and reserve its
-                // first absent child by parent identity, not by DOS spelling.
+                // Hold the nearest existing parent and reserve the whole
+                // missing suffix, advancing through real identities as needed.
                 let mut missing=resolved.as_path();
+                let mut tail=vec![];
                 loop{
                     let parent=missing.parent().ok_or_else(refused)?;
                     let leaf=missing.file_name().filter(|n|valid_leaf(n)).ok_or_else(refused)?;
+                    tail.push(leaf.to_str().ok_or_else(refused)?.to_owned());
                     match parent.canonicalize(){
                         Ok(actual)=>{
                             let held=walk(&actual,false,&[],&[])?;
                             let parent_id=checked_kind(held.top(),true)?;
-                            reserved.push((parent_id,leaf.to_str().ok_or_else(refused)?.to_lowercase()));
+                            tail.reverse();
+                            reserved.push((parent_id,tail));
                             kept.push(held);
                             break;
                         }
@@ -322,6 +346,7 @@ pub(crate) fn create(store:&Store,dir:&Path,name:&str,publish:bool)->io::Result<
     if !valid_leaf(OsStr::new(name)){return Err(refused());}
     let (ids,reserved,protected)=protected(store,dir)?;
     let chain=walk(dir,true,&ids,&reserved)?;
+    chain.check_leaf(OsStr::new(name))?;
     #[cfg(test)]
     BEFORE_CREATE.with(|v|if let Some(f)=v.borrow_mut().take(){f();});
     chain.verify()?;
@@ -339,6 +364,7 @@ pub(crate) fn open_lock(store:&Store,dir:&Path,name:&str)->io::Result<Held>{
     if !valid_leaf(OsStr::new(name)){return Err(refused());}
     let (ids,reserved,protected)=protected(store,dir)?;
     let chain=walk(dir,true,&ids,&reserved)?;
+    chain.check_leaf(OsStr::new(name))?;
     let open=||open_relative(Some(chain.top()),OsStr::new(name),READ_ATTR|READ_DATA|WRITE_DATA,SHARE_READ|SHARE_WRITE,FILE_OPEN,OPEN_REPARSE,false);
     let file=match open(){
         Ok(file)=>file,
@@ -362,6 +388,7 @@ pub(crate) fn check_open(store:&Store,file:&File)->io::Result<()>{
     let leaf=path.file_name().filter(|s|valid_leaf(s)).ok_or_else(refused)?;
     let (ids,reserved,_kept)=protected(store,dir)?;
     let chain=walk(dir,false,&ids,&reserved)?;
+    chain.check_leaf(leaf)?;
     // READ_ATTRIBUTES only does not conflict with a file's access sharing.
     let named=open_relative(Some(chain.top()),leaf,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,FILE_OPEN,OPEN_REPARSE,false)?;
     if checked_kind(&named,false)?!=measured{return Err(refused());}
@@ -371,6 +398,7 @@ pub(crate) fn check_open(store:&Store,file:&File)->io::Result<()>{
 pub(crate) fn publish(held:&Held,name:&OsStr,replace:bool)->io::Result<()>{
     if !valid_leaf(name){return Err(refused());}
     let chain=held.verify()?;
+    chain.check_leaf(name)?;
     let name_bytes=wide(name);
     // Verify existing target before the handle-relative move; never open a reparse
     // or multiply linked target under a write grant. Races after validation rely

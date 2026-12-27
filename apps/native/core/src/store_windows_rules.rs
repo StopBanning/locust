@@ -27,8 +27,19 @@ pub(crate) fn valid_leaf(name:&OsStr)->bool{
     let base=name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     !matches!(base.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9"|"COM¹"|"COM²"|"COM³"|"LPT¹"|"LPT²"|"LPT³")
 }
-pub(crate) fn reserved_parent(reserved:&[(Identity,String)],parent:Identity,leaf:&str)->bool{
-    reserved.iter().any(|(id,name)|*id==parent&&name==leaf)
+pub(crate) type Reservation=(Identity,Vec<String>);
+
+// An absent nested protected root must not protect its entire common
+// ancestor. Reserve only the *last* component, once its parent is reached.
+pub(crate) fn reserved_parent(reserved:&[Reservation],parent:Identity,leaf:&str)->bool{
+    reserved.iter().any(|(id,names)|*id==parent&&names.len()==1&&names[0].to_lowercase()==leaf.to_lowercase())
+}
+
+// An existing prefix may be reached by a short name, case alias or other
+// spelling. Advance only on the actual opened file identity.
+pub(crate) fn reservation_step(names:&[String],expected:Option<Identity>,found:Identity)->Option<Vec<String>>{
+    if expected!=Some(found){return None;}
+    Some(names[1..].to_vec())
 }
 pub(crate) fn same_target(before:Option<Identity>,after:Option<Identity>)->bool{before==after}
 
@@ -51,6 +62,25 @@ mod tests{
         }
     }
     #[test]
+    fn job249_windows_absent_nested_root_does_not_forbid_its_new_parent_or_sibling(){
+        let parent=Identity{volume:1,id:[1;16]};
+        let common=Identity{volume:1,id:[2;16]};
+        let alias_on_other_volume=Identity{volume:2,..common};
+        let names=vec!["native".into(),"electron".into()];
+        let reserved=vec![(parent,names.clone())];
+        assert!(!reserved_parent(&reserved,parent,"native"));
+        assert!(!reserved_parent(&reserved,parent,"other"));
+        assert_eq!(reservation_step(&names,None,common),None);
+        assert_eq!(reservation_step(&names,Some(alias_on_other_volume),common),None);
+        let remaining=reservation_step(&names,Some(common),common).unwrap();
+        assert_eq!(remaining,vec!["electron".to_string()]);
+        let reserved=vec![(common,remaining.clone())];
+        assert!(reserved_parent(&reserved,common,"ELECTRON"));
+        assert!(!reserved_parent(&reserved,common,"mission-ledger"));
+        assert!(!reserved_parent(&reserved,parent,"electron"));
+        assert_eq!(reservation_step(&remaining,Some(common),common),Some(vec![]));
+    }
+    #[test]
     fn job249_windows_kind_id_and_reservations_never_infer_authority_from_missing_or_alias(){
         let a=Identity{volume:1,id:[7;16]};
         let other_volume=Identity{volume:2,..a};
@@ -68,7 +98,7 @@ mod tests{
             (true,0,0,false,false,false,2),
             (true,0,0,false,false,false,0),
         ]{assert!(!allowed_kind(disk,attributes,tag,delete_pending,directory,wanted,links));}
-        let names=vec![(a,"reserved".into())];
+        let names=vec![(a,vec!["reserved".into()])];
         assert!(reserved_parent(&names,a,"reserved"));
         assert!(!reserved_parent(&names,a,"other"));
         assert!(!reserved_parent(&names,other_id,"reserved"));
