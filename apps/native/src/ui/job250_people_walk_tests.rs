@@ -157,3 +157,118 @@ fn memory_walk(keyboard:bool){
 }
 #[test]fn job250_memory_suggest_keep_edit_forget_restore_pointer(){if !in_child("job250_memory_suggest_keep_edit_forget_restore_pointer"){memory_walk(false);}}
 #[test]fn job250_memory_suggest_keep_edit_forget_restore_keyboard(){if !in_child("job250_memory_suggest_keep_edit_forget_restore_keyboard"){memory_walk(true);}}
+
+const MADE:&str="Sample Finch";
+const EDITED:&str="Sample Finch revised";
+fn synthetic_catalog(s:&mut State,id:String){
+    s.models.insert(id,vec![engine::Models{teammate:None,runtime:"codex".into(),model:None,effort:None,
+        models:vec![
+            engine::Model{id:"synthetic-model".into(),name:"Synthetic".into(),efforts:vec!["low".into(),"medium".into(),"high".into()]},
+            engine::Model{id:"synthetic-model-beta".into(),name:"Synthetic Beta".into(),efforts:vec!["low".into(),"medium".into(),"high".into()]}
+        ]}]);
+}
+struct RestoreCatalog(Option<fn(&mut State,String)>);
+impl Drop for RestoreCatalog{fn drop(&mut self){crate::MODEL_REQUEST.with(|r|r.set(self.0));}}
+fn team_page(rt:&mut Runtime<State>,keyboard:bool,count:usize){
+    press(rt,if keyboard{"rail-place-teammates-memory"}else{"sidebar-faces-team"},keyboard);
+    pump(rt,"real Team read",|s|s.people_panel.team["teammates"].as_array().is_some_and(|r|r.len()==count));
+    settle(rt);
+    assert!(rt.find("team-heading").is_some());seen(rt,"Team");
+}
+fn teammate_named(store:&Store,name:&str)->Value{
+    people::team(store).unwrap()["teammates"].as_array().unwrap().iter()
+        .find(|r|r["name"]==name).unwrap_or_else(||panic!("{name} not saved")).clone()
+}
+fn model(rt:&mut Runtime<State>,id:&str,high:bool,keyboard:bool){
+    press(rt,"team-model-change",keyboard);
+    assert!(rt.find("model-search").is_some());
+    assert!(focused(rt,"model-search"));
+    press(rt,&format!("model-codex-{id}"),keyboard);
+    assert!(rt.find("effort-scale").is_some());
+    if keyboard{
+        tab_to(rt,"effort-scale");
+        key(rt,if high{Key::End}else{Key::Home});
+        settle(rt);
+    }else{
+        press(rt,if high{"effort-notch-2"}else{"effort-notch-0"},false);
+    }
+    seen(rt,if high{"High"}else{"Low"});
+}
+fn check_mate(row:&Value,name:&str,model:&str,effort:&str,hue:&str,shape:&str,face:&str,budget:f64){
+    assert_eq!(row["name"],name);
+    assert_eq!(row["route"]["runtime"],"codex");
+    assert_eq!(row["route"]["model"],model);
+    assert_eq!(row["route"]["effort"],effort);
+    assert_eq!(row["hue"],hue);
+    assert_eq!(row["avatar"]["bot"]["shape"],shape);
+    assert_eq!(row["avatar"]["bot"]["face"],face);
+    assert_eq!(row["monthlyLimitUsd"],json!(budget));
+}
+fn teammate_walk(keyboard:bool){
+    let (dirs,store,_hook)=setup();
+    let _catalog=RestoreCatalog(crate::MODEL_REQUEST.with(|r|r.replace(Some(synthetic_catalog))));
+    let mut rt=mounted(&dirs.0,&store,keyboard);
+    team_page(&mut rt,keyboard,1);
+    // Screens.tsx:900–905, NewTeammateDialog.tsx:497–559, 576–622, 635–664, 952–981, 1105–1115.
+    press(&mut rt,"team-new",keyboard);
+    seen(&rt,"New teammate");assert!(focused(&rt,"person-field-0"));
+    fill(&mut rt,"person-field-0",MADE,keyboard);
+    press(&mut rt,"team-look-shape-ghost",keyboard);
+    press(&mut rt,"team-look-face-mouth",keyboard);
+    press(&mut rt,"team-hue-rose",keyboard);
+    assert_eq!(crate::look_picker::tests::checked_in(&rt,"team-look-face"),["Mouth"]);
+    model(&mut rt,"synthetic-model-beta",true,keyboard);
+    // Invalid limit is refused in the actual form, then corrected.
+    fill(&mut rt,"team-monthly-limit","bad",keyboard);
+    seen(&rt,"Enter an amount like 5 or 12.50, or leave it empty for no limit.");
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("team-save")&&e.disabled));
+    assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),1);
+    fill(&mut rt,"team-monthly-limit","12.50",keyboard);
+    press(&mut rt,"team-save",keyboard);
+    let created=teammate_named(&store,MADE);
+    check_mate(&created,MADE,"synthetic-model-beta","high","rose","ghost","mouth",12.5);
+    let id=created["teammateId"].as_str().unwrap().to_owned();
+    assert!(!rt.state.people_panel.form_open,"Create refused: {}",rt.state.people_panel.error);
+    pump(&mut rt,"newly created teammate",|s|s.people_panel.team["teammates"].as_array().is_some_and(|r|r.len()==2));
+    settle(&mut rt);seen(&rt,MADE);assert!(rt.find(&format!("team-card-{id}")).is_some());
+    // A separate fresh window must load the saved look, route, effort and limit.
+    drop(rt);
+    let mut rt=mounted(&dirs.0,&store,keyboard);
+    team_page(&mut rt,keyboard,2);
+    press(&mut rt,&format!("team-edit-{id}"),keyboard);
+    seen(&rt,"Edit teammate");assert!(focused(&rt,"person-field-0"));
+    assert_eq!(rt.state.people_panel.fields[0].text,MADE);
+    assert_eq!(rt.state.people_panel.limit.text,"12.50");
+    seen(&rt,"Synthetic Beta");seen(&rt,"High");
+    assert_eq!(crate::look_picker::tests::checked_in(&rt,"team-look-face"),["Mouth"]);
+    fill(&mut rt,"person-field-0",EDITED,keyboard);
+    press(&mut rt,"team-look-face-eyes",keyboard);
+    press(&mut rt,"team-hue-blue",keyboard);
+    model(&mut rt,"synthetic-model",false,keyboard);
+    fill(&mut rt,"team-monthly-limit","4.25",keyboard);
+    press(&mut rt,"team-save",keyboard);
+    let edited=teammate_named(&store,EDITED);
+    assert_eq!(edited["teammateId"],id);
+    check_mate(&edited,EDITED,"synthetic-model","low","blue","ghost","eyes",4.25);
+    pump(&mut rt,"saved teammate edit",|s|s.people_panel.team["teammates"].as_array().is_some_and(|r|r.iter().any(|m|m["name"]==EDITED)));
+    settle(&mut rt);seen(&rt,EDITED);
+    // Screens.tsx:744–760: removal first arms, then confirms on the same control.
+    // Move the existing input clock, not a worker flag or a wall-clock sleep.
+    rt.update(|s,_|crate::people_panel::set_roster_press_clock_test(s,0));
+    press(&mut rt,&format!("team-remove-{id}"),keyboard);
+    seen(&rt,&format!("Remove {EDITED}?"));
+    assert_eq!(teammate_named(&store,EDITED),edited);
+    rt.update(|s,_|crate::people_panel::set_roster_press_clock_test(s,400));
+    press(&mut rt,&format!("team-remove-{id}"),keyboard);
+    pump(&mut rt,"confirmed removal",|s|s.people_panel.team["teammates"].as_array().is_some_and(|r|r.len()==1)
+        &&people::team(&store).is_ok_and(|f|f["teammates"].as_array().is_some_and(|r|r.len()==1)));
+    settle(&mut rt);assert!(rt.find(&format!("team-card-{id}")).is_none());
+    assert_eq!(teammate_named(&store,"Codec")["teammateId"],"tm_codec");
+    drop(rt);
+    let mut another=mounted(&dirs.0,&store,keyboard);
+    team_page(&mut another,keyboard,1);
+    assert!(another.find(&format!("team-card-{id}")).is_none());
+    assert!(another.find("team-card-tm_codec").is_some());
+}
+#[test]fn job250_teammate_create_edit_route_look_limit_remove_pointer(){if !in_child("job250_teammate_create_edit_route_look_limit_remove_pointer"){teammate_walk(false);}}
+#[test]fn job250_teammate_create_edit_route_look_limit_remove_keyboard(){if !in_child("job250_teammate_create_edit_route_look_limit_remove_keyboard"){teammate_walk(true);}}
