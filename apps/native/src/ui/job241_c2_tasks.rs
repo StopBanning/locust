@@ -396,7 +396,21 @@ fn job249_routines_all_seven_start_kinds_save_and_reopen() {
         click_into_view(&mut rt,&choice);
         if let Some(val)=param {
             let field=format!("routine-schedule-value-{kind}");
-            fill_field(&mut rt,&field,val);
+            match kind {
+                // RoutineDialog.tsx:610–620 uses a Select, not an hours textbox.
+                "every" => {
+                    click_into_view(&mut rt,&field);
+                    click_into_view(&mut rt,&format!("routine-schedule-hours-{val}"));
+                }
+                // RoutineDialog.tsx:708–720 edits a local date and time.
+                // Native's two named keyboard seats produce the same ISO value.
+                "once" => {
+                    let (date,time)=val.split_once('T').unwrap();
+                    fill_field(&mut rt,&field,date);
+                    fill_field(&mut rt,"routine-schedule-once-time",time);
+                }
+                _ => fill_field(&mut rt,&field,val),
+            }
             // A second press on the selected radio must keep the parameter,
             // not restore its default (RoutineDialog.tsx:587–590).
             click_into_view(&mut rt,&choice);
