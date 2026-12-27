@@ -73,14 +73,14 @@ impl<S: 'static> Host<S> {
             match step {
                 FileStep::Enter(paths) => {
                     let pointer = crate::input::drop_pointer::DropPointer::new();
-                    f.at = pointer.sample(&l.window).map(|p|self.rt.window_to_logical(p)).or_else(|| self.rt.pointer());
+                    f.at = pointer.sample(&l.window).or_else(|| self.rt.pointer().map(|(x,y)|(x*self.rt.view_zoom(),y*self.rt.view_zoom())));
                     f.pointer = Some(pointer);
-                    self.rt.drag_files(paths, f.at);
+                    self.rt.drag_files(paths, f.at.map(|at|self.rt.window_to_logical(at)));
                 }
                 FileStep::Drop(paths) => {
                     // A drop with no drag before it (Windows' WM_DROPFILES) samples too.
                     let pointer = f.pointer.take().unwrap_or_else(crate::input::drop_pointer::DropPointer::new);
-                    let at = pointer.sample(&l.window).map(|p|self.rt.window_to_logical(p)).or(f.at.take()).or_else(|| self.rt.pointer());
+                    let at = pointer.sample(&l.window).or(f.at.take()).map(|p|self.rt.window_to_logical(p)).or_else(||self.rt.pointer());
                     self.rt.drop_files(paths, at);
                 }
                 FileStep::Leave => {
@@ -92,9 +92,8 @@ impl<S: 'static> Host<S> {
         }
         // Sampled even when still, which also notices a target that unmounted under the drag.
         if !queued && let Some(at) = f.pointer.as_ref().and_then(|p| p.sample(&l.window)) {
-            let at=self.rt.window_to_logical(at);
             f.at = Some(at);
-            queued = self.rt.drag_files_to(Some(at));
+            queued = self.rt.drag_files_to(Some(self.rt.window_to_logical(at)));
         }
         if !queued { return; }
         if !l.occluded && !l.minimized() { l.window.request_redraw(); } else {

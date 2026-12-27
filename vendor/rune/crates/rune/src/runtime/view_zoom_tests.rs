@@ -170,3 +170,34 @@ fn job245_modal_and_a11y_follow_the_zoomed_view_without_reaching_underneath() {
     assert!(tree.nodes.iter().any(|(_,n)|n.label()==Some("Inside")));
     assert!(!tree.nodes.iter().any(|(_,n)|n.label()==Some("Behind")));
 }
+
+
+#[test]
+fn job245_zoom_invalidates_memos_even_when_backing_and_viewport_end_up_the_same() {
+    fn view(_: &(),cx:&mut Cx<()>) -> El {
+        let zoom=cx.view_zoom();
+        crate::memo("zoom",0,||text(format!("Zoom {zoom}")).key("zoomed"))
+    }
+    let mut rt=Runtime::new((),view,(240.,140.),Env::new(true,3.));
+    rt.frame(0.);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Zoom 1")));
+    rt.set_view_zoom(1.5);
+    // Zoom and the display change before the next frame. The effective DPI and layout
+    // extent are *identical* to those of the previous frame, so scale alone can't tell.
+    rt.set_viewport((360.,210.),2.);
+    rt.frame(0.);
+    assert_eq!(rt.env.scale,3.);assert_eq!(rt.viewport,(240.,140.));
+    assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Zoom 1.5")));
+}
+
+#[test]
+fn job245_caption_buttons_keep_their_native_window_points_and_zoomed_body_reflows() {
+    let mut rt=Runtime::new((),plain,(500.,400.),Env::new(true,2.));
+    rt.set_caption(Some(crate::titlebar::Caption::new(40.)));
+    rt.frame(0.);
+    let old=rt.logical_to_window(rect(&rt,"rune-caption-close"));
+    rt.set_view_zoom(1.5);rt.frame(0.);
+    let new=rt.logical_to_window(rect(&rt,"rune-caption-close"));
+    for (a,b) in old.into_iter().zip(new){assert!((a-b).abs()<0.51,"caption keeps its native window size");}
+    assert_eq!(rt.window_viewport(),(500.,400.));
+}
