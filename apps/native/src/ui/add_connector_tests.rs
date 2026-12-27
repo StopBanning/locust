@@ -38,8 +38,8 @@ fn drawn(installed: &[&str]) -> (Arc<Fake>, Runtime<State>) {
 
 fn drawn_with(installed: &[&str], had: Vec<&'static str>) -> (Arc<Fake>, Runtime<State>) {
     let fake = Arc::new(Fake { calls: Mutex::new(Vec::new()), had });
-    use_agents(fake.clone());
     let mut s = State::default();
+    s.connectors.add.test_agents = Some(fake.clone());
     s.connectors.add.installed = Some(installed.iter().map(|a| (*a).to_owned()).collect());
     let mut rt = Runtime::new(s, |s, _| section(s, &Palette::new(true)), (720.0, 900.0), rune::Env::new(true, 1.0));
     settle(&mut rt);
@@ -81,7 +81,6 @@ fn label_of(rt: &Runtime<State>, key: &str) -> Option<String> {
 
 #[test]
 fn offers_nothing_when_no_agent_that_can_take_one_is_installed() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (fake, mut rt) = drawn(&[]);
     assert!(rt.find("add-connector-none").is_some());
     click(&mut rt, "add-connector-start");
@@ -91,7 +90,6 @@ fn offers_nothing_when_no_agent_that_can_take_one_is_installed() {
 
 #[test]
 fn adds_to_every_agent_chosen_says_what_each_said_and_undo_takes_it_back() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (fake, mut rt) = drawn(&["claude", "codex"]);
     assert!(rt.find("add-connector-none").is_none());
     click(&mut rt, "add-connector-start");
@@ -121,7 +119,6 @@ fn adds_to_every_agent_chosen_says_what_each_said_and_undo_takes_it_back() {
 
 #[test]
 fn an_agent_turned_off_is_not_given_it_and_a_name_that_is_not_one_reaches_no_agent() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (fake, mut rt) = drawn(&["claude", "codex"]);
     click(&mut rt, "add-connector-start");
     click(&mut rt, "add-connector-agent-codex");
@@ -152,7 +149,6 @@ fn an_agent_turned_off_is_not_given_it_and_a_name_that_is_not_one_reaches_no_age
 
 #[test]
 fn undo_takes_it_back_only_from_the_agents_just_given_it() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (fake, mut rt) = drawn_with(&["claude", "codex"], vec!["codex"]);
     click(&mut rt, "add-connector-start");
     rt.update(|s, _| s.connectors.add.name = TextEdit::new("rea"));
@@ -178,4 +174,31 @@ fn a_result_row_says_its_state_and_why() {
     assert_eq!(row_words(&row(Outcome::Failed, None, true)).0, "Not taken back");
     assert_eq!(row_words(&row(Outcome::Removed, None, true)), ("Taken back", "muted", None));
     assert_eq!(row_words(&row(Outcome::Kept, Some("OpenCode has no command"), true)), ("Still has it", "amber", Some("OpenCode has no command".into())));
+}
+
+/// A second fixture opening Settings does not replace the first fixture's
+/// discovery or command runner. In particular it must not consume its Add.
+#[inline(never)]
+fn boxed_connector(had: Vec<&'static str>) -> (Arc<Fake>, Box<Runtime<State>>) {
+    let (fake, rt) = drawn_with(&["claude"], had);
+    (fake, Box::new(rt))
+}
+
+#[test]
+fn job244_connector_workers_belong_to_the_window_that_pressed() {
+    let (first, mut rt) = boxed_connector(vec![]);
+    // Hold the other stand-in across this press, without serializing the
+    // fixtures. Its registry has the connector already; the first does not.
+    let (other, other_window) = boxed_connector(vec!["claude"]);
+    click(&mut rt, "add-connector-start");
+    rt.update(|s, _| {
+        s.connectors.add.name = TextEdit::new("docs");
+        s.connectors.add.value = TextEdit::new("npx example");
+    });
+    click(&mut rt, "add-connector-add");
+    answered(&mut rt);
+    assert_eq!(label_of(&rt, "add-connector-result-claude").as_deref(), Some("Added"));
+    assert!(first.calls.lock().unwrap().iter().any(|c| c.iter().any(|word| word == "add")));
+    assert!(other.calls.lock().unwrap().is_empty());
+    drop(other_window);
 }

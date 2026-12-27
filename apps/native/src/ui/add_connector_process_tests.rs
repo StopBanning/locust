@@ -41,11 +41,6 @@ impl Agents for Installed {
     fn runner(&self) -> &dyn connector_add::Runner { &connector_add::RealRunner }
 }
 
-struct ResetAgents;
-impl Drop for ResetAgents {
-    fn drop(&mut self) { *AGENTS_IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = None; }
-}
-
 fn settle(rt: &mut Runtime<State>) {
     for _ in 0..20 { rt.frame(0.05); }
 }
@@ -61,8 +56,8 @@ fn wait_until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
 }
 
 fn settings(agents: Installed) -> Runtime<State> {
-    use_agents(Arc::new(agents));
     let mut s = State::default();
+    s.connectors.add.test_agents = Some(Arc::new(agents));
     crate::pages::show(&mut s, crate::pages::Page::Conversation);
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Connectors);
@@ -105,8 +100,6 @@ fn enter_url(rt: &mut Runtime<State>, address: &str) {
 // case: starts as one button, and says so when no agent here can take one
 #[test]
 fn connector_settings_opens_from_one_button_and_adds_through_a_real_process() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let _reset = ResetAgents;
     let temp = Temp(std::env::temp_dir().join(format!("locust-b39-connector-{}", std::process::id())));
     fs::create_dir(&temp.0).unwrap();
     let log = temp.0.join("argv.jsonl");
