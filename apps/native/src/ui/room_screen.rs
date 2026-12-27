@@ -1352,25 +1352,13 @@ fn new_room_card(s: &State, l: &Look) -> El {
         .child(action)
 }
 
-fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
-    let now_ms = s.rooms.answer_clock_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
+#[inline(never)]
+fn view_room_title(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     let rid = room.room_id.clone();
-
-    let mut header = row()
-        .key("room-header")
-        .w_full()
-        .px(20.0)
-        .py(12.0)
-        .gap(10.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline);
-
-    let member_names: Vec<String> = room.teammate_ids.iter()
-        .map(|id| roster_member_name(&s.teammates, id)).collect();
     // RoomScreen.tsx:878–913: only the name becomes an editor; the
     // room's members and header actions stay mounted. There is no
     // second Save button beside it.
-    let title = if s.rooms.renaming {
+    if s.rooms.renaming {
         let on_enter = rid.clone();
         let on_blur = rid.clone();
         let on_escape = rid.clone();
@@ -1416,7 +1404,25 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
             .on_hover_change(|s: &mut State, over, _| s.hover.set("room-name-underline", over))
             .on_press_tx(rename.clone()).on_key(crate::sidebar::enter_on_conversation_button(rename))
-    };
+    }
+}
+
+fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
+    let now_ms = s.rooms.answer_clock_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
+    let rid = room.room_id.clone();
+
+    let mut header = row()
+        .key("room-header")
+        .w_full()
+        .px(20.0)
+        .py(12.0)
+        .gap(10.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.hairline);
+
+    let member_names: Vec<String> = room.teammate_ids.iter()
+        .map(|id| roster_member_name(&s.teammates, id)).collect();
+    let title = view_room_title(s, room, p, l);
     header = header
             .child(
                 col()
