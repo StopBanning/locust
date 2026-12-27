@@ -535,8 +535,9 @@ impl locust_core::pet_gallery::PetFetch for Job243PetFetch {
         })
     }
 }
+#[inline(never)]
 fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>)
-    -> (Job243PetScratch, locust_core::store::Store, State, Arc<std::sync::Mutex<Vec<String>>>)
+    -> (Job243PetScratch, locust_core::store::Store, Box<State>, Arc<std::sync::Mutex<Vec<String>>>)
 {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = Job243PetScratch(std::env::var_os("LOCUST_TEST_JOB243_PET_CHILD").map(std::path::PathBuf::from).unwrap_or_else(||std::env::temp_dir().join(format!("locust-pet-flow-{}-{}",
@@ -554,7 +555,7 @@ fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::C
     image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
         .encode(&rgba,width,height,image::ExtendedColorType::Rgba8).unwrap();
     let asked=Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut s=form(None);
+    let mut s=Box::new(form(None));
     s.browser.initialized=true;
     s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(||{}))));
     s.settings_panel.settings.terminal_faces=false;
@@ -567,8 +568,9 @@ fn job243_gallery_fixture(held: Option<Arc<(std::sync::Mutex<bool>, std::sync::C
     crate::pages::show(&mut s,crate::pages::Page::Team);
     (root,store,s,asked)
 }
-fn job243_pet_window(s: State) -> Box<rune::Runtime<State>> {
-    let mut rt=Box::new(rune::Runtime::new(s,|s,_|{
+#[inline(never)]
+fn job243_pet_window(s: Box<State>) -> Box<rune::Runtime<State>> {
+    let mut rt=Box::new(rune::Runtime::new(*s,|s,_|{
         let _frame=s.pet_faces.begin_frame(s.data.as_ref().map(|d|d.root()));
         if s.people_panel.form_open {
             crate::people_panel::edit_form(s,&Palette::new(true))
@@ -611,7 +613,8 @@ fn job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_
     // this test its own isolated child profile, not any other test's profile.
     const CHILD: &str = "LOCUST_TEST_JOB243_PET_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let root=Job243PetScratch(std::env::temp_dir().join(format!("locust-pet-save-{}",std::process::id())));
+        static NEXT_SAVE: std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+        let root=Job243PetScratch(std::env::temp_dir().join(format!("locust-pet-save-{}-{}",std::process::id(),NEXT_SAVE.fetch_add(1,std::sync::atomic::Ordering::Relaxed))));
         std::fs::create_dir_all(root.0.join("electron")).unwrap();
         let name="pet_picks::tests::job243_gallery_download_saves_and_draws_the_actual_worn_pet_and_removes_only_unworn_files";
         let out=std::process::Command::new(std::env::current_exe().unwrap())
