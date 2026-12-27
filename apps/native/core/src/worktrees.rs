@@ -127,7 +127,11 @@ fn parse_worktree_list_for_platform(output: &str, root: &Path, directory: &str, 
         if let Some(p) = path.take() {
             let normal = spelling(&p);
             if normal.to_lowercase().starts_with(&format!("{base}/")) {
-                let teammate_id = normal[base.len() + 1..].split('/').next().unwrap_or("").to_string();
+                // Case folding can change UTF-8 byte length (e.g. capital
+                // dotted I). The preceding prefix comparison established the
+                // same directory components; take the next original component,
+                // never an offset counted in the folded spelling.
+                let teammate_id = normal.split('/').nth(base.split('/').count()).unwrap_or("").to_string();
                 if !teammate_id.is_empty() {
                     out.push(WorktreeInfo { teammate_id, path: normal, branch: branch.clone().unwrap_or_default() });
                 }

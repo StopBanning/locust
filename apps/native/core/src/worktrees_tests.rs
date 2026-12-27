@@ -765,6 +765,9 @@ fn job249_windows_verbatim_and_git_worktree_spellings_share_only_the_same_root()
     for (root,git_root) in [
         (r"\\?\C:\fixture\project","C:/fixture/project"),
         (r"\\?\UNC\fixture\share\project","//fixture/share/project"),
+        // Uppercase dotted I expands when lowercased; a folded byte offset
+        // cannot safely slice the original UTF-8 porcelain name.
+        (r"\\?\C:\fixture\İproject","C:/fixture/İproject"),
     ] {
         assert_eq!(git_path_argument_for_platform(Path::new(root),true),git_root);
         let tree=format!("{git_root}/.locust/worktrees/tm_fixture");
