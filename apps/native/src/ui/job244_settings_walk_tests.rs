@@ -348,7 +348,20 @@ fn job246_another_windows_sidebar_choice_lands_in_the_open_window(){
     assert_eq!(workspace_settings::load(&p.store).unwrap().layout,"compact");
     drop(another);
     // The ordered read is the real worker used when Settings opens.
+    let (entered,seen)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let held=std::sync::Mutex::new(held);
+    rt.state.settings_panel.io.before_io=Some(std::sync::Arc::new(move|write|{
+        assert!(!write);
+        let _=entered.send(());
+        let _=held.lock().unwrap().recv();
+    }));
     rt.update(|s,_|settings_io::reload(s));
+    seen.recv_timeout(locust_core::load_waits::UNDER_LOAD).unwrap();
+    rt.invalidate();settle(&mut rt);
+    chosen(&rt,"settings-sidebar-wide");
+    assert!(rt.find("sidebar").is_some()&&rt.find("rail").is_none(),"held read keeps last known sidebar");
+    release.send(()).unwrap();
     finish_io_test(&mut rt.state);rt.invalidate();settle(&mut rt);
     chosen(&rt,"settings-sidebar-compact");
     assert!(rt.find("rail").is_some()&&rt.find("sidebar").is_none(),"the real window uses the accepted layout");
