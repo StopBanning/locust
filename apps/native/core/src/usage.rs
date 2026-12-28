@@ -193,7 +193,8 @@ fn days_between(from: &str, to: &str) -> i64 {
 }
 
 fn is_free_model(model: &str) -> bool {
-    model.to_ascii_lowercase().ends_with("-free")
+    let model = model.to_ascii_lowercase();
+    ["-free", "/free", ":free"].iter().any(|end| model.ends_with(end))
 }
 
 fn pay_of(turns: &[&UsageTurn]) -> UsagePay {
