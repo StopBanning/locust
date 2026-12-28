@@ -1308,14 +1308,14 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
                 .as_ref()
                 .map(conversation_keys)
                 .unwrap_or_else(|| vec![mission_id.into()]);
-            org::toggle_conversation_pin(&store, &mut s.org, mission_id, &keys)
+            org::change(&store, &mut s.org, |store, org| org::toggle_conversation_pin(store, org, mission_id, &keys))
         }
         "settle" => {
             let keys = row
                 .as_ref()
                 .map(conversation_keys)
                 .unwrap_or_else(|| vec![mission_id.into()]);
-            org::toggle_conversation_settled(&store, &mut s.org, mission_id, &keys)
+            org::change(&store, &mut s.org, |store, org| org::toggle_conversation_settled(store, org, mission_id, &keys))
         }
         "delete" => {
             // Every turn of the conversation goes, as Electron's App deletes each of the row's `memberIds`: an earlier
@@ -1324,12 +1324,9 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
             begin_delete(s, store, vec![(None, keys)]);
             Ok(())
         }
-        action if action.starts_with("snooze:") => org::settle_mission(
-            &store,
-            &mut s.org,
-            mission_id,
-            Some(Some(action[7..].into())),
-        ),
+        action if action.starts_with("snooze:") => org::change(&store, &mut s.org, |store, org| {
+            org::settle_mission(store, org, mission_id, Some(Some(action[7..].into())))
+        }),
         action if action.starts_with("group:") => {
             let gid = (action.len() > 6).then_some(&action[6..]);
             let keys = row
@@ -1427,7 +1424,7 @@ fn apply_deleted(s: &mut State, store: &crate::store::Store, deleted: &[String])
     let ids: Vec<_> = deleted.iter().map(String::as_str).collect();
     // The small pin/settled settings write uses the window's CURRENT
     // organisation, not a snapshot which can overwrite a later rename.
-    let cleared = org::clear_org_for_deleted(store, &mut s.org, &ids);
+    let cleared = org::change(store, &mut s.org, |store, org| org::clear_org_for_deleted(store, org, &ids));
     let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_ref());
     if shown.is_some_and(|id| deleted.contains(id)) { s.ledger = None; }
     s.parked_ledgers.retain(|kept| !kept.conversation.conversation_id.as_ref().is_some_and(|id| deleted.contains(id)));
@@ -1837,7 +1834,7 @@ fn save_name(s: &mut State, id: &str) {
         } else {
             let keys = recent_missions(s).iter().find(|m| conversation_keys(m).iter().any(|key| key == id))
                 .map(conversation_keys).unwrap_or_else(|| vec![id.to_owned()]);
-            org::rename_conversation(&store, &mut s.org, id, &keys, &title)
+            org::change(&store, &mut s.org, |store, org| org::rename_conversation(store, org, id, &keys, &title))
         };
         if let Err(words) = result {
             s.status = words;
