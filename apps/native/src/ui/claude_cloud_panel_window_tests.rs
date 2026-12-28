@@ -188,6 +188,7 @@ fn a_send_with_cloud_on_starts_a_claude_cloud_session_on_the_typed_environment_i
     rt.paste("ccpool_team");
     rt.frame(0.016);
     type_and_send(&mut rt, "Tidy the README");
+    pump(&mut rt, "the start's final receipt", |s| !s.cloud.on && s.cloud.panel.claude.as_ref().is_some_and(|side| side.sessions.len() == 1));
     let runs = windows.lock().unwrap().clone();
     assert_eq!(runs.len(), 1, "Claude Code's window opened once");
     let args = runs[0].args.join(" ");
@@ -217,9 +218,10 @@ fn a_refused_send_is_said_over_the_box_and_keeps_the_words() {
     rt.paste("bad & calc");
     rt.frame(0.016);
     type_and_send(&mut rt, "Tidy the README");
+    pump(&mut rt, "the definite refusal", |s| crate::send_away::refusal(s).is_some());
     assert!(windows.lock().unwrap().is_empty(), "nothing opened");
     let s = &rt.state;
-    assert!(s.composer_note.as_deref().is_some_and(|n| n.starts_with("Use an environment ID beginning ccpool_")), "{:?}", s.composer_note);
+    assert!(crate::send_away::refusal(s).is_some_and(|n| n.starts_with("Use an environment ID beginning ccpool_")), "{:?}", crate::send_away::refusal(s));
     assert_eq!(s.draft.text, "Tidy the README");
     assert!(s.cloud.on);
     assert!(s.flight.is_none());
