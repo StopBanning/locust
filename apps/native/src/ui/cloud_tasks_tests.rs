@@ -711,6 +711,9 @@ fn a_started_cloud_task_takes_only_the_words_it_was_sent_with() {
             s.draft.replace_text(in_the_box);
             s.attached = kept;
         });
+        // The box the words were sent from, as the send itself names it.
+        let target = crate::composer_wiring::conversation_draft_key(&rt.state).map(|key| rt.state.drafts.destination(key));
+        assert!(target.is_some());
         let task = CloudTask {
             task_id: THREAD.into(), url: String::new(), runtime: "codex".into(), repo: "acme/widgets".into(), branch: None,
             prompt: "Fix the cart".into(), folder: folder.clone(), created_at: chrono::Utc::now().to_rfc3339(),
@@ -719,7 +722,7 @@ fn a_started_cloud_task_takes_only_the_words_it_was_sent_with() {
         };
         let started = Answer::Started {
             input: CloudStartInput { folder, prompt: "Fix the cart".into(), teammate_id: Some("tm_codex".into()) },
-            draft: "Fix the cart".into(), attached: Vec::new(), following: true,
+            target, draft: "Fix the cart".into(), attached: Vec::new(), following: true,
             result: CloudStartResult::Ok { task, notes: Vec::new() },
         };
         land(&mut rt, started, "the start", |s| s.cloud.codex.tasks.len() == 1);
