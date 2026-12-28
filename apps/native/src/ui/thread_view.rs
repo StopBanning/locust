@@ -3336,6 +3336,26 @@ mod renderer_folder_chip_tests {
     fn words(rt: &rune::Runtime<String>) -> String {
         help_words(&rt.accessibility_json())
     }
+    #[cfg(windows)]
+    #[test]
+    fn job251_both_real_folder_chip_hovers_use_ordinary_words_without_changing_the_record() {
+        let recorded=r"\\?\C:\fixture\old";
+        let future=r"\\?\C:\fixture\new";
+        let rt=hover(recorded);
+        assert!(words(&rt).contains(r"New conversations work in C:\fixture\old"),"{}",words(&rt));
+        assert_eq!(rt.state,recorded);
+        let mut rt=rune::Runtime::new((recorded.to_owned(),future.to_owned()),|paths,_|{
+            col().padding(24.0).child(folder_chip(
+                &crate::look::controls::Look::new(true),Some(&paths.0),None,true,None,None,Some(&paths.1),false,false))
+        },(1000.,500.),rune::Env::new(true,1.));
+        rt.frame(0.);
+        let (x,y)=rt.find("folder-chip").unwrap();
+        rt.pointer_move(x,y);
+        for _ in 0..100{rt.frame(0.016);}
+        let shown=help_words(&rt.accessibility_json());
+        assert!(shown.contains(r"This conversation works in C:\fixture\old. New conversations work in C:\fixture\new."),"{shown}");
+        assert_eq!(rt.state,(recorded.to_owned(),future.to_owned()));
+    }
     #[test]
     fn says_why_in_its_hover_for_a_folder_like_claude_in_the_chips_own_colour() {
         let rt = hover(r"C:\Users\person\.claude");
