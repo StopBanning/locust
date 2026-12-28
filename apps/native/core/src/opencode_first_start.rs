@@ -181,18 +181,28 @@ pub fn wants_set_up(found: &[crate::agents::Found], hidden: bool) -> bool {
 
 static SHARED: std::sync::OnceLock<Arc<OpenCodeFirstStart>> = std::sync::OnceLock::new();
 
-/// This process's set-up, on this Mac: the OpenCode on PATH, the command guard a run names, its real config folder.
+/// This process's set-up, on this Mac: the OpenCode on PATH, the command guard a run names, the config folder a run has.
 pub fn shared() -> Arc<OpenCodeFirstStart> {
     SHARED.get_or_init(|| Arc::new(this_mac())).clone()
+}
+
+/// Where a run of Locust's reads OpenCode's settings from (`opencode_config::configure_with_seal`), and so where the
+/// set-up has to put its package: the variables that say so, and the folder itself.
+fn as_a_run_has_it(store: &crate::store::Store) -> Option<(BTreeMap<String, String>, PathBuf)> {
+    let home = crate::runtime::opencode_config::own_home(store).ok()?;
+    let said = home.to_string_lossy().into_owned();
+    let env = crate::runtime::opencode_config::HOME_KEYS.iter().map(|key| (key.to_string(), said.clone())).collect();
+    Some((env, opencode_config_folder(Some(&said), &home)))
 }
 
 fn this_mac() -> OpenCodeFirstStart {
     OpenCodeFirstStart::new(
         || {
+            let (env, _) = as_a_run_has_it(&crate::store::Store::local().ok()?)?;
             crate::runtime::discovery::find_named("opencode").ok().map(|path| SetupLaunch {
                 executable_path: path.to_string_lossy().into_owned(),
                 prefix_args: Vec::new(),
-                env: BTreeMap::new(),
+                env,
             })
         },
         || {
@@ -202,8 +212,8 @@ fn this_mac() -> OpenCodeFirstStart {
         },
         run_bounded,
         || {
-            let home = crate::home_folder::path().unwrap_or_default();
-            opencode_config_folder(std::env::var("XDG_CONFIG_HOME").ok().as_deref(), &home)
+            let store = crate::store::Store::local().ok();
+            store.and_then(|store| as_a_run_has_it(&store)).map(|(_, folder)| folder).unwrap_or_default()
         },
         |path| path.exists(),
     )
