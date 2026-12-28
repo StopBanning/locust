@@ -4030,3 +4030,54 @@ fn keeps_the_phone_links_file_readable_by_this_user_alone_with_no_other_protecti
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     pc.dispose();
 }
+
+#[test]
+// case: does nothing a phone asks, and takes no frame, when its clock is far from this computer's
+fn does_nothing_a_phone_asks_and_takes_no_frame_when_its_clock_is_far_from_this_computers() {
+    struct RecordDesk(Mutex<Vec<Value>>);
+    impl DeskCallbacks for RecordDesk {
+        fn frame(&self, _device: &str, asks: Vec<Value>) {
+            self.0.lock().unwrap().extend(asks);
+        }
+        fn forget(&self, _device: &str) {}
+    }
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-skew");
+    let calls = FakeCalls::new();
+    let desk = Arc::new(RecordDesk(Mutex::new(Vec::new())));
+    let pc = make_pc(&relay, dir.path().clone(), calls.clone(), None, None, Some(desk.clone()), None);
+    let on = pc.set_enabled(true);
+    until(3_000, || pc.settings().connected);
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    let mut device = PhoneSession::open(&relay, &phone, 0);
+    // A moment in 1970: as far from this computer's clock as a request can be.
+    let long_ago = 1i64;
+    let sealed = |payload: Value| {
+        let boxed = seal_json(&phone.keys.seal, &payload, &aad_of(&phone.room, &phone.device, Direction::DeviceToPc)).unwrap();
+        json!({ "t": "send", "to": "pc", "n": boxed.n, "c": boxed.c }).to_string()
+    };
+
+    let stale = json!({ "v": 1, "kind": "req", "id": "old", "seq": 1, "t": long_ago, "path": "/api/send",
+        "body": { "missionId": "m1", "text": "From a wrong clock" } });
+    device.line.send(sealed(stale)).unwrap();
+    let ans = device.reader.next_matching(3_000, |f| f.get("t").and_then(Value::as_str) == Some("msg")).expect("an answer");
+    let said = open_json(&phone.keys.open, ans["n"].as_str().unwrap(), ans["c"].as_str().unwrap(),
+        &aad_of(&phone.room, &phone.device, Direction::PcToDevice)).unwrap();
+    assert_eq!(said["id"], "old");
+    assert_eq!(said["status"], 400, "{said}");
+    assert!(said["data"]["message"].as_str().unwrap_or_default().contains("clock"), "{said}");
+    // The same phone, with its clock right, is heard.
+    device.seq = 1;
+    assert_eq!(device.ask("/api/send", Some(json!({ "missionId": "m1", "text": "Now" }))).0["status"], 200);
+
+    assert_eq!(pc.set_desk(&phone.device, true).devices[0].desk, Some(true));
+    let session = random_text(9);
+    device.line.send(sealed(json!({ "v": 1, "kind": "desk", "s": session, "q": 1, "t": long_ago,
+        "items": [{ "kind": "hello", "id": "stale" }] }))).unwrap();
+    let frame = sealed(json!({ "v": 1, "kind": "desk", "s": session, "q": 2, "t": now_ms(), "items": [{ "kind": "hello", "id": "fresh" }] }));
+    device.line.send(frame).unwrap();
+    until(3_000, || !desk.0.lock().unwrap().is_empty());
+    pc.dispose();
+    assert_eq!(*desk.0.lock().unwrap(), vec![json!({ "kind": "hello", "id": "fresh" })]);
+    assert_eq!(*calls.sent.lock().unwrap(), vec![("m1".to_owned(), "Now".to_owned())]);
+}
