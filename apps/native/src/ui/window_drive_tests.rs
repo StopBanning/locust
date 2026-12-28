@@ -8368,3 +8368,29 @@ fn job253_return_while_a_reference_is_being_added_keeps_the_message() {
     assert_eq!(rt.state.draft.text,"Read the reference I just chose");
     assert_eq!(rt.state.composer_note.as_deref(),Some("Wait for the references to be ready. Your message is still in the box."));
 }
+
+// Job253: Home is not addressed to a teammate; @ names the open project.
+#[test]
+fn job253_home_file_picker_reads_its_open_folder_not_the_previous_teammates() {
+    let (dirs, store, mut rt) = window_without_browser_bridge("ask");
+    let _hook = native::hooks::install(store.clone(), None);
+    let project = dirs.0.join("home-project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("home-unique.md"), "made-up project note").unwrap();
+    std::fs::write(dirs.0.join("work").join("other-unique.md"), "made-up teammate note").unwrap();
+    rt.update(|s, _| {
+        s.home.folder_path = Some(project.to_string_lossy().into_owned());
+        sync_draft_key(s);
+    });
+    let home = if rt.find("sidebar-home-button").is_some() { "sidebar-home-button" } else { "rail-home-button" };
+    click(&mut rt, home);
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    click(&mut rt, "composer");
+    rt.paste("@unique");
+    rt.frame(0.016);
+    rt.update(|s,tx| { poll(s,0.0,tx); });
+    assert!(rt.state.files_root.is_some(), "Home must read the selected project's file list");
+    pump(&mut rt, "the file list for the query", |s| !s.project_files.is_empty());
+    assert!(rt.state.project_files.contains(&"home-unique.md".to_owned()), "Home list was {:?}", rt.state.project_files);
+    assert!(!rt.state.project_files.contains(&"other-unique.md".to_owned()), "the old teammate folder must not be offered");
+}
