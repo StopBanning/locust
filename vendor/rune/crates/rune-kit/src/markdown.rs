@@ -76,6 +76,8 @@ use links::{LinkHelp, LinkLook, LinkRing, LinkWire, PassiveLinkLook, SecondaryWi
 pub use cache::parse_cached;
 pub use highlight::{Highlight, HighlightItem};
 pub use parser::parse;
+#[doc(hidden)]
+pub use render::{keep_finished_blocks, take_finished_blocks_built};
 pub use link_notes::{add_link_notes, add_link_statuses, wire_statuses, LinkStatus};
 
 use autolink::autolink_inline;

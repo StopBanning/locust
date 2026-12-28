@@ -80,6 +80,9 @@ features=(--features locust-native/tooling
 # themselves (27 Dec), so those are built in parts (scripts/window-tests-in-parts.py: every test in exactly one part, 8 to 10 GB each).
 # Nothing here is built twice, so nothing is kept for a next build.
 export CARGO_INCREMENTAL=0
+# Each row out of sight is drawn the short way and the long way, and a difference fails the test that drew it (rune's
+# paint/unseen.rs). The Mac job's release build draws them the short way only, as the app does.
+export RUNE_UNSEEN_ROAD=check
 parts=${LINUX_TESTS_PARTS:-3}
 kept="$(mktemp -d)"
 programs="$kept/out" # the watch above knows a test program by this folder's name and the file's
