@@ -262,3 +262,18 @@ fn adds_the_runs_folder_on_every_mode_as_an_absolute_add_dir_and_still_only_lend
     let relative = super::antigravity::command(Path::new("/work"), Mode::AcceptEdits, None, None, None, &[], Some("skills"));
     assert!(relative.is_err_and(|e| e.to_string().contains("absolute")));
 }
+
+#[cfg(windows)]
+#[test]
+fn job251_the_real_codex_driver_names_its_checked_skill_root_in_ordinary_words(){
+    let temp=Temp::new();
+    let root=temp.0.join("skills");
+    std::fs::create_dir(&root).unwrap();
+    let canonical=root.canonicalize().unwrap();
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    let asked=codex_run(Some(vec![canonical.to_string_lossy().into_owned()]),"ok");
+    let line=&asked[position(&asked,"skills/extraRoots/set").unwrap()];
+    let args:Value=serde_json::from_str(line.split_once(' ').unwrap().1).unwrap();
+    assert_eq!(args["extraRoots"],json!([root.to_str().unwrap()]));
+    assert_eq!(root.canonicalize().unwrap(),canonical);
+}
