@@ -73,6 +73,8 @@ impl Job {
     pub(super) fn terminate(&self)->io::Result<()>{
         let mut stopped=crate::invariants::lock(&self.stopped);
         if stopped.sent{return Ok(());}
+        #[cfg(test)]
+        fail_start("terminate")?;
         // The process ID list belongs to this exact job, not a process
         // table or name search. Acquire only observation handles, and
         // verify every one still belongs to the job before retaining it.
@@ -172,6 +174,15 @@ thread_local!{
 #[cfg(test)]
 fn fail_start(stage:&str)->io::Result<()>{
     if START_FAIL.with(|v|v.get()==Some(stage)){Err(io::Error::other("fixture refused process ownership"))}else{Ok(())}
+}
+// Electron's Windows SIGINT path is already a hard tree termination.
+// To exercise the force-after-grace path on Windows, refuse only the
+// foreground attempt; the real watchdog has its own thread and job.
+#[cfg(test)]
+pub(super) fn refuse_this_threads_termination()->impl Drop {
+    struct Restore(Option<&'static str>);
+    impl Drop for Restore { fn drop(&mut self){START_FAIL.with(|v|v.set(self.0));} }
+    Restore(START_FAIL.with(|v|v.replace(Some("terminate"))))
 }
 impl OwnedChild {
     pub(super) fn new(command:&mut Command)->io::Result<Self>{

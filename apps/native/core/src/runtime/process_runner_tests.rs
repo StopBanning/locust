@@ -226,6 +226,11 @@ fn forces_termination_after_the_cancellation_grace_period_and_never_retries() {
     );
     let mut runtime = started(&script, Limits { cancellation_grace: Duration::from_millis(200), ..Limits::default() });
     std::thread::sleep(Duration::from_millis(300));
+    // Windows' initial job termination is already forceful, as Electron's
+    // taskkill /F is. Refuse that foreground write only so the actual
+    // watchdog must send the delayed force, without changing the receipt.
+    #[cfg(windows)]
+    let _foreground_refused=super::super::process_windows::refuse_this_threads_termination();
     runtime.stop().unwrap();
     let events = run_out(&mut runtime);
     assert_eq!(last(&events).kind, "run.cancelled");
@@ -383,6 +388,22 @@ fn sanitizes_asynchronous_launch_errors_and_does_not_retry() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn job252_malformed_windows_executable_reports_its_safe_raw_error_code() {
+    // Trial 8 showed UNKNOWN but did not preserve the raw OS error. Keep
+    // this separate from the existing real driver's non-retry witness.
+    // Only print the number, never its path or the original error string.
+    let dir=scratch("raw-launch");
+    let program=dir.join(format!("launch failed while handling {PROMPT}.exe"));
+    std::fs::write(&program,"not a program").unwrap();
+    let error=super::super::process::spawn(&mut Command::new(&program),
+        std::process::Stdio::piped(),std::process::Stdio::piped()).unwrap_err();
+    let raw=error.raw_os_error();
+    let _=std::fs::remove_dir_all(dir);
+    assert_eq!(raw.map(super::windows_launch_code),Some("EFTYPE"),"numeric Windows launch error: {raw:?}");
+}
+
 #[test]
 fn sanitizes_synchronous_spawn_errors() {
     // case: sanitizes synchronous spawn errors
@@ -402,6 +423,8 @@ fn marks_stdin_delivery_failure_without_treating_it_as_user_cancellation() {
     )
     .unwrap();
     std::thread::sleep(Duration::from_millis(400));
+    #[cfg(windows)]
+    let _foreground_refused=super::super::process_windows::refuse_this_threads_termination();
     // Large enough that no pipe buffer takes it for a reader that is gone.
     let _ = runtime.start(&turn(&"p".repeat(1024 * 1024), std::env::temp_dir()));
     let events = run_out(&mut runtime);
@@ -467,7 +490,7 @@ fn sends_the_prompt_as_a_user_turn_and_keeps_input_open_for_the_running_turn() {
     let dir = scratch("stream");
     let seen = dir.join("lines");
     let script = format!(
-        "import sys\nfirst=sys.stdin.readline()\nprint('{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}}',flush=True)\nprint('{{\"type\":\"assistant\",\"message\":{{\"content\":[]}}}}',flush=True)\nsecond=sys.stdin.readline()\nopen({:?},'w').write(first+second)\nprint({RESULT:?},flush=True)",
+        "import sys\nfirst=sys.stdin.buffer.readline()\nprint('{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}}',flush=True)\nprint('{{\"type\":\"assistant\",\"message\":{{\"content\":[]}}}}',flush=True)\nsecond=sys.stdin.buffer.readline()\nopen({:?},'wb').write(first+second)\nprint({RESULT:?},flush=True)",
         seen.to_string_lossy()
     );
     let mut runtime = started(&script, Limits::default());
