@@ -212,3 +212,16 @@ fn version_is_answered_before_anything_slow() {
     let arm = &arm[..arm.find('\n').unwrap()];
     assert!(arm.contains("build_info::line()"), "{arm}");
 }
+
+/// No test can run `main`, so this reads it. A turn starts these helpers and waits for them; the login shell that
+/// `adopt_terminal_path` runs can take a second, and none of them looks a program up.
+#[test]
+fn a_turns_helpers_answer_before_the_login_shell_is_asked_for_its_path() {
+    let main = include_str!("main.rs");
+    let body = &main[main.find("\nfn main() {").expect("fn main")..];
+    let shell = body.find("shell_path::adopt_terminal_path();").expect("main takes the terminal's PATH");
+    for helper in ["--command-guard", "--git-reads", "--browser-bridge", "--permission-bridge"] {
+        let at = body.find(&format!("Some(\"{helper}\")")).unwrap_or_else(|| panic!("main answers {helper}"));
+        assert!(at < shell, "{helper} waits for the login shell");
+    }
+}

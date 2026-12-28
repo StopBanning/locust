@@ -5798,6 +5798,18 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--git-reads") {
         std::process::exit(locust_core::git_reads::serve_stdio());
     }
+    // A turn's own two helpers: each passes its agent's questions to the window over a socket and looks no program up,
+    // so neither waits for the login shell below. Claude starts them for its turns.
+    let browser_args: Vec<String> = std::env::args().collect();
+    if browser_args.get(1).map(String::as_str) == Some("--browser-bridge") {
+        if let Some(socket) = browser_args.get(2) && let Err(e) = browser_tools::serve(socket) { eprintln!("Browser tools: {e}"); std::process::exit(1); }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--permission-bridge") {
+        let result =
+            runtime::permission_bridge::serve(&std::env::args().nth(2).unwrap_or_default());
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
     // Another app's stdio connection to Locust's door: it only reads the connection file and posts to the door.
     if std::env::args().nth(1).as_deref() == Some("--voice-call-bridge") {
         if let Some(connection) = std::env::args_os().nth(2) {
@@ -5885,16 +5897,6 @@ fn main() {
             }
         }
         std::process::exit(0);
-    }
-    let browser_args: Vec<String> = std::env::args().collect();
-    if browser_args.get(1).map(String::as_str) == Some("--browser-bridge") {
-        if let Some(socket) = browser_args.get(2) && let Err(e) = browser_tools::serve(socket) { eprintln!("Browser tools: {e}"); std::process::exit(1); }
-        return;
-    }
-    if std::env::args().nth(1).as_deref() == Some("--permission-bridge") {
-        let result =
-            runtime::permission_bridge::serve(&std::env::args().nth(2).unwrap_or_default());
-        std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
     if std::env::args().nth(1).as_deref() == Some("--run") {
         let code = match run_cli::run(&std::env::args().skip(2).collect::<Vec<_>>()) {
