@@ -500,6 +500,15 @@ pub fn save_teammate_edit(store: &Store, opened: &Value, entry: &Value) -> Resul
             }
         }
     }
+    // An agent the record names in a way that does not read is not on the form either: what the form shows takes its
+    // place, or no edit of this teammate could ever be saved.
+    if now.get("route").is_some_and(|route| !route.is_null())
+        && entry.get("route").is_some_and(|route| !route.is_null())
+        && crate::native::parse_roster(&json!({"schemaVersion": 1, "teammates": [now.clone()]}).to_string())
+            .is_ok_and(|read| read.first().is_some_and(|mate| mate.runtime.is_none()))
+    {
+        now["route"] = entry["route"].clone();
+    }
     save_teammate_id_locked(store, now)
 }
 
