@@ -147,11 +147,28 @@ fn a_held_question_pops_its_options_and_a_pick_answers_it() {
 #[test]
 fn the_window_grows_for_the_card_and_back() {
     let (mut s, _rx) = holding(ask("npm test"));
+    s.settings.desk = false;
     assert_eq!(overlay_size(&s).1, APPROVE_CARD_H + PET_HEADROOM);
-    let (q, _qrx) = holding(question());
+    let (mut q, _qrx) = holding(question());
+    q.settings.desk = false;
     assert_eq!(overlay_size(&q).1, choose_card_h(2) + PET_HEADROOM);
     open_pressed(&mut s, &key());
     assert!(overlay_size(&s).1 < APPROVE_CARD_H + PET_HEADROOM);
+}
+
+/// 27 Dec: another session's bubble took the place of a held ask's, and the ask went on waiting with its buttons nowhere.
+#[test]
+fn an_ask_whose_bubble_gives_way_to_another_sessions_is_let_go() {
+    let (mut s, rx) = holding(ask("npm test"));
+    let mut other = ask("cargo build");
+    other["session_id"] = json!("s-other");
+    let (answer, other_rx) = Answer::channel();
+    on_event_held(&mut s, other, None, &at(T0 + 100), Some(answer));
+    assert_eq!(s.bubble.as_ref().map(|shown| shown.key.id.as_str()), Some("s-other"));
+    assert!(let_go(&rx), "Claude Code asks in its own window");
+    // Control: the one on show keeps its buttons.
+    assert_eq!(s.holds.len(), 1);
+    assert!(!let_go(&other_rx));
 }
 
 #[test]

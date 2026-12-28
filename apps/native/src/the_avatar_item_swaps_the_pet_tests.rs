@@ -28,7 +28,7 @@ fn a_new_buddy_is_the_furry_ghost_and_it_heads_the_menu() {
     assert_eq!((menu[0].id.as_str(), menu[0].label.as_str()), ("avatar", "Buddy: Furry ghost"));
     assert_eq!((menu[1].label.as_str(), menu[1].checked), ("Furry ghost", true));
     let names: Vec<&str> = menu[2..].iter().map(|item| item.label.as_str()).collect();
-    assert_eq!(names, ["Duckling", "Cat", "Robot", "Frog", "Ladybug", "Hamster", "Axolotl", "Pixel ghost"]);
+    assert_eq!(names, ["Duckling", "Cat", "Robot", "Frog", "Ladybug", "Hamster", "Axolotl", "Crab", "Pixel ghost"]);
     assert!(menu[2..].iter().all(|item| !item.checked));
 }
 
@@ -116,4 +116,32 @@ fn a_pixel_buddy_answers_a_pat_the_sessions_and_the_hand() {
     crate::buddy::pet_drag_ended(&mut s, false, None);
     assert_eq!(doing(&s, 1_150), Doing::Landed);
     assert!(matches!(doing(&s, 1_600), Doing::Act(_)));
+}
+
+#[test]
+fn ascii_is_a_switch_for_the_furry_ghost_and_every_pixel_buddy() {
+    let mut s = with_pixel_buddies();
+    assert!(!s.settings.ascii, "off until asked for");
+    dot_picked(&mut s, "ascii", None);
+    assert!(matches!(&s.sheet, PetSheet::Ascii(id) if id == "furry") && s.ghost_activity().is_none());
+    for pet in s.pets.clone() {
+        dot_picked(&mut s, &format!("avatar:buddy:{}", pet.id), None);
+        assert!(matches!(&s.sheet, PetSheet::Ascii(id) if *id == pet.id), "{}", pet.name);
+        assert_eq!(s.buddy_stance(0).expect("it stands").pose, Pose::Stand);
+    }
+    // Off again, the picture is back; and the furry ghost is himself.
+    dot_picked(&mut s, "ascii", None);
+    assert!(matches!(s.sheet, PetSheet::Buddy(_)));
+    dot_picked(&mut s, "avatar:furry", None);
+    assert!(matches!(s.sheet, PetSheet::None) && s.ghost_activity().is_some());
+}
+
+#[test]
+fn an_installed_pet_has_no_ascii_switch_and_stays_a_picture() {
+    let settings = BuddySettings { pet: chosen("gallery", "rocky"), ascii: true, ..BuddySettings::default() };
+    let menu = dot_menu_named(&Board::new(), &settings, None, &Status::Absent, &HashMap::new(), &[pet("gallery", "rocky", "Rocky")]);
+    assert!(menu.iter().all(|item| item.id != "ascii"));
+    let mut s = State::new(settings);
+    crate::buddy::pet_changed(&mut s, None);
+    assert!(!matches!(s.sheet, PetSheet::Ascii(_)));
 }

@@ -29,7 +29,7 @@ test('a document under docs that is not on the published list is excluded, even 
   assert.equal(isExcluded('docs/PLAN-2026-10-03-EXECUTE.md'), true)
   assert.equal(isExcluded('docs/a-folder-made-tomorrow-2026-10-05/01-launch.png'), true)
   assert.equal(isExcluded('docs/DECISION-2026-09-20-LOCUST-NEVER-RUNS-MODEL-CODE.md'), false)
-  assert.equal(isExcluded('docs/ROADMAP.md'), false)
+  assert.equal(isExcluded('docs/ARCHITECTURE.md'), false)
 })
 
 test('the desktop ui profile is excluded', () => {

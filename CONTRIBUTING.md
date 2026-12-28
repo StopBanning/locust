@@ -1,6 +1,6 @@
 # Contributing
 
-This project is early and intentionally local-first. Contributions should preserve the product's trust boundaries: explicit runtime/model/provider identity, narrow permissions, durable action receipts, and checkpointed fallback.
+Locust runs on the person's own computer, with the agents they already use.
 
 ## Issues and code
 
@@ -10,29 +10,24 @@ Issues are welcome. Code is by invitation.
 
 Requirements: Node.js 22.22+ and pnpm 11.
 
-```bash
+```powershell
 pnpm install
 pnpm dev
 ```
 
-The Rust app in `apps/native` has its own setup: see its [README](apps/native/README.md).
+The Rust app in `apps/native` has its own setup and checks: see its [README](apps/native/README.md).
 
-Before opening a pull request, run:
+Before opening a pull request for the Electron app, run:
 
-```bash
+```powershell
 pnpm check
 ```
 
-For a change to the Rust app, run the checks listed in `AGENTS.md` instead.
-
 ## Change guidelines
 
-- Read `AGENTS.md` first. It says which other documents cover what.
-- Keep runtime orchestration outside Electron's renderer, and outside the window crate in the Rust app.
-- Never read, copy, log, pool, or export users' CLI credentials.
-- Do not add permission-bypass flags to normal runtime paths.
-- Use fake runners for automated adapter tests; CI must not require a personal AI account.
-- Add or update tests for routing, approvals, cancellation, checkpoints, and side effects.
-- Update the cross-task handoff when behavior or a durable architecture decision changes.
+- Read `AGENTS.md` first. It is short.
+- Leave people's sign-ins alone.
+- Tests use stand-in agents, so nobody needs an account to run them.
+- Give a fix or a new feature a test.
 
-Small, focused pull requests are easiest to review. Describe the user-visible outcome, validation performed, and any security or data-boundary implications.
+Small pull requests are easiest to review. Say what a person using the app will notice and what you ran.

@@ -75,7 +75,7 @@ Tests. Electron's own ledger reader checks what Rust writes when `LOCUST_TEST_TS
 `packages/mission-store/dist/index.js`:
 
 ```bash
-cargo test --workspace
+cargo nextest run --workspace --features locust-native/tooling
 ```
 
 Building the window's whole test program takes about 16 GB of memory. On a smaller computer, check that it compiles and
@@ -84,7 +84,12 @@ run the tests you need by name; a pull request runs all of them on GitHub's mach
 ```bash
 cargo check --workspace --all-targets --features locust-native/tooling
 cargo test -p locust-core --lib <name>
+cargo build --release
+python3 scripts/recount.py --check
 ```
+
+A change that ports something follows Electron's own code ([METHOD.md](METHOD.md)). Try things on a throwaway data folder
+(`LOCUST_NATIVE_DATA`), never on the one you use.
 
 ## Benchmark
 
