@@ -56,6 +56,13 @@ pub(crate) struct ViewMemo {
     #[cfg(test)]
     pub(super) tail_rows: Cell<usize>,
 
+    /// Which single rows are settled, for one version of the column: asked once, not again on every letter.
+    settled_rows: RefCell<((u64,u64),std::collections::HashMap<(&'static str,usize),bool>)>,
+    #[cfg(test)]
+    pub(super) row_builds: Cell<usize>,
+    #[cfg(test)]
+    pub(super) row_hits: Cell<usize>,
+
     // Every registration call, not merely the final map's length or value.
     column_registrations: Cell<u64>,
     #[cfg(test)]
@@ -145,6 +152,35 @@ impl ViewMemo {
         if !built.get(){self.prefix_hits.set(self.prefix_hits.get()+1);}
         let (stopped,carry)=deferred.into_inner();
         (root,border.get(),stopped,carry)
+    }
+
+    /// One settled row of a column that cannot be kept whole, under the same version as the whole column would be. A row
+    /// that registers live work or a page while it is built is built every time from then on.
+    pub(super) fn settled_row(&self,version:(u64,u64),seat:(&'static str,usize),settled:impl FnOnce()->bool,
+        build:impl FnOnce()->rune::El)->rune::El
+    {
+        if !self.open.get() { return build(); }
+        #[cfg(test)]
+        if self.column_cold.get() { return build(); }
+        let keep={
+            let mut rows=self.settled_rows.borrow_mut();
+            if rows.0!=version { rows.0=version; rows.1.clear(); }
+            *rows.1.entry(seat).or_insert_with(settled)
+        };
+        if !keep { return build(); }
+        let registered=self.column_registrations.get();
+        let built=Cell::new(false);
+        let el=rune::memo::cached(rune::memo::digest(&("settled-row",version,seat)),|| {
+            built.set(true);
+            let el=build();
+            if self.column_registrations.get()!=registered {
+                self.settled_rows.borrow_mut().1.insert(seat,false);
+            }
+            el
+        });
+        #[cfg(test)]
+        { let count=if built.get(){&self.row_builds}else{&self.row_hits}; count.set(count.get()+1); }
+        el
     }
 
     /// Only the main static column calls this. Rune preserves the original

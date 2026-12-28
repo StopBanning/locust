@@ -41,6 +41,15 @@ fn state(turns:usize,cold:bool,kind:&str,dark:bool)->Box<State>{
                         text:"diff --git a/fixture.rs b/fixture.rs\n--- a/fixture.rs\n+++ b/fixture.rs\n@@ -1 +1,2 @@\n-old words\n+new words\n+more words\n".into(),
                         added:2,removed:1,truncated:false}),..Default::default()})});
         }
+        if kind=="mixed" {
+            pane.items.push(ledger::Item::Thought{id:format!("thought-{n}"),text:format!("Weighing answer {n}\n\nIt has two sides."),duration_ms:Some(2_000)});
+            pane.items.push(ledger::Item::Tool{name:"shell".into(),status:ledger::Status::Failed,
+                summary:"false".into(),detail:Box::new(ledger::ToolDetail{id:format!("failed-{n}"),
+                    arguments:"false".into(),output:"made-up refusal".into(),output_reported:true,
+                    exit_code:Some(1),finished:true,..Default::default()})});
+            // A note is drawn afresh each time, so no such conversation is kept whole.
+            pane.items.push(ledger::Item::Note{level:"warning".into(),text:format!("Made-up notice {n}.")});
+        }
         let body=match kind{
             "page"=>format!("Here is a page.\n\n```html\n<!doctype html><html><body><h1>Fixture {n}</h1></body></html>\n```"),
             "picture"=>format!("A picture: ![Synthetic picture {n}](./fixture.png)"),
@@ -131,8 +140,11 @@ fn scene(rt:&rune::Runtime<State>)->Scene{
         pages:format!("{:?}",rt.state.view_memo.drawn_pages()),register:rt.state.view_memo.live_register(),
         accessibility:same_folder_json(rt.accessibility_json()),keyboard:rt.keyboard_audit().into_iter().map(same_folder_json).collect()}
 }
-fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
-    let mut cold=window(turns,true,kind,dark);
+fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{compare_windows(turns,kind,dark,|_|{}).0}
+/// How often the whole column and how often a single row was kept over twenty letters, each frame equal to a cold one.
+fn compare_windows(turns:usize,kind:&str,dark:bool,alter:fn(&mut State))->(usize,usize){
+    let window=|cold|{let mut s=state(turns,cold,kind,dark);alter(&mut s);mount(s)};
+    let mut cold=window(true);
     let mut expected=Vec::new();
     for n in 0..20{
         key(&mut cold,if n<10{rune::Key::Text("x".into())}else{rune::Key::Backspace});
@@ -140,10 +152,10 @@ fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
     }
     assert_eq!(cold.state.draft.text,"seed");
     drop(cold);
-    let mut rt=window(turns,false,kind,dark);
+    let mut rt=window(false);
     if kind=="page"{assert!(!rt.state.view_memo.drawn_pages().is_empty(),"actual page registration");}
     if kind=="live"{assert!(rt.state.view_memo.live_register().0,"actual live register");}
-    let before=rt.state.view_memo.column_hits.get();
+    let (before,rows)=(rt.state.view_memo.column_hits.get(),rt.state.view_memo.row_hits.get());
     for (n,was) in expected.into_iter().enumerate(){
         key(&mut rt,if n<10{rune::Key::Text("x".into())}else{rune::Key::Backspace});
         let now=scene(&rt);
@@ -157,7 +169,53 @@ fn compare_frames(turns:usize,kind:&str,dark:bool)->usize{
         assert_eq!(now.register,was.register);
     }
     assert_eq!(rt.state.draft.text,"seed");
-    rt.state.view_memo.column_hits.get()-before
+    (rt.state.view_memo.column_hits.get()-before,rt.state.view_memo.row_hits.get()-rows)
+}
+#[test]
+fn a_conversation_with_a_row_that_must_be_drawn_afresh_keeps_the_settled_ones(){
+    for (turns,dark) in [(10,true),(30,false)]{
+        let (whole,rows)=compare_windows(turns,"mixed",dark,|_|{});
+        assert_eq!(whole,0,"a note keeps the column from being kept whole");
+        // Its steps, its reply and its foot, for nearly every one of the twenty letters.
+        assert!(rows>=turns*3*15,"{turns} turns kept single rows {rows} times");
+    }
+}
+#[test]
+fn a_pet_beside_a_face_does_not_stop_the_words_from_being_kept(){
+    let (whole,rows)=compare_windows(4,"ordinary",true,|s|{
+        s.looks.entry("somebody-else".into()).or_default().pet=
+            Some(locust_core::bot_spec::PetRef{source:locust_core::bot_spec::PetSource::Bundled,id:"synthetic-pet".into(),screen:None});
+    });
+    assert_eq!(whole,0);
+    assert!(rows>=4*2*15,"kept single rows {rows} times");
+}
+#[test]
+fn a_kept_row_still_opens_and_shows_what_is_in_it(){
+    let run=|cold:bool|{
+        let mut rt=window(4,cold,"mixed",true);
+        let mut scenes=Vec::new();
+        for _ in 0..3{key(&mut rt,rune::Key::Text("x".into()));}
+        let kept=rt.state.view_memo.row_hits.get();
+        let fold=rt.elements().iter().rev().filter_map(|e|e.key.clone())
+            .find(|k|k.contains("/group/") && rt.state.activity_open.get(k).is_none() && rt.find(k).is_some())
+            .expect("a line of steps is on screen");
+        press(&mut rt,&fold);
+        for _ in 0..60{rt.frame(TICK);}
+        scenes.push(scene(&rt));
+        press(&mut rt,"composer");
+        for _ in 0..3{key(&mut rt,rune::Key::Text("y".into()));scenes.push(scene(&rt));}
+        (scenes,kept)
+    };
+    let (cold,none)=run(true);
+    let (warm,kept)=run(false);
+    assert_eq!(none,0);
+    assert!(kept>0,"rows were kept before the press");
+    assert!(warm[0].tree.contains("made-up refusal")||warm[0].tree.contains("It has two sides"),"the press opened the steps");
+    for (n,(now,was)) in warm.iter().zip(&cold).enumerate(){
+        assert!(now.tree==was.tree,"frame {n}: tree differs");
+        assert!(now.paint==was.paint,"frame {n}: paint differs");
+        assert_eq!(now.accessibility,was.accessibility,"frame {n}");
+    }
 }
 #[test]
 fn job237_an_ordinary_mixed_conversation_reuses_the_same_tree_and_paint_while_typing(){
@@ -277,7 +335,9 @@ fn rows_that_can_still_change_are_never_kept_between_two_letters(){
     let command=|status,detail|row("shell",status,"printf fixture",detail);
 
     check(true,&command(Status::Done,run()),"a finished command");
-    check(false,&command(Status::Failed,run()),"a failed command");
+    check(true,&command(Status::Failed,run()),"a failed command");
+    check(true,&Item::Thought{id:"one".into(),text:"Weighing it.".into(),duration_ms:None},"finished thinking");
+    check(false,&Item::Note{level:"warning".into(),text:"Made-up notice.".into()},"a notice");
     check(false,&command(Status::Running,run()),"a running command");
     check(false,&command(Status::Done,ToolDetail{background:true,..run()}),"a command left running in the background");
     check(false,&command(Status::Done,ToolDetail{helper:true,..run()}),"a helper's row");
@@ -1240,5 +1300,44 @@ fn job243_retained_prefix_matches_a_cold_scene_through_fold_resize_font_theme_an
         assert_eq!(expected.accessibility,actual.accessibility,"{label}: accessibility");
         assert_eq!(expected.keyboard,actual.keyboard,"{label}: keyboard focus/order");
         assert_eq!((expected.pages,expected.register),(actual.pages,actual.register),"{label}: page and live registration");
+    }
+}
+
+/// A count, not a check: how many real conversations the column's reuse reaches, and which rows stop the others.
+/// `LOCUST_COUNT_LEDGERS=<a folder of mission ledgers>` names a scratch copy; nothing is written and no words are shown.
+#[test]
+#[ignore = "a count over a folder of ledgers: run by hand with LOCUST_COUNT_LEDGERS"]
+fn what_keeps_real_conversations_from_being_reused(){
+    use std::collections::{BTreeMap,BTreeSet};
+    let Ok(folder)=std::env::var("LOCUST_COUNT_LEDGERS") else {return};
+    let folder=std::path::PathBuf::from(folder);
+    // One conversation per tip: a turn another one goes on from is in that one's thread already.
+    let recent=ledger::try_list_recent(&folder,5_000).unwrap();
+    let went_on:BTreeSet<&str>=recent.iter().filter_map(|summary|summary.parent.as_deref()).collect();
+    let (mut conversations,mut whole,mut rows,mut kept_rows)=(0,0,0,0);
+    let (mut stops,mut only,mut by_row)=(BTreeMap::new(),BTreeMap::new(),BTreeMap::new());
+    for summary in recent.iter().filter(|summary|!went_on.contains(summary.mission_id.as_str())) {
+        let Ok(snapshot)=ledger::Session::new(folder.clone(),summary.mission_id.clone()).poll() else {continue};
+        let items=&snapshot.items;
+        let (first,_)=locust_core::thread_view::newest_turn_window(items,locust_core::thread_view::EARLIER_ROWS_SHOWN);
+        if items.is_empty() {continue}
+        conversations+=1;
+        let mut here=BTreeSet::new();
+        for item in &items[first..] {
+            rows+=1;
+            match crate::messages::why_not_static(item) {
+                None=>kept_rows+=1,
+                Some(why)=>{*by_row.entry(why).or_insert(0)+=1;here.insert(why);}
+            }
+        }
+        if here.is_empty() {whole+=1}
+        if here.len()==1 {*only.entry(*here.first().unwrap()).or_insert(0)+=1}
+        for why in here {*stops.entry(why).or_insert(0)+=1}
+    }
+    println!("COUNT {conversations} conversations, {whole} reused whole; {rows} rows drawn, {kept_rows} of them settled");
+    for (what,counts) in [("conversations it stops",stops),("conversations only it stops",only),("rows",by_row)] {
+        let mut counts:Vec<_>=counts.into_iter().collect();
+        counts.sort_by_key(|(_,n):&(&str,i32)|-n);
+        println!("COUNT {what}: {counts:?}");
     }
 }
