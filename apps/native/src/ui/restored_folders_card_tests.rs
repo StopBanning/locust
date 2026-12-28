@@ -192,6 +192,23 @@ fn reopen_move_card(store: locust_core::store::Store, home: &Path) -> Box<rune::
 }
 
 #[test]
+fn a_saved_move_that_cannot_be_read_is_set_aside_from_its_card_and_the_folder_is_offered_again() {
+    let Setup { _engine, _dir, home, rt, .. } = setup(None);
+    let store = rt.state.data.clone().unwrap();
+    let plan = store.root().join("restored-folder-plan.json");
+    std::fs::write(&plan, b"half a pl").unwrap();
+    let mut rt = reopen_move_card(store.clone(), &home);
+    assert!(words(&rt).contains("The saved folder move could not be read. Nothing was changed."), "{}", words(&rt));
+    assert!(rt.find("restore-folders-apply").is_none(), "there is nothing to apply");
+    press(&mut rt, "restore-folders-aside");
+    assert!(!plan.exists());
+    assert!(std::fs::read_dir(store.root()).unwrap().flatten()
+        .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == b"half a pl")), "it is kept");
+    let rt = reopen_move_card(store, &home);
+    assert!(words(&rt).contains(OLD) && rt.find("restore-folders-apply").is_some(), "{}", words(&rt));
+}
+
+#[test]
 fn job256_a_pending_folder_move_is_offered_after_reopening_but_not_run_until_pressed() {
     let mut t = setup(None);
     let old_id = locust_core::people::workspace_id(Path::new(OLD));

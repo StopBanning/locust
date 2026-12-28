@@ -185,6 +185,10 @@ pub use plan::{WAITING, UNREADABLE};
 pub fn pending_plan(store: &crate::store::Store) -> Result<Option<(String, Vec<FolderMove>)>, String> {
     plan::pending(store)
 }
+/// Put a plan that cannot be read out of the way (see [`plan`]).
+pub fn set_plan_aside(store: &crate::store::Store) -> Result<(), String> {
+    plan::set_aside(store)
+}
 pub(crate) fn target_matches(path: &Path, identity: &str) -> bool {
     plan::directory_identity(path).is_ok_and(|actual| actual == identity)
 }

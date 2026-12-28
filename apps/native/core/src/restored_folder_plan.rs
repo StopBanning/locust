@@ -117,6 +117,12 @@ pub(super) fn pending(store: &Store) -> Result<Option<(String, Vec<FolderMove>)>
     Ok(read(store)?.filter(|p| !p.complete).map(|p| (p.id, p.moves.into_iter().map(|m| m.reviewed).collect())))
 }
 
+/// The way out of a plan that cannot be read: it is kept under another name, and what it had not moved is found again.
+pub(super) fn set_aside(store: &Store) -> Result<(), String> {
+    if read(store).is_ok() { return Err(FOLDERS_CHANGED.into()); }
+    crate::shared_write::set_aside(store, PLAN_FILE)
+}
+
 pub(super) fn directory_identity(path: &Path) -> Result<String, String> {
     if !path.is_absolute() { return Err(FOLDERS_CHANGED.into()); }
     let held = crate::file_authority::rooted_file(path, &[path.to_owned()]).map_err(|_| FOLDERS_CHANGED)?;
@@ -155,8 +161,18 @@ fn reserve<P: AsRef<Path>>(store: &Store, paths: impl IntoIterator<Item = P>, ex
     ids.into_iter().map(|id| Ok((id.clone(), folder_lease(store, &id, exclusive)?))).collect()
 }
 pub(super) fn run_lease(store: &Store, paths: &[&Path]) -> Result<Vec<crate::shared_write::Locked>, String> {
-    let leases = reserve(store, paths, false)?;
-    if read(store)?.is_some_and(|plan| !plan.complete && plan.moves.iter().any(|one| leases.contains_key(&one.identity))) {
+    let mut leases = BTreeMap::new();
+    for path in paths {
+        // A plan only holds folders it could identify, so one that cannot be (a network drive, a OneDrive folder on
+        // Windows) is in none, and a run there has nothing to wait for.
+        let Ok(id) = directory_identity(path) else { continue };
+        if !leases.contains_key(&id) {
+            let lease = folder_lease(store, &id, false)?;
+            leases.insert(id, lease);
+        }
+    }
+    // A plan that cannot be read names no folder. Its card says so; it does not stop every message in Locust.
+    if read(store).ok().flatten().is_some_and(|plan| !plan.complete && plan.moves.iter().any(|one| leases.contains_key(&one.identity))) {
         return Err(WAITING.into());
     }
     Ok(leases.into_values().collect())
@@ -593,5 +609,20 @@ mod tests {
         assert!(apply(&f.store,f.reviewed(),None).1.is_err());
         assert_eq!(std::fs::read(&path).unwrap(),b"unreadable plan fixture");
         assert_eq!(f.registry().as_deref(),Some(f.moved.old_path.as_str()));
+        assert!(run_lease(&f.store,&[Path::new(&f.moved.path)]).is_ok(),"it does not stop a message");
+        set_aside(&f.store).unwrap();
+        assert!(pending(&f.store).unwrap().is_none());
+        assert!(set_aside(&f.store).is_err(),"only one that cannot be read");
+        let kept=std::fs::read_dir(f.store.root()).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("restored-folder-plan.json.unreadable-")).expect("it is kept");
+        assert_eq!(std::fs::read(kept.path()).unwrap(),b"unreadable plan fixture");
+        assert!(apply(&f.store,f.reviewed(),None).1.is_ok(),"and the folder can be moved again");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_identified_does_not_stop_a_message() {
+        let f=Fixture::new();
+        assert!(directory_identity(Path::new("a/relative/one")).is_err());
+        assert!(run_lease(&f.store,&[Path::new("a/relative/one")]).unwrap().is_empty());
+        assert_eq!(run_lease(&f.store,&[Path::new("a/relative/one"),Path::new(&f.moved.path),Path::new(&f.moved.path)]).unwrap().len(),1);
     }
 }

@@ -150,6 +150,17 @@ fn tell_contention_for_test() {
     if let Some(hook) = ON_CONTENTION.with(|hook| hook.borrow_mut().take()) { hook(); }
 }
 
+/// Move a file of ours that cannot be read out of the way, whole and under a name of its own, so what it guarded can go
+/// on. A link in its place is left alone.
+pub(crate) fn set_aside(store: &Store, name: &str) -> Result<(), String> {
+    let _gate = lock(store, name)?;
+    let path = store.root().join(name);
+    if store.check(&path).map_err(|e| e.to_string())? != path || !std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?.is_file() {
+        return Err("The saved file is not one Locust wrote. Nothing was changed.".into());
+    }
+    std::fs::rename(&path, store.root().join(format!("{name}.unreadable-{}", crate::native::uuid_v4().map_err(|e| e.to_string())?))).map_err(|e| e.to_string())
+}
+
 /// Only mutation paths call this; do not acquire it from a paint or an index
 /// read. A caller that cannot get the gate in two seconds changes nothing.
 pub(crate) fn lock(store: &Store, name: &str) -> Result<Locked, String> {

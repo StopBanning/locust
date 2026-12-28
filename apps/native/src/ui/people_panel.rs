@@ -3743,12 +3743,12 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
         )
 }
 
-/// One memory as MemoryScreen's `row` draws it (MemoryScreen.tsx:165-326): the switch (or a suggestion's mark), the body
-/// -- the words, edited in place, the lines under them, the meta with the writer's face and the conversation -- and the
-/// answers at the row's right.
 #[cfg(test)]
 thread_local! { static MEMORY_ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+/// One memory as MemoryScreen's `row` draws it (MemoryScreen.tsx:165-326): the switch (or a suggestion's mark), the body
+/// -- the words, edited in place, the lines under them, the meta with the writer's face and the conversation -- and the
+/// answers at the row's right.
 fn memory_row(s: &State, memory: &Value, id_texts: &[(&str, &str)], l: &crate::look::controls::Look) -> El {
     #[cfg(test)]
     MEMORY_ROW_BUILDS.with(|n| n.set(n.get() + 1));
