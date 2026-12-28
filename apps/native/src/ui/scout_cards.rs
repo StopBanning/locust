@@ -833,6 +833,11 @@ fn is_comment_ask_card(s: &State, card_id: &str) -> bool {
 }
 
 pub(super) fn send_draft(s: &mut State, card_id: String, draft: ScoutDraft, tx: &mut Tx) {
+    // App.tsx:7876–7889: do not change page, draft or card when the addressee is gone.
+    if !s.teammates.iter().any(|t| t.id == draft.teammate_id) { return; }
+    if crate::pages::is(s, crate::pages::Page::Board) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     let is_comment = is_comment_ask_card(s, &card_id);
     super::select_teammate(s, &draft.teammate_id, tx);
     super::fresh_conversation(s);
@@ -853,6 +858,11 @@ pub(super) fn send_draft(s: &mut State, card_id: String, draft: ScoutDraft, tx: 
 }
 
 pub(super) fn draft_into_box(s: &mut State, card_id: String, draft: ScoutDraft, tx: &mut Tx) {
+    // App.tsx:7876–7889: do not change page, draft or card when the addressee is gone.
+    if !s.teammates.iter().any(|t| t.id == draft.teammate_id) { return; }
+    if crate::pages::is(s, crate::pages::Page::Board) {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
     let is_comment = is_comment_ask_card(s, &card_id);
     super::select_teammate(s, &draft.teammate_id, tx);
     s.draft.replace_text(&draft.message);
@@ -1645,9 +1655,6 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
                 .label(send_label)
                 .key(format!("board-scout-send-{}", card.card_id))
                 .on_press_tx(move |s: &mut State, tx| {
-                    if crate::pages::is(s, crate::pages::Page::Board) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
-                    }
                     send_draft(s, id_send.clone(), d_send.clone(), tx);
                 }),
         );
@@ -1658,9 +1665,6 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
             crate::conversation_board::wait_boxed(l, "Change it first")
                 .key(format!("board-scout-change-{}", card.card_id))
                 .on_press_tx(move |s: &mut State, tx| {
-                    if crate::pages::is(s, crate::pages::Page::Board) {
-                        crate::pages::show(s, crate::pages::Page::Conversation);
-                    }
                     draft_into_box(s, id_edit.clone(), d_edit.clone(), tx);
                 }),
         );
@@ -3171,6 +3175,37 @@ pub(super) mod tests {
             let button = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
             assert_eq!(button.label.as_deref(), Some(name));
         }
+    }
+
+    // App.tsx:7876–7889 refuses either action when the addressee is no longer on the team.
+    #[inline(never)]
+    fn missing_scout_recipient_through_board(key: &str) {
+        let mut s = board_test_state(vec![board_wait_card_now(true)], false);
+        s.demo = true;
+        crate::pages::show(&mut s, crate::pages::Page::Board);
+        s.draft.replace_text("Unrelated words");
+        let mut rt = Box::new(render_state(s, draw_board_dark));
+        assert!(!rt.state.teammates.iter().any(|t| t.id == "tm_atlas"));
+        for _ in 0..40 { rt.frame(0.05); }
+        let (x,y) = rt.find(key).expect("the real Board action");
+        let hit = rt.element_at(x,y).expect("action is reachable");
+        assert!(hit.key() == Some(key) || hit.path().contains(&format!("/{key}")));
+        click_key(&mut rt,key);
+        assert!(crate::pages::is(&rt.state,crate::pages::Page::Board), "the missing recipient must not change pages");
+        assert_eq!(rt.state.draft.text,"Unrelated words");
+        assert!(rt.state.flight.is_none());
+        assert!(rt.state.scout.pending_send_card_id.is_none());
+        assert!(rt.state.scout.state.as_ref().unwrap().cards.iter().any(|c| c.card_id == "card_now"));
+    }
+
+    #[test]
+    fn job254_c301_scout_send_to_removed_teammate_stays_on_board() {
+        missing_scout_recipient_through_board("board-scout-send-card_now");
+    }
+
+    #[test]
+    fn job254_c301_scout_change_removed_teammate_stays_on_board() {
+        missing_scout_recipient_through_board("board-scout-change-card_now");
     }
 
     // apps/desktop/src/renderer/src/a-scout-card-that-needs-you-is-on-the-board.test.tsx:67
