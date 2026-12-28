@@ -230,6 +230,19 @@ fn claude_cloud_launches_refuse_before_any_side_effect() {
 }
 
 #[test]
+fn a_windows_console_fallback_obeys_the_terminal_policy() {
+    let fixture = Fixture::new();
+    let seen = Seen::default();
+    let windows = fixture.cloud(&seen, CloudPlatform::Win32);
+    let _policy = Policy::set(json!({"terminal": false}));
+    let reason = start_refusal(windows.start(FOLDER, "Write the docs", None, None));
+    assert!(reason.contains("terminal"), "{reason}");
+    assert_eq!(seen.ptys.get(), 1, "hidden start reports it did not run");
+    assert_eq!(seen.windows.get(), 0, "the separate visible shell is refused");
+    assert!(windows.list(FOLDER).is_empty());
+}
+
+#[test]
 fn the_allowed_model_is_the_validated_program_argument_not_just_the_raw_choice() {
     let fixture = Fixture::new();
     let seen = Seen::default();
