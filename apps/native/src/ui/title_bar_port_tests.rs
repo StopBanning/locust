@@ -518,6 +518,8 @@ fn chrome_161_pending(s: &mut State, conversation_id: Option<String>) {
 // keep Browser, Terminal, then the independent working badge.
 #[test]
 fn home_keeps_both_title_tools_when_the_window_still_owns_other_work() {
+    // The title counts every card on the process's shared approval channel: another test's live card must not be one.
+    let _engine = locust_core::native::hooks::no_saved_rules();
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let mut s = job161_run_window();
     // This pending follow-up still belongs to the window even when Home
@@ -544,6 +546,8 @@ fn home_keeps_both_title_tools_when_the_window_still_owns_other_work() {
 // its workroom header, without duplicating either in the title bar.
 #[test]
 fn title_tools_follow_the_shown_key_not_history_or_another_send() {
+    // The title counts every card on the process's shared approval channel: another test's live card must not be one.
+    let _engine = locust_core::native::hooks::no_saved_rules();
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let mut s = job161_run_window();
     s.ledger = None;
@@ -570,6 +574,8 @@ fn title_tools_follow_the_shown_key_not_history_or_another_send() {
 // in the title bar: their workroom header is currently covered.
 #[test]
 fn covering_a_settled_run_hides_both_workroom_tools_without_hiding_other_work() {
+    // The title counts every card on the process's shared approval channel: another test's live card must not be one.
+    let _engine = locust_core::native::hooks::no_saved_rules();
     let _families = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     let mut s = job161_run_window();
     s.ledger.as_mut().unwrap().snapshot.running = false;
