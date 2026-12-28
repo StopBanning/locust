@@ -1860,6 +1860,8 @@ impl ScoutAway {
                     }
                     if !self.persist_inner(&mut st, Some(merged.clone())) {
                         let _ = self.remove_remote(&merged);
+                    } else {
+                        st.message = None;
                     }
                 } else if let Ok(pr) = self.open_pr(
                     &repo_name,
@@ -1875,6 +1877,8 @@ impl ScoutAway {
                     waiting.pr = Some(pr);
                     if !self.persist_inner(&mut st, Some(waiting.clone())) {
                         let _ = self.remove_remote(&waiting);
+                    } else {
+                        st.message = None;
                     }
                 } else {
                     let _ = self.remove_remote(&draft);

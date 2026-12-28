@@ -502,6 +502,28 @@ fn make_desk() -> (PathBuf, Arc<Mutex<DeskState>>, impl Fn() -> ScoutAway) {
 }
 
 #[test]
+fn a_new_away_look_clears_the_old_phone_off_message_only_after_success() {
+    for already_on_default in [false, true] {
+        let (dir, state, make) = make_desk();
+        let away = make();
+        assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
+        assert!(matches!(away.phone_gone(true), ScoutAwayStatus::Off { message: Some(ref m), .. }
+            if m == "Your phones were turned off, so Scout stopped looking while your computer is off. Turn it on again here."));
+        if already_on_default {
+            let mut st = state.lock().unwrap();
+            st.on_main = Some((away_workflow(1), st.script.clone()));
+        }
+        let next = away.set(ScoutAwaySet::On);
+        if already_on_default {
+            assert!(matches!(next, ScoutAwayStatus::On { message: None, .. }));
+        } else {
+            assert!(matches!(next, ScoutAwayStatus::Waiting { message: None, .. }));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 // case: is offered the newer one by a pull request, and is on it once that is merged
 fn is_offered_the_newer_one_by_a_pull_request_and_is_on_it_once_that_is_merged() {
     let (dir, state, make) = make_desk();
