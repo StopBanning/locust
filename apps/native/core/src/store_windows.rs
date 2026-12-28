@@ -348,6 +348,30 @@ pub(crate) fn open_preview_beneath(root: &File, path: &Path) -> io::Result<File>
     Ok(held)
 }
 
+/// A checked local profile owner already holds this root. Open or create
+/// only its one lease leaf by handle, without following a reparse point,
+/// allowing another holder to contend but never delete/replace the file.
+pub(crate) fn open_owner_lease_at(root:&File,name:&str)->io::Result<File>{
+    if !valid_leaf(OsStr::new(name)){return Err(refused());}
+    let owner=checked_kind(root,true)?;
+    let open=||open_relative(Some(root),OsStr::new(name),READ_ATTR|READ_DATA|WRITE_DATA,
+        SHARE_READ|SHARE_WRITE,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false);
+    let file=match open(){
+        Ok(file)=>file,
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>{
+            match open_relative(Some(root),OsStr::new(name),READ_ATTR|READ_DATA|WRITE_DATA,
+                SHARE_READ|SHARE_WRITE,FILE_CREATE,NON_DIRECTORY|OPEN_REPARSE,true){
+                Ok(file)=>file,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>open()?,Err(e)=>return Err(e),
+            }
+        }
+        Err(e)=>return Err(e),
+    };
+    if checked_kind(&file,false)?.volume!=owner.volume{return Err(refused());}
+    let actual=final_name(&file)?;
+    if actual.file_name().and_then(OsStr::to_str).and_then(|leaf|ordinal_same(name,leaf))!=Some(true){return Err(refused());}
+    Ok(file)
+}
+
 pub(crate) fn preview_root_matches(path: &Path, root: &File) -> bool {
     let Ok(current) = open_preview_root(path).and_then(|file| checked_kind(&file, true)) else { return false; };
     checked_kind(root, true).is_ok_and(|held| held == current)

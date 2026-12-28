@@ -44,29 +44,23 @@ impl Recipient {
         let canonical = crate::store_windows::preview_local_spelling(root).map_err(|_|"Could not open the phone alerts lease.")?;
         #[cfg(windows)]
         let held_root = crate::store_windows::open_preview_root(&canonical).map_err(|_|"Could not open the phone alerts lease.")?;
-        let mut options=std::fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        #[cfg(not(windows))]
+        let file = {
+            let mut options=std::fs::OpenOptions::new();
+            options.read(true).write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+            options.open(root.join(PHONE_ALERT_RECIPIENT_FILE)).map_err(|_|"Could not open the phone alerts lease.")?
+        };
         #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            // Keep the lock's exact file and profile directory from being
-            // replaced while owned; never follow a reparse leaf.
-            options.share_mode(1|2).custom_flags(0x0020_0000);
-        }
-        let file=options.open(root.join(PHONE_ALERT_RECIPIENT_FILE)).map_err(|_|"Could not open the phone alerts lease.")?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            let actual=crate::store_windows::preview_final_path(&file).map_err(|_|"Could not check the phone alerts lease.")?;
-            let meta=file.metadata().map_err(|_|"Could not check the phone alerts lease.")?;
-            if !meta.is_file() || meta.file_attributes()&0x400!=0 ||
-                !crate::store_windows::preview_path_matches(&canonical.join(PHONE_ALERT_RECIPIENT_FILE),&actual) ||
-                !crate::store_windows::preview_root_matches(&canonical,&held_root) {
+        let file = {
+            let file=crate::store_windows::open_owner_lease_at(&held_root,PHONE_ALERT_RECIPIENT_FILE)
+                .map_err(|_|"Could not open the phone alerts lease.")?;
+            if !crate::store_windows::preview_root_matches(&canonical,&held_root){
                 return Err("Could not check the phone alerts lease.".into());
             }
-        }
+            file
+        };
         file.try_lock().map_err(|_|"Another window owns this profile's phone alerts.")?;
         let mut file=crate::shared_write::Locked::new(file);
         let token=format!("{:032x}",crate::invariants::unique_nanos());
@@ -283,6 +277,13 @@ mod tests {
         assert!(io.queue(&approval_alert(None,AskKind::Question,None)));
         assert_eq!(io.read_phone(new.token(),false).len(),1);
         drop((new,other_owner));
+        let leaf=root.join(PHONE_ALERT_RECIPIENT_FILE);
+        std::fs::remove_file(&leaf).unwrap();
+        let original=other.join("original-fixture");
+        std::fs::write(&original,b"unchanged").unwrap();
+        std::fs::hard_link(&original,&leaf).unwrap();
+        assert!(Recipient::acquire(&root).is_err(),"a hard-linked lease is not this owner's file");
+        assert_eq!(std::fs::read(&original).unwrap(),b"unchanged");
         let _=std::fs::remove_dir_all(root);
     }
 
