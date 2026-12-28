@@ -33,6 +33,9 @@ pub const DEFAULT_RELAY: &str = "https://app.locust.lol";
 pub const CODE_MS: i64 = 10 * 60_000;
 const MAX_SKEW_MS: i64 = 10 * 60_000;
 const COMMAND_MS: u64 = 10_000;
+// Electron phone-anywhere.ts:33–34. One beat per current socket.
+const PING_MS: u64 = 30_000;
+const STALE_MS: i64 = 75_000;
 const MAX_NAME: usize = 40;
 pub const NOTE_SENDS_WITHIN_MS: i64 = 12 * 60 * 60_000;
 pub const NOTE_CHARS: usize = 8_000;
@@ -314,6 +317,7 @@ struct InnerState {
     keys: HashMap<String, LinkKeys>,
     socket: Option<(u64, Arc<dyn RelaySocket>)>,
     connected: bool,
+    heard_ms: i64,
     refused_by_relay: bool,
     mcp_room_occupied: bool,
     online: HashSet<String>,
@@ -409,6 +413,8 @@ struct PhoneAnywhereInner {
     wait_wakes: AtomicU64,
     #[cfg(test)]
     before_device_message: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    heartbeat_register: Mutex<Option<Box<dyn FnOnce(Box<dyn Fn() -> bool + Send + Sync>) + Send>>>,
 }
 
 #[derive(Clone)]
@@ -875,6 +881,7 @@ impl PhoneAnywhere {
                     keys: HashMap::new(),
                     socket: None,
                     connected: false,
+                    heard_ms: 0,
                     refused_by_relay: false,
                     mcp_room_occupied: false,
                     online: HashSet::new(),
@@ -909,6 +916,8 @@ impl PhoneAnywhere {
                 wait_wakes: AtomicU64::new(0),
                 #[cfg(test)]
                 before_device_message: Mutex::new(None),
+                #[cfg(test)]
+                heartbeat_register: Mutex::new(None),
             }),
         }
     }
@@ -2010,13 +2019,17 @@ impl PhoneAnywhereInner {
             }
         };
         let conn_id = self.conn_seq.fetch_add(1, Ordering::Relaxed);
+        let heard_ms = self.now();
         {
             let mut st = self.state.lock().unwrap();
-            if st.disposed || st.saved.is_none() {
+            if st.disposed || st.socket.is_some() || st.refused_by_relay
+                || st.saved.as_ref().is_none_or(|held| held.token != token)
+            {
                 drop(st);
                 made.close();
                 return;
             }
+            st.heard_ms = heard_ms;
             st.socket = Some((conn_id, Arc::clone(&made)));
         }
         let bridge = Arc::new(SocketBridge {
@@ -2045,7 +2058,65 @@ impl PhoneAnywhereInner {
                 made.close();
                 self.reconnect_later();
             }
+            return;
         }
+        self.start_heartbeat(conn_id);
+    }
+
+    fn start_heartbeat(self: &Arc<Self>, conn_id: u64) {
+        if self.disposed_flag.load(Ordering::SeqCst) { return; }
+        #[cfg(test)]
+        {
+            let register = self.heartbeat_register.lock().unwrap().take();
+            if let Some(register) = register {
+                let this = Arc::clone(self);
+                register(Box::new(move || this.heartbeat_tick(conn_id)));
+                return;
+            }
+        }
+        self.spawn_tracked(move |this| {
+            let mut next = std::time::Instant::now() + Duration::from_millis(PING_MS);
+            loop {
+                let delay = next.saturating_duration_since(std::time::Instant::now());
+                if !this.wait_retry(delay, |st| st.disposed || st.socket.as_ref().is_none_or(|(id, _)| *id != conn_id)) {
+                    return;
+                }
+                next = std::time::Instant::now() + Duration::from_millis(PING_MS);
+                if !this.heartbeat_tick(conn_id) { return; }
+            }
+        });
+    }
+
+    fn heartbeat_tick(self: &Arc<Self>, conn_id: u64) -> bool {
+        let now = self.now();
+        let (socket, stale) = {
+            let mut st = self.state.lock().unwrap();
+            if st.disposed || self.disposed_flag.load(Ordering::SeqCst) { return false; }
+            let Some((id, socket)) = st.socket.as_ref() else { return false; };
+            if *id != conn_id { return false; }
+            let socket = Arc::clone(socket);
+            let stale = now.saturating_sub(st.heard_ms) > STALE_MS;
+            if stale {
+                // Decide and retire the exact old line under one lock; a
+                // pong or a replacement cannot race the stale comparison.
+                st.socket = None;
+                st.connected = false;
+                st.online.clear();
+                self.wake.notify_all();
+                self.pending.lock().unwrap().fail_all();
+            }
+            (socket, stale)
+        };
+        if stale {
+            socket.close();
+            self.tell();
+            self.reconnect_later();
+            return false;
+        }
+        // A ping is raw WebSocket text, also while auth is on its way.
+        // No state lock is held while the transport confirms the write.
+        let _ = socket.send("ping".into());
+        true
     }
 
     fn start(self: &Arc<Self>, held: Saved) {
@@ -2067,16 +2138,13 @@ impl PhoneAnywhereInner {
     }
 
     fn heard_frame(self: &Arc<Self>, conn_id: u64, text: &str) {
-        if text == "pong" {
-            return;
-        }
+        let now = self.now();
         {
-            let st = self.state.lock().unwrap();
-            match &st.socket {
-                Some((id, _)) if *id == conn_id => {}
-                _ => return,
-            }
+            let mut st = self.state.lock().unwrap();
+            if !st.socket.as_ref().is_some_and(|(id, _)| *id == conn_id) { return; }
+            st.heard_ms = now;
         }
+        if text == "pong" { return; }
         let Ok(frame) = serde_json::from_str::<Value>(text) else {
             return;
         };
@@ -3502,3 +3570,7 @@ mod phone_anywhere_guard_tests;
 #[cfg(test)]
 #[path = "phone_order_tests.rs"]
 mod phone_order_tests;
+
+#[cfg(test)]
+#[path = "phone_heartbeat_tests.rs"]
+mod phone_heartbeat_tests;
