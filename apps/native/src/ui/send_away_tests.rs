@@ -615,6 +615,17 @@ fn only_the_boxs_own_press_is_the_edit_that_is_open() {
 }
 
 #[test]
+fn an_edit_says_nothing_was_changed_only_when_that_is_known() {
+    let failed = crate::edit_message::put_back_failed;
+    for unknown in [LOST, "Undo was started but its answer was not confirmed. Check the files before asking again."] {
+        let said = failed(unknown);
+        assert!(said.contains("could not confirm whether the files were put back") && !said.contains("nothing was changed"), "{said}");
+        assert!(!send_away::unconfirmed(&said), "the message itself was certainly not sent");
+    }
+    assert!(failed("A turn is still running in this folder.").contains("nothing was changed"));
+}
+
+#[test]
 fn an_edit_pressed_while_a_turn_runs_stays_in_the_box() {
     let mut rt = refusal_fixture();
     rt.update(|s, tx| {

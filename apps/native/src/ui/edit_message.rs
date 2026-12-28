@@ -175,6 +175,15 @@ pub(super) fn for_send(s: &State) -> Option<ForSend> {
     })
 }
 
+/// Why the edit was not sent. It starts "Not sent" either way: this is not an unconfirmed send.
+pub(super) fn put_back_failed(why: &str) -> String {
+    if send_away::unconfirmed(why) || why.starts_with("Undo was started but its answer was not confirmed") {
+        format!("Not sent. Locust could not confirm whether the files were put back, so look at them before you send this again. ({why})")
+    } else {
+        format!("Not sent: the files could not be put back, so nothing was changed. Untick it to send the edit on its own. ({why})")
+    }
+}
+
 /// The put-back's answer (`{"putBack", "leftAlone", "heldBack"}`) as the thread says it.
 pub(super) fn note_of(answer: &serde_json::Value) -> PutBackNote {
     let words = |key: &str| -> Vec<String> { answer[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect() };

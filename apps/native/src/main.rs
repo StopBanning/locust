@@ -2055,9 +2055,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                 // is still an edit, and the note above the new turn says nothing was put back (0.512).
                 if let Some((folder, turns)) = &put_back {
                     let store = native::store().ok_or("Native data folder could not be determined.")?;
-                    let answer = checkpoints::put_back(&store, folder, turns).map_err(|e| {
-                        format!("Not sent: the files could not be put back, so nothing was changed. Untick it to send the edit on its own. ({e})")
-                    })?;
+                    let answer = checkpoints::put_back(&store, folder, turns)
+                        .map_err(|e| edit_message::put_back_failed(&e.to_string()))?;
                     *invariants::lock(&receipt) = Some(edit_message::note_of(&answer));
                 }
                 let job = native::Send {
