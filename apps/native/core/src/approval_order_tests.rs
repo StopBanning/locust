@@ -215,6 +215,7 @@ fn an_answer_admitted_after_the_terminal_flush_is_written_before_release() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|row| row["recordType"] == "mission.approval")
         .collect::<Vec<_>>();
+    drop(writer); // the test cleanup follows the actual ledger writer release
     std::fs::remove_dir_all(root).unwrap();
     assert_eq!(cards.len(), 1, "accepted decision lost between final flush and release");
     assert_eq!(cards[0]["approval"]["approvalId"], accepted_id);
@@ -259,5 +260,6 @@ fn closing_a_turn_refuses_unanswered_cards_without_draining_other_missions() {
     assert_eq!(other[0].approval_id, other_record.approval_id);
     let ledger = std::fs::read_to_string(store.write_path(&mission).unwrap()).unwrap();
     assert!(!ledger.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).any(|row| row["recordType"] == "mission.approval"));
+    drop(writer); // the test cleanup follows the actual ledger writer release
     std::fs::remove_dir_all(root).unwrap();
 }
