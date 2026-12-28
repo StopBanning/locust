@@ -1051,6 +1051,12 @@ pub fn setup_pressed(s: &mut State) {
     }
 }
 
+/// The buddy cannot hear Claude Code, or not all of it: said in the panel where that is put right.
+fn say_deaf(s: &mut State, trouble: String) {
+    setup_pressed(s);
+    s.setup_error = Some(trouble);
+}
+
 /// Reads where Claude Code's settings stand, off the UI thread, tagged with the press count it was asked at.
 fn request_hook_status(s: &mut State) {
     let (generation, settings) = (s.hooks_gen, s.paths.settings.clone());
@@ -2007,10 +2013,8 @@ pub fn run() {
         if crate::os_hosts::packaged() {
             s.login = crate::os_hosts::LaunchAgent::named(LOGIN_LABEL).map(|agent| LoginSwitch::new(Box::new(BuddyAgent(agent))));
         }
-        // Said where it can be put right, instead of running on deaf.
         if let Some(trouble) = trouble {
-            setup_pressed(s);
-            s.setup_error = Some(trouble);
+            say_deaf(s, trouble);
         }
         s.app_lookup = Some(Box::new(|pid| (buddy_open::front_app(), pid.and_then(buddy_open::owner_of))));
         apply_window(s);

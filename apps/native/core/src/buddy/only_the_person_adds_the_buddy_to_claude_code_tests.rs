@@ -47,9 +47,10 @@ fn only_an_ask_and_a_question_wait_for_the_bubble() {
     }
 }
 
-/// The line every buddy before the private one added.
-fn port_handler(port: u16, header_file: &Path) -> Value {
-    json!({"type": "command", "command": "/bin/sh", "timeout": 10, "args": ["-c", format!("/usr/bin/curl -s -m 5 -X POST -H @'{}' -H '{MARK}' -H \"X-Claude-Pid: $PPID\" -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:{port}/claude/hook 2>/dev/null || true", header_file.display())]})
+/// The line every buddy before the private one added, quick or waiting for an answer.
+fn port_handler(waits: bool, port: u16, header_file: &Path) -> Value {
+    let (seconds, hold) = if waits { (HOLD_CURL_S, format!(" -H '{HOLD_MARK}'")) } else { (5, String::new()) };
+    json!({"type": "command", "command": "/bin/sh", "timeout": if waits { seconds + 10 } else { 10 }, "args": ["-c", format!("/usr/bin/curl -s -m {seconds} -X POST -H @'{}' -H '{MARK}'{hold} -H \"X-Claude-Pid: $PPID\" -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:{port}/claude/hook 2>/dev/null || true", header_file.display())]})
 }
 
 #[test]
@@ -57,7 +58,11 @@ fn lines_that_post_to_a_port_are_offered_an_update_and_none_is_left_after_it() {
     let header = Path::new("/tmp/h");
     let mut old = persons_own();
     for event in &EVENTS[..FIRST_EVENTS] {
-        old["hooks"][event] = json!([{"hooks": [port_handler(47_615, header)]}]);
+        old["hooks"][event] = match event {
+            "PermissionRequest" => json!([{"hooks": [port_handler(true, 47_615, header)]}]),
+            "PreToolUse" => json!([{"hooks": [port_handler(false, 47_615, header)]}, {"matcher": "AskUserQuestion", "hooks": [port_handler(true, 47_615, header)]}]),
+            _ => json!([{"hooks": [port_handler(false, 47_615, header)]}]),
+        };
     }
     assert_eq!((status(&old), old_port(&old)), (Status::Outdated, Some(47_615)));
     let updated = with_ours(&old, header);

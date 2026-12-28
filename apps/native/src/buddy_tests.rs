@@ -838,6 +838,20 @@ fn the_listener_is_restarted_with_the_new_token_before_the_settings_change() {
 }
 
 #[test]
+fn a_buddy_that_cannot_hear_says_so_in_its_setup_panel() {
+    for (said, hooks) in [(true, Status::Absent), (true, Status::Outdated), (true, Status::Present), (false, Status::Present)] {
+        let mut s = State::new(BuddySettings::default());
+        // Control: the panel says nothing of the kind when it is only opened.
+        if said { say_deaf(&mut s, OLD_PORT_TAKEN.to_owned()) } else { setup_pressed(&mut s) }
+        assert_eq!(s.panel, Panel::Setup);
+        s.hooks = hooks;
+        let mut rt = rune::Runtime::new(s, crate::buddy_view::view, SCENE_SIZE, rune::Env::new(true, 1.0));
+        rt.frame(0.016);
+        assert_eq!(rt.find("buddy-setup-error").is_some(), said, "{:?}", rt.state.hooks);
+    }
+}
+
+#[test]
 fn a_listener_that_will_not_restart_changes_nothing() {
     let (_dir, paths) = temp_paths(Some(MINE));
     let mut s = setup_state(&paths);
