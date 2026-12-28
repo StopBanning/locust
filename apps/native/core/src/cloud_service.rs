@@ -199,6 +199,7 @@ pub enum Request {
     Dispatch(Dispatch),
     Setup {
         folder: PathBuf,
+        reviewed_repo: String,
         version: Option<String>,
         agent: Option<CloudAgent>,
         consent: SetupConsent,
@@ -1003,12 +1004,11 @@ impl Inner {
             ))
         };
         let repository = match &request {
-            Request::Setup { folder, .. } => Some(folder.as_path()),
-            Request::Prepare(req) => Some(Path::new(&req.folder)),
+            Request::Setup { reviewed_repo, .. } => Some(Scope::Repository(reviewed_repo.to_ascii_lowercase())),
+            Request::Prepare(req) => repository_scope(Path::new(&req.folder), &turn_git),
             _ => None,
         };
-        let _repo = repository.and_then(|folder| repository_scope(folder, &turn_git))
-            .map(|key| self.scopes.hold(key, &cancelled)).transpose()?;
+        let _repo = repository.map(|key| self.scopes.hold(key, &cancelled)).transpose()?;
         if cancelled() {
             return Err(other(CLOSED));
         }
@@ -1239,6 +1239,7 @@ impl Inner {
             }
             Request::Setup {
                 folder,
+                reviewed_repo,
                 version,
                 agent,
                 consent: _,
@@ -1246,6 +1247,7 @@ impl Inner {
                 .set_up_scoped(
                     CloudComputerSetupInput {
                         folder: &folder,
+                        reviewed_repo: &reviewed_repo,
                         open_code_version: version.as_deref(),
                         agent: agent.map(|a| (a, version.as_deref())),
                         open: &mut open,

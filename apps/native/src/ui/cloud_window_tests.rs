@@ -405,7 +405,7 @@ fn consent_is_given_only_by_the_press_on_set_up() {
     let folder = std::path::PathBuf::from(w.rt.state.home.folder_path.clone().unwrap());
     assert!(
         w.cloud.requests().into_iter().filter(is_setup).collect::<Vec<_>>()
-            == [Request::Setup { folder, version: None, agent: None, consent: SetupConsent::Confirmed }],
+            == [Request::Setup { folder, reviewed_repo: "acme/hearth".into(), version: None, agent: None, consent: SetupConsent::Confirmed }],
         "one press, one Setup"
     );
     assert_eq!(w.rt.state.cloud_computer.setup.as_ref().map(|d| d.phase), Some(Phase::Making));

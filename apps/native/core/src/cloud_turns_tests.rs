@@ -977,7 +977,7 @@ fn folder_inspection_does_not_create_and_explicit_setup_does_not_start_a_turn() 
         assert!(computers.calls.borrow().is_empty());
         let mut steps = Vec::new();
         let made = turns.set_up(CloudComputerSetupInput {
-            folder, open_code_version: Some("1.18.27"), agent: None,
+            folder, reviewed_repo: "acme/hearth", open_code_version: Some("1.18.27"), agent: None,
             open: &mut |_| panic!("OpenCode must not open a sign-in page"),
             step: &mut |s, waiting| { assert!(!waiting); steps.push(s); },
             cancelled: &|| false,
@@ -996,7 +996,7 @@ fn cancelling_setup_at_the_making_step_does_not_create() {
     with_world(FakeOptions::default_github(), |folder, turns, computers, _, _| {
         let cancelled = std::cell::Cell::new(false);
         assert!(turns.set_up(CloudComputerSetupInput {
-            folder, open_code_version: Some("1.18.27"), agent: None,
+            folder, reviewed_repo: "acme/hearth", open_code_version: Some("1.18.27"), agent: None,
             open: &mut |_| panic!("stopped setup does not sign in"),
             step: &mut |step, _| { assert_eq!(step, CloudSetupStep::Making); cancelled.set(true); },
             cancelled: &|| cancelled.get(),
