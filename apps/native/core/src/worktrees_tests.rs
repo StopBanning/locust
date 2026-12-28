@@ -837,3 +837,75 @@ fn job249_real_windows_short_repository_name_is_one_root_one_tree_when_volume_su
     assert_eq!(listed.len(),1);
     assert_eq!((listed[0].teammate_id.as_str(),listed[0].branch.as_str()),("tm_fixture","locust/fixture"));
 }
+
+#[test]
+fn work_the_person_has_staged_is_neither_committed_nor_lost_by_a_landing() {
+    let (root, _tree, manager) = two_turns();
+    std::fs::write(root.0.join("mine.md"), "staged, mine\n").unwrap();
+    git(&["add", "mine.md"], &root.0);
+    let head = git(&["rev-parse", "HEAD"], &root.0);
+    assert_eq!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Blocked(LandBlock::YourStaged(vec!["mine.md".into()])));
+    assert_eq!(git(&["rev-parse", "HEAD"], &root.0), head);
+    assert_eq!(git(&["status", "--porcelain"], &root.0).trim(), "A  mine.md");
+    git(&["commit", "-q", "-m", "mine"], &root.0);
+    assert!(matches!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Landed { .. }));
+}
+
+#[test]
+fn an_unfinished_merge_of_the_persons_own_is_left_alone() {
+    let (root, _tree, manager) = two_turns();
+    git(&["checkout", "-q", "-b", "side"], &root.0);
+    std::fs::write(root.0.join("side.md"), "side\n").unwrap();
+    git(&["add", "side.md"], &root.0);
+    git(&["commit", "-q", "-m", "side"], &root.0);
+    git(&["checkout", "-q", "main"], &root.0);
+    git(&["merge", "-q", "--no-ff", "--no-commit", "side"], &root.0);
+    assert_eq!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Blocked(LandBlock::YourMerge));
+    assert!(root.0.join(".git/MERGE_HEAD").exists());
+    assert_eq!(read(&root.0.join("side.md")), "side\n");
+}
+
+#[test]
+fn only_what_the_person_read_is_landed() {
+    let (root, tree, manager) = two_turns();
+    let seen = manager.land_preview("tm_wren", "Wren").unwrap();
+    std::fs::write(tree.join("unread.md"), "nobody read this\n").unwrap();
+    git(&["add", "unread.md"], &tree);
+    git(&["commit", "-q", "-m", "since"], &tree);
+    assert_eq!(manager.land_as_read("tm_wren", "Wren", "", Some(&seen)).unwrap(), LandResult::Blocked(LandBlock::Moved));
+    assert!(!root.0.join("unread.md").exists());
+    let seen = manager.land_preview("tm_wren", "Wren").unwrap();
+    std::fs::write(root.0.join("other.md"), "the person's own commit\n").unwrap();
+    git(&["add", "other.md"], &root.0);
+    git(&["commit", "-q", "-m", "mine, since"], &root.0);
+    assert_eq!(manager.land_as_read("tm_wren", "Wren", "", Some(&seen)).unwrap(), LandResult::Blocked(LandBlock::Moved));
+    let seen = manager.land_preview("tm_wren", "Wren").unwrap();
+    assert!(matches!(manager.land_as_read("tm_wren", "Wren", "", Some(&seen)).unwrap(), LandResult::Landed { .. }));
+    assert!(root.0.join("unread.md").exists());
+}
+
+// Spawns a #!/bin/sh git hook made executable with POSIX mode 0755.
+#[cfg(unix)]
+#[test]
+fn a_commit_hook_that_says_a_great_deal_does_not_stand_the_landing_still() {
+    let (root, _tree, manager) = two_turns();
+    let hook = root.0.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nhead -c 400000 /dev/zero | tr '\\0' 'x' >&2\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    assert!(matches!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Landed { .. }));
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+}
+
+#[test]
+fn two_turns_that_start_together_make_the_teammates_copy_once() {
+    let root = repository();
+    let manager = Manager::new(&root.0);
+    let made: Vec<_> = std::thread::scope(|s| {
+        let starts: Vec<_> = (0..4).map(|_| s.spawn(|| manager.ensure("tm_wren", "Wren", None))).collect();
+        starts.into_iter().map(|t| t.join().unwrap().unwrap()).collect()
+    });
+    assert!(made.iter().all(|path| path == &made[0]));
+    assert_eq!(read(&made[0].join("cart.py")), "def total(items):\n    return 0\n");
+    assert_eq!(git(&["status", "--porcelain"], &made[0]).trim(), "");
+}

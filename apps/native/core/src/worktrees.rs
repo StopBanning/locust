@@ -302,11 +302,18 @@ pub fn run_git_with(program: &str, args: &[&str], cwd: &Path, limit: Duration) -
     let mut child = spawn_when_free(&mut command).map_err(|e| fail(format!("git {first}: {e}")))?;
     let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let (mut o, mut e) = (Vec::new(), Vec::new());
-        let _ = (&mut out).take(64 * 1024 * 1024).read_to_end(&mut o);
+    // Side by side. A commit hook that says more than a pipe holds waits for a reader, and nobody read what it said until
+    // everything else was over: the landing stood still for the whole limit and was then stopped half-way.
+    let said = std::thread::spawn(move || {
+        let mut e = Vec::new();
         let _ = (&mut err).take(1024 * 1024).read_to_end(&mut e);
-        let _ = tx.send((o, e));
+        let _ = std::io::copy(&mut err, &mut std::io::sink());
+        e
+    });
+    std::thread::spawn(move || {
+        let mut o = Vec::new();
+        let _ = (&mut out).take(64 * 1024 * 1024).read_to_end(&mut o);
+        let _ = tx.send((o, said.join().unwrap_or_default()));
     });
     match rx.recv_timeout(limit) {
         Ok((o, e)) => {
@@ -326,6 +333,12 @@ pub fn run_git_with(program: &str, args: &[&str], cwd: &Path, limit: Duration) -
             Err(fail(format!("git {first}: took longer than {} s and was stopped.", limit.as_secs())))
         }
     }
+}
+
+/// The lock of one teammate's tree, held while it is made.
+fn making(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static MAKING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, std::sync::Arc<std::sync::Mutex<()>>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    MAKING.lock().unwrap_or_else(|broken| broken.into_inner()).entry(path.to_owned()).or_default().clone()
 }
 
 /// How long `spawn_when_free` waits out a busy program: 50 tries, 20 ms apart, one second in all.
@@ -360,6 +373,13 @@ pub enum LandBlock {
     Markers(Vec<String>),
     MarkersUnchecked,
     YourChanges(Vec<String>),
+    /// Files the person has staged. The landing is a commit of everything staged, and putting a refused one back takes
+    /// what is staged with it.
+    YourStaged(Vec<String>),
+    /// The person's own merge, cherry-pick or revert is not finished.
+    YourMerge,
+    /// A branch has moved on since the person read what would land.
+    Moved,
     Conflicts(Vec<String>),
     Merging,
 }
@@ -367,6 +387,8 @@ pub enum LandBlock {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LandPreview {
     pub branch: String,
+    /// The commits this was read at: the teammate's branch, and the person's.
+    pub read_at: (String, String),
     pub onto: Option<String>,
     pub files: Vec<String>,
     pub draft: String,
@@ -564,13 +586,7 @@ impl Manager {
     fn exclude_locust_directory(&self) -> Result<(), String> {
         let info = self.root.join(".git").join("info");
         let exclude = info.join("exclude");
-        let current = std::fs::read_to_string(&exclude).unwrap_or_default();
-        if current.lines().any(|l| matches!(l.trim(), ".locust/" | "/.locust/" | ".locust")) {
-            return Ok(());
-        }
-        std::fs::create_dir_all(&info).map_err(|e| e.to_string())?;
-        let sep = if !current.is_empty() && !current.ends_with('\n') { "\n" } else { "" };
-        std::fs::write(&exclude, format!("{current}{sep}.locust/\n")).map_err(|e| e.to_string())
+        crate::attachments_for_run::add_to_exclude(&exclude).map_err(|e| format!("{} could not be written: {e}", exclude.display()))
     }
 
     /// A tree left half-made (git's `initializing` lock) is finished, keeping what is in it, rather than handed out:
@@ -594,6 +610,10 @@ impl Manager {
     /// Asking again returns the same tree.
     pub fn ensure(&self, teammate_id: &str, name: &str, from: Option<&str>) -> Result<PathBuf, String> {
         let path = self.tree_path(teammate_id)?;
+        // One at a time for each tree. A second turn that starts while git still fills the first one's tree reads it as
+        // left half-made, takes git's lock away and finishes it alongside.
+        let making = making(&path);
+        let _making = making.lock().unwrap_or_else(|broken| broken.into_inner());
         if path.join(".git").is_file() {
             let admin = admin_directory_of(&path.join(".git"), &self.root);
             match admin {
@@ -658,14 +678,23 @@ impl Manager {
         let path = self.tree_path(teammate_id)?;
         let changes = changed_paths_of(&self.git(&["status", "--porcelain", "--untracked-files=all"], &path)?);
         let path_text = git_path_argument(&path)?;
+        let remove = |force: &[&str]| {
+            // Git keeps a tree it never finished locked, and does not remove a locked one.
+            if admin_directory_of(&path.join(".git"), &self.root).is_some_and(|admin| Self::locked_initializing(&admin)) {
+                self.git(&["worktree", "unlock", &path_text], &self.root)?;
+            }
+            let args = [&["worktree", "remove"], force, &[path_text.as_str()]].concat();
+            // As long as making it may take: stopped half-way, what is left is neither a tree nor gone.
+            run_git_with(&self.git_program, &args, &self.root, self.checkout_timeout).map(|_| ()).map_err(|e| e.message)
+        };
         if changes.is_empty() {
-            return self.git(&["worktree", "remove", &path_text], &self.root).map(|_| ());
+            return remove(&[]);
         }
         let agreed: std::collections::HashSet<&String> = discard.unwrap_or(&[]).iter().collect();
         if discard.is_none() || changes.len() != agreed.len() || changes.iter().any(|c| !agreed.contains(c)) {
             return Err(has_changes_message(&changes));
         }
-        self.git(&["worktree", "remove", "--force", &path_text], &self.root).map(|_| ())
+        remove(&["--force"])
     }
 
     /// The uncommitted changes in a teammate's copy, as git status names them: what removing it would delete.
@@ -723,7 +752,8 @@ impl Manager {
             .map(str::to_owned)
             .collect();
         let draft = landing_draft(name, &subjects, &routes);
-        let preview = |block: Option<LandBlock>| LandPreview { branch: branch.clone(), onto: onto.clone(), files: files.clone(), draft: draft.clone(), block };
+        let read_at = (self.git(&["rev-parse", &branch], &self.root)?.trim().to_string(), self.git(&["rev-parse", "HEAD"], &self.root)?.trim().to_string());
+        let preview = |block: Option<LandBlock>| LandPreview { branch: branch.clone(), read_at: read_at.clone(), onto: onto.clone(), files: files.clone(), draft: draft.clone(), block };
         let version = parse_git_version(&self.git(&["--version"], &self.root).unwrap_or_default());
         if !version.as_deref().is_some_and(git_version_can_land) {
             return Ok((preview(Some(LandBlock::OldGit(version))), path));
@@ -746,6 +776,9 @@ impl Manager {
             Some(marked) if !marked.is_empty() => return Ok((preview(Some(LandBlock::Markers(marked))), path)),
             Some(_) => {}
         }
+        if ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"].iter().any(|theirs| self.git(&["rev-parse", "-q", "--verify", theirs], &self.root).is_ok()) {
+            return Ok((preview(Some(LandBlock::YourMerge)), path));
+        }
         let yours: Vec<String> = status_entries_of(&self.git(&["status", "--porcelain", "-z", "--untracked-files=all"], &self.root)?)
             .into_iter()
             .map(|(_, p)| p)
@@ -753,6 +786,11 @@ impl Manager {
             .collect();
         if !yours.is_empty() {
             return Ok((preview(Some(LandBlock::YourChanges(yours))), path));
+        }
+        let staged: Vec<String> =
+            self.git(&["diff", "--cached", "--name-only", "-z"], &self.root)?.split('\0').filter(|f| !f.is_empty()).map(str::to_owned).collect();
+        if !staged.is_empty() {
+            return Ok((preview(Some(LandBlock::YourStaged(staged))), path));
         }
         // git merge-tree checks the merge without touching the checkout (git 2.38).
         let conflicts: Vec<String> = match run_git(&["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", &branch], &self.root, GIT_TIMEOUT) {
@@ -773,7 +811,16 @@ impl Manager {
     /// teammate's branch from it. Anything in the way is said and nothing is touched; a refused commit puts the
     /// checkout back exactly.
     pub fn land(&self, teammate_id: &str, name: &str, message: &str) -> Result<LandResult, String> {
+        self.land_as_read(teammate_id, name, message, None)
+    }
+
+    /// `land`, only while both branches stand where they did when the person read `seen`: a turn that ended since, or a
+    /// branch changed in a terminal, is read again first.
+    pub fn land_as_read(&self, teammate_id: &str, name: &str, message: &str, seen: Option<&LandPreview>) -> Result<LandResult, String> {
         let (preview, path) = self.gather_landing(teammate_id, name)?;
+        if seen.is_some_and(|seen| (&seen.branch, &seen.onto, &seen.read_at) != (&preview.branch, &preview.onto, &preview.read_at)) {
+            return Ok(LandResult::Blocked(LandBlock::Moved));
+        }
         let onto = match (&preview.block, &preview.onto) {
             (None, Some(onto)) => onto.clone(),
             (block, _) => return Ok(LandResult::Blocked(block.clone().unwrap_or(LandBlock::Detached))),

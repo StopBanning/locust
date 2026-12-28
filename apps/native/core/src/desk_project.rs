@@ -155,7 +155,10 @@ fn public_block(b:LandBlock)->Value {
         LandBlock::Merging=>json!({"kind":"merging"}),LandBlock::MarkersUnchecked=>json!({"kind":"markers-unchecked"}),
         LandBlock::OldGit(version)=>{let mut v=json!({"kind":"old-git"});if let Some(vsn)=version{v["version"]=json!(vsn);}v},
         LandBlock::Unsaved(files)=>json!({"kind":"unsaved","files":files}),LandBlock::Markers(files)=>json!({"kind":"markers","files":files}),
-        LandBlock::YourChanges(files)=>json!({"kind":"your-changes","files":files}),LandBlock::Conflicts(files)=>json!({"kind":"conflicts","files":files}),
+        // The page is Electron's own and knows these blocks only: each new one is the known one that asks the same of the person.
+        LandBlock::YourChanges(files)|LandBlock::YourStaged(files)=>json!({"kind":"your-changes","files":files}),
+        LandBlock::YourMerge=>json!({"kind":"your-changes","files":["your own unfinished merge"]}),LandBlock::Moved=>json!({"kind":"markers-unchecked"}),
+        LandBlock::Conflicts(files)=>json!({"kind":"conflicts","files":files}),
     }
 }
 fn public_review(r:worktrees::BranchReview)->Value {

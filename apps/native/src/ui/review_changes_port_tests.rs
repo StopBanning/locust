@@ -15,7 +15,7 @@ fn in_folder(folder: PathBuf, editing: bool, block: Option<LandBlock>) -> Review
                 files: vec!["notes.txt".into()], merge: false }],
             uncommitted: Vec::new(),
         }),
-        preview: Some(LandPreview { branch: "locust/codec".into(), onto: Some("main".into()),
+        preview: Some(LandPreview { branch: "locust/codec".into(), read_at: Default::default(), onto: Some("main".into()),
             files: vec!["notes.txt".into()], draft: "Polish the review".into(), block }),
         problem: None, showing: None, turn_text: None, note: None, editing,
         message: TextEdit::new("Polish the review"), working: false, was_running: false,

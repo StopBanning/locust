@@ -32,7 +32,8 @@ pub(super) struct Review {
 pub(super) enum Ask {
     Read,
     Turn(String),
-    Land(String),
+    /// The message, and what the person read before pressing.
+    Land(String, Box<LandPreview>),
     Resolve,
 }
 
@@ -141,7 +142,7 @@ fn ask(s: &mut State, what: Ask) {
                 let diff = manager.turn_diff(&id, &sha);
                 Answer::Turn(sha, diff)
             }
-            Ask::Land(message) => Answer::Land(manager.land(&id, &name, &message)),
+            Ask::Land(message, seen) => Answer::Land(manager.land_as_read(&id, &name, &message, Some(&seen))),
             Ask::Resolve => Answer::Resolve(manager.start_resolving(&id)),
         }
     });
@@ -386,6 +387,12 @@ pub(super) fn block_sentence(block: Option<&LandBlock>, busy: bool, name: &str, 
             "You have unsaved changes in {}, which this landing would overwrite. Commit them or set them aside, then read it again.",
             listed(files)
         ),
+        LandBlock::YourStaged(files) => format!(
+            "You have staged changes in {}, and this landing would commit them with {name}'s. Commit or unstage them, then read it again.",
+            listed(files)
+        ),
+        LandBlock::YourMerge => "You have a merge, cherry-pick or revert of your own that is not finished. Finish it or stop it, then read it again.".into(),
+        LandBlock::Moved => format!("{name}'s branch or {target} has moved on since you read this, so nothing was landed. Read it again."),
         LandBlock::Conflicts(files) => format!("{} {} changed on {target} too, in the same places.", listed(files), if files.len() == 1 { "was" } else { "were" }),
         LandBlock::Merging => format!("{name}'s merge with {target} is not finished."),
     })
@@ -459,7 +466,7 @@ fn confirm_land(s: &mut State, target: &LandTarget) {
     if !target.current(s) || target.preview.block.is_some() { return; }
     let Some(r) = s.review.as_ref().filter(|r| r.editing && !r.message.text.trim().is_empty()) else { return };
     let message = r.message.text.clone();
-    ask(s, Ask::Land(message));
+    ask(s, Ask::Land(message, Box::new(target.preview.clone())));
 }
 
 fn confirm_resolve(s: &mut State, target: &LandTarget) {
@@ -877,6 +884,9 @@ mod tests {
         assert_eq!(say(LandBlock::Markers(f(&["cart.py"]))), "Conflict markers are still in cart.py on Wren's branch.");
         assert_eq!(say(LandBlock::MarkersUnchecked), "Locust could not check Wren's branch for conflict markers, so it will not land it yet. Read it again.");
         assert_eq!(say(LandBlock::YourChanges(f(&["cart.py"]))), "You have unsaved changes in cart.py, which this landing would overwrite. Commit them or set them aside, then read it again.");
+        assert_eq!(say(LandBlock::YourStaged(f(&["cart.py"]))), "You have staged changes in cart.py, and this landing would commit them with Wren's. Commit or unstage them, then read it again.");
+        assert_eq!(say(LandBlock::YourMerge), "You have a merge, cherry-pick or revert of your own that is not finished. Finish it or stop it, then read it again.");
+        assert_eq!(say(LandBlock::Moved), "Wren's branch or main has moved on since you read this, so nothing was landed. Read it again.");
         assert_eq!(say(LandBlock::Conflicts(f(&["cart.py", "tax.py"]))), "cart.py, tax.py were changed on main too, in the same places.");
         assert_eq!(block_sentence(Some(&LandBlock::Merging), false, "Wren", None).unwrap(), "Wren's merge with your branch is not finished.");
         assert_eq!(block_sentence(None, false, "Wren", Some("main")), None);
@@ -898,7 +908,7 @@ mod race_tests {
             name: "Codec".into(),
             folder: std::env::temp_dir(),
             review: None,
-            preview: Some(LandPreview { branch: "locust/codec".into(), onto: Some("main".into()), files: vec![], draft: String::new(), block: None }),
+            preview: Some(LandPreview { branch: "locust/codec".into(), read_at: Default::default(), onto: Some("main".into()), files: vec![], draft: String::new(), block: None }),
             problem: None,
             showing: None,
             turn_text: None,
