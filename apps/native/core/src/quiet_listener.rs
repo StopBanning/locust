@@ -48,8 +48,8 @@ impl Accepts for UnixListener {
     }
 }
 
-/// What a loop does when `accept` fails: pause and accept again (the door and the phone server), or end (the browser
-/// tools and the permission bridge, whose turn is over when their socket fails).
+/// What a loop does when `accept` fails: pause and accept again (the door, the phone server and the permission
+/// bridge, whose turn may have more to ask), or end (the browser tools).
 pub(crate) enum OnError {
     Pause(Duration),
     End,

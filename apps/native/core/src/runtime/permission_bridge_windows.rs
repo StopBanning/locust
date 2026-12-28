@@ -1,7 +1,7 @@
 //! Windows' dedicated local transport for the same Claude permission host.
 //! It has no authority to decide: after authentication, plan_write_answer
 //! and Channel::ask_claude are the original host's answer road.
-use super::{Bridge, bridge_executable, plan_write_answer};
+use super::{APPROVAL_WAIT, Bridge, bridge_executable, plan_write_answer, settled};
 use crate::approval::Channel;
 use crate::runtime::windows_pipe::{self, Config, Pipe, Stop};
 use serde_json::{Value, json};
@@ -10,7 +10,6 @@ use crate::runtime::permission_wire::{nonce, proof, verified};
 
 const FRAME: usize = 256 * 1024;
 const HEADER_WAIT: Duration = Duration::from_secs(5);
-const APPROVAL_WAIT: Duration = Duration::from_secs(600);
 const TOKEN_ENV: &str = "LOCUST_PERMISSION_TOKEN";
 const ACK: &[u8] = b"received\n";
 
@@ -79,15 +78,15 @@ pub(super) fn prepare(channel: Arc<Channel>, mission: &str, run: &str, cwd: &str
                 let name = request["tool_name"].as_str()?;
                 if name.is_empty() || !request.is_object() { return None; }
                 let deadline = Instant::now() + APPROVAL_WAIT;
-                let cancelled = || ending.stopped() || cancel.load(Ordering::Relaxed) ||
-                    Instant::now() >= deadline || pipe.peer_closed();
+                let ended = || ending.stopped() || cancel.load(Ordering::Relaxed) || pipe.peer_closed();
+                let cancelled = || ended() || Instant::now() >= deadline;
                 if cancelled() { return None; }
                 if let Some(answer) = plans.as_deref().and_then(|plan| plan_write_answer(plan, &folder, name, &request["input"])) {
                     return (!cancelled()).then_some(answer);
                 }
                 let answer = ch.ask_claude(&rid, &mid, request["tool_use_id"].as_str().unwrap_or("permission"),
-                    name, &request["input"], &folder, &cancelled).ok()?;
-                (!cancelled()).then_some(answer)
+                    name, &request["input"], &folder, &cancelled).ok();
+                settled(answer, ended(), Instant::now() >= deadline)
             })().unwrap_or_else(denied);
             let signed = if let Some((client, server)) = peers {
                 proof(&token, "answer", &client, &server, &answer)
@@ -128,7 +127,7 @@ pub(super) fn ask_with_token(socket: &str, token: &str, arguments: &Value) -> io
     let pipe = Pipe::connect(socket, Instant::now() + HEADER_WAIT)?;
     let stop = Stop::new()?;
     let (client,server) = authenticated_request(&pipe,&stop,token,arguments)?;
-    let reply = frame(&pipe, &stop, APPROVAL_WAIT)?;
+    let reply = frame(&pipe, &stop, APPROVAL_WAIT + Duration::from_secs(10))?;
     let answer = reply.get("answer").ok_or_else(bad_proof)?;
     if !verified(token, "answer", &client, &server, answer, reply["proof"].as_str().ok_or_else(bad_proof)?) ||
         !matches!(answer["behavior"].as_str(), Some("allow" | "deny")) {

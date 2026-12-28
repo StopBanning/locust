@@ -77,7 +77,7 @@ impl Bridge {
             crate::quiet_listener::accept_until_stopped(
                 &listener,
                 || end.load(Ordering::SeqCst),
-                crate::quiet_listener::OnError::End,
+                crate::quiet_listener::OnError::Pause(Duration::from_millis(50)),
                 |(mut stream, _)| {
                     let ch = ch.clone();
                     let mid = mid.clone();
@@ -102,10 +102,11 @@ impl Bridge {
                             if let Some(answer) = plans.as_deref().and_then(|plans| plan_write_answer(plans, &folder, name, &v["input"])) {
                                 return Some(answer);
                             }
-                            let deadline = std::time::Instant::now() + Duration::from_secs(600);
-                            let cancelled = || end.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) || std::time::Instant::now() >= deadline || peer_closed(&stream);
-                            let answer = ch.ask_claude(&rid, &mid, v["tool_use_id"].as_str().unwrap_or("permission"), name, &v["input"], &folder, &cancelled).ok()?;
-                            if cancelled() { None } else { Some(answer) }
+                            let deadline = std::time::Instant::now() + APPROVAL_WAIT;
+                            let ended = || end.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) || peer_closed(&stream);
+                            let cancelled = || ended() || std::time::Instant::now() >= deadline;
+                            let answer = ch.ask_claude(&rid, &mid, v["tool_use_id"].as_str().unwrap_or("permission"), name, &v["input"], &folder, &cancelled).ok();
+                            settled(answer, ended(), std::time::Instant::now() >= deadline)
                         })().unwrap_or_else(|| json!({"behavior":"deny","message":"Locust could not ask you: the run ended or the request was invalid."}));
                         let _ = writeln!(stream, "{answer}");
                     });
@@ -376,6 +377,21 @@ pub fn bridge_executable() -> io::Result<PathBuf> {
     Ok(executable)
 }
 
+/// How long a card waits for the person.
+#[cfg(any(unix, windows))]
+const APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// What Claude is told once a card is over: nothing when the run ended, that nobody answered when the wait ran out, or
+/// the person's answer.
+#[cfg(any(unix, windows))]
+fn settled(answer: Option<Value>, ended: bool, late: bool) -> Option<Value> {
+    match (ended, late) {
+        (true, _) => None,
+        (false, true) => Some(json!({"behavior":"deny","message":"Nobody answered in time."})),
+        (false, false) => answer,
+    }
+}
+
 #[cfg(unix)]
 fn peer_closed(stream: &UnixStream) -> bool {
     let mut byte = 0u8;
@@ -401,7 +417,8 @@ pub fn serve_from(input: impl BufRead, out: &mut impl Write, socket: &str) -> io
         #[cfg(unix)]
         {
             let mut stream = UnixStream::connect(socket)?;
-            stream.set_read_timeout(Some(Duration::from_secs(600)))?;
+            // A little longer than the card waits, so that what it says about the wait is what Claude hears.
+            stream.set_read_timeout(Some(APPROVAL_WAIT + Duration::from_secs(10)))?;
             writeln!(stream, "{}", arguments)?;
             let mut answer = String::new(); BufReader::new(stream).take(262145).read_line(&mut answer)?;
             Ok(serde_json::from_str(&answer)?)
@@ -423,7 +440,8 @@ fn serve_from_with(input: impl BufRead, out: &mut impl Write,
     #[cfg(not(windows))]
     let lines = input.lines();
     for line in lines {
-        let v: Value = serde_json::from_str(&line?)?;
+        // A blank or broken line is passed over, as Electron does: the questions after it are still asked.
+        let Ok(v) = serde_json::from_str::<Value>(&line?) else { continue };
         if v.get("id").is_none() {
             continue;
         }
@@ -501,6 +519,30 @@ mod tests {
         let answered: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(answered["id"], 1);
     }
+    /// One line that is not a message used to end the helper, and with it every later question of the turn.
+    #[test]
+    fn a_broken_line_does_not_end_the_questions_after_it() {
+        let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "approve", "arguments": {"tool_name": "Write", "input": {}}}});
+        let input = format!("\n{{oops\n{call}\n");
+        let mut out = Vec::new();
+        let mut asked = 0;
+        serve_from_with(input.as_bytes(), &mut out, |_| {
+            asked += 1;
+            Ok(json!({"behavior": "allow"}))
+        })
+        .unwrap();
+        let answered: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!((asked, &answered["id"]), (1, &json!(7)));
+    }
+
+    #[test]
+    fn a_card_nobody_answered_says_so_and_not_that_the_run_ended() {
+        let yes = json!({"behavior": "allow"});
+        assert_eq!(settled(Some(yes.clone()), false, false), Some(yes.clone()));
+        assert_eq!(settled(None, false, true).unwrap()["message"], "Nobody answered in time.");
+        assert_eq!(settled(Some(yes), true, true), None);
+    }
+
     #[test]
     fn permission_tool_routes_decisions_and_refuses_after_end() {
         let channel = Channel::new();
