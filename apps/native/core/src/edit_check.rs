@@ -544,7 +544,10 @@ impl EditCheck {
         let before = {
             let mut guard = self.state.lock().unwrap();
             let prev = guard.last.get(&cwd_key).cloned();
-            guard.last.insert(cwd_key.clone(), lines.iter().cloned().collect());
+            // A check that did not finish says nothing of what fails, so the last one that did is kept.
+            if result.error.is_none() && !result.timed_out {
+                guard.last.insert(cwd_key.clone(), lines.iter().cloned().collect());
+            }
             prev
         };
         let first = before.is_none();
