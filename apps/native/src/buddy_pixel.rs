@@ -1,4 +1,4 @@
-//! The pixel buddies a person can pick beside Locust's furry ghost: eight characters drawn for this app, each a sheet of
+//! The pixel buddies a person can pick beside Locust's furry ghost: nine characters drawn for this app, each a sheet of
 //! twelve poses in the app itself, moved by `locust_core::buddy::moves`. The furry ghost stays the one a new buddy is.
 use crate::buddy::{PetChoice, PET};
 use locust_core::buddy::moves::{Pose, Stance, POSES};
@@ -8,7 +8,7 @@ use rune::{el, El, Pixels};
 pub const SOURCE: &str = "buddy";
 
 /// Each buddy: its id in the settings, its name in the menu, its sheet.
-const BUDDIES: [(&str, &str, &[u8]); 8] = [
+const BUDDIES: [(&str, &str, &[u8]); 9] = [
     ("duck", "Duckling", include_bytes!("../assets/buddies/duck.webp")),
     ("cat", "Cat", include_bytes!("../assets/buddies/cat.webp")),
     ("robot", "Robot", include_bytes!("../assets/buddies/robot.webp")),
@@ -16,6 +16,7 @@ const BUDDIES: [(&str, &str, &[u8]); 8] = [
     ("ladybug", "Ladybug", include_bytes!("../assets/buddies/ladybug.webp")),
     ("hamster", "Hamster", include_bytes!("../assets/buddies/hamster.webp")),
     ("axolotl", "Axolotl", include_bytes!("../assets/buddies/axolotl.webp")),
+    ("crab", "Crab", include_bytes!("../assets/buddies/crab.webp")),
     ("ghost", "Pixel ghost", include_bytes!("../assets/buddies/ghost.webp")),
 ];
 
