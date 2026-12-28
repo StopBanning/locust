@@ -289,3 +289,69 @@ fn the_browser_point_shortcut_ignores_held_repeats_and_escape_cancels_the_pick()
     assert!(rt.state.page_points.chips.is_empty());
     assert!(rt.find("browser-panel").is_some());
 }
+
+#[inline(never)]
+fn job254_c503_browser_fixture(t: &Temp) -> State {
+    // Same two ordinary composer destinations as conversation_attachment_tests.
+    let mut s = State::default();
+    crate::scenes::team_scene(&mut s);
+    crate::scenes::seed_picture_agents(&mut s);
+    s.data = Some(store_in(t));
+    s.ledger_available = false;
+    s.browser.initialized = true;
+    s.selected = s.teammates.iter().position(|t| t.id == "codec").unwrap();
+    s.conversations.get_mut("codec").unwrap().conversation_id = Some("draft-a".into());
+    s.conversations.get_mut("scout").unwrap().conversation_id = Some("draft-b".into());
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    crate::composer_wiring::sync_draft_key(&mut s);
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&s).as_deref(), Some("draft-a"));
+    open_on(&mut s, URL);
+    s
+}
+
+fn job254_c503_point_then_visit(late: bool) {
+    let t = temp();
+    let mut rt = panel(job254_c503_browser_fixture(&t));
+    let (x,y) = rt.find("browser-point").expect("real Point button");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.05);
+    let reply = {
+        let mut host = crate::invariants::lock(&rt.state.browser.host);
+        match host.tabs[0].commands.pop_front() {
+            Some(crate::browser::Command::Point { reply }) => reply,
+            _ => panic!("no pick request from the mounted control"),
+        }
+    };
+    let answer = PointAnswer::Picked { point: save_button(), png: Some(vec![137, 80, 78, 71]) };
+    if !late {
+        reply.send(answer.clone()).unwrap();
+        assert!(page_points_ui::poll(&mut rt.state));
+        assert_eq!(rt.state.page_points.chips.len(), 1, "ordinary first draft has its point");
+        assert!(rt.state.page_points.chips[0].attachment.is_some());
+    }
+    // This is the production navigation handler used by the ordinary
+    // attachment/draft tests, not a change to the PagePoints test data.
+    rt.update(|s,tx| crate::select_teammate(s, "scout", tx));
+    rt.frame(0.05);
+    assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).as_deref(), Some("draft-b"));
+    if late {
+        // A cancellation is equally valid if the old receiver has gone.
+        let _ = reply.send(answer);
+        let _ = page_points_ui::poll(&mut rt.state);
+    }
+    assert!(rt.state.page_points.chips.is_empty(), "the second draft does not show the first draft's page excerpt");
+    let (words,files) = page_points_ui::with_points(&rt.state, "New message", &[]);
+    assert_eq!(words, "New message");
+    assert!(files.is_empty(), "the second draft does not attach the first draft's picture");
+}
+
+#[test]
+fn job254_c503_finished_point_stays_out_of_another_draft() {
+    job254_c503_point_then_visit(false);
+}
+
+#[test]
+fn job254_c503_late_point_stays_out_of_another_draft() {
+    job254_c503_point_then_visit(true);
+}

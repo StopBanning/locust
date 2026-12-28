@@ -299,6 +299,15 @@ pub(super) fn with_points(s: &State, typed: &str, attached: &[String]) -> (Strin
     (if typed.trim().is_empty() { blocks } else { format!("{typed}\n\n{blocks}") }, attached)
 }
 
+/// App.tsx:8567 retires unsent picked parts on a real draft-key change.
+/// Cancel this visit's pending reply as well: the next visit owns a new channel.
+pub(super) fn leave_draft(s: &mut State) {
+    if let Some((_, _, tab)) = s.page_points.waiting.take() {
+        push(s, tab, crate::browser::Command::CancelPoint);
+    }
+    sent(s);
+}
+
 /// The box emptied, once its parts went with a message; their pictures stay on disk for it.
 pub(super) fn sent(s: &mut State) {
     s.page_points.chips.clear();

@@ -142,6 +142,7 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
         // same conversation/draft key as the ordinary composer packet.
         if let Some(key) = previous.as_deref() { s.diff_notes.put(key); }
         s.diff_notes.switch(next.clone());
+        crate::page_points_ui::leave_draft(s);
     }
     if let Some(arrival) = s.drafts.switch_box(previous, next, &s.draft.text, &s.attached) {
         // Walking back through sent messages belongs to the box it began in: carried here, Down emptied this one.
