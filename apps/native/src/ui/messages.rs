@@ -565,7 +565,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     };
     let thread_item=|item:&ledger::Item,scope:&str,mission:Option<&str>|{
         if let Some(authority)=file_scope(mission){crate::activity_drawers::activity_item_beside(item,p,s,scope,&authority)}
-        else{activity_item(item,p,s,scope)}
+        else{crate::activity_drawers::activity_item_for_thread(item,p,s,scope,mission)}
     };
     let face_for=|key:&str|thread_face_for(s,key,24.0,p,owner,!middle);
     let mut messages=col().w_full().max_w(super::thread_view::THREAD_MAX).gap(COLUMN_GAP);
