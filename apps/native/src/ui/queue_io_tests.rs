@@ -481,6 +481,43 @@ fn press_edit(rt: &mut Runtime<State>) {
     rt.frame(0.016);
 }
 
+/// Edit on a queued message while another is being written: both are in the box.
+#[test]
+fn edit_puts_the_queued_message_before_what_is_already_in_the_box() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"Old queued words.","attachments":["old.txt"]}]));
+    let mut s = disk.state();
+    s.draft.replace_text("Working draft.");
+    s.attached = vec!["working.txt".into()];
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_edit(&mut rt);
+    land(&mut rt, &ready);
+    assert_eq!(rt.state.draft.text, "Old queued words.\n\nWorking draft.");
+    assert_eq!(rt.state.attached, ["old.txt", "working.txt"]);
+    assert!(rt.state.off_the_queue && rt.state.queue_rows.is_empty());
+}
+
+/// A message the running turn would not take goes back to the queue. When that write fails its words are still shown.
+#[test]
+fn a_message_the_turn_refused_is_still_shown_when_it_cannot_be_saved_again() {
+    let disk = Disk::new(json!([
+        {"id":"one","key":"run_one","text":"Given to the turn."},
+        {"id":"other","key":"run_other","text":"Keep these."}
+    ]));
+    let mut s = disk.state();
+    s.queue_io.write_hook = Some(Arc::new(|_, _| Err("Fixture disk is full".into())));
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    // As `steer_row` leaves it: the row is off the list while the turn is asked.
+    let given = rt.state.queue_rows.remove(0);
+    rt.update(|s, _| steer_returned(s, vec![given], locust_core::mid_turn::Given::Refused));
+    land(&mut rt, &ready);
+    assert_eq!(pairs(&rt.state.queue_rows), [("run_one", "Given to the turn."), ("run_other", "Keep these.")]);
+    assert_eq!(rt.state.queue_rows[0].held.as_deref(), Some(QUEUED_SEND_NOT_ACKNOWLEDGED));
+    assert!(rt.state.queue_rows[1].held.is_none());
+    assert!(rt.state.queue_error.is_some());
+}
+
 /// The put-back is a second write. When it fails, the window still holds every row, so the next one saves them all.
 #[test]
 fn words_put_back_by_a_failed_write_are_still_there_for_the_next_one() {

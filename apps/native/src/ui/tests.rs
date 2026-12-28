@@ -21,6 +21,16 @@ fn queue_edit_and_discard_are_conversation_scoped_and_transactional() {
     assert_eq!(s.attached, expected.attachments);
     assert_eq!(s.queue_rows, vec![other]);
     assert!(s.off_the_queue);
+    // What is being written stays, after the message that came back.
+    composer_queue_scene(&mut s);
+    s.queue_rows[0].attachments = vec!["queued.md".into()];
+    s.draft.replace_text("Working draft.");
+    s.attached = vec!["working.md".into()];
+    let queued = s.queue_rows[0].text.clone();
+    assert!(unqueue(&mut s, true));
+    assert_eq!(s.draft.text, format!("{queued}\n\nWorking draft."));
+    assert_eq!(s.attached, ["queued.md", "working.md"]);
+    s.attached.clear();
     composer_queue_scene(&mut s);
     s.draft.replace_text("Keep draft");
     s.demo = false; // no writable store: removal must roll back.

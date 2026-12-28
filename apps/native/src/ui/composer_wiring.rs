@@ -532,12 +532,17 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
         return false;
     }
     if s.queue_send_now.as_ref().is_some_and(|(key,id)|key==&front.key&&ids.contains(id)){s.queue_send_now=None;}
-    if edit {
-        s.draft.replace_text(front.text);
-        s.attached = front.attachments;
-    }
+    if edit { give_back_queued(s, &front.text, front.attachments); }
     s.off_the_queue = edit;
     true
+}
+
+/// Edit puts a queued message in the box, before the words and files already there.
+pub(super) fn give_back_queued(s: &mut State, words: &str, mut files: Vec<String>) {
+    let together = composer::Drafts::restored_text(words, &s.draft.text);
+    s.draft.replace_text(together);
+    composer::drafts::add_unique_files(&mut files, std::mem::take(&mut s.attached));
+    s.attached = files;
 }
 
 /// The notes on the changes go with an ordinary message to this conversation. A comparison, a background turn and the

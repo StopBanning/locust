@@ -439,6 +439,13 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                                 if originals.iter().any(|r|r.id==row.id) { row.held=Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
                             }
                         }
+                        // Its words are in neither the box nor the list: shown here held, they are in the next write too.
+                        if let Intent::RestoreSteer { originals, .. } = &intent {
+                            let mut back = originals.clone();
+                            for row in &mut back { row.held.get_or_insert_with(|| QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
+                            back.extend(s.queue_rows.iter().filter(|r| !originals.iter().any(|old| old.id == r.id)).cloned());
+                            s.queue_rows = back;
+                        }
                         if let Intent::Send { row, .. } = intent
                             && let Some(front) = s.queue_rows.iter_mut().find(|front| front.key == row.key && front.id == row.id)
                         {
@@ -556,8 +563,7 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         Intent::Remove { row, edit, draft, originals } if draft.matches(s) => {
             if s.queue_send_now.as_ref().is_some_and(|(key,id)|originals.iter().any(|r|&r.key==key&&&r.id==id)){s.queue_send_now=None;}
             if edit {
-                s.draft.replace_text(row.text);
-                s.attached = row.attachments;
+                super::give_back_queued(s, &row.text, row.attachments);
                 finish_known_refusal(s,originals.into_iter().map(|original|original.id).collect());
             }
             s.off_the_queue = edit;
