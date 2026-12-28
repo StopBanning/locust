@@ -520,9 +520,15 @@ mod tests {
             arrivals.poll(&w, t, writing);
             fs::remove_file(&file).unwrap();
             arrivals.poll(&w, t + 1, writing);
-            fs::write(&file, "same logical waiting arrival").unwrap();
+            fs::write(&file, "replacement waiting arrival").unwrap();
             arrivals.poll(&w, t + 2, writing);
             let quiet = t + RELEASE_MS + 2;
+            arrivals.poll(&w, quiet, false);
+            // Job257 F1311: a changed identity, size or mtime is a new
+            // arrival and must settle in its own right, not inherit an
+            // earlier arrival's elapsed settle clock.
+            assert!(arrivals.ready("rt_1", quiet).is_empty());
+            let quiet = quiet.max(t + 2 + SETTLE_MS);
             arrivals.poll(&w, quiet, false);
             let first = arrivals.ready("rt_1", quiet);
             assert_eq!(first, ["report.csv"]);
@@ -544,7 +550,10 @@ mod tests {
         arrivals.poll(&w, T0, false);
         // The original file temporarily goes away while the folder's eligible
         // entries exceed the bounded listing. That read cannot prove absence.
-        fs::remove_file(&file).unwrap();
+        let held = root.join("already-held.csv");
+        // Preserve the exact file while the read is incomplete. A
+        // replacement at the old name is a new arrival under Job257.
+        fs::rename(&file, &held).unwrap();
         for n in 0..=MAX_ENTRIES {
             fs::write(root.join("inbox").join(format!("f{n:04}.csv")), "").unwrap();
         }
@@ -552,7 +561,7 @@ mod tests {
         for n in 0..=MAX_ENTRIES {
             fs::remove_file(root.join("inbox").join(format!("f{n:04}.csv"))).unwrap();
         }
-        fs::write(&file, "existing").unwrap();
+        fs::rename(&held, &file).unwrap();
         arrivals.poll(&w, T0 + 2, false);
         arrivals.poll(&w, T0 + SETTLE_MS + 3, false);
         assert!(arrivals.ready("rt_1", T0 + SETTLE_MS + 3).is_empty());
