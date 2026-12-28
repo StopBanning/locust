@@ -57,6 +57,7 @@ fn repository() -> Temp {
     sh(&["config", "user.email", "you@example.test"], &folder.0);
     sh(&["config", "user.name", "You"], &folder.0);
     sh(&["config", "commit.gpgsign", "false"], &folder.0);
+    sh(&["config", "core.autocrlf", "false"], &folder.0);
     fs::write(folder.0.join("cart.py"), "x = 0\n").expect("write");
     sh(&["add", "."], &folder.0);
     sh(&["commit", "-q", "-m", "first"], &folder.0);
