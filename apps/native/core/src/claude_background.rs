@@ -1303,7 +1303,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
 
     /// Takes an ended run off the list; its turn stays in the conversation.
     pub fn dismiss(&mut self, id: &str) -> bool {
-        let snapshot = {
+        let (snapshot, orphan) = {
             let all = self.load();
             let mut matches = all.iter().enumerate().filter(|(_, run)| run.id == id);
             let Some((pos, run)) = matches.next() else { return false };
@@ -1312,10 +1312,17 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             {
                 return false;
             }
+            let orphan = (run.not_brought_in.as_deref() == Some(FOLDER_GONE)).then(|| run.clone());
             all.remove(pos);
-            all.clone()
+            (all.clone(), orphan)
         };
         self.save();
+        // An explicit Remove on a lost default-account folder dismisses a
+        // known launch, not an unidentified pending reservation. Do not
+        // forget its journal if the ordinary receipt removal failed.
+        if self.save_problem != Some(SAVE_PROBLEM) {
+            if let Some(run) = orphan { journal::retire(&self.file, &run); }
+        }
         self.host.on_change(&snapshot);
         true
     }
@@ -2148,6 +2155,41 @@ mod tests {
         assert!(runs.list().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn job254_dismissing_a_missing_default_folder_retires_only_the_known_launch_after_saving() {
+        let (dir, path) = temp_bg_file("dismiss-gone-default");
+        let folder = dir.join("gone");
+        fs::create_dir(&folder).unwrap();
+        let host = FakeHost::new("mission_back");
+        let mut runs = BackgroundRuns::new(path.clone(), &host);
+        let request = StartBackgroundRequest {
+            prompt: "Go.".into(), folder: folder.to_string_lossy().into_owned(),
+            sandbox: BackgroundSandbox::ReadOnly, ask_each: false, conversation: None,
+            teammate_id: None, model: None, effort: None, account: None,
+        };
+        assert!(matches!(runs.start(request.clone()), StartBackgroundOutcome::Started(_)));
+        fs::remove_dir(&folder).unwrap();
+        assert!(matches!(runs.begin_poll(), PollStart::Done(_)));
+        assert_eq!(runs.list()[0].not_brought_in.as_deref(), Some(FOLDER_GONE));
+        // A failed ordinary list save must leave the journal intact.
+        runs.set_receipt_replacer(std::sync::Arc::new(|_,_| Err(std::io::Error::other("fixture failed save"))));
+        runs.dismiss("ad39859a");
+        assert_eq!(journal::known_runs(&path).0.len(), 1);
+        let mut reopened = BackgroundRuns::new(path.clone(), &host);
+        assert_eq!(reopened.list().len(),1);
+        assert!(reopened.dismiss("ad39859a"));
+        assert!(journal::known_runs(&path).0.is_empty());
+        let mut again = BackgroundRuns::new(path.clone(), &host);
+        assert!(again.resume().is_empty());
+        assert!(again.list().is_empty());
+        let mut next = request;
+        next.folder=dir.to_string_lossy().into_owned();
+        *host.start_says.borrow_mut()=Some("backgrounded · deadbeef".into());
+        assert!(matches!(again.start(next), StartBackgroundOutcome::Started(_)));
+        assert_eq!(host.calls.borrow().iter().filter(|call|call.first().is_some_and(|s|s=="--bg")).count(),2);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

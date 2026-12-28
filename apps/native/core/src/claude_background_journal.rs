@@ -195,8 +195,9 @@ pub(super) fn known_runs(file: &Path) -> (Vec<BackgroundRun>, bool) {
     (known, unclear)
 }
 
-/// Only a valid provider listing of the same account can retire a known
-/// receipt. Unknown-ID pending records cannot be resolved by guessing.
+/// A valid provider listing of the same account or deliberate dismissal of
+/// a missing default-account folder can retire its exact known receipt.
+/// Unknown-ID pending records cannot be resolved by guessing.
 pub(super) fn retire(file: &Path, run: &BackgroundRun) {
     let dir = account_dir(file, run.account.as_deref());
     if !dir.is_dir() { return; }
