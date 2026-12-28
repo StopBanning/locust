@@ -690,6 +690,11 @@ pub(super) fn dismiss_cards(s: &mut State, card_ids: Vec<String>, how: Option<Sc
 
 const SENT_NOT_NOTED: &str = "Sent, but Scout could not note it, so its answer will not come back as a card.";
 
+/// Its ask went out though the card is still here, so it offers no second Send.
+fn sent_not_noted(panel: &Panel, card: &ScoutCard) -> bool {
+    panel.post_errors.get(&card.card_id).is_some_and(|why| why == SENT_NOT_NOTED)
+}
+
 pub(super) fn sent_comment(
     s: &mut State,
     card_id: String,
@@ -1376,6 +1381,7 @@ fn render_card(
         actions = actions.child(post_btn).child(edit_btn);
     }
     if view::card_shows_draft(card)
+        && !sent_not_noted(panel, card)
         && let Some(draft) = card.fact.draft.clone()
     {
         let send_label = format!("Send to {}", draft.name);
@@ -1627,6 +1633,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
 
     let mut actions = Vec::new();
     if view::card_shows_draft(card)
+        && !sent_not_noted(&s.scout, card)
         && let Some(draft) = &card.fact.draft
     {
         let send_label = format!("Send to {}", draft.name);
@@ -3611,6 +3618,7 @@ pub(super) mod tests {
         let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
         store.save_json("scout.json", &serde_json::json!({"settings":{"on":false},"cards":[
             {"cardId":"c_ask","at":"2026-12-20T12:00:00Z","key":"comment-ask:fixture","urgency":"now","said":"You asked on #2",
+             "draft":{"teammateId":"tm_fixture","name":"Ada","message":"Made-up ask."},
              "commentAsk":{"id":"7","repository":"acme/app","number":2,"url":"https://github.com/acme/app/issues/2","message":"Made-up ask."}}
         ]})).unwrap();
         let mut s = base_state(true);
@@ -3626,6 +3634,9 @@ pub(super) mod tests {
         let words = collect_rt_text(&rt);
         assert!(words.contains("You asked on #2"), "{words}");
         assert!(words.contains(SENT_NOT_NOTED), "{words}");
+        assert!(rt.find("scout-send-c_ask").is_none(), "it went out once, so it is not offered again");
+        assert!(rt.find("scout-draft-c_ask").is_none());
+        assert!(rt.find("scout-dismiss-c_ask").is_some());
         drop(rt);
         drop(host);
         let _ = std::fs::remove_dir_all(root);
