@@ -62,7 +62,7 @@ pub fn parse_share_blocks(text: &str) -> Vec<ShareBlock> {
 /// The transcript without its share blocks: what was shared shows in the peer card, never twice.
 pub fn strip_share_blocks(text: &str) -> String {
     let stripped = strip_blocks_outside_code(text, crate::static_regex!(BLOCK));
-    crate::static_regex!(r"\n{3,}").replace_all(&stripped, "\n\n").trim_end().to_owned()
+    crate::protocol_tags::squeeze_blank_lines(&stripped).trim_end().to_owned()
 }
 
 /// A received message quoted into another agent's prompt cannot carry a block the recipient could echo back and have

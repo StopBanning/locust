@@ -41,6 +41,19 @@ fn code_spans(text: &str) -> Vec<(usize, usize)> {
     code.find_iter(text).map(|m| (m.start(), m.end())).collect()
 }
 
+/// At most one blank line in a row in the words; code keeps every line it was written with.
+pub(crate) fn squeeze_blank_lines(text: &str) -> String {
+    let blank = crate::static_regex!(r"\n{3,}");
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    for (from, to) in code_spans(text) {
+        out.push_str(&blank.replace_all(&text[at..from], "\n\n"));
+        out.push_str(&text[from..to]);
+        at = to;
+    }
+    out.push_str(&blank.replace_all(&text[at..], "\n\n"));
+    out
+}
+
 /// Every match of `block_re` whose opening tag is not inside code (`blocksOutsideCode`).
 /// Returns `(start_byte, end_byte, body)` for each match.
 pub fn blocks_outside_code(text: &str, block_re: &Regex) -> Vec<(usize, usize, String)> {
@@ -101,9 +114,9 @@ pub fn unwrap_protocol_tags(text: &str) -> String {
         at = span.end();
     }
     out.push_str(&plain(&text[at..]));
-    let torn = crate::static_regex!(r"(?i)\n?\s*</?(?:locu)[a-z-]*$");
-    let out = torn.replace(&out, "").into_owned();
-    let out = crate::static_regex!(r"\n{3,}").replace_all(&out, "\n\n").into_owned();
+    // Cut inside its attributes too. Each has an `=`, so words that only mention a tag keep what follows it.
+    let torn = crate::static_regex!(r#"(?i)\n?\s*</?locu[a-z-]*(?:\s+[a-z]+\s*=\s*"?[^"<>\n]*"?)*\s*$"#);
+    let out = squeeze_blank_lines(&torn.replace(&out, ""));
     out.trim_start_matches('\n').trim_end().to_owned()
 }
 
@@ -202,7 +215,8 @@ pub fn without_template_marks(value: &str) -> String {
         text.pop();
         text = text.trim_end().to_owned();
     }
-    if !text.contains('>') && text.starts_with('<') {
+    // A bracket left from the template stands before a word; before a number it means "less than".
+    if !text.contains('>') && text.strip_prefix('<').is_some_and(|rest| rest.trim_start().starts_with(char::is_alphabetic)) {
         text.remove(0);
         text = text.trim_start().to_owned();
     }
@@ -304,7 +318,27 @@ fn plain_question(body: &str) -> String {
         .join("\n")
 }
 
-/// Remove only the ask block that became the card; turn refused/subsequent ask blocks into plain prose (`stripDecisionBlocks`).
+/// What an ask block says that its card has no room for: words after the choices, and a question too long for it, whole.
+fn left_off_the_card(body: &str) -> String {
+    let option = option_line_re();
+    let (mut question, mut after, mut choices) = (Vec::new(), Vec::new(), false);
+    for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if option.is_match(line) {
+            choices = true;
+        } else if choices {
+            after.push(line);
+        } else {
+            question.push(line);
+        }
+    }
+    if clean_inline(&question.join(" ")).encode_utf16().count() <= MAX_QUESTION_LENGTH {
+        question.clear();
+    }
+    question.append(&mut after);
+    question.join("\n")
+}
+
+/// Remove only the ask block that became the card, keeping what the card has no room for; turn refused/subsequent ask blocks into plain prose (`stripDecisionBlocks`).
 pub fn strip_decision_blocks(text: &str) -> String {
     let outside = blocks_outside_code(text, &ask_block_re());
     let card_start = outside
@@ -315,14 +349,11 @@ pub fn strip_decision_blocks(text: &str) -> String {
     let mut from = 0;
     for (start, end, body) in outside {
         kept.push_str(&text[from..start]);
-        if Some(start) != card_start {
-            kept.push_str(&plain_question(&body));
-        }
+        kept.push_str(&if Some(start) == card_start { left_off_the_card(&body) } else { plain_question(&body) });
         from = end;
     }
     kept.push_str(&text[from..]);
-    let collapsed = crate::static_regex!(r"\n{3,}").replace_all(&kept, "\n\n");
-    collapsed.trim_end().to_owned()
+    squeeze_blank_lines(&kept).trim_end().to_owned()
 }
 
 /// What the next turn is sent when a person picks (`decisionReply`).
@@ -392,10 +423,7 @@ pub fn parse_next_steps(text: &str) -> Vec<NextStep> {
 /// The reply without its suggested-task blocks (`stripNextBlocks`).
 pub fn strip_next_blocks(text: &str) -> String {
     let stripped = strip_blocks_outside_code(text, &next_block_re());
-    crate::static_regex!(r"\n{3,}")
-        .replace_all(&stripped, "\n\n")
-        .trim_end()
-        .to_owned()
+    squeeze_blank_lines(&stripped).trim_end().to_owned()
 }
 
 /// What a started card is told (`nextStepPrompt`).
@@ -573,10 +601,7 @@ pub fn refused_file_lines(text: &str) -> Vec<RefusedFileLine> {
 /// The reply without its file blocks (`stripFileBlocks`).
 pub fn strip_file_blocks(text: &str) -> String {
     let stripped = strip_blocks_outside_code(text, &file_block_re());
-    crate::static_regex!(r"\n{3,}")
-        .replace_all(&stripped, "\n\n")
-        .trim_end()
-        .to_owned()
+    squeeze_blank_lines(&stripped).trim_end().to_owned()
 }
 
 thread_local! {
@@ -646,14 +671,67 @@ pub fn shown_text(text: &str) -> String {
     let s = crate::memory_tidy::strip_memory_blocks(text);
     let s = crate::peer_share::strip_share_blocks(&s);
     let s = strip_decision_blocks(&s);
+    let s = crate::room_task::strip_task_blocks(&s);
     let s = strip_file_blocks(&s);
     let s = strip_next_blocks(&s);
     unwrap_protocol_tags(&s)
 }
 
+/// [`shown_text`] of a message no card is drawn for, a room's answer or one its turn said something after: its question
+/// stays, as words.
+pub fn shown_text_question_kept(text: &str) -> String {
+    let (mut kept, mut from) = (String::with_capacity(text.len()), 0);
+    for (start, end, body) in blocks_outside_code(text, ask_block_re()) {
+        kept.push_str(&text[from..start]);
+        kept.push_str(&plain_question(&body));
+        from = end;
+    }
+    kept.push_str(&text[from..]);
+    shown_text(&kept)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_no_card_is_drawn_for_stays_in_the_reply_as_words() {
+        assert_eq!(shown_text_question_kept(&ask("Which?\n- A :: quick\n- B")), "Which?\n- A \u{2014} quick\n- B");
+        assert_eq!(shown_text_question_kept("No question here."), "No question here.");
+    }
+
+    #[test]
+    fn what_the_card_has_no_room_for_stays_in_the_reply() {
+        let advice = "I recommend A, because B deletes the old data.";
+        assert_eq!(shown_text(&format!("Done.\n\n{}", ask(&format!("Which?\n- A\n- B\n{advice}")))), format!("Done.\n\n{advice}"));
+        let long = format!("{}which one?", "word ".repeat(200));
+        assert_eq!(shown_text(&ask(&format!("{long}\n- A\n- B"))), long);
+    }
+
+    #[test]
+    fn a_choice_that_means_less_than_keeps_its_sign() {
+        assert_eq!(without_template_marks("<10 MB"), "<10 MB");
+        assert_eq!(without_template_marks("< 1 day"), "< 1 day");
+        assert_eq!(without_template_marks("<Use it"), "Use it");
+    }
+
+    #[test]
+    fn a_rooms_task_lines_are_not_shown() {
+        assert_eq!(shown_text("Built it.\n\n<locust-task>\ndone :: Build installer\n</locust-task>"), "Built it.");
+    }
+
+    #[test]
+    fn code_keeps_its_blank_lines() {
+        let code = "```python\na = 1\n\n\nb = 2\n```";
+        assert_eq!(shown_text(code), code);
+        assert_eq!(shown_text("a\n\n\n\nb"), "a\n\nb");
+    }
+
+    #[test]
+    fn a_tag_cut_inside_its_attributes_is_not_shown() {
+        assert_eq!(unwrap_protocol_tags("Sent.\n<locust-share to=\"Wr"), "Sent.");
+        assert_eq!(unwrap_protocol_tags("the <locust-file block is missing"), "the <locust-file block is missing");
+    }
 
     fn ask(body: &str) -> String {
         format!("<locust-ask>\n{body}\n</locust-ask>")

@@ -136,7 +136,7 @@ pub fn strip_memory_blocks(text: &str) -> String {
     let kept = crate::static_regex!(r"<locust-tidy\s*>[\s\S]*?</locust-tidy>").replace_all(&kept, "");
     // Electron's EMPTY_FENCE ends in a lookahead for a newline or the end; the newline is captured and put back.
     let kept = crate::static_regex!(r"(^|\n)[ \t]*```[^\n`]*\n\s*```[ \t]*(\n|$)").replace_all(&kept, "$1$2");
-    crate::static_regex!(r"\n{3,}").replace_all(&kept, "\n\n").trim_end().to_owned()
+    crate::protocol_tags::squeeze_blank_lines(&kept).trim_end().to_owned()
 }
 
 #[cfg(test)]
