@@ -458,6 +458,44 @@ fn job225_scout_a_passing_check_preserves_an_unknown_apply_receipt(){
     assert!(matches!(known_fix(&state),ScoutFix::Ready{..}));
     assert_eq!(da.discards.load(Ordering::SeqCst),0,"the unconfirmed copy is not automatically discarded");
 }
+// The thirty-first card pushes the oldest one out. The copy of the project its fix was made in went on filling the disk.
+#[test]
+fn a_card_pushed_out_by_newer_ones_takes_its_fixs_copy_with_it(){
+    let many=|n:usize|(0..n).map(|i|letter(&format!("fixture-{i}"))).collect::<Vec<_>>();
+    // Pushed out by what was found while the computer was off.
+    let(_tmp,_store,da,a,_db,_b)=fixture();
+    a.absorb_saved(&many(28)).unwrap();
+    assert_eq!(da.discards.load(Ordering::SeqCst),0);
+    let state=a.absorb_saved(&[letter("fixture-last")]).unwrap();
+    assert_eq!(state.cards.len(),30);
+    assert!(!state.cards.iter().any(|c|c.card_id=="fix-fixture"));
+    assert_eq!(da.discards.load(Ordering::SeqCst),1);
+
+    // Pushed out by a look here.
+    let(_tmp,store,da,a,_db,_b)=fixture();
+    seed_checks(&store,false);
+    let path=store.root().join(SCOUT_FILE);
+    let mut value:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    value["cards"][1]["key"]=json!("waiting:fixture");
+    store.save_json(SCOUT_FILE,&value).unwrap();
+    a.absorb_saved(&many(28)).unwrap();
+    *da.check.lock().unwrap()=Some(FolderCheckResult{command:"fixture-check".into(),passed:true,lines:vec![]});
+    let state=a.look_checked().unwrap();
+    assert!(state.cards.iter().any(|c|c.fact.key=="check:fixture-mark:passes"));
+    assert!(!state.cards.iter().any(|c|c.card_id=="fix-fixture"));
+    assert_eq!(da.discards.load(Ordering::SeqCst),1);
+}
+// A brief written while the computer was off is the last brief: the next one must not count the same turns again.
+#[test]
+fn a_brief_written_while_away_is_where_the_next_one_counts_from(){
+    let(_tmp,store,_da,a,_db,_b)=fixture();
+    let mut brief=letter("brief:2026-12-20");
+    brief.brief_day=Some("2026-12-20".into());
+    a.absorb_saved(&[brief]).unwrap();
+    let raw:Value=serde_json::from_slice(&fs::read(store.root().join(SCOUT_FILE)).unwrap()).unwrap();
+    assert_eq!(raw["lastBriefDay"],"2026-12-20");
+    assert_eq!(raw["lastBriefAt"],"2026-12-20T11:00:00Z");
+}
 #[test]
 fn job225_scout_a_held_look_does_not_remove_or_repeat_the_other_owners_new_check(){
     let(_tmp,store,da,a,_db,b)=fixture();

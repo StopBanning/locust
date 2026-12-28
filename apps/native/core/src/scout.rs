@@ -77,6 +77,7 @@ pub const MAX_FALLBACKS: usize = 2;
 const WEEK_DAYS: i64 = 7;
 const STALE_WEEK_DAYS: i64 = 14;
 const OFF_SAYS: &str = "Scout was turned off, so these cards stay in Locust’s words.";
+const PUSHED_OUT: &str = "Newer cards took this one's place, so the fix stopped.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScoutTeammate {
@@ -1463,6 +1464,7 @@ impl Scout {
             Some(gate)
         };
         let mut outdated_cards=Vec::new();
+        let mut pushed_out=Vec::new();
         let next_prs = gathered.prs;
         let next_mark = gathered.folder_mark;
         let next_check = gathered.last_check;
@@ -1491,6 +1493,7 @@ impl Scout {
                 .collect();
             let new_cards:Vec<_>=cards.iter().filter(|c|!latest.seen.contains(&c.fact.key)).cloned().collect();
             next.cards = with_new_cards(&filtered_existing, &new_cards);
+            pushed_out = Self::pushed_out(latest, &filtered_existing, &next.cards);
             next.seen.extend(new_cards.iter().map(|c| c.fact.key.clone()));
             if next.seen.len() > MAX_SCOUT_SEEN {
                 let start = next.seen.len() - MAX_SCOUT_SEEN;
@@ -1521,6 +1524,7 @@ impl Scout {
         let Ok(state)=state else{return self.state();};
         self.failed_told(&gathered.failed_read);
         self.let_go_of(&outdated_cards,"The check passes again, so the fix stopped.");
+        self.let_go_of(&pushed_out,PUSHED_OUT);
         drop(action);
         let cards:Vec<_>=cards.into_iter().filter(|c|state.cards.iter().any(|saved|saved.card_id==c.card_id)).collect();
         let facts_for_log:Vec<_>=facts_for_log.into_iter().filter(|f|cards.iter().any(|c|c.fact.key==f.key)).collect();
@@ -2116,6 +2120,7 @@ impl Scout {
             .filter_map(|l| l.brief_day.as_ref())
             .max()
             .cloned();
+        let mut pushed_out = Vec::new();
         let state = self.mutate_away_saved(|latest| {
             let seen: HashSet<&str> = latest.seen.iter().map(String::as_str).collect();
             let fresh: Vec<&(String, crate::scout_away::AwayFinding, String)> = newest
@@ -2154,6 +2159,7 @@ impl Scout {
                 next.cards
             };
             next.cards = with_new_cards(&existing, &cards);
+            pushed_out = Self::pushed_out(latest, &existing, &next.cards);
             for letter in &looks {
                 for key in &letter.told {
                     if !next.seen.iter().any(|s| s == key) {
@@ -2177,9 +2183,14 @@ impl Scout {
                 && next.last_brief_day.as_deref().is_none_or(|d| day.as_str() > d)
             {
                 next.last_brief_day = Some(day.clone());
+                // The next brief counts from this one, not from the last one written here.
+                if let Some(look) = looks.iter().rev().find(|l| l.brief_day.as_ref() == Some(day)) {
+                    next.last_brief_at = Some(look.at.clone());
+                }
             }
             next
         })?;
+        self.let_go_of(&pushed_out, PUSHED_OUT);
         for letter in &looks {
             let at = chrono::DateTime::parse_from_rfc3339(&letter.at)
                 .unwrap_or_else(|_| self.deps.now());
@@ -2438,6 +2449,16 @@ impl Scout {
             }
             next
         })
+    }
+
+    /// Older cards a save pushed past the most that are kept. One whose Apply is not confirmed keeps its copy.
+    fn pushed_out(latest: &Kept, before: &[ScoutCard], after: &[ScoutCard]) -> Vec<ScoutCard> {
+        before
+            .iter()
+            .filter(|c| !after.iter().any(|kept| kept.card_id == c.card_id))
+            .filter(|c| !c.fix.as_ref().and_then(ScoutFix::fix_id).is_some_and(|id| latest.apply_attempts.contains(id)))
+            .cloned()
+            .collect()
     }
 
     fn let_go_of(&self, cards: &[ScoutCard], why: &str) {
@@ -3020,12 +3041,14 @@ impl Scout {
         };
         let at = self.deps.now();
         let card = card_of(fact.clone(), new_card_id(), at, false);
+        let mut pushed_out=Vec::new();
         let state=self.try_mutate(|latest|{
             let mut next=latest.clone();
             if latest.comment_turns.get(mission_id)!=Some(&turn){return Ok(next);}
             next.comment_turns.remove(mission_id);
             if !next.seen.contains(&fact.key) {
                 next.cards = with_new_cards(&next.cards, std::slice::from_ref(&card));
+                pushed_out = Self::pushed_out(latest, &latest.cards, &next.cards);
                 next.seen.push(fact.key.clone());
                 if next.seen.len() > MAX_SCOUT_SEEN {
                     let start = next.seen.len() - MAX_SCOUT_SEEN;
@@ -3034,6 +3057,7 @@ impl Scout {
             }
             Ok(next)
         },false).ok()?;
+        self.let_go_of(&pushed_out,PUSHED_OUT);
         let was_raised=state.cards.iter().any(|c|c.card_id==card.card_id);
         if was_raised {
             if state.settings.notify

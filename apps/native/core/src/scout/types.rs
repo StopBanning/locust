@@ -2316,7 +2316,9 @@ pub fn scout_answers(
         let message = draft_re.find(body).and_then(|m| {
             let slice: String = body[m.end()..].chars().take(MAX_DRAFT).collect();
             let trimmed = slice.trim().to_owned();
-            (!trimmed.is_empty()).then_some(trimmed)
+            // "DRAFT: none" is no message, as "HAND TO: none" is nobody.
+            let none = trimmed.trim_end_matches('.').eq_ignore_ascii_case("none");
+            (!trimmed.is_empty() && !none).then_some(trimmed)
         });
         let draft = match (mate, message) {
             (Some(mate), Some(message)) => Some(ScoutDraft {
