@@ -781,6 +781,19 @@ mod review_tests {
     }
 
     #[test]
+    fn a_pin_keeps_the_name_the_engine_gave_since_the_window_last_read() {
+        let (_dir, store) = temp_store();
+        std::fs::write(store.teammates_json_path().unwrap(), r#"{"schemaVersion":1,"teammates":[]}"#).unwrap();
+        let mut state = load_org(&store);
+        locust_core::people::set_mission_title(&store, "m_relay", "Wren's replies").unwrap();
+        change(&store, &mut state, |store, org| pin_mission(store, org, "m_other", true)).unwrap();
+        let kept = load_org(&store);
+        assert_eq!(kept.titles.get("m_relay").map(String::as_str), Some("Wren's replies"));
+        assert_eq!(kept.pins, ["m_other"]);
+        assert_eq!((state.titles, state.pins), (kept.titles, kept.pins));
+    }
+
+    #[test]
     fn unreadable_native_files_refuse_writes_without_mutating_state() {
         let (_dir, store) = temp_store();
         let path = store.teammates_json_path().unwrap();
@@ -847,6 +860,26 @@ mod review_tests {
             locust_core::groups::parse_groups_str(r#"{"schemaVersion":1,"groups":[],"members":{"m":"gone"}}"#).unwrap();
         assert!(listed.members.is_empty());
     }
+}
+
+/// One change to the names, pins and put-away marks, made to what the teammates file says now and with its gate held.
+/// The engine writes the same file (a relayed turn is named there), so what the window last read may be behind it, and
+/// written back it would take the newer names and marks away. A refused change leaves `state` as it was.
+pub fn change(
+    store: &Store,
+    state: &mut OrgState,
+    make: impl FnOnce(&Store, &mut OrgState) -> Result<(), String>,
+) -> Result<(), String> {
+    let _gate = locust_core::people::hold_writes_for(store)?;
+    let now = load_org(store);
+    let mut next = state.clone();
+    next.titles = now.titles;
+    next.pins = now.pins;
+    next.settled = now.settled;
+    next.teammates_org_unreadable = now.teammates_org_unreadable;
+    make(store, &mut next)?;
+    *state = next;
+    Ok(())
 }
 
 /// Toggle once for a conversation, clearing pins saved under older turn identities.
