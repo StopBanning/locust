@@ -14,7 +14,10 @@ const TEST: &str = "engine_process::approval_wire_tests::the_other_process_draws
 const SIDE: &str = "LOCUST_APPROVAL_WIRE_TEST_SIDE";
 const ROOT: &str = "LOCUST_APPROVAL_WIRE_TEST_ROOT";
 const TOOL: &str = "toolu_fixture";
+#[cfg(not(windows))]
 const FOLDER: &str = "/work/shop";
+#[cfg(windows)]
+const FOLDER: &str = r"C:\work\shop";
 
 struct Fixture(PathBuf);
 impl Drop for Fixture {
@@ -119,6 +122,7 @@ fn the_other_process_draws_the_engines_tool_attribution_and_rule_reason() {
     let root = PathBuf::from(std::env::var_os("LOCUST_TEST_ROOT").unwrap()).join(
         format!("ap-{}-{:x}", std::process::id(), crate::invariants::unique_nanos() % 0xffff_ffff_ffff));
     // Store::new canonicalizes this runner's already-absolute temporary root.
+    #[cfg(target_os = "macos")]
     assert!(root.join("native").join(SOCKET).as_os_str().len() < 104);
     fs::create_dir_all(root.join("native")).unwrap();
     fs::create_dir_all(root.join("electron")).unwrap();

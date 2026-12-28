@@ -1368,8 +1368,22 @@ mod tests {
         assert!(request_restore(&folder, &here, this, 0, Utc::now()).is_ok());
         let teammates = || fs::read_to_string(here.join("teammates.json")).unwrap();
 
+        // Windows has no separate engine: startup's local owner holds the
+        // same Store-checked lifetime lease and applies a pending restore
+        // directly under it, exactly as the main window now does.
+        #[cfg(windows)]
+        let start_owner = || {
+            let store=crate::store::Store::new(here.clone(),here.with_extension("electron-fixture")).unwrap();
+            let gate=crate::engine_process::LocalOwnerGate::default();
+            gate.claim(&store).unwrap();
+            let _=apply_pending_restore(store.root(),this,at());
+            gate
+        };
+        #[cfg(unix)]
+        let start_owner = || crate::engine_process::Server::start(&here).unwrap();
+
         // An engine runs here: a window's start leaves the restore pending rather than restoring under it.
-        let engine = crate::engine_process::Server::start(&here).unwrap();
+        let engine = start_owner();
         assert!(teammates().contains("Wren"), "the engine applied the pending restore as it took the lock");
         drop(engine);
 
@@ -1379,7 +1393,7 @@ mod tests {
         // A second restore, requested while an engine holds the lock: the window does not apply it.
         let other = make_profile(&["Mira"]);
         let second = backup(&other);
-        let engine = crate::engine_process::Server::start(&here).unwrap();
+        let engine = start_owner();
         assert!(request_restore(&second, &here, this, 0, Utc::now()).is_ok());
         assert!(apply_pending_restore_alone(&here, this, at(), std::time::Duration::from_millis(200)).is_none());
         assert!(here.join(PENDING_RESTORE_FILE).is_file(), "left pending");
