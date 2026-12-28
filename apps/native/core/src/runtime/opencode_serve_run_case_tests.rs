@@ -570,5 +570,6 @@ fn a_request_the_server_already_settled_does_not_end_the_turn() {
     let ran = run_on(Server::with_gone(&events, &[], &["per_second"]), Mode::Ask, None, |_, rt| rt);
     let ids: Vec<String> = replies(&ran.server).into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids[..2], ["per_first/reply", "per_second/reply"]);
-    assert_eq!(ran.events.last().unwrap().kind, "run.completed", "{:?}", ran.events.last());
+    let kinds: Vec<&str> = ran.events.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(kinds.last(), Some(&"run.completed"), "{kinds:?}");
 }

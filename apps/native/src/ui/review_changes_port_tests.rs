@@ -606,7 +606,7 @@ fn a_landing_whose_panel_was_closed_is_not_run_twice_and_still_says_how_it_ended
 fn a_landing_message_being_written_outlives_another_read_of_the_branch() {
     let (_dir, mut s) = fixture(true, None);
     let fresh = |s: &State| Answer::Read(Err("not read".into()), Ok(LandPreview { draft: "The branch's own words".into(), ..s.review.as_ref().unwrap().preview.clone().unwrap() }));
-    let mut land = |s: &mut State| {
+    let land = |s: &mut State| {
         let answer = fresh(s);
         s.review_job.request(answer, |answer| answer);
         answered(&s);

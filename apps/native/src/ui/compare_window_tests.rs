@@ -535,7 +535,7 @@ fn a_comparison_is_never_kept_into_another_project() {
         std::fs::write(ledger_dir.join(format!("{mid}.jsonl")), format!("{l1}\n{l2}\n")).unwrap();
         cmp_store.add_turn(&cmp.compare_id, slot, mid).unwrap();
     }
-    let mut keep_from = |rt: &mut _, folder: &std::path::Path| {
+    let keep_from = |rt: &mut _, folder: &std::path::Path| {
         let rt: &mut rune::Runtime<State> = rt;
         rt.update(|s, tx| {
             s.home.folder_path = Some(folder.to_string_lossy().into());

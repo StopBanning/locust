@@ -278,6 +278,11 @@ fn select_reference_draft(rt: &mut Runtime<State>, selected: usize, mission: Opt
     rt.frame(0.0);
 }
 
+/// The references a send from the box on screen would pass.
+fn shown(s: &State) -> Vec<String> {
+    ids(s, &s.references_key).expect("the box's references were read")
+}
+
 fn choose_draft_folder(rt: &mut Runtime<State>, path: PathBuf) -> String {
     // Open the real folder picker and answer it through the view, not by seeding its cache.
     rt.update(|s, _| s.reference_picker = true);
@@ -286,8 +291,8 @@ fn choose_draft_folder(rt: &mut Runtime<State>, path: PathBuf) -> String {
     assert_eq!(rt.file_dialog().expect("the draft chooser opens").0, rune::FileDialogKind::Folder);
     rt.resolve_file_dialog(Some(path)).unwrap();
     rt.frame(0.0);
-    assert_eq!(ids(&rt.state).len(), 1);
-    ids(&rt.state).remove(0)
+    assert_eq!(shown(&rt.state).len(), 1);
+    shown(&rt.state).remove(0)
 }
 
 // case: ReferenceChips.tsx:27–54,58–63 — each unsent draft gets back only its own refs, including an empty result after Remove.
@@ -306,11 +311,11 @@ fn returning_to_each_unsent_reference_draft_restores_its_own_chips_and_never_a_r
     let first = choose_draft_folder(&mut rt, docs.clone());
 
     select_reference_draft(&mut rt, 1, None);
-    assert!(ids(&rt.state).is_empty(), "the new draft never sees Codec's reference");
+    assert!(shown(&rt.state).is_empty(), "the new draft never sees Codec's reference");
     let second = choose_draft_folder(&mut rt, code.clone());
 
     select_reference_draft(&mut rt, 0, None);
-    assert_eq!(ids(&rt.state), [first.clone()]);
+    assert_eq!(shown(&rt.state), [first.clone()]);
     assert_eq!(info(&rt, &format!("reference-remove-{first}")).label.as_deref(), Some("Remove reference docs"));
     assert!(rt.find(&format!("reference-chip-{second}")).is_none());
     // The two drafts mount at the same spot as the former chooser. Finish its exit before aiming.
@@ -324,13 +329,13 @@ fn returning_to_each_unsent_reference_draft_restores_its_own_chips_and_never_a_r
     assert!(rt.pressing(), "the restored draft's Remove takes the real press");
     rt.pointer_up(x, y);
     rt.frame(0.016);
-    assert!(ids(&rt.state).is_empty(), "Remove updates the visible draft: {:?}", rt.state.reference_note);
+    assert!(shown(&rt.state).is_empty(), "Remove updates the visible draft: {:?}", rt.state.reference_note);
 
     select_reference_draft(&mut rt, 1, None);
-    assert_eq!(ids(&rt.state), [second.clone()]);
+    assert_eq!(shown(&rt.state), [second.clone()]);
     assert_eq!(info(&rt, &format!("reference-remove-{second}")).label.as_deref(), Some("Remove reference code"));
     select_reference_draft(&mut rt, 0, None);
-    assert!(ids(&rt.state).is_empty(), "Remove also updates the held draft");
+    assert!(shown(&rt.state).is_empty(), "Remove also updates the held draft");
     assert!(rt.find(&format!("reference-chip-{first}")).is_none());
     assert!(docs.is_dir() && code.is_dir(), "removing a chip does not remove either local folder");
 }
@@ -344,9 +349,9 @@ fn reading_the_bound_conversation_leaves_its_next_reference_draft_empty() {
     // The actual engine publishes this association when the send becomes a saved conversation.
     references::bind(&f.1, "mission_reference108_sent", None, &[picked.clone()], None).unwrap();
     select_reference_draft(&mut rt, 0, Some("mission_reference108_sent"));
-    assert_eq!(ids(&rt.state), [picked]);
+    assert_eq!(shown(&rt.state), [picked]);
     select_reference_draft(&mut rt, 0, None);
-    assert!(ids(&rt.state).is_empty(), "the reference already traveled with the sent conversation");
+    assert!(shown(&rt.state).is_empty(), "the reference already traveled with the sent conversation");
 }
 
 // case: ReferenceChips.tsx:97 — the actual picker field keeps no more than 240 UTF-16 units.
