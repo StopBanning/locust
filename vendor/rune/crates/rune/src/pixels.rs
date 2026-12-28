@@ -495,8 +495,9 @@ mod tests {
         rt.frame(0.);
         assert!(px.is_mounted());
         rt.update(|s, _| s.1 = false);
-        rt.frame(0.);
-        rt.frame(0.);
+        // A retained exit is still drawn; advance its actual motion before
+        // testing the expired mount, rather than freezing its clock at zero.
+        for _ in 0..120 { rt.frame(1.0 / 60.0); }
         assert!(!px.is_mounted(), "an inactive lease does not keep a removed picture mounted");
         rt.update(|s, _| s.1 = true);
         rt.frame(0.);
