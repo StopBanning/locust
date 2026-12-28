@@ -834,3 +834,17 @@ fn a_saved_deny_tells_the_run_which_rule_refused_it() {
         other => panic!("not a saved deny with its sentence: {other:?}"),
     }
 }
+
+/// A runtime that names its files by their whole path inside the folder (Copilot does): only the folder-relative reading
+/// of the "never" can catch a spelling with other letter case.
+#[test]
+fn a_never_on_a_file_named_by_its_whole_path_inside_the_folder_ignores_letter_case() {
+    let h = host();
+    save(&h, RuleEffect::Allow, RuleKind::Edit, "src/**", None, None);
+    save(&h, RuleEffect::Deny, RuleKind::Edit, "src/private/**", None, None);
+    assert_eq!(copilot_change(&h, "/work/src/open/notes.ts", "/work"), "allow");
+    assert_eq!(copilot_change(&h, "/work/src/private/notes.ts", "/work"), "deny");
+    assert_eq!(copilot_change(&h, "/work/src/Private/notes.ts", "/work"), "deny");
+    assert_eq!(copilot_change(&h, "/work/src/open/notes.ts, /work/SRC/PRIVATE/notes.ts", "/work"), "deny");
+}
+
