@@ -3,7 +3,7 @@
 //! For a Markdown or prose file, a change reads as a list of passages — a changed one with its old words struck and
 //! its new words marked by whole word, an added one, a removed one — each with Markdown's marks taken off.
 
-use crate::changes::{self, File};
+use crate::changes::File;
 use crate::invariants::regex;
 
 /// One passage in a document's change (`documentChange.ts::ChangedPassage`).
@@ -110,19 +110,13 @@ pub fn document_changes(file: &File) -> Vec<ChangedPassage> {
                 if old == next {
                     continue;
                 }
-                let (_, next_spans) = changes::word_diff(old, next);
                 let old_chars: Vec<char> = old.chars().collect();
                 let next_chars: Vec<char> = next.chars().collect();
-                let mut head = if next_spans.first().is_some_and(|s| !s.changed) {
-                    next_spans[0].text.chars().count()
-                } else {
-                    0
-                };
-                let mut tail = if next_spans.len() > 1 && next_spans.last().is_some_and(|s| !s.changed) {
-                    next_spans.last().unwrap().text.chars().count()
-                } else {
-                    0
-                };
+                // What both lines begin with, and what both end with: the same letters in each.
+                let mut head = old_chars.iter().zip(&next_chars).take_while(|(a, b)| a == b).count();
+                let left = old_chars.len().min(next_chars.len()) - head;
+                let mut tail =
+                    old_chars.iter().rev().zip(next_chars.iter().rev()).take(left).take_while(|(a, b)| a == b).count();
                 // Whole words: a cut inside a word moves out to the word's edge.
                 while head > 0
                     && is_word_char(old_chars.get(head - 1))
