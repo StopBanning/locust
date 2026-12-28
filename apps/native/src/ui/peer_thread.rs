@@ -287,9 +287,9 @@ fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p
             .rev()
             .find(|m| m.direction == "received" && m.from_mission.is_some())
             .and_then(|m| m.from_mission.clone());
-        // BesideConversation.tsx:81 explicitly provides a no-op onOpenPeerRun.
+        // The side pane opens no other conversation (BesideConversation.tsx:81), so nothing in it looks as if it would.
         let navigate=side.is_none();
-        if let Some(origin_mission) = sender_mission {
+        if navigate && let Some(origin_mission) = sender_mission {
             header_bar = header_bar.child(
                 crate::look::controls::button(
                     &l,
@@ -300,7 +300,7 @@ fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p
                 .key(format!("peer-open-sender-{mission_id}-{peer_id}"))
                 .label(format!("Open {peer_name}'s conversation"))
                 .on_press_tx(move |s: &mut State, tx| {
-                    if navigate{open_mission_by_id(s, origin_mission.clone(), tx);}
+                    open_mission_by_id(s, origin_mission.clone(), tx);
                 }),
             );
         }
@@ -338,12 +338,12 @@ fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p
                     .radius(l.t.px("radius-card")).fill(l.c("bg-bubble-peer"))
                     .font(if missing{font.italic()}else{font})
                     .color(l.c(if missing{"text-muted"}else{"text-primary"})).wrap_anywhere().pretty_lines();
-                if let Some(target_mission)=received_in.get(&msg.message_id).cloned(){
+                if navigate && let Some(target_mission)=received_in.get(&msg.message_id).cloned(){
                     bubble=bubble.role("button").focusable(true)
                         .help("Open the conversation this message reached")
                         .hover(l.c("hover-surface-strong"))
                         .on_press_tx(move |s:&mut State,tx:&mut Tx|{
-                            if navigate{open_mission_by_id(s,target_mission.clone(),tx);}
+                            open_mission_by_id(s,target_mission.clone(),tx);
                         });
                 }else{bubble=bubble.selectable(true);}
                 msg_col=msg_col.child(bubble);
