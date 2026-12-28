@@ -259,7 +259,13 @@ fn start_change(s: &mut State, app: ChatAppId, work: impl FnOnce() -> Option<Cha
 
 #[cfg(not(test))]
 fn run_change(app: ChatAppId, change: Change, drawn: ChatAppSettings, input: Option<TokenInput>) -> Option<ChatAppSettings> {
-    if chat_host::managed_refusal().is_some() { return None; }
+    // The native host remains the authority if policy changed after the Settings snapshot was read.
+    run_change_with(app, change, drawn, input, chat_host::managed_refusal().is_none())
+}
+
+/// `run_change` once the host has answered whether a change is allowed now.
+fn run_change_with(app: ChatAppId, change: Change, drawn: ChatAppSettings, input: Option<TokenInput>, allowed: bool) -> Option<ChatAppSettings> {
+    if !allowed { return None; }
     // The owner may have heard a pairing or changed policy after the press, while queued.
     let current = chat_host::request(app, ChatChange::Read).ok()?;
     if target_of(&current) != target_of(&drawn)
@@ -318,17 +324,10 @@ fn take_input(s: &mut State, app: ChatAppId) -> TokenInput {
     }
 }
 
+/// A test's change that names no answer of its own: asked of the test host at once.
 #[cfg(test)]
 fn execute_change(s: &mut State, app: ChatAppId, change: Change) -> Option<ChatAppSettings> {
-    // The native host remains the authority if policy changed after the Settings snapshot was read.
-    let allowed = chat_host::managed_refusal().is_none();
-    execute_change_with(s, app, change, allowed)
-}
-
-/// `execute_change` once the host has answered whether a change is allowed now.
-#[cfg(test)]
-fn execute_change_with(s: &mut State, app: ChatAppId, change: Change, allowed: bool) -> Option<ChatAppSettings> {
-    let allowed = || allowed;
+    let allowed = || chat_host::managed_refusal().is_none();
     let request = match change {
         Change::Connect => {
             let input = take_input(s, app);
