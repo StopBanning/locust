@@ -599,8 +599,12 @@ pub fn push_profile(profile: &Path, opts: &PushOptions<'_>) -> SyncPushed {
         for part in rel.split('/') {
             full.push(part);
         }
-        let Ok(content) = fs::read(&full) else {
-            continue;
+        let content = match fs::read(&full) {
+            Ok(content) => content,
+            // Gone since the list was made: it is gone from the synced copy too.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            // There, but not readable now: leaving it out would take it out of the synced copy.
+            Err(error) => return SyncPushed::Err { reason: format!("{rel} could not be read, so nothing was synced: {error}") },
         };
         let mut pieces = Vec::new();
         let old = sent_before.get(rel.as_str()).copied();

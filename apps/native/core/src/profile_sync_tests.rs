@@ -688,3 +688,31 @@ fn refuses_a_code_copied_wrong() {
     assert_eq!(profile_key_from_code(&code[..code.len() - 1]), None);
     assert_eq!(profile_key_from_code(""), None);
 }
+
+/// A file that is there but cannot be read just now is not one the person deleted: the synced copy keeps it.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_just_now_stays_in_the_synced_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let profile = a_profile("unread");
+    let relay = MemorySyncRelay::new(7);
+    let mine = room_id();
+    let keys = sync_keys(&new_profile_key(), 7).unwrap();
+    let remote = relay.remote_for(&mine);
+    let opts = PushOptions {
+        keys: &keys,
+        remote: &remote,
+        room: &mine,
+        computer: "A computer",
+        app_version: "0.845.0",
+        now: dt("2026-10-31T18:00:00Z"),
+    };
+    push_profile(&profile.0, &opts);
+    let before = relay.held.lock().unwrap().len();
+    let shut = profile.0.join("mission-ledger/mission_b.jsonl");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    let res = push_profile(&profile.0, &opts);
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(res, SyncPushed::Err { .. }));
+    assert_eq!(relay.held.lock().unwrap().len(), before);
+}

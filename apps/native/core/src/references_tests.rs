@@ -491,3 +491,21 @@ fn two_reference_readers_hold_the_copy_until_both_have_ended() {
     finish_reference_reader(&mut second);
     assert!(!std::path::Path::new(&item.path).exists());
 }
+
+/// The file keeps two lines for every turn, and a send that cannot read it is refused: years of turns still read.
+#[test]
+fn a_long_history_of_turns_never_stops_the_next_send() {
+    let (_dir, store, picked) = fixture();
+    let item = add_folder(&store, &picked).unwrap();
+    bind(&store, "mission_first", None, std::slice::from_ref(&item.id), Some("/work")).unwrap();
+    let mut s = load(&store).unwrap();
+    for turn in 0..30_000 {
+        let id = format!("mission_{turn:036}");
+        s["turns"][&id] = json!("mission_first");
+        s["folders"][&id] = json!("/work/some/folder/of/the/person");
+    }
+    store.save_json(FILE, &s).unwrap();
+    assert!(std::fs::metadata(store.root().join(FILE)).unwrap().len() > 2 << 20);
+    assert_eq!(select(&store, Some("mission_first"), None).unwrap(), vec![item.clone()]);
+    bind(&store, "mission_next", Some("mission_first"), std::slice::from_ref(&item.id), Some("/work")).unwrap();
+}
