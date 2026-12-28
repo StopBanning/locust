@@ -1326,6 +1326,15 @@ fn owner_path_stamp(path: &Path) -> Option<(u64, Option<OwnerStamp>)> {
     }
     #[cfg(not(unix))]
     {
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_READ_ATTRIBUTES alone. An unchanged row need not open
+            // the roster for reading its contents at all, nor hold up a
+            // writer's replacement (share read, write and delete).
+            std::fs::OpenOptions::new().access_mode(0x80).share_mode(7).open(path).ok()?
+        };
+        #[cfg(not(windows))]
         let file = std::fs::File::open(path).ok()?;
         let meta = file.metadata().ok()?;
         if !meta.is_file() { return None; }
