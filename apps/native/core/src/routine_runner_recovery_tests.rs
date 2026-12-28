@@ -274,7 +274,7 @@ fn f1303_unread_copy_work_is_held_and_never_counted_as_unchanged() {
             }
             assert_eq!(std::fs::read(&output).expect("the finished work was kept"), b"finished work");
             if !restarted {
-                assert!(f.host.last_notice().contains("copy could not be checked"));
+                assert!(f.host.last_notice().contains("in its copy could not be read"));
                 assert!(!f.host.last_notice().contains("Nothing changed"));
             }
             assert_eq!(std::fs::read(&bad).unwrap(), b"not JSON");
@@ -282,7 +282,7 @@ fn f1303_unread_copy_work_is_held_and_never_counted_as_unchanged() {
             assert!(f.read().get("staged").is_none());
             let held = f.execution();
             assert_eq!((&held["status"], &held["canContinue"]), (&json!("held"), &json!(false)));
-            assert!(text(&held["reason"]).contains("copy could not be checked"));
+            assert!(text(&held["reason"]).contains("in its copy could not be read"));
             assert_eq!(held["missionId"], "mission_1");
             // A later look and a fresh attempt must not discard that work.
             let next = f.restart();

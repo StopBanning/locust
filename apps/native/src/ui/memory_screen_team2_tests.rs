@@ -358,6 +358,13 @@ fn about_you_stops_at_its_limit_and_counts_as_length_does() {
 }
 
 #[inline(never)]
+fn job253_boxed_memory_window(s: State) -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::new(s, |s, _| col().w_full().h_full().child(view(s, &Palette::new(true))), (1000.0, 3000.0), Env::new(true, 1.0)));
+    settle(&mut rt);
+    rt
+}
+
+#[inline(never)]
 fn job253_stale_memory_window() -> (Box<Runtime<State>>, std::path::PathBuf, String) {
     let (mut s, root) = on_disk(vec![]);
     let store = s.data.as_ref().unwrap();
@@ -375,7 +382,7 @@ fn job253_stale_memory_window() -> (Box<Runtime<State>>, std::path::PathBuf, Str
     s.people_panel.memories = people::memories(store).unwrap();
     let proposal = s.people_panel.memories["memories"].as_array().unwrap()
         .iter().find(|m| m["status"] == "proposed").unwrap()["memoryId"].as_str().unwrap().to_owned();
-    let rt = Box::new(window(s, 3000.0));
+    let rt = job253_boxed_memory_window(s);
     (rt, root, proposal)
 }
 

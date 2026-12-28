@@ -197,8 +197,13 @@ fn job253_window_poll_does_not_wait_for_a_browser_settings_writer() {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let mut rt = rune::Runtime::new(State::default(), |_, _| rune::col(), (400.0, 300.0), rune::Env::new(true, 1.0));
-    rt.frame(0.0);
+    #[inline(never)]
+    fn mount() -> Box<rune::Runtime<State>> {
+        let mut rt = Box::new(rune::Runtime::new(State::default(), |_, _| rune::col(), (400.0, 300.0), rune::Env::new(true, 1.0)));
+        rt.frame(0.0);
+        rt
+    }
+    let mut rt = mount();
     let pending = rt.state.phone_anywhere_link.desk_settings.clone();
     let (entered, holding) = mpsc::sync_channel(0);
     let (returned, poll_returned) = mpsc::sync_channel(1);

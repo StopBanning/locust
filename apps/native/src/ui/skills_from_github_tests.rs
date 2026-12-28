@@ -518,7 +518,17 @@ fn job253_a_damaged_kept_skill_sha_does_not_take_down_settings() {
     crate::settings_panel::open(&mut s);
     s.settings_panel.page = Some(SettingsPageId::Teammates);
     wait_for_skill_list_test(&mut s);
-    let mut rt = Box::new(page(s));
+    #[inline(never)]
+    fn mount(mut s: State) -> Box<Runtime<State>> {
+        s.browser.initialized = true;
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(SettingsPageId::Teammates);
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = Box::new(Runtime::with_text(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0), fonts));
+        rt.frame(0.0);
+        rt
+    }
+    let mut rt = mount(s);
     rt.frame(0.0);
     assert!(words(&rt).contains("Skills from GitHub"));
     assert!(rt.find("settings-nav-app").is_some(), "Settings stays usable with damaged library metadata");

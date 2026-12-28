@@ -380,7 +380,11 @@ fn job253_removing_one_reference_does_not_remove_a_second_windows_addition() {
     fn mount(f: &Fixture, mission: &str) -> Box<Runtime<State>> {
         let mut s=state(f,Some(mission));
         read_list(&mut s);
-        Box::new(draw(s))
+        let mut rt = Box::new(Runtime::new(s, |s, _| {
+            col().w_full().children(view(s, &crate::look::controls::Look::new(true), &s.teammates[0]))
+        }, (560.0, 450.0), Env::new(true, 1.0)));
+        rt.frame(0.0);
+        rt
     }
     let f=Fixture::read();
     let mission="mission_reference253_shared";

@@ -219,7 +219,14 @@ fn a_decision_option_leaves_a_half_written_message_and_its_file_in_the_box() {
     assert_eq!(rt.state.attached, ["mine.md"]);
 
 fn job253_rejected_decision_press_keeps_the_unrelated_message_already_in_the_box() {
-    let mut rt = window(asked(), true);
+    #[inline(never)]
+    fn mount() -> Box<Runtime<State>> {
+        let text = rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono"));
+        let mut rt = Box::new(Runtime::with_text(asked(), dark_thread, (800.0, 600.0), Env::new(true, 1.0), text));
+        rt.frame(0.0);
+        rt
+    }
+    let mut rt = mount();
     rt.state.draft.replace_text("My unrelated unsent message");
     press(&mut rt, "decision-option-1");
     assert!(rt.state.composer_note.is_some(), "the mounted press reached the route refusal");

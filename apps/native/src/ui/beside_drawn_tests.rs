@@ -19,7 +19,8 @@ fn sables_turn() -> Vec<ledger::Item> {
 }
 
 /// The window with Wren's conversation `middle` in the middle and Sable's `mission_sable` beside it.
-fn window_with_beside(middle: &str, prep: impl FnOnce(&mut State)) -> rune::Runtime<State> {
+#[inline(never)]
+fn beside_fixture_state(middle: &str, prep: impl FnOnce(&mut State)) -> State {
     let mut s = State::default();
     if crate::pages::is(&s, crate::pages::Page::Home) {
         crate::pages::show(&mut s, crate::pages::Page::Conversation);
@@ -35,7 +36,11 @@ fn window_with_beside(middle: &str, prep: impl FnOnce(&mut State)) -> rune::Runt
         ..Default::default()
     });
     prep(&mut s);
-    let mut rt = rune::Runtime::new(s, crate::view, (1800.0, 1000.0), rune::Env::new(true, 1.0));
+    s
+}
+
+fn window_with_beside(middle: &str, prep: impl FnOnce(&mut State)) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::new(beside_fixture_state(middle, prep), crate::view, (1800.0, 1000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }
@@ -205,7 +210,9 @@ fn beside_and_middle_keep_independent_scroll_positions(){
 #[test]
 fn job253_the_busy_note_beside_does_not_offer_to_stop_the_middle_turn() {
     const NOTE: &str = "The model's provider answered: unavailable. OpenCode is trying again on its own.";
-    let rt = window_with_beside("mission_wren", |s| {
+    #[inline(never)]
+    fn mount() -> Box<rune::Runtime<State>> {
+    let s = beside_fixture_state("mission_wren", |s| {
         let items = vec![ledger::Item::User("Middle task".into()), ledger::Item::Note {
             level: "warning".into(), text: NOTE.into(),
         }];
@@ -227,6 +234,11 @@ fn job253_the_busy_note_beside_does_not_offer_to_stop_the_middle_turn() {
         let beside = s.beside.as_mut().unwrap();
         beside.items.push(ledger::Item::Note { level: "warning".into(), text: NOTE.into() });
     });
+    let mut rt = Box::new(rune::Runtime::new(s, crate::view, (1800.0, 1000.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    rt
+    }
+    let rt = mount();
     assert!(has_key(&rt, "busy-free-offer"), "the middle's live turn does own a switch offer");
     let inside = in_panel(&rt);
     assert!(inside.iter().any(|e| e.text.as_deref() == Some(NOTE)), "the other conversation's recorded notice is drawn");

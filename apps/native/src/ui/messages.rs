@@ -3564,6 +3564,51 @@ pub(crate) fn said_mid_turn(said: &str, from: &str, app: Option<&str>, s: &State
 pub(crate) fn said_mid_turn_mark(from: &str, app: Option<&str>) -> String {
     let whose = if from == "app" { format!("From {} · ", app.unwrap_or("an app")) } else { String::new() };
     format!("{whose}Sent while it was working · it read this at its next step")
+
+    #[inline(never)]
+    fn job253_group_history_window() -> Box<rune::Runtime<State>> {
+        let mut s=composition_state(None,false);
+        let pane=s.ledger.as_mut().unwrap();
+        pane.snapshot.turn_metas[0].created_at="2026-09-16T10:00:00.000Z".into();
+        pane.snapshot.turn_metas.push(ledger::Metadata {mission_id:"m_next".into(),
+            created_at:"2026-09-16T12:00:00.000Z".into(),..Default::default()});
+        pane.snapshot.tip="m_next".into();
+        for (id,name,words) in [("grp_old","Old project","Old instructions fixture."),("grp_new","New project","New instructions fixture.")] {
+            s.org.groups.push(org::Group::new(id.into(),name.into(),
+                "2026-09-16T08:00:00.000Z".into(),words.into(),None));
+        }
+        s.org.left.insert("m_1".into(),vec![org::LeftMembership {
+            group_id:"grp_old".into(),name:"Old project".into(),instructions:"Old instructions fixture.".into(),
+            at:Some("2026-09-16T09:00:00.000Z".into()),until:"2026-09-16T11:00:00.000Z".into(),
+        }]);
+        s.org.members.insert("m_1".into(),org::GroupMembership {
+            group_id:"grp_new".into(),at:Some("2026-09-16T11:00:00.000Z".into()),
+        });
+        Box::new(rune::Runtime::new(s,|s,_|message_column(&[ledger::Item::User("First turn".into()),ledger::Item::User("Next turn".into())],"Codec",&Palette::new(true),s),
+            (800.0,1400.0),rune::Env::new(true,1.0)))
+    }
+
+    #[test]
+    fn job253_a_historical_project_note_does_not_open_the_new_projects_settings() {
+        let mut rt=job253_group_history_window();
+        rt.frame(0.0);
+        let click=|rt:&mut rune::Runtime<State>,key:&str| {
+            let (x,y)=rt.find(key).expect(key);
+            rt.pointer_down(x,y);rt.pointer_up(x,y);
+            rt.frame(0.05);rt.settle_all();rt.frame(0.05);
+        };
+        click(&mut rt,"group-join-toggle-0");
+        assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Old instructions fixture.")),
+            "the expanded note is the one about the old project");
+        // Electron's historical note has only a static instruction here.
+        // An actual shortcut is also fine if it opens THAT old project's
+        // settings, not whichever unrelated project currently owns us.
+        if rt.find("group-join-edit-0").is_some() {
+            click(&mut rt,"group-join-edit-0");
+        }
+        assert!(!rt.state.group_settings.open || rt.state.group_settings.group_id=="grp_old",
+            "the old project's note opened settings for {}",rt.state.group_settings.group_id);
+    }
 }
 
 #[cfg(test)]

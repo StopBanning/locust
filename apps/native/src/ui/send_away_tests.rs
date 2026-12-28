@@ -275,7 +275,8 @@ fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
 const REFUSED_SEND_CASE_PROGRAM: &str = "Electron main c29efbfd1, a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts";
 const REFUSED_FILES: &[&str] = &["notes.md"];
 
-fn refusal_fixture() -> Runtime<State> {
+#[inline(never)]
+fn refusal_fixture_state() -> State {
     let mut s = State::default();
     ledger_transcript_scene(&mut s);
     seed_picture_agents(&mut s);
@@ -284,7 +285,18 @@ fn refusal_fixture() -> Runtime<State> {
     pages::show(&mut s, pages::Page::Conversation);
     sync_draft_key(&mut s);
     assert_eq!(conversation_draft_key(&s).as_deref(), Some(ORIGINAL), "{REFUSED_SEND_CASE_PROGRAM}");
-    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    s
+}
+
+fn refusal_fixture() -> Runtime<State> {
+    let mut rt = Runtime::new(refusal_fixture_state(), view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+#[inline(never)]
+fn boxed_refusal_fixture() -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::new(refusal_fixture_state(), view, (1215.0, 800.0), Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
 }
@@ -2427,7 +2439,7 @@ fn job250_history_walks_real_attempted_messages_and_editing_leaves_the_walk() {
 // Job253: a note on a diff is itself a message (Composer.tsx:1239).
 #[test]
 fn job253_a_notes_only_message_is_sent_by_the_real_button() {
-    let mut rt = Box::new(refusal_fixture());
+    let mut rt = boxed_refusal_fixture();
     rt.state.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
         key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
         kind: '+', code: "fn example() {}".into(), text: "Keep this note".into()
@@ -2436,8 +2448,11 @@ fn job253_a_notes_only_message_is_sent_by_the_real_button() {
     rt.state.route_can_run = true;
     rt.state.draft.clear();
     let (sent, seen) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = std::sync::Mutex::new(held);
     rt.state.test_send = Some(Arc::new(move |_, prompt| {
         sent.send(prompt).unwrap();
+        held.lock().unwrap().recv_timeout(HOLD).unwrap();
         Err(REFUSAL.into())
     }));
     rt.frame(0.05);
@@ -2446,6 +2461,7 @@ fn job253_a_notes_only_message_is_sent_by_the_real_button() {
     press(&mut rt, "send");
     assert!(rt.state.flight.is_some(), "the enabled Send must actually start the notes-only packet");
     assert!(seen.recv_timeout(ARRIVES).unwrap().contains("Keep this note"));
+    release.send(()).unwrap();
 }
 
 // A note-only follow-up is neither an accidental Stop nor a blank queued row.
@@ -2470,4 +2486,51 @@ fn job254_notes_only_follow_up_waits_on_its_starting_row() {
     assert!(rt.state.stop_when_named.is_none(), "queueing notes never presses Stop");
     answer(&mut rt, &second, &landed, started("second-start"));
     answer(&mut rt, &first, &landed, started("first-start"));
+}
+
+// Job253: the complete unsent packet, not just its typed words, comes back from a definite refusal.
+#[test]
+fn job253_refused_send_keeps_the_point_and_diff_note() {
+    let mut rt = boxed_refusal_fixture();
+    let point = locust_core::browser_point::read_browser_point(&serde_json::json!({
+        "selector": "button#save", "html": "<button id=\"save\">Save</button>", "htmlLength": 31,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600},
+        "styles": {}
+    }), "http://127.0.0.1:9786/").expect("made-up picker answer").point;
+    rt.update(move |s, _| page_points_ui::take_answer(s, locust_core::browser_point::PointAnswer::Picked { point, png: None }));
+    rt.frame(0.05);
+    press(&mut rt, "point-1/note");
+    rt.paste("Explain this button");
+    rt.frame(0.05);
+    assert_eq!(rt.state.page_points.notes["point-1"].text, "Explain this button", "the actual point editor holds the typed note");
+    rt.state.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "Keep this note".into()
+    }];
+    rt.state.draft.replace_text(WORDS);
+    rt.state.selected_ready = true;
+    rt.state.route_can_run = true;
+    let (sent, seen) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    rt.state.test_send = Some(Arc::new(move |_, prompt| {
+        sent.send(prompt).unwrap();
+        held.lock().unwrap().recv_timeout(HOLD).unwrap();
+        Err(REFUSAL.into())
+    }));
+    let (land, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
+    rt.frame(0.05);
+    press(&mut rt, "send");
+    let prompt = seen.recv_timeout(ARRIVES).unwrap();
+    assert!(prompt.contains("Explain this button") && prompt.contains("Keep this note"), "{prompt}");
+    release.send(()).unwrap();
+    landed.recv_timeout(ARRIVES).unwrap();
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.frame(0.05);
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(
+        (rt.state.page_points.notes.get("point-1").map(|p| p.text.as_str()), rt.state.diff_notes.waiting.first().map(|n|n.text.as_str())),
+        (Some("Explain this button"), Some("Keep this note")),
+        "a definite refusal must return the whole message, including the page point and diff note");
 }
