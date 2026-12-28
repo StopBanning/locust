@@ -133,9 +133,9 @@ fn a_disabled_starter_does_not_answer_the_pointer() {
 }
 
 #[test]
-fn while_a_run_is_going_the_line_says_connect_a_runtime_and_the_starters_wait() {
+fn while_a_run_is_going_the_line_names_the_running_turn_and_the_starters_wait() {
     // IdleTeammate.tsx:185-191 with App.tsx:9966 `canStart={busyRun === undefined}`: not able to start, and nothing
-    // blocking, says "Connect a runtime to start a mission."
+    // blocking, misleadingly says "Connect a runtime to start a mission." Native now says why the starters wait.
     assert!(IDLE_TSX.contains("'Connect a runtime to start a mission.'"));
     assert!(APP_TSX.contains("canStart={busyRun === undefined}"));
     let l = Look::new(true);
@@ -143,7 +143,7 @@ fn while_a_run_is_going_the_line_says_connect_a_runtime_and_the_starters_wait() 
     s.teammates[0].busy = true;
     let rt = draw(s);
     let hint = info(&rt, "idle-hint");
-    assert_eq!(hint.text.as_deref(), Some("Connect a runtime to start a mission."));
+    assert_eq!(hint.text.as_deref(), Some("A turn is already running."));
     assert!(same(hint.text_color.unwrap(), l.c(token(decl(".lc-footnote", "color")))), "muted, not red");
     assert!((info(&rt, "idle-starter-0").opacity - 0.5).abs() < 0.01, "the starters wait");
     // Able to start: the invitation.
