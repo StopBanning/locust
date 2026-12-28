@@ -33,6 +33,17 @@ impl Drop for Temp {
     }
 }
 
+// The local bare-repository argument is not a network URL. Git for
+// Windows expects an ordinary drive path here, not the canonical NT
+// namespace spelling which can be read as a remote hostname.
+fn local_remote(path: &Path) -> String {
+    let name = crate::child_paths::text(path).expect("ordinary local fixture path");
+    #[cfg(windows)]
+    { name.replace('\\', "/") }
+    #[cfg(not(windows))]
+    { name }
+}
+
 fn sh(args: &[&str], cwd: &Path) -> String {
     let out = Command::new("git").args(args).current_dir(cwd).output().expect("git runs");
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -46,6 +57,7 @@ fn repository() -> Temp {
     sh(&["config", "user.email", "you@example.test"], &folder.0);
     sh(&["config", "user.name", "You"], &folder.0);
     sh(&["config", "commit.gpgsign", "false"], &folder.0);
+    sh(&["config", "core.autocrlf", "false"], &folder.0);
     fs::write(folder.0.join("cart.py"), "x = 0\n").expect("write");
     sh(&["add", "."], &folder.0);
     sh(&["commit", "-q", "-m", "first"], &folder.0);
@@ -154,7 +166,7 @@ fn a_checkout_hook_that_fails_after_the_switch_leaves_the_person_on_their_branch
     let bare = Temp::new("remote");
     sh(&["init", "-q", "--bare", "-b", "main"], &bare.0);
     sh(&["remote", "add", "origin", "https://github.com/someone/pebble.git"], &folder.0);
-    sh(&["remote", "set-url", "--push", "origin", &bare.0.to_string_lossy()], &folder.0);
+    sh(&["remote", "set-url", "--push", "origin", &local_remote(&bare.0)], &folder.0);
     sh(&["push", "-q", "-u", "origin", "main"], &folder.0);
     sh(&["remote", "set-head", "origin", "main"], &folder.0);
     hook(&folder.0, "post-checkout", "#!/bin/sh\nexit 1\n");
@@ -338,4 +350,42 @@ fn job250_private_path_case_alias_is_never_staged(){
     assert!(sh(&["diff","--cached","--name-only"],root).is_empty());
     assert_eq!(fs::read_to_string(root.join(".LOCUST/fixture.txt")).unwrap(),"private fixture");
     assert!(pathspec_bytes(&shown(&[".LOCUST/fixture.txt"]),100,false).is_err());
+}
+
+#[test]
+fn job251_repository_top_identity_accepts_only_the_same_existing_folder() {
+    let folder = repository();
+    let root = &folder.0;
+    let nested = root.join("subfolder");
+    fs::create_dir(&nested).unwrap();
+    let reported = crate::child_paths::ordinary(root).unwrap();
+    assert!(same_existing_top(root, &reported));
+    assert!(!same_existing_top(&nested, &reported));
+    assert!(!same_existing_top(root, &nested));
+    assert!(!same_existing_top(root, &root.join("missing")));
+    assert!(!same_existing_top(root, Path::new("")));
+    assert!(!same_existing_top(root, Path::new(".")));
+    // Even a relative spelling that resolves to the very same folder is
+    // not an admissible Git top-level receipt.
+    assert!(!same_existing_top(&std::env::current_dir().unwrap(), Path::new(".")));
+}
+
+#[cfg(windows)]
+#[test]
+fn job251_windows_git_top_ordinary_spelling_keeps_the_real_commit_scope() {
+    let folder = repository();
+    let root = &folder.0;
+    assert!(root.to_string_lossy().starts_with(r"\\?\"));
+    let ordinary = sh(&["rev-parse", "--show-toplevel"], root);
+    assert!(!ordinary.trim().starts_with(r"\\?\"));
+    assert_eq!(Path::new(ordinary.trim()).canonicalize().unwrap(), *root);
+    fs::write(root.join("cart.py"), "x = 2\n").unwrap();
+    let (c, _) = commits(false);
+    let shown = ["cart.py".to_owned()];
+    assert!(matches!(c.changes(root), FolderChanges::Changes { files, .. } if files.iter().map(|f|f.path.as_str()).eq(["cart.py"])));
+    let nested = root.join("subfolder");
+    fs::create_dir(&nested).unwrap();
+    assert_eq!(c.changes(&nested), FolderChanges::None(Nothing::NotARepository));
+    assert!(matches!(c.commit(root, "Change x", Then::Commit, Some(&shown), None), CommitResult::Done { .. }));
+    assert_eq!(sh(&["show", "--format=", "--name-only", "HEAD"], root).trim(), "cart.py");
 }

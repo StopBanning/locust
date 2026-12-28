@@ -3,7 +3,7 @@
 
 use super::*;
 use serde_json::Value;
-use std::process::Command;
+use std::{io::Write,process::{Command,Stdio}};
 
 /// What node says to `script`. These tests run the pages' own scripts, so without node they have checked nothing: they
 /// fail, and say what is missing.
@@ -12,13 +12,19 @@ fn node(script: &str) -> std::process::Output {
 }
 
 fn node_with(script: &str, environment: &[(&str, &str)]) -> std::process::Output {
-    let out = match Command::new("node").arg("-e").arg(script).envs(environment.iter().copied()).output() {
-        Ok(out) => out,
+    // A generated page can exceed Windows' CreateProcess command-line
+    // limit. Run exactly the same JavaScript over stdin, not a shell or a
+    // truncated command argument.
+    let mut child = match Command::new("node").arg("-").envs(environment.iter().copied())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             panic!("node is not on this computer's PATH, and the phone page's scripts are checked by running them with it")
         }
         Err(e) => panic!("node failed: {e}"),
     };
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let out=child.wait_with_output().unwrap();
     assert!(out.status.success(), "node exited with {:?}: {}", out.status.code(), String::from_utf8_lossy(&out.stderr));
     out
 }
@@ -188,15 +194,28 @@ fn names_a_computers_browser_by_its_name_and_system_as_settings_lists_it() {
 /// What the page's own clock says at each of `times` (UTC), on a phone set to `language` in New York at 5 AM on 22
 /// November. The language and the time zone are given to node alone, never to this process, and node says which it took.
 fn phone_clock_says(language: &str, times: &[&str]) -> Vec<String> {
+    // Node's Windows default locale follows the system rather than LC_ALL.
+    // The browser fixture supplies its chosen default locale to the same
+    // Date formatting API, and requires the page to ask for that default.
+    let native_locale=if cfg!(windows) { serde_json::to_string(language).unwrap() } else { "null".into() };
     let script = format!(
         r#"
 const Real = Date;
-class Now extends Real {{ constructor(...at) {{ super(...(at.length ? at : ['2026-11-22T10:00:00Z'])); }} }}
+const browserLocale = {native_locale};
+function browserLocales(locales) {{
+  if (!Array.isArray(locales) || locales.length !== 0) throw new Error('the phone must use the browser default locale');
+  return browserLocale === null ? locales : [browserLocale];
+}}
+class Now extends Real {{
+  constructor(...at) {{ super(...(at.length ? at : ['2026-11-22T10:00:00Z'])); }}
+  toLocaleTimeString(locales, options) {{ return super.toLocaleTimeString(browserLocales(locales), options); }}
+  toLocaleDateString(locales, options) {{ return super.toLocaleDateString(browserLocales(locales), options); }}
+}}
 const clock = (function (Date) {{
 {}
   return clock;
 }})(Now);
-const set = Intl.DateTimeFormat().resolvedOptions();
+const set = Intl.DateTimeFormat(browserLocale === null ? undefined : [browserLocale]).resolvedOptions();
 process.stdout.write(JSON.stringify([set.locale, set.timeZone, ...{}.map((at) => clock(at))]));
 "#,
         phone_clock_script(),

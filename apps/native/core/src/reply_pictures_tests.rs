@@ -9,8 +9,8 @@ fn a_link_names_the_path_of_a_local_picture_and_nothing_else() {
     assert_eq!(local_image_path(PNG).as_deref(), Some("/Users/locust/work/locust-wt/style-anything-logos/experiments/retro-logos/rounds/lineup-2.png"));
     assert_eq!(local_image_path("file://localhost/tmp/My%20Shot.PNG").as_deref(), Some("/tmp/My Shot.PNG"));
     assert_eq!(local_image_path("file:///C:/work/shot.jpg").as_deref(), Some("C:/work/shot.jpg"));
-    // The drive's backslash form too: a `\` left raw is read as `/` by the URL parser, so `%5C` is the one that reaches
-    // the drive pattern, as `/C:\work\shot.jpg` (dot 139's break: `[\\/]` narrowed to `[/]` was caught by nothing).
+    // Both drive spellings survive decoding unchanged (Electron local-image-link.ts:35–43).
+    // Narrowing the drive pattern to only slash would leave a leading slash on the backslash spelling.
     assert_eq!(local_image_path("file:///C:%5Cwork%5Cshot.jpg").as_deref(), Some("C:\\work\\shot.jpg"));
     assert_eq!(local_image_path("rounds/round-4.png").as_deref(), Some("rounds/round-4.png"));
     assert_eq!(local_image_path("/abs/round-5.webp").as_deref(), Some("/abs/round-5.webp"));
@@ -76,4 +76,26 @@ fn reading_a_replys_picture_links_hands_out_no_regex() {
     assert_eq!(crate::invariants::regexes_handed_out(), before, "no regex handed out for a reply's picture links");
     assert_eq!(links.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(), ["/tmp/o38-shot.png"], "code, fences and drawn images are not links");
     assert_eq!(links.len(), again.len());
+}
+
+
+#[test]
+fn job251_local_file_picture_urls_are_platform_independent_but_never_name_a_share_or_control(){
+    for (href,path) in [
+        ("file:///C:/made%20up/%E2%98%83.png","C:/made up/☃.png"),
+        ("FILE://LOCALHOST/C:/made-up/plus+sign.png","C:/made-up/plus+sign.png"),
+        ("file:///C:%5Cmade-up%5C%25shot.png",r"C:\made-up\%shot.png"),
+        ("file:///made-up/a.png","/made-up/a.png"),
+    ]{assert_eq!(local_image_path(href).as_deref(),Some(path),"{href}");}
+    for refused in [
+        "file://server/share/shot.png","file://user@localhost/shot.png","file://localhost:9/shot.png",
+        "file:///C:/made-up/shot.png#x","file:///C:/made-up/shot.png?x",
+        "file:///C:/made-up/no.txt?pretend.png","file:///C:/made-up/no.txt#pretend.png",
+        "file:///%2Fserver/share/shot.png","file:///%5Cserver/share/shot.png",
+        "file:///%5C%5Cserver/share/shot.png","file:///C:/made-up/%00shot.png",
+        "file:///C:/made-up/%7Fshot.png","file:///C:/made-up/%FFshot.png",
+        "file:///C:/made-up/%E2%98.png","file:///C:/made-up/%G0shot.png",
+        "file:///C:/made-up/%2shot.png","file:/C:/made-up/shot.png",
+        "https://localhost/shot.png","C:/made-up/shot.svg",
+    ]{assert_eq!(local_image_path(refused),None,"{refused}");}
 }

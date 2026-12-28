@@ -288,12 +288,12 @@ fn says_it_could_not_run_rather_than_throwing() {
 #[test]
 fn runs_it_in_the_folder_through_the_shell_and_reports_its_exit_and_output() {
     let dir = TempDir::new("edit-check");
-    let passed = run_check_command("pwd", &dir.0, 10_000);
+    let passed = run_check_command(if cfg!(windows) { "cd" } else { "pwd" }, &dir.0, 10_000);
     assert_eq!(passed.exit_code, Some(0));
     let folder_name = dir.0.file_name().unwrap().to_string_lossy().to_lowercase();
     assert!(passed.output.to_lowercase().contains(&folder_name));
     // Through the shell: a redirect and an exit are the shell's own.
-    let failed = run_check_command("echo BAD >&2; exit 3", &dir.0, 10_000);
+    let failed = run_check_command(if cfg!(windows) { "echo BAD 1>&2 & exit /b 3" } else { "echo BAD >&2; exit 3" }, &dir.0, 10_000);
     assert_eq!(failed.exit_code, Some(3));
     assert!(failed.output.contains("BAD"));
     assert!(!failed.timed_out);

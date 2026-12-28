@@ -169,7 +169,13 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             s.turn_undo.undoing = false;
             match answer {
                 Ok(receipt) => heard(s, &run, &receipt),
-                Err(why) => s.turn_undo.refusal = Some((folder, run, why)),
+                Err(why) => {
+                    #[cfg(windows)]
+                    if current.as_ref().is_some_and(|scope|scope.folder==folder&&scope.turns.contains(&run)){
+                        s.turn_undo.retries.insert(run.clone(),ReadRetry{tries:0,due:Some(now)});
+                    }
+                    s.turn_undo.refusal=Some((folder,run,why));
+                },
             }
             changed = true;
         }
@@ -236,6 +242,23 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
             text(why.clone()).key(format!("{scope}/undo")).role("status").font(words_style())
                 .color(l.c("text-muted")).w_full().wrap()
         ),
+        UndoState::Resume { path } => {
+            let working=s.turn_undo.undoing||s.undo_job.is_pending();
+            let run=mission.to_owned();
+            let folder=folder(s);
+            let refusal=s.turn_undo.refusal.as_ref().filter(|(asked_folder,id,_)|id==mission&&folder.as_ref()==Some(asked_folder));
+            let mut card=col().w_full().gap(l.t.px("space-2")).key(format!("{scope}/undo")).role("group")
+                .label("Finish interrupted Undo")
+                .child(text(format!("Undo was interrupted while putting back {path}. Finish this file only?")).font(words_style()).color(l.c("text-secondary")).w_full().wrap())
+                .child(button(if working{"Undoing…"}else{"Finish Undo"},Kind::Go,working,p)
+                    .key(format!("{scope}/undo-resume")).on_press(move|s:&mut State|{
+                        if let Some(folder)=folder.clone(){undo(s,folder,run.clone());}
+                    }));
+            if let Some((_,_,why))=refusal{
+                card=card.child(text(format!("Undo could not finish: {why}")).role("alert").color(p.text).w_full().wrap());
+            }
+            Some(card)
+        }
         UndoState::Undone { restored, left_alone } => {
             let said = match restored.len() {
                 0 => "Nothing was put back.".to_owned(),

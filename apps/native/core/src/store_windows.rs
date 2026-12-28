@@ -268,7 +268,13 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
     let id=checked_kind(&file,true)?;
     if forbidden.contains(&id){return Err(refused());}
     let mut chain=Chain{held:vec![(file,id)],reserved:reserved.to_vec()};
-    for name in &names{
+    for name in &names{descend(&mut chain,name,create,true,forbidden)?;}
+    chain.verify()?;
+    Ok(chain)
+}
+// Shared held one-component walk. Profile creation retains its private
+// DACL; working-folder creation explicitly inherits the ordinary parent.
+fn descend(chain:&mut Chain,name:&OsStr,create:bool,private:bool,forbidden:&[Identity])->io::Result<()>{
         chain.verify()?;
         let parent=chain.held.last().ok_or_else(refused)?.1;
         chain.check_leaf(name)?;
@@ -279,7 +285,7 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
         let file=match opened{
             Ok(file)=>file,
             Err(e) if create && e.kind()==io::ErrorKind::NotFound=>{
-                match open_relative(Some(chain.top()),name,access,SHARE_READ|SHARE_WRITE,FILE_CREATE,DIRECTORY,true){
+                match open_relative(Some(chain.top()),name,access,SHARE_READ|SHARE_WRITE,FILE_CREATE,DIRECTORY,private){
                     Ok(file)=>file,
                     Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>open_relative(Some(chain.top()),name,access,SHARE_READ|SHARE_WRITE,FILE_OPEN,OPEN_REPARSE,false)?,
                     Err(e)=>return Err(e),
@@ -288,7 +294,7 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
             Err(e)=>return Err(e),
         };
         let found=checked_kind(&file,true)?;
-        if found.volume!=id.volume||forbidden.contains(&found){return Err(refused());}
+        if found.volume!=chain.held[0].1.volume||forbidden.contains(&found){return Err(refused());}
         // If a formerly absent common ancestor is now present, follow
         // the still-reserved suffix by the opened identities, not spelling.
         // The terminal match is refused before any child can be created there.
@@ -307,9 +313,7 @@ fn walk(path:&Path,create:bool,forbidden:&[Identity],reserved:&[Reservation])->i
         }
         chain.reserved.extend(advanced);
         chain.held.push((file,found));
-    }
-    chain.verify()?;
-    Ok(chain)
+    Ok(())
 }
 // Read-only filesystem primitives for a page's separately authorized
 // folder. This is not Store's profile authority: it never takes a Store,
@@ -344,6 +348,30 @@ pub(crate) fn open_preview_beneath(root: &File, path: &Path) -> io::Result<File>
         held = file;
     }
     Ok(held)
+}
+
+/// A checked local profile owner already holds this root. Open or create
+/// only its one lease leaf by handle, without following a reparse point,
+/// allowing another holder to contend but never delete/replace the file.
+pub(crate) fn open_owner_lease_at(root:&File,name:&str)->io::Result<File>{
+    if !valid_leaf(OsStr::new(name)){return Err(refused());}
+    let owner=checked_kind(root,true)?;
+    let open=||open_relative(Some(root),OsStr::new(name),READ_ATTR|READ_DATA|WRITE_DATA,
+        SHARE_READ|SHARE_WRITE,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false);
+    let file=match open(){
+        Ok(file)=>file,
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>{
+            match open_relative(Some(root),OsStr::new(name),READ_ATTR|READ_DATA|WRITE_DATA,
+                SHARE_READ|SHARE_WRITE,FILE_CREATE,NON_DIRECTORY|OPEN_REPARSE,true){
+                Ok(file)=>file,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>open()?,Err(e)=>return Err(e),
+            }
+        }
+        Err(e)=>return Err(e),
+    };
+    if checked_kind(&file,false)?.volume!=owner.volume{return Err(refused());}
+    let actual=final_name(&file)?;
+    if actual.file_name().and_then(OsStr::to_str).and_then(|leaf|ordinal_same(name,leaf))!=Some(true){return Err(refused());}
+    Ok(file)
 }
 
 pub(crate) fn preview_root_matches(path: &Path, root: &File) -> bool {
@@ -526,7 +554,6 @@ pub(crate) struct WorkspaceUndo {
     root:PathBuf,
     chain:Chain,
     forbidden:Vec<Identity>,
-    reserved:Vec<Reservation>,
     protected:Vec<Chain>,
 }
 
@@ -540,6 +567,16 @@ impl std::fmt::Display for WorkspaceUndoUncertain{
 impl std::error::Error for WorkspaceUndoUncertain{}
 fn undo_uncertain()->io::Error{io::Error::other(WorkspaceUndoUncertain)}
 
+/// Only a checked, definite mismatch may close an interrupted file as
+/// left alone. A sharing/read error says nothing about its current bytes.
+#[derive(Debug)]
+pub(crate) struct WorkspaceUndoResumeRefused(&'static str);
+impl std::fmt::Display for WorkspaceUndoResumeRefused{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(self.0)}
+}
+impl std::error::Error for WorkspaceUndoResumeRefused{}
+
+
 impl WorkspaceUndo {
     pub(crate) fn open(store:&Store,workspace:&Path)->io::Result<Self>{
         // Keep protected app data out even when the selected workspace is
@@ -551,34 +588,66 @@ impl WorkspaceUndo {
         protected.push(profile);
         let chain=walk(workspace,false,&forbidden,&reserved)?;
         let root=final_name(chain.top())?;
-        Ok(Self{root,chain,forbidden,reserved,protected})
+        Ok(Self{root,chain,forbidden,protected})
     }
     pub(crate) fn root(&self)->&Path{&self.root}
-    fn parent(&self,relative:&str)->io::Result<(Chain,OsString)>{
+    fn parent(&self,relative:&str,create_absent:bool)->io::Result<(Chain,OsString)>{
         let path=Path::new(relative);
         if relative.is_empty()||path.components().any(|c|!matches!(c,Component::Normal(n) if valid_leaf(n))){
             return Err(io::Error::other("outside this folder"));
         }
         self.chain.verify()?;
         for p in &self.protected{p.verify()?;}
-        let full=self.root.join(path);
-        let leaf=full.file_name().ok_or_else(refused)?.to_os_string();
-        let chain=walk(full.parent().ok_or_else(refused)?,false,&self.forbidden,&self.reserved)?;
-        let depth=self.chain.held.len()-1;
-        if chain.held.get(depth).map(|(_,id)|*id)!=Some(self.chain.held[depth].1){return Err(refused());}
+        let leaf=path.file_name().ok_or_else(refused)?.to_os_string();
+        // Start below the exact already held workspace, not from a drive
+        // pathname that might require creating or following a new ancestor
+        // before its identity has been checked.
+        let mut chain=Chain{
+            held:self.chain.held.iter().map(|(file,id)|Ok((file.try_clone()?,*id))).collect::<io::Result<Vec<_>>>()?,
+            reserved:self.chain.reserved.clone(),
+        };
+        for part in path.parent().ok_or_else(refused)?.components(){
+            let Component::Normal(name)=part else{return Err(refused());};
+            descend(&mut chain,name,create_absent,false,&self.forbidden)?;
+        }
         chain.check_leaf(&leaf)?;
         Ok((chain,leaf))
     }
 
+    pub(crate) fn read(&self,relative:&str)->io::Result<Option<Vec<u8>>>{
+        use std::io::Read;
+        let (chain,name)=match self.parent(relative,false){
+            Ok(found)=>found,
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(e),
+        };
+        let mut file=match open_relative(Some(chain.top()),&name,READ_ATTR|READ_DATA|READ_CONTROL,
+            SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false){
+            Ok(file)=>file,
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(e),
+        };
+        let id=checked_kind(&file,false)?;
+        if id.volume!=chain.held[0].1.volume{return Err(refused());}
+        let actual=final_name(&file)?;
+        if ordinal_same(actual.file_name().and_then(OsStr::to_str).ok_or_else(refused)?,name.to_str().ok_or_else(refused)?)!=Some(true){return Err(refused());}
+        let mut bytes=Vec::new();
+        (&mut file).take(crate::checkpoints::MAX_FILE+1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64>crate::checkpoints::MAX_FILE{return Err(io::Error::other("file too large"));}
+        Ok(Some(bytes))
+    }
+
     /// Missing destinations use an exclusive, synced ordinary sibling and
     /// a handle-relative NO-REPLACE publication. Deletion is by the exact
-    /// unchanged held file. An existing edited destination cannot safely
-    /// be replaced by ordinary rename on Windows: dropping its held handle
-    /// to permit replacement would lose compare-and-swap authority.
-    pub(crate) fn restore(&self,relative:&str,expected:Option<&String>,content:Option<&[u8]>)->io::Result<()>{
-        use std::io::{Read,Write};
-        let (chain,name)=self.parent(relative)?;
-        let current=match open_relative(Some(chain.top()),&name,READ_ATTR|READ_DATA|READ_CONTROL|DELETE,
+    /// unchanged held file. For an existing edited file, preserve that
+    /// exact handle and journal the in-place overwrite before touching bytes.
+    pub(crate) fn restore(&self,relative:&str,expected:Option<&String>,content:Option<&[u8]>,
+        resume:Option<(Identity,&[u8])>,before_write:impl FnOnce(Identity)->io::Result<()>)->io::Result<()>{
+        use std::io::{Read,Write,Seek,SeekFrom};
+        let create_absent=expected.is_none() && content.is_some() && resume.is_none();
+        let (chain,name)=self.parent(relative,create_absent)?;
+        let access=READ_ATTR|READ_DATA|READ_CONTROL|if content.is_some(){WRITE_DATA}else{DELETE};
+        let current=match open_relative(Some(chain.top()),&name,access,
             SHARE_READ,FILE_OPEN,NON_DIRECTORY|OPEN_REPARSE,false){
             Ok(mut file)=>{
                 let id=checked_kind(&file,false)?;
@@ -588,19 +657,24 @@ impl WorkspaceUndo {
                 let mut bytes=Vec::new();
                 (&mut file).take(crate::checkpoints::MAX_FILE+1).read_to_end(&mut bytes)?;
                 if bytes.len() as u64>crate::checkpoints::MAX_FILE{return Err(io::Error::other("file too large"));}
-                if expected!=Some(&crate::checkpoints::hash(&bytes)){return Err(io::Error::other("changed since the turn"));}
+                if let Some((recorded,old))=resume{
+                    let wanted=content.ok_or_else(refused)?;
+                    if id!=recorded || !crate::store_windows_rules::possible_interrupted_overwrite(&bytes,old,wanted){
+                        return Err(io::Error::other(WorkspaceUndoResumeRefused("changed since Undo was interrupted")));
+                    }
+                }else if expected!=Some(&crate::checkpoints::hash(&bytes)){
+                    return Err(io::Error::other("changed since the turn"));
+                }
                 Some((file,id))
             }
             Err(e) if e.kind()==io::ErrorKind::NotFound=>{
+                if resume.is_some(){return Err(io::Error::other(WorkspaceUndoResumeRefused("removed since the turn")));}
                 if expected.is_some(){return Err(io::Error::other("removed since the turn"));}
                 None
             }
             Err(e)=>return Err(e),
         };
-        if let Some((file,id))=current{
-            if content.is_some(){
-                return Err(io::Error::other("Safe Undo cannot replace an existing file on Windows."));
-            }
+        if let Some((mut file,id))=current{
             // A checked parent does not alone establish the identity of a
             // leaf. Recheck the named file while still denying ordinary
             // write/delete opens, and remove by the original file handle.
@@ -609,6 +683,38 @@ impl WorkspaceUndo {
                 FILE_OPEN,OPEN_REPARSE,false)?;
             if checked_kind(&named,false)?!=id{return Err(refused());}
             drop(named);
+            if let Some(wanted)=content{
+                before_write(id)?;
+                #[cfg(test)]
+                crate::checkpoints::pause_undo_write("job251-undo-journal");
+                // The previous comparison and this write use the same held
+                // file. Seek to offset zero; truncating first would expose
+                // arbitrary missing bytes, so cut only AFTER writing.
+                let write=(||->io::Result<()>{
+                    file.seek(SeekFrom::Start(0))?;
+                    #[cfg(test)]
+                    {
+                        let half=(wanted.len()+1)/2;
+                        file.write_all(&wanted[..half])?;
+                        crate::checkpoints::pause_undo_write("job251-undo-mid-write");
+                        file.write_all(&wanted[half..])?;
+                    }
+                    #[cfg(not(test))]
+                    file.write_all(wanted)?;
+                    file.set_len(wanted.len() as u64)?;
+                    file.sync_all()?;
+                    Ok(())
+                })();
+                if write.is_err(){return Err(undo_uncertain());}
+                // The source handle is still held. The directory name
+                // must identify the same object before confirming.
+                let named=open_relative(Some(chain.top()),&name,READ_ATTR,SHARE_READ|SHARE_WRITE|SHARE_DELETE,
+                    FILE_OPEN,OPEN_REPARSE,false);
+                return match named.and_then(|named|checked_kind(&named,false)){
+                    Ok(found) if found==id=>Ok(()),
+                    _=>Err(undo_uncertain()),
+                };
+            }
             #[cfg(test)]
             BEFORE_UNDO_DELETE.with(|slot|if let Some(f)=slot.borrow_mut().take(){f();});
             let delete:u8=1;

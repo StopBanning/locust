@@ -2,6 +2,13 @@ use super::*;
 use serde_json::json;
 use std::path::Path;
 
+#[cfg(windows)]
+const ROOT: &str = "C:/Users/you";
+#[cfg(not(windows))]
+const ROOT: &str = "/Users/you";
+#[cfg(windows)]
+const HERE: &str = "C:/Users/you/now-coding";
+#[cfg(not(windows))]
 const HERE: &str = "/Users/you/now-coding";
 
 fn run(command: &str) -> Value {
@@ -21,8 +28,9 @@ fn everyday_commands_and_changes_inside_the_folder_get_allow_and_deny() {
     for command in ["npm test", "cargo build --release", "ls -la src", "git status", "git diff --stat", "touch made-allow.txt", "python3 scripts/check.py"] {
         assert!(approvable(&run(command)), "{command} is everyday");
     }
-    for (tool, file) in [("Edit", "/Users/you/now-coding/src/main.rs"), ("Write", "/Users/you/now-coding/notes.md"), ("MultiEdit", "/Users/you/now-coding/a/b.ts")] {
-        assert!(approvable(&change(tool, file)), "{tool} {file} is everyday");
+    for (tool, leaf) in [("Edit", "src/main.rs"), ("Write", "notes.md"), ("MultiEdit", "a/b.ts")] {
+        let file = format!("{HERE}/{leaf}");
+        assert!(approvable(&change(tool, &file)), "{tool} {file} is everyday");
     }
 }
 
@@ -48,19 +56,20 @@ fn risky_or_unknown_asks_get_only_open() {
     // A command too long to show whole on the bubble is never allowed from it.
     assert!(!approvable(&run(&format!("echo {}", "a".repeat(SHOWN_MAX)))));
     // Changes outside the folder, or with a way out of it.
-    assert!(!approvable(&change("Edit", "/Users/you/other/main.rs")));
-    assert!(!approvable(&change("Write", "/Users/you/now-coding/../escape.txt")));
+    assert!(!approvable(&change("Edit", &format!("{ROOT}/other/main.rs"))));
+    assert!(!approvable(&change("Write", &format!("{HERE}/../escape.txt"))));
     assert!(!approvable(&change("Write", "relative.txt")));
-    assert!(!approvable(&change("Edit", "/Users/you/now-codingX/a.rs")));
+    assert!(!approvable(&change("Edit", &format!("{HERE}X/a.rs"))));
     // Inside the folder, but a file that changes what runs, what Claude may do, or holds secrets (/buggin F5, 14 Dec).
     for file in [".git/hooks/pre-commit", ".git/config", ".claude/settings.json", ".claude/settings.local.json", ".claude/commands/x.md",
         ".env", ".env.local", ".mcp.json", ".github/workflows/ci.yml", ".vscode/tasks.json", ".husky/pre-push", "web/.env"] {
         assert!(!approvable(&change("Write", &format!("{HERE}/{file}"))), "{file} is risky");
     }
     // Control: a folder whose own path runs through one of those names is judged from inside it.
-    let inside_dot_claude = json!({ "hook_event_name": "PermissionRequest", "cwd": "/Users/you/.claude/skills/tool", "tool_name": "Write", "tool_input": { "file_path": "/Users/you/.claude/skills/tool/SKILL.md" } });
+    let own_skill = format!("{ROOT}/.claude/skills/tool");
+    let inside_dot_claude = json!({ "hook_event_name": "PermissionRequest", "cwd": own_skill, "tool_name": "Write", "tool_input": { "file_path": format!("{own_skill}/SKILL.md") } });
     assert!(approvable(&inside_dot_claude));
-    let run_there = json!({ "hook_event_name": "PermissionRequest", "cwd": "/Users/you/.claude/skills/tool", "tool_name": "Bash", "tool_input": { "command": "ls /Users/you/.claude/skills/tool/docs" } });
+    let run_there = json!({ "hook_event_name": "PermissionRequest", "cwd": own_skill, "tool_name": "Bash", "tool_input": { "command": format!("ls {own_skill}/docs") } });
     assert!(approvable(&run_there));
     // Any other tool, connectors included, is unknown and so risky.
     for tool in ["WebFetch", "mcp__github__create_issue", "Task", "SomethingNew"] {
@@ -131,4 +140,20 @@ fn only_an_ask_or_a_question_is_held_for_the_bubble() {
     assert!(!holdable(&other_tool));
     assert!(!holdable(&json!({ "hook_event_name": "Stop" })));
     let _ = Path::new(HERE);
+}
+
+// A drive spelling with forward slashes is a path too, not an arbitrary
+// command argument. Give the actual bubble its normal PermissionRequest.
+#[cfg(windows)]
+#[test]
+fn a_drive_path_outside_the_ask_folder_gets_only_open() {
+    assert!(approvable(&run(&format!("ls {HERE}/docs"))));
+    for command in [
+        "ls C:/Users/you/other/docs",
+        "ls C:docs",
+        "ls D:/docs",
+        "touch C:/Users/you/other/new.txt",
+    ] {
+        assert!(!approvable(&run(command)), "{command}");
+    }
 }

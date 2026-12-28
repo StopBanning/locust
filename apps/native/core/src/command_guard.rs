@@ -1323,24 +1323,36 @@ mod tests {
     #[test]
     fn copilot_gets_a_plugin_whose_hook_cannot_fail() {
         let root = std::env::temp_dir().join(format!("lcp-guard-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
-        let plugin = write_copilot_plugin(&root, std::path::Path::new("/Apps/locust-native")).unwrap();
+        let fixture=if cfg!(windows){r"C:\Apps\locust-native.exe"}else{"/Apps/locust-native"};
+        let plugin = write_copilot_plugin(&root, std::path::Path::new(fixture)).unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{plugin}/.claude-plugin/plugin.json")).unwrap()).unwrap();
         assert_eq!(manifest["name"], "locust-command-guard");
         let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{plugin}/hooks/hooks.json")).unwrap()).unwrap();
         assert_eq!(hooks["hooks"]["PreToolUse"][0]["matcher"], "Bash|PowerShell");
+        #[cfg(not(windows))]
         assert_eq!(hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"], format!("LOCUST_GUARD_PARENT={} \"/Apps/locust-native\" --command-guard || true", std::process::id()));
+        #[cfg(windows)]
+        assert_eq!(hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            format!("try {{ $env:LOCUST_GUARD_PARENT='{}'; & 'C:/Apps/locust-native.exe' '--command-guard' }} catch {{}}; exit 0",std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn codex_guard_names_it_elsewhere_as_claude_code_does() {
-        let exe = std::path::Path::new("/Applications/Locust.app/Contents/MacOS/Locust");
+        let exe = std::path::Path::new(if cfg!(windows){r"C:\Apps\Locust.exe"}else{"/Applications/Locust.app/Contents/MacOS/Locust"});
         let codex = codex_config(exe);
         let claude: serde_json::Value = serde_json::from_str(&claude_settings(exe)).unwrap();
+        #[cfg(not(windows))]
         assert_eq!(
             codex["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
             claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         );
+        // Claude's Git Bash and Codex's PowerShell are intentionally distinct on Windows.
+        #[cfg(windows)]
+        {
+            assert_eq!(codex["hooks"]["PreToolUse"][0]["hooks"][0]["command"],"& 'C:/Apps/Locust.exe' '--command-guard'");
+            assert_eq!(claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"],r#""C:/Apps/Locust.exe" --command-guard"#);
+        }
     }
 
     // apps/desktop/src/main/a-codex-teammate-is-guarded-too.test.ts:113
@@ -1413,13 +1425,20 @@ mod tests {
     // Locust's (command-guard.ts:32,84).
     #[test]
     fn copilot_guard_names_it_elsewhere_as_claude_code_does_and_never_fails() {
-        let exe = std::path::Path::new("/Applications/Locust.app/Contents/MacOS/Locust");
+        let exe = std::path::Path::new(if cfg!(windows){r"C:\Apps\Locust.exe"}else{"/Applications/Locust.app/Contents/MacOS/Locust"});
         let claude: serde_json::Value = serde_json::from_str(&claude_settings(exe)).unwrap();
         let copilot: serde_json::Value = serde_json::from_str(&copilot_hooks(exe)).unwrap();
+        #[cfg(not(windows))]
         assert_eq!(
             copilot["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap(),
             format!("LOCUST_GUARD_PARENT={} {} || true", std::process::id(), claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap())
         );
+        #[cfg(windows)]
+        {
+            assert_eq!(claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"],r#""C:/Apps/Locust.exe" --command-guard"#);
+            assert_eq!(copilot["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap(),
+                format!("try {{ $env:LOCUST_GUARD_PARENT='{}'; & 'C:/Apps/Locust.exe' '--command-guard' }} catch {{}}; exit 0",std::process::id()));
+        }
     }
 
     // case: is written where Copilot reads a Claude-format plugin: its manifest, and hooks/hooks.json beside it

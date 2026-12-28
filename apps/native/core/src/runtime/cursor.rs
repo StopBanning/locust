@@ -90,7 +90,7 @@ pub fn print_args(
         args.push("--approve-mcps".into());
     }
     args.push("--workspace".into());
-    args.push(workspace.to_string_lossy().into_owned());
+    args.push(crate::child_paths::text(workspace)?);
     // The run's skills, as a Cursor plugin folder (run-skills.ts `.cursor-plugin`).
     if let Some(dir) = skills {
         args.extend(["--plugin-dir".into(), dir.into()]);
@@ -389,7 +389,7 @@ impl<R: std::io::Read> std::io::Read for ProjectedOutput<R> {
 
 impl Cursor {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let mut child = super::process::spawn_runtime(command, Stdio::piped(), Stdio::piped())?;
         let stderr = super::records::KeptStderr::of(&mut child);
         // spawn configured a piped stdin; no prior take occurs.
         let mut stdin = child

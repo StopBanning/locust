@@ -1707,23 +1707,46 @@ fn a_follow_up_to_a_turn_whose_process_is_gone_is_not_refused_as_running() {
         let mut w = LedgerWriter::create_continuing(&t.store(), id, "p", "m", "x", None).unwrap();
         w.append("run.started", json!({"runtimeThreadId":"t1"}), None).unwrap();
     };
-    begin("mission_native_4194999_1");
-    let gone = prior_of("mission_native_4194999_1").unwrap();
+    let mut peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    peer.release();
+    begin(&id);
+    let gone=prior_of(&id).unwrap();
     assert!(!gone.running, "its process is gone, so the turn has ended");
     assert_eq!(gone.thread.as_deref(), Some("t1"), "and the follow-up resumes its session");
-    // A turn of a live process (launchd) with no ending is still running.
-    begin("mission_native_1_1");
-    assert!(prior_of("mission_native_1_1").unwrap().running);
+    // A real live process with no ending is still running on either system.
+    let peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    begin(&id);
+    assert!(prior_of(&id).unwrap().running);
+}
+
+#[test]
+fn job251_quit_running_ids_keep_the_newest_stamped_turn_per_flag(){
+    let pid=std::process::id();
+    let stamp=crate::process_identity::observe(pid).birth().unwrap_or(55);
+    let mut running=HashMap::new();
+    let first=Arc::new(AtomicBool::new(false));
+    let second=Arc::new(AtomicBool::new(false));
+    let older=format!("mission_native_{pid}_1_p{stamp}");
+    let newest=format!("mission_native_{pid}_3_p{stamp}");
+    let other=format!("mission_native_{pid}_2_p{stamp}");
+    running.insert(older,first.clone());
+    running.insert(newest.clone(),first.clone());
+    running.insert("not-a-turn".into(),first);
+    running.insert(other.clone(),second);
+    assert_eq!(running_turn_ids(&running),vec![other,newest]);
 }
 
 #[test]
 fn a_turn_whose_process_is_gone_is_not_running() {
     // This process, not running it: ended without its last record.
     assert!(orphaned(&format!("mission_native_{}_1", std::process::id())));
-    // A process that cannot exist.
-    assert!(orphaned("mission_native_4194999_1"));
-    // A live process (launchd).
-    assert!(!orphaned("mission_native_1_1"));
+    let mut peer=crate::process_identity::tests::HeldPeer::new();
+    let id=peer.mission();
+    assert!(!orphaned(&id),"actual live process");
+    peer.release();
+    assert!(orphaned(&id),"actual process that ended");
     // Electron's ids and odd shapes are left to the file's own state.
     assert!(!orphaned("mission_87e6bbdd-b609-4690-bf13-24c3c9fc03d7"));
     assert!(!orphaned("mission_native_x_1"));
@@ -4197,19 +4220,25 @@ fn a_reference_is_briefed_on_every_turn_of_its_conversation_and_no_other() {
     let reference = t.0.join("reference");
     fs::create_dir_all(&reference).unwrap();
     let item = crate::references::add_folder(&store, &reference).unwrap();
+    // The drive name in the model's words is ordinary; the receipt
+    // (item.path) keeps its canonical identity.
+    #[cfg(windows)]
+    let quoted = Value::from(reference.to_string_lossy().into_owned()).to_string();
+    #[cfg(not(windows))]
     let quoted = Value::from(item.path.clone()).to_string();
+    assert_eq!(PathBuf::from(&item.path).canonicalize().unwrap(), reference.canonicalize().unwrap());
     let turn = |conversation: Option<&str>, ids: Option<Vec<String>>| {
         let run = send_from(claude_job(&t, conversation, "Read the reference."), Origin { reference_ids: ids, ..Default::default() }).unwrap();
         finished(&run.conversation_id);
         let sent = sent_log(&t, "claude-sent.jsonl");
-        (run.conversation_id, sent.last().map(Value::to_string).unwrap_or_default())
+        (run.conversation_id, sent.last().and_then(Value::as_str).unwrap_or_default().to_owned())
     };
     let (first, said) = turn(None, Some(vec![item.id.clone()]));
-    assert!(said.contains("for reading, not changing") && said.contains(&quoted.replace('"', "\\\"")), "{said}");
+    assert!(said.contains("for reading, not changing") && said.contains(&quoted), "{said}");
     let (second, said) = turn(Some(&first), None);
-    assert!(said.contains(&quoted.replace('"', "\\\"")), "a later turn is briefed it too: {said}");
+    assert!(said.contains(&quoted), "a later turn is briefed it too: {said}");
     let (_, said) = turn(None, None);
-    assert!(!said.contains(&quoted.replace('"', "\\\"")), "another conversation never is: {said}");
+    assert!(!said.contains(&quoted), "another conversation never is: {said}");
     crate::references::set(&store, &first, &[]).unwrap();
     let (_, said) = turn(Some(&second), None);
     assert!(said.contains("earlier references are not attached now"), "{said}");

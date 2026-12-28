@@ -589,18 +589,41 @@ fn npms_answer_is_the_latest_tag_and_the_time_it_went_out() {
 // folder on its command line, is found in the real process table's bytes.
 #[test]
 fn the_in_use_check_finds_a_process_whose_path_has_a_non_ascii_letter() {
-    let folder = format!("{}/locust-in-use-caf\u{e9}-check", std::env::temp_dir().display());
-    let mut child = std::process::Command::new("/bin/sh").args(["-c", "sleep 15; true", &format!("{folder}/agent.js")]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    // Read here, not by the real effect, which refuses to run in a test.
-    let table = std::process::Command::new("ps").args(["-eo", "command"]).output().unwrap().stdout;
-    let found = processes_using_bytes(&folder, &table);
-    let found_loud = processes_using_bytes(&folder.to_uppercase(), &table);
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!("locust-in-use-caf\u{e9}-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let arg = folder.join("agent.js");
+    let folder = folder.to_str().unwrap();
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "sleep 15; true", arg.to_str().unwrap()]);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("python3");
+        command.args(["-c", "import sys; sys.stdin.read()", arg.to_str().unwrap()]);
+        command
+    };
+    let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    #[cfg(not(windows))]
+    let platform = "darwin";
+    #[cfg(windows)]
+    let platform = "win32";
+    // Read the real local process table using exactly the production platform
+    // probe command, not a synthetic table or a live provider effect.
+    let (program, args, _) = in_use_command_for(platform, &|n| std::env::var(n).ok(), &|p| std::path::Path::new(p).exists());
+    let table = std::process::Command::new(program).args(args).output();
     let _ = child.kill();
     let _ = child.wait();
+    let table = table.unwrap();
+    assert!(table.status.success(), "{:?}", table.stderr);
+    let table = table.stdout;
+    let found = processes_using_for(platform, folder, &table);
+    let found_loud = processes_using_for(platform, &folder.to_uppercase(), &table);
     assert!(found, "the process with {folder} on its command line is in use");
     assert!(found_loud, "case does not matter");
-    assert!(!processes_using_bytes(&format!("{folder}-nobody"), &table));
+    assert!(!processes_using_for(platform, &format!("{folder}-nobody"), &table));
 }
 
 #[test]

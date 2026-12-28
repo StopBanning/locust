@@ -68,7 +68,7 @@ pub fn exec_args(
         "--prompt-file".into(),
         PROMPT_FILE_PLACEHOLDER.into(),
         "--workspace".into(),
-        workspace.to_string_lossy().into_owned(),
+        crate::child_paths::text(workspace)?,
     ];
     if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
         args.push("--model".into());
@@ -156,7 +156,7 @@ impl Muse {
         command: &mut Command,
         prompt_file: Option<PathBuf>,
     ) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
+        let mut child = super::process::spawn_runtime(command, Stdio::null(), Stdio::piped())?;
         let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         control.watch(&child);

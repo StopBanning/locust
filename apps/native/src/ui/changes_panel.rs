@@ -1022,6 +1022,20 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
             );
             continue;
         }
+        if let Some(path)=record["undoResume"].as_str(){
+            let folder=panel.folder.clone();
+            let run=id.clone();
+            body=body.child(col().w_full().gap(6.0)
+                .child(text(format!("Undo was interrupted while putting back {path}. Finish this file only?")).color(p.muted).wrap())
+                .child(button(if s.undo_job.is_pending(){"Undoing…"}else{"Finish Undo"},p)
+                    .key(format!("changes-undo-resume-{id}"))
+                    .disabled(s.undo_job.is_pending()).on_press(move|s:&mut State|{
+                        if crate::pages::is(s,crate::pages::Page::Changes)&&s.changes.folder==folder{
+                            undo_turn(s,run.clone());
+                        }
+                    })));
+            continue;
+        }
         if record["undoUnknown"]==true{
             body=body.child(text("Undo was started but its answer was not confirmed. Check the files before asking again.")
                 .color(p.muted).wrap());

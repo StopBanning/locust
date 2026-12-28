@@ -311,9 +311,21 @@ pub(super) fn claim(store:&Store,dir:&Path,id:&str)->io::Result<()>{
     #[cfg(test)] pause_at("undo-claimed");
     Ok(())
 }
-pub(super) fn release_claim(dir:&Path,id:&str)->io::Result<()>{
+pub(super) fn release_claim(store:&Store,dir:&Path,id:&str)->io::Result<()>{
     let claims=dir.join("claims");
-    fs::remove_file(claims.join(format!("{}.json",valid_id(id)?)))?;
+    let name=format!("{}.json",valid_id(id)?);
+    #[cfg(windows)]
+    {
+        let file=crate::store_windows::open_import_source(store,&claims,&name,true)?;
+        crate::store_windows::cleanup(&file);
+        drop(file);
+        if claim_exists(store,dir,id)?{return Err(unknown());}
+    }
+    #[cfg(not(windows))]
+    {
+        let _=store;
+        fs::remove_file(claims.join(name))?;
+    }
     sync_dir(&claims)
 }
 pub(super) fn receipt(store:&Store,dir:&Path,id:&str)->io::Result<Option<Value>>{

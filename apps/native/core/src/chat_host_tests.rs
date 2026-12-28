@@ -549,6 +549,7 @@ fn a_record_names_how_a_card_was_answered_and_nothing_for_another_card() {
 // and final ledger reply are faked; the link, persisted pairing and host entry are real.
 const OWNER_STAGE: &str = "LOCUST_TEST_CHAT_OWNER_STAGE";
 const OWNER_ROOT: &str = "LOCUST_TEST_CHAT_OWNER_ROOT";
+#[cfg(unix)]
 const OWNER_TEST: &str = "chat_host::tests::the_window_and_engine_own_one_chat_link";
 
 fn process_link(root: &Path, journal: bool, app: &str) -> Arc<ChatLink> {
@@ -629,6 +630,8 @@ fn await_word(read: &std::sync::mpsc::Receiver<String>, word: &str) -> String {
     }
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn the_window_and_engine_own_one_chat_link() {
     owner_processes(OWNER_TEST, false);

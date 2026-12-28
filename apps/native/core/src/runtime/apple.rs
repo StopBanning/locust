@@ -377,7 +377,7 @@ fn err(message: impl ToString) -> io::Error {
 
 impl Apple {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let mut child = super::process::spawn_runtime(command, Stdio::piped(), Stdio::piped())?;
         let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         control.watch(&child);

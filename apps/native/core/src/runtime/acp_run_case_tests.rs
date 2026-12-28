@@ -34,7 +34,12 @@ fn offers_the_agent_nothing_starts_in_the_folder_it_names_and_records_the_turn()
     assert_eq!(init["params"], json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}));
     // The process is started IN the folder as well as told it: the command acp.rs builds for an added agent.
     let saved = &agent.dir;
-    std::fs::write(saved.join("acp-agents.json"), r#"{"agents":[{"id":"acp_case","name":"Case","commandLine":"/usr/bin/true acp"}]}"#).unwrap();
+    #[cfg(unix)]
+    let program=std::path::PathBuf::from("/usr/bin/true");
+    #[cfg(windows)]
+    let program=crate::child_paths::ordinary(&std::env::current_exe().unwrap()).unwrap();
+    let line=format!("\"{}\" acp",program.display());
+    std::fs::write(saved.join("acp-agents.json"),json!({"agents":[{"id":"acp_case","name":"Case","commandLine":line}]}).to_string()).unwrap();
     let built = super::command(saved, saved, Some("acp_case")).unwrap();
     assert_eq!(built.get_current_dir(), Some(saved.as_path()));
     let new = sent.iter().find(|m| m["method"] == "session/new").unwrap();
@@ -545,4 +550,20 @@ fn holds_the_session_to_the_mode_that_asks_with_allow_all_off_by_copilots_own_id
     events_until_end(&mut acp, |_, _| {});
     assert!(!agent.methods().iter().any(|m| m == "session/set_mode"));
     assert_eq!(AGENT_MODE, "https://agentclientprotocol.com/protocol/session-modes#agent");
+}
+
+#[cfg(windows)]
+#[test]
+fn job251_the_acp_session_gets_ordinary_cwd_and_still_ends_on_its_real_agent() {
+    let agent=agent_with("update(dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text='Done.')))\nended(m)");
+    let canonical=agent.dir.canonicalize().unwrap();
+    assert!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    let mut acp=agent.spawn(copilot());
+    acp.start(&turn(&canonical,Mode::Ask,None,None)).unwrap();
+    let events=events_until_end(&mut acp,|_,_|{});
+    assert_eq!(said(&events),["Done."]);
+    let sent=agent.sent();
+    let new=sent.iter().find(|m|m["method"]=="session/new").unwrap();
+    assert_eq!(new["params"]["cwd"],agent.dir.to_str().unwrap());
+    assert_eq!(agent.dir.canonicalize().unwrap(),canonical);
 }

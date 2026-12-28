@@ -18,12 +18,36 @@ pub const TRANSCRIPT_MOVED_MS: u64 = 2_000;
 /// The time is counted from the last event heard from the session too: another tool Claude runs while the ask waits
 /// writes the transcript with its own `PostToolUse`, and that write is no answer.
 pub fn sweep(board: &mut Board, now_ms: u64, alive: &dyn Fn(i32) -> bool, modified_ms: &dyn Fn(&Path) -> Option<u64>) -> bool {
+    sweep_rows(board,now_ms,&|s|s.pid.is_some_and(|pid|!alive(pid)),modified_ms)
+}
+
+/// Receipts gathered off-window are specific to a row's hook observation.
+/// Remember the exact birth, and never drop a session for an unknown read.
+pub fn sweep_observed(
+    board:&mut Board,now_ms:u64,
+    observed:&dyn Fn(&super::board::Session)->Option<crate::process_identity::Observation>,
+    modified_ms:&dyn Fn(&Path)->Option<u64>
+)->bool {
+    use crate::process_identity::birth_after_ms;
+    let facts:Vec<_>=board.rows().into_iter().filter_map(|s| {
+        let pid=s.pid?;
+        let receipt=observed(&s)?;
+        let gone=receipt.gone(s.process_birth)
+            || (s.process_birth.is_none()&&receipt.birth().is_some_and(|birth|birth_after_ms(birth,s.heard_ms)));
+        Some((s.key.clone(),pid,s.process_visit,receipt.birth(),gone))
+    }).collect();
+    for (key,pid,heard,birth,gone) in &facts{
+        if !gone && let Some(birth)=birth{board.note_birth(key,*pid,*heard,*birth);}
+    }
+    sweep_rows(board,now_ms,&|s|facts.iter().any(|(key,pid,heard,_,gone)|*gone&&s.key==*key&&s.pid==Some(*pid)&&s.process_visit==*heard),modified_ms)
+}
+fn sweep_rows(board:&mut Board,now_ms:u64,gone:&dyn Fn(&super::board::Session)->bool,modified_ms:&dyn Fn(&Path)->Option<u64>)->bool{
     let changes: Vec<Change> = board
         .rows()
         .into_iter()
         .filter_map(|s| {
             let key: Key = s.key.clone();
-            if s.pid.is_some_and(|pid| !alive(pid)) {
+            if gone(&s) {
                 return Some(Change::Ended { key });
             }
             let moved = s.state == BuddyState::NeedsYou

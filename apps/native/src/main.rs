@@ -1234,6 +1234,7 @@ fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, V
 /// Resolve the sole owner's selection. The worker speaks to the real host;
 /// tests supply a held answer at this same selection boundary. A definite
 /// failure publishes Local before any fallback startup work is started.
+#[cfg(any(not(windows),test))]
 fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
     match answer {
         Ok(engine) => {
@@ -1249,6 +1250,7 @@ fn finish_engine_join(window: bool, answer: Result<Arc<dyn locust_core::engine_a
 
 /// The selection gate is also used with a stand-in transport in mounted
 /// tests. A pending declaration must not skip the actual join.
+#[cfg(any(not(windows),test))]
 fn join_engine_with(window: bool, headless: bool,
     answer: impl FnOnce() -> Result<Arc<dyn locust_core::engine_api::EngineApi>, String>) -> Result<(), String> {
     use locust_core::engine_api as owner;
@@ -1260,9 +1262,9 @@ fn join_engine_with(window: bool, headless: bool,
     finish_engine_join(window, answer())
 }
 
-// On Windows, no separate engine transport exists yet. Reserve this native
-// profile before setup, restore, or a Quick Ask fallback can open a local
-// owner. Static ownership lasts through the final shutdown receipt.
+// Windows has one local owner. Reserve this native profile before
+// setup, restore, or a tooling Ask can open a local owner. Static ownership
+// lasts through the final shutdown receipt.
 #[cfg(all(windows, not(test)))]
 static WINDOWS_OWNER: std::sync::LazyLock<locust_core::engine_process::LocalOwnerGate> =
     std::sync::LazyLock::new(Default::default);
@@ -1289,16 +1291,38 @@ fn refuse_second_window(why: &str) -> ! {
     std::process::exit(1);
 }
 
-#[cfg(not(test))]
+#[cfg(any(windows,test))]
+fn choose_windows_local_with(
+    claim: impl FnOnce() -> Result<(),String>,
+    choose: impl FnOnce(),
+) -> Result<(),String> {
+    claim()?;
+    choose();
+    Ok(())
+}
+
+#[cfg(all(windows,not(test)))]
+pub(crate) fn join_engine(window: bool) -> Result<(),String> {
+    if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) { return Ok(()); }
+    use locust_core::engine_api as owner;
+    // No attempt to join a second process on this platform. A tooling Ask
+    // likewise must not become a local owner before taking the existing lease.
+    owner::expect_join();
+    choose_windows_local_with(claim_windows_owner, owner::choose_local_after_join)?;
+    if window {
+        static CHAT_STARTUP: std::sync::Once = std::sync::Once::new();
+        CHAT_STARTUP.call_once(|| {
+            let _ = std::thread::Builder::new().name("chat-local-startup".into())
+                .spawn(|| owner::api().chat_startup());
+        });
+    }
+    Ok(())
+}
+
+#[cfg(all(not(windows),not(test)))]
 /// `window`: the window alone joins the engine's feed of admitted starts; Quick Ask (`--quick`) joins for its turns only.
 pub(crate) fn join_engine(window: bool) -> Result<(), String> {
     let headless = HEADLESS.load(std::sync::atomic::Ordering::Relaxed);
-    #[cfg(windows)]
-    if !headless {
-        // The ordinary window already holds this lease from startup.
-        // Tooling Quick Ask may reach this road without a window.
-        claim_windows_owner()?;
-    }
     let joined = join_engine_with(window, headless, || match (native::store(), std::env::current_exe()) {
         (Some(store), Ok(exe)) => locust_core::engine_process::join_or_start(store.root(), &exe),
         _ => Err("Locust's engine could not be reached.".into()),
@@ -5770,7 +5794,13 @@ fn main() {
         println!("{}", serde_json::to_string_pretty(&rows).unwrap_or_default());
         std::process::exit(0);
     }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref().is_some_and(|arg| matches!(arg,"--engine"|"--serve-door")) {
+        eprintln!("This option is not available on Windows.");
+        std::process::exit(1);
+    }
     // The door with no window, for scripted checks: open until stdin closes.
+    #[cfg(not(windows))]
     if std::env::args().nth(1).as_deref() == Some("--serve-door") {
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         if let Err(why) = locust_core::door::serve_main(&exe) {
@@ -5781,6 +5811,7 @@ fn main() {
     }
     // The engine with no window (plan E2): turns, cards and endings answered on `engine.sock` in the native data folder.
     // A second one refuses while this one runs. The window joins it in E3; until then it keeps its own.
+    #[cfg(not(windows))]
     if std::env::args().nth(1).as_deref() == Some("--engine") {
         let Some(store) = locust_core::native::store() else {
             eprintln!("Native data folder could not be determined.");
@@ -6228,3 +6259,17 @@ mod engine_action_window_tests;
 #[cfg(test)]
 #[path = "ui/job247_panel_zoom_tests.rs"]
 mod job247_panel_zoom_tests;
+
+
+#[cfg(test)]
+#[test]
+fn job251_windows_local_owner_is_selected_only_after_the_lease_has_answered() {
+    use std::cell::Cell;
+    let picked=Cell::new(false);
+    let answer=choose_windows_local_with(||Err("Another Locust engine is already running.".into()),||picked.set(true));
+    assert_eq!(answer.unwrap_err(),"Another Locust engine is already running.");
+    assert!(!picked.get(), "a refused or unknown lease must not publish Local");
+    let held=Cell::new(false);
+    choose_windows_local_with(||{held.set(true);Ok(())},||{assert!(held.get());picked.set(true)}).unwrap();
+    assert!(picked.get());
+}

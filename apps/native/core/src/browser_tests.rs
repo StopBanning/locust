@@ -91,8 +91,9 @@ fn workspace_paths_and_symlinks_cannot_escape() {
             .unwrap()
             .to_file_path()
             .unwrap(),
-        inside.canonicalize().unwrap()
+        crate::child_paths::ordinary(&inside.canonicalize().unwrap()).unwrap()
     );
+    assert_eq!(resolve("./index.html", Some(&workspace)).unwrap().to_file_path().unwrap().canonicalize().unwrap(), inside.canonicalize().unwrap());
     assert_eq!(
         resolve("index.html?q=1#part", Some(&workspace))
             .unwrap()
@@ -677,9 +678,8 @@ fn a_scrolling_page_wakes_the_window_once_and_only_while_it_is_watched() {
 
 #[test]
 fn a_page_is_told_from_one_whose_files_have_changed() {
-    let folder = std::env::temp_dir().join(format!("locust-page-changed-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let folder = folder.canonicalize().unwrap();
+    let fixture = Temp::new();
+    let folder = fixture.0.canonicalize().unwrap();
     std::fs::write(folder.join("index.html"), "one").unwrap();
     let mut h = Host { places: Some(Default::default()), workspace: Some(folder.clone()), ..Default::default() };
     let page = h.add(Profile(None)).unwrap();
@@ -708,7 +708,10 @@ fn a_page_is_told_from_one_whose_files_have_changed() {
     h.tabs[0].read.clear();
     h.page_reads(page, &url, &url);
     assert!(h.tabs[0].read.is_empty());
-    std::fs::remove_dir_all(&folder).unwrap();
+    // Windows deliberately holds the mounted root so it cannot be renamed/deleted.
+    // Drop the host and its capabilities before removing the fixture.
+    drop(h);
+    drop(fixture);
 }
 
 /// Both mounted card pages remain live, each with its own exact folder, even as another page is opened.

@@ -48,6 +48,7 @@ fn codec(t: &Temp, mode: &str) -> Teammate {
     }
 }
 
+#[cfg(unix)]
 fn kinds(store: &Store, mission: &str) -> Vec<String> {
     std::fs::read_to_string(store.ledger_dir().unwrap().join(format!("{mission}.jsonl")))
         .unwrap_or_default()
@@ -183,6 +184,8 @@ fn a_second_engine_refuses_to_start_while_one_runs() {
     assert!(again.socket().exists());
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn a_turn_sent_through_the_socket_runs_and_its_card_is_answered_through_it() {
     let t = Temp::new();
@@ -226,6 +229,8 @@ fn with_no_engine_running_the_client_says_so() {
     assert!(engine.running().is_empty() && engine.waiting().is_empty() && !engine.owns("mission_a"));
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn a_turn_quick_ask_starts_is_answered_and_stopped_from_the_window() {
     // Plan E3's check: two processes on one engine. One client stands for Quick Ask, the other for the window.
@@ -266,6 +271,8 @@ fn a_turn_quick_ask_starts_is_answered_and_stopped_from_the_window() {
     until("the stopped turn to leave the running list", || !window.owns(&long.conversation_id));
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn join_or_start_finds_the_engine_that_answers() {
     let t = Temp::new();
@@ -283,6 +290,7 @@ fn join_or_start_finds_the_engine_that_answers() {
 }
 
 /// One call to a door, as another app's bridge makes it: the connection file's address and token.
+#[cfg(unix)]
 fn door_call(connection: &Path, body: &str) -> String {
     use std::io::{Read, Write};
     let c: Value = serde_json::from_str(&std::fs::read_to_string(connection).unwrap()).unwrap();
@@ -295,6 +303,8 @@ fn door_call(connection: &Path, body: &str) -> String {
     out
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn the_engine_serves_the_door_its_turns_are_the_engines_and_no_app_answers_a_card() {
     // Plan E4. The engine keeps one door per process (a static), so this is the only test that opens it.
@@ -346,6 +356,8 @@ fn the_engine_serves_the_door_its_turns_are_the_engines_and_no_app_answers_a_car
     assert_eq!(saved["enabled"], false);
 }
 
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn a_client_starts_the_engine_again_once_when_it_finds_it_gone_and_says_so() {
     // Plan E5. The restart here starts an engine in this process, as `locust-native --engine` would in its own.
@@ -458,6 +470,8 @@ fn command_intent_survives_the_window_to_host_wire_but_is_never_inferred() {
 
 // case: apps/desktop/src/main/index.ts:10445–10449 and relay.ts:1011–1028 (mission-started reaches the window), over the
 // shared engine's own Unix socket: the path a Mac window uses when it joins an engine already running.
+// The separate process uses a Unix socket; Windows runs its one local owner.
+#[cfg(unix)]
 #[test]
 fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
     let _flag = crate::invariants::lock(&crate::engine_api::STARTS_FLAG);

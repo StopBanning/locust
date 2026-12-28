@@ -71,11 +71,7 @@ pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
     }
     let store = Store::local()?;
     check_spend(&policy, &store)?;
-    let id = format!(
-        "mission_native_{}_{}",
-        std::process::id(),
-        crate::invariants::unique_nanos()
-    );
+    let id=crate::process_identity::new_mission_id();
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))?;
     match runtime_name {
         "codex" => {

@@ -110,3 +110,30 @@ fn a_newer_ask_is_timed_from_itself_not_from_the_first_one() {
     assert!(sweep(&mut b, 13_000, &|_| true, &|_| Some(12_001)));
     assert_eq!(state(&b, "a"), BuddyState::Idle);
 }
+
+#[test]
+fn job251_buddy_checks_its_own_observed_process_and_remembers_the_birth(){
+    use crate::process_identity::Observation;
+    const EPOCH:u64=116_444_736_000_000_000;
+    let mut board=Board::new();
+    board.apply(seen("a",Some(41),None),10);
+    let observe=|birth| move |_:&super::super::board::Session|Some(Observation::Live{birth:Some(birth)});
+    assert!(!super::sweep_observed(&mut board,10,&observe(EPOCH+50_000),&|_|None));
+    assert_eq!(board.rows()[0].process_birth,Some(EPOCH+50_000));
+    // A failed question or a receipt not belonging to this row says nothing.
+    assert!(!super::sweep_observed(&mut board,11,&|_|Some(Observation::Unknown),&|_|None));
+    assert!(!super::sweep_observed(&mut board,11,&|_|None,&|_|None));
+    // Same PID but different creation stamp: the old session is gone.
+    assert!(super::sweep_observed(&mut board,12,&observe(EPOCH+60_000),&|_|None));
+    assert!(board.rows().is_empty());
+    board.apply(seen("b",Some(41),None),10);
+    // PID was replaced before the very first sweep; newer than the hook.
+    assert!(super::sweep_observed(&mut board,20,&observe(EPOCH+110_000),&|_|None));
+    assert!(board.rows().is_empty());
+    // Explicit hook with a different PID drops its old birth.
+    board.apply(seen("c",Some(41),None),10);
+    super::sweep_observed(&mut board,10,&observe(EPOCH+30_000),&|_|None);
+    board.apply(seen("c",Some(42),None),11);
+    assert!(!super::sweep_observed(&mut board,11,&observe(EPOCH+100_000),&|_|None));
+    assert_eq!(board.rows()[0].process_birth,Some(EPOCH+100_000));
+}

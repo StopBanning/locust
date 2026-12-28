@@ -483,7 +483,7 @@ impl Serve {
             if self.cancelled() {
                 return Err(err("OpenCode startup stopped"));
             }
-            let mut p = Process::spawn(&mut copy_command(&self.command))?;
+            let mut p = Process::spawn(&mut copy_command(&self.command)).map_err(super::records::owned_launch_error)?;
             let mut output = String::new();
             let mut found = None;
             while Instant::now() < until && !self.cancelled() {

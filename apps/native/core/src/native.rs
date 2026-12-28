@@ -1899,34 +1899,12 @@ fn live_turns(m: &HashMap<String, Arc<AtomicBool>>) -> usize {
     m.values().map(Arc::as_ptr).collect::<std::collections::HashSet<_>>().len()
 }
 
-/// A native turn id names the process that ran it (`mission_native_<pid>_<nanos>`). It is orphaned when that process is
+/// A native turn id names the process that ran it (`mission_native_<pid>_<nanos>`, with its Windows birth suffix). It is orphaned when that process is
 /// this one and no longer runs it, or another process that is gone. Ids of any other shape are never orphaned here.
 pub fn orphaned(mission_id: &str) -> bool {
-    let Some(pid) = mission_id
-        .strip_prefix("mission_native_")
-        .and_then(|rest| rest.split('_').next())
-        .and_then(|pid| pid.parse::<u32>().ok())
-    else {
-        return false;
-    };
-    if pid == std::process::id() {
-        return !owns(mission_id);
-    }
-    !process_alive(pid)
-}
-
-fn process_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // Signal 0 checks the process exists without touching it; EPERM means it exists under another user.
-        let result = unsafe { libc::kill(pid as i32, 0) };
-        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
+    let Some((pid,nanos,birth))=crate::process_identity::mission_owner(mission_id) else{return false;};
+    if pid==std::process::id(){return !owns(mission_id);}
+    crate::process_identity::mission_gone(crate::process_identity::observe(pid),nanos,birth)
 }
 
 /// Starts doing admission work before their run has an address. This is
@@ -2115,10 +2093,12 @@ pub(crate) fn shutdown_receipt() -> Result<(), String> {
 /// and the turn itself), the newest id this process gave a turn (`new_id`). Keys of any other shape are never a turn
 /// this process could have records for.
 fn running_turn_ids(m: &HashMap<String, Arc<AtomicBool>>) -> Vec<String> {
-    let prefix = format!("mission_native_{}_", std::process::id());
+    let pid=std::process::id();
+    let current=crate::process_identity::observe(pid);
     let mut newest: HashMap<*const AtomicBool, (u128, &String)> = HashMap::new();
     for (key, flag) in m {
-        let Some(nanos) = key.strip_prefix(&prefix).and_then(|n| n.parse::<u128>().ok()) else { continue };
+        let Some((owner,nanos,birth))=crate::process_identity::mission_owner(key) else{continue;};
+        if owner!=pid||crate::process_identity::mission_gone(current,nanos,birth){continue;}
         let held = newest.entry(Arc::as_ptr(flag)).or_insert((nanos, key));
         if nanos > held.0 {
             *held = (nanos, key);
@@ -2262,13 +2242,7 @@ pub fn uuid_v4() -> io::Result<String> {
     ))
 }
 
-fn new_id() -> String {
-    format!(
-        "mission_native_{}_{}",
-        std::process::id(),
-        crate::invariants::unique_nanos()
-    )
-}
+fn new_id() -> String {crate::process_identity::new_mission_id()}
 
 /// A Claude Code command with the command guard and without any ticked connectors or session fork.
 pub fn claude_args(
@@ -4213,7 +4187,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         .filter(|item| crate::references::access(runtime_name, mode.as_str(), &item.path, Some(&folder_text), false).0)
         .map(|item| item.path.clone())
         .collect();
-    let references: Vec<&str> = shared.iter().map(String::as_str).collect();
+    let child_references = shared.iter().map(|path| crate::child_paths::text(Path::new(path)))
+        .collect::<io::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    let references: Vec<&str> = child_references.iter().map(String::as_str).collect();
     let mut delivered: Vec<crate::workroom::Message> = Vec::new();
     // codex-mission.ts `peerDeliveryFailed`: the workroom could not be read, so the run went on shown nothing.
     let mut workroom_unreadable = false;
@@ -4404,21 +4380,6 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         };
         (cp, rs)
     };
-    let claude_skill_dirs: Vec<String> = claude_plugins.iter().map(|p| p.dir.to_string_lossy().into_owned()).collect();
-    let claude_skills: Vec<&str> = claude_skill_dirs.iter().map(String::as_str).collect();
-    let run_dir = run_skills.as_ref().map(|r| r.dir.to_string_lossy().into_owned());
-    let run_skills_dir = run_skills.as_ref().map(|r| r.skills_dir.to_string_lossy().into_owned());
-    if runtime_name == "codex"
-        && let Some(dir) = &run_skills_dir
-    {
-        crate::skills::set_roots(&id, vec![dir.clone()]);
-    }
-    // OpenCode reads the skills folder itself; Copilot, Cursor and Antigravity read the folder around it.
-    let agent_skills = match runtime_name {
-        "opencode" => run_skills_dir.clone(),
-        "copilot" | "cursor" | "antigravity" => run_dir.clone(),
-        _ => None,
-    };
     // The copies and the Codex root go when this start ends, run or refused: the guard is made before the setup below
     // that can still refuse (a ledger that cannot be written, a command that cannot be built) and moved into the worker,
     // which lets it go when the run ends. Without it a refused start left the run's skills on disk.
@@ -4433,6 +4394,22 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         }
     }
     let skill_copies = SkillCopies { copies: crate::skills::copies_of(&claude_plugins, run_skills.as_ref()), mission: id.clone() };
+    let claude_skill_dirs: Vec<String> = claude_plugins.iter().map(|p| crate::child_paths::text(&p.dir))
+        .collect::<io::Result<_>>().map_err(|e| e.to_string())?;
+    let claude_skills: Vec<&str> = claude_skill_dirs.iter().map(String::as_str).collect();
+    let run_dir = run_skills.as_ref().map(|r| r.dir.to_string_lossy().into_owned());
+    let run_skills_dir = run_skills.as_ref().map(|r| r.skills_dir.to_string_lossy().into_owned());
+    if runtime_name == "codex"
+        && let Some(dir) = &run_skills_dir
+    {
+        crate::skills::set_roots(&id, vec![dir.clone()]);
+    }
+    // OpenCode reads the skills folder itself; Copilot, Cursor and Antigravity read the folder around it.
+    let agent_skills = match runtime_name {
+        "opencode" => run_skills_dir.as_deref(),
+        "copilot" | "cursor" | "antigravity" => run_dir.as_deref(),
+        _ => None,
+    }.map(|path| crate::child_paths::text(Path::new(path))).transpose().map_err(|e| e.to_string())?;
     // A panel never continues this Kilo session. Unlike a conversation's
     // durable home, its one-shot directory is ours to remove. Take its
     // guard before any later refusal and move it into the actual worker.
@@ -4492,8 +4469,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             .as_ref()
             .and(std::env::current_exe().ok())
             .map(|exe| vec![exe.to_string_lossy().into_owned(), "--git-reads".to_owned()]);
-        let root = repository_root.as_deref().map(|r| r.to_string_lossy().into_owned());
-        let at = folder.to_string_lossy().into_owned();
+        let root = repository_root.as_deref().map(crate::child_paths::text).transpose().map_err(|e| e.to_string())?;
+        let at = crate::child_paths::text(&folder).map_err(|e| e.to_string())?;
         crate::runtime::opencode_config::rewrite_config(&mut command, |config| {
             let config = crate::runtime::opencode_config::for_run(config, mode, sealed, root.as_deref(), git_reads.as_deref(), &at);
             match told_of_it.as_deref().filter(|_| config["mcp"]["locust_git"].is_object()) {
@@ -4562,7 +4539,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         let plugin = crate::runtime::permission_bridge::bridge_executable()
             .and_then(|exe| crate::command_guard::write_copilot_plugin(&store.root().join("guard"), &exe))
             .map_err(|e| format!("Locust's command guard could not be set up: {e}"))?;
-        command.args(["--plugin-dir", &plugin]);
+        let child_plugin=crate::child_paths::text(Path::new(&plugin)).map_err(|e|e.to_string())?;
+        command.args(["--plugin-dir", &child_plugin]);
     }
     let anchor = if is_side || is_slot || origin.rewind.is_some() {
         id.clone()
@@ -4617,6 +4595,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         let guard = crate::runtime::permission_bridge::bridge_executable()
             .and_then(|exe| crate::command_guard::write_claude_settings(&store.root().join("guard"), &exe))
             .map_err(|e| format!("Locust's command guard could not be set up: {e}"))?;
+        let child_guard=crate::child_paths::text(Path::new(&guard)).map_err(|e|e.to_string())?;
         let connectors: Vec<&str> = in_roster
             .filter(|_| !sealed)
             .and_then(|entry| entry["connectors"].as_array())
@@ -4631,7 +4610,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                 mode,
                 bridge: bridge.as_ref().map(|b| b.config()),
                 browser: browser_registration.as_ref().and_then(|r| r.claude_config()),
-                guard_settings: Some(&guard),
+                guard_settings: Some(&child_guard),
                 model: model.as_deref(),
                 effort: job.effort.as_deref(),
                 resume: resume.as_deref(),

@@ -167,7 +167,10 @@ pub fn fold_nfkd(text: &str) -> String {
         NSString::from_str(text).decomposedStringWithCompatibilityMapping().to_string()
     };
     #[cfg(not(target_os = "macos"))]
-    let decomposed = text.to_owned();
+    let decomposed: String = {
+        use unicode_normalization::UnicodeNormalization;
+        text.nfkd().collect()
+    };
 
     decomposed
         .chars()
@@ -320,6 +323,7 @@ mod tests {
         assert_eq!(addressed_teammate("@wren: and the tests", &t), Some(AddressedTeammate { teammate_id: "t_wren".into(), rest: "and the tests".into() }));
         assert_eq!(addressed_teammate("zoe ng-smith: hello", &t), Some(AddressedTeammate { teammate_id: "t_zoe".into(), rest: "hello".into() }));
         assert_eq!(addressed_teammate("zoe_ng_smith: hello", &t), Some(AddressedTeammate { teammate_id: "t_zoe".into(), rest: "hello".into() }));
+        assert_eq!(addressed_teammate("Ｚｏｅ ng-smith: hello", &t), Some(AddressedTeammate { teammate_id: "t_zoe".into(), rest: "hello".into() }));
         assert_eq!(addressed_teammate("Ada Lovelace: the engine", &t), Some(AddressedTeammate { teammate_id: "t_lovelace".into(), rest: "the engine".into() }));
         assert_eq!(addressed_teammate("Wren:", &t), Some(AddressedTeammate { teammate_id: "t_wren".into(), rest: "".into() }));
         assert_eq!(addressed_teammate("@wren", &t), Some(AddressedTeammate { teammate_id: "t_wren".into(), rest: "".into() }));
