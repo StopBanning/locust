@@ -14,8 +14,22 @@ fn words<'a>(v:&'a Value,field:&str)->&'a str {v[field].as_str().unwrap_or("")}
 fn clean(s:&str)->String{s.replace(['\t','\r','\n']," ")}
 fn control(v:&Value)->bool {flag(v,"primary")||flag(v,"double")||flag(v,"input")||flag(v,"focusable")||flag(v,"ax_click")||flag(v,"ax_disabled")}
 
+/// Scenes with nothing to press or type in.
+const NO_CONTROLS:&[&str]=&["icons","icons-light"];
+/// The gaps each scene had on 28 Dec 2026 (keyboard_audit_known.txt). A scene may have fewer, never more.
+fn known_gaps()->HashMap<(String,String),usize>{
+    include_str!("keyboard_audit_known.txt").lines().filter(|l|!l.starts_with('#')&&!l.trim().is_empty()).map(|l|{
+        let mut p=l.split('\t');
+        let (scene,gap,n)=(p.next().unwrap(),p.next().unwrap(),p.next().unwrap().parse().unwrap());
+        ((scene.to_owned(),gap.to_owned()),n)
+    }).collect()
+}
+const GAPS:&[&str]=&["NO_AX_ROLE","NO_AX_NAME","NO_AX_ACTIVATION","NO_FOCUS","NO_TAB","NO_STANDARD_ENTER","NO_STANDARD_SPACE",
+    "CUSTOM_ENTER_UNPROVEN","DOUBLE_ONLY","DUPLICATE_NAME"];
+
 fn inspect(rt:&Runtime<State>,name:&str){
     let rows=rt.keyboard_audit();
+    let mut found=HashMap::<&str,usize>::new();
     let elements=rt.elements();
     let by_path:HashMap<_,_>=elements.iter().map(|e|(e.path.as_str(),e)).collect();
     let mut names=HashMap::<(String,String),Vec<String>>::new();
@@ -62,16 +76,29 @@ fn inspect(rt:&Runtime<State>,name:&str){
             }
             if tags.is_empty(){tags.push("STANDARD_ROAD");}
         }
+        for tag in &tags {*found.entry(*tag).or_default()+=1;}
         eprintln!("KEYBOARD_CONTROL\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             name, clean(path), clean(words(r,"key")),clean(role),clean(label),
             r["tab"], clean(words(r,"group")),clean(words(r,"modal")),tags.join(","));
     }
     for ((card,name_in_card),members) in names {
         if members.len()>1 {
+            *found.entry("DUPLICATE_NAME").or_default()+=1;
             eprintln!("KEYBOARD_DUPLICATE\t{name}\t{}\t{}\t{}",clean(&card),clean(&name_in_card),members.join(" | "));
         }
     }
     eprintln!("KEYBOARD_CASE\t{name}\t{count}\t{}",rows.len());
+    // What the census found is held to: something to press, nothing reachable behind a dialog, and no more gaps in
+    // a control's name, focus, Return or Space than the scene had.
+    let known=known_gaps();
+    let mut worse=Vec::new();
+    if count==0&&!NO_CONTROLS.contains(&name){worse.push(format!("{name}: nothing here can be pressed or typed in"));}
+    if let Some(n)=found.get("BEHIND_MODAL_REACHABLE"){worse.push(format!("{name}: {n} controls behind the open dialog are still reachable"));}
+    for gap in GAPS {
+        let (now,was)=(found.get(gap).copied().unwrap_or(0),known.get(&(name.to_owned(),(*gap).to_owned())).copied().unwrap_or(0));
+        if now>was {worse.push(format!("{name}\t{gap}\t{now} (was {was})"));}
+    }
+    assert!(worse.is_empty(),"the keyboard census got worse:\n{}",worse.join("\n"));
 }
 
 #[inline(never)]
@@ -88,7 +115,7 @@ fn mount(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
     // Only known harmless dialog openers from the existing mounted layout
     // fixtures. Never press Save, Run within a dialog, Send, Remove, or Restore.
     if let Some(key)=open{
-        let Some((x,y))=rt.find(key)else{eprintln!("KEYBOARD_INACCESSIBLE\t{name}\tmissing fixture opener {key}");return;};
+        let Some((x,y))=rt.find(key)else{panic!("{name}: the fixture's opener {key} is not on screen");};
         rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
     }
     rt.pointer_leave();settle(&mut rt);
