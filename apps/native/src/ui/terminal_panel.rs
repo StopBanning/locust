@@ -734,12 +734,13 @@ pub(super) fn poll(s: &mut State) -> bool {
     s.terminal.drawn = now;
     changed
 }
+const ENDING_LOOK: Duration = Duration::from_millis(100);
 /// A shell or a command whose output has ended is looked at again until it is seen to end: that comes a moment later, and
 /// nothing announces it.
 pub(super) fn wake_for_endings(s: &State, tx: &mut Tx) {
     let ending = s.terminal.tabs.iter().any(|t| t.term.as_ref().is_some_and(terminal::Terminal::ending))
         || s.terminal.commands.iter().any(|e| e.running.as_ref().is_some_and(own_command::Running::ending));
-    if ending { tx.wake_after(Duration::from_millis(100)); }
+    if ending { tx.wake_after(ENDING_LOOK); }
 }
 /// Electron keeps these entries locally and carries finished output with the next message once.
 fn carrying(s: &State) -> Vec<(usize,String)> {
