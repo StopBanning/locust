@@ -1154,6 +1154,10 @@ fn proof_of_one_send_keeps_the_warning_for_another_from_the_same_box() {
     read_cloud_receipt(&mut f.rt, &marker, "proved");
     assert!(warned(&f.rt), "the second one is still unconfirmed");
     assert!(f.rt.find("cloud-send-restore").is_some());
+    // The one still offered is the second, never the one the record proved sent.
+    press(&mut f.rt, "cloud-send-restore");
+    assert_eq!(f.rt.state.draft.text, "Second packet");
+    assert!(f.rt.find("cloud-send-restore").is_none(), "nothing else is held for this box");
 }
 
 #[test]
