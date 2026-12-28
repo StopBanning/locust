@@ -638,6 +638,27 @@ fn the_plan_advances_and_finishes_all_done() {
     assert_eq!(words, ["Create a.txt containing alpha", "Create b.txt containing beta", "Create c.txt listing the two file names"]);
 }
 
+#[test]
+fn job254_cursor_plan_preserves_the_reported_order_and_merges_in_place() {
+    let todo=|id:&str,content:&str,status:&str|json!({"id":id,"content":content,"status":status});
+    let pending="TODO_STATUS_PENDING";
+    let complete="TODO_STATUS_COMPLETED";
+    let tool=|args:Value,result:Value|json!({"type":"tool_call","subtype":"completed","call_id":"todos",
+        "tool_call":{"updateTodosToolCall":{"args":args,"result":{"success":result}},"toolCallId":"todos"}});
+    let events=after_init(&[
+        tool(json!({"todos":[todo("setup","Setup",pending),todo("todo-2","Build",pending),todo("todo-10","Test",pending)]}),json!({})),
+        tool(json!({"merge":true,"todos":[todo("todo-2","Build",complete),todo("next","Ship",pending)]}),json!({})),
+        tool(json!({"merge":true,"todos":[todo("setup","Setup",complete)]}),json!({"todos":[todo("todo-10","Test",pending),todo("setup","Setup",complete),todo("todo-2","Build",complete),todo("next","Ship",pending)]})),
+    ]);
+    let plans=of(&events,"plan.updated");
+    assert_eq!(plans.len(),3);
+    let ids=|event:&Event|event.payload["plan"].as_array().unwrap().iter().map(|t|t["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(ids(plans[0]),["setup","todo-2","todo-10"]);
+    assert_eq!(ids(plans[1]),["setup","todo-2","todo-10","next"]);
+    assert_eq!(plans[1].payload["plan"][1]["status"],complete);
+    assert_eq!(ids(plans[2]),["todo-10","setup","todo-2","next"],"a complete result is authoritative, including order");
+}
+
 // case: invents no plan from a todo call that carries nothing
 #[test]
 fn an_empty_todo_call_makes_no_plan() {
