@@ -224,19 +224,65 @@ const RELAY = `
         request.onerror = function () { reject(request.error); };
         request.onsuccess = function () {
           var db = request.result, tx = db.transaction(STORE, mode), result;
-          var step = work(tx.objectStore(STORE));
-          step.onsuccess = function () { result = step.result; };
+          var step = work(tx.objectStore(STORE), function (value) { result = value; });
+          if (step) step.onsuccess = function () { result = step.result; };
           tx.oncomplete = function () { db.close(); resolve(result); };
           tx.onerror = tx.onabort = function () { db.close(); reject(tx.error); };
         };
       });
     }
     function saved() { return keep('readonly', function (store) { return store.get('link'); }); }
-    function save(value) { return keep('readwrite', function (store) { return store.put(value, 'link'); }); }
-    // Unpaired, what it last saw and its waiting notes go with the link (0.837).
-    function forget() {
-      keptView = null; myNotes = []; keptText = '';
-      return keep('readwrite', function (store) { store.delete('seen'); store.delete('seen-key'); return store.delete('link'); });
+    function ownerOf(value) {
+      return value && typeof value.room === 'string' && typeof value.device === 'string'
+        ? JSON.stringify([value.room, value.device]) : null;
+    }
+    function cacheKey(owner, kind) { return 'seen-v2:' + kind + ':' + owner; }
+    // Ordinary sequence/away saves may not replace a newer pairing.
+    function save(value) {
+      return keep('readwrite', function (store, done) {
+        var read = store.get('link');
+        read.onsuccess = function () {
+          var owner = ownerOf(value);
+          if (!owner || ownerOf(read.result) !== owner) { done(false); return; }
+          store.put(value, 'link'); done(true);
+        };
+      }).then(function (ok) { if (!ok) throw new Error('unpaired'); });
+    }
+    // The new pairing and retirement of the previous conversation cache
+    // are one transaction. Waiting notes and their key are never removed.
+    function installPairing(next) {
+      return keep('readwrite', function (store) {
+        var owner = ownerOf(next), read = store.get('link');
+        function install(previous) {
+          if (previous && previous !== owner) {
+            store.put(true, cacheKey(previous, 'retired'));
+            store.delete(cacheKey(previous, 'view'));
+          }
+          store.delete(cacheKey(owner, 'retired'));
+          store.put(owner, 'last-pairing');
+          store.put(next, 'link');
+        }
+        read.onsuccess = function () {
+          var previous = ownerOf(read.result);
+          if (previous) { install(previous); return; }
+          var last = store.get('last-pairing');
+          last.onsuccess = function () { install(typeof last.result === 'string' ? last.result : null); };
+        };
+      });
+    }
+    // Unpaired, hide its cache. Only a successful replacement retires the
+    // earlier conversations; its waiting notes stay sealed here.
+    function forget(current) {
+      return keep('readwrite', function (store) {
+        var read = store.get('link');
+        read.onsuccess = function () {
+          var owner = ownerOf(current);
+          if (owner && ownerOf(read.result) === owner) {
+            store.put(owner, 'last-pairing');
+            store.delete('link');
+          }
+        };
+      });
     }
 
     /*
@@ -245,50 +291,98 @@ const RELAY = `
      * left at the relay as a note, sealed as a request is, and Locust sends it when the computer is back. This phone
      * keeps its own words for each; the relay has only the sealed box, and says which still wait, and why one was held.
      */
-    var keptView = null, keptText = '', myNotes = [], noteWaits = {};
-    var SEEN_AAD = new TextEncoder().encode('locust-phone-seen-v1');
+    var kept = null, retiringCache = null, noteWaits = {};
+    function newCache(current) {
+      return { link: current, owner: ownerOf(current), view: null, notes: [], viewText: '', notesText: '', notesKnown: false, writes: { view: Promise.resolve(true), notes: Promise.resolve(true) } };
+    }
+    function thisCache(current) { return kept && kept.link === current && link === current ? kept : null; }
+    function seenAad(owner, kind) { return new TextEncoder().encode('locust-phone-seen-v2|' + kind + '|' + owner); }
     var NOTE_ERRORS = {
       full: 'Twenty messages are already waiting. Take one back, or wait for your computer.',
       'too-fast': 'That was a lot at once. Wait a moment, then send it.',
       'bad-frame': 'That message is too long to wait. Keep it under 8,000 characters.',
       'not-owner': 'This phone cannot leave messages. Scan a new code in Locust to pair it again.'
     };
-    function seenKey() {
-      return keep('readonly', function (store) { return store.get('seen-key'); }).then(function (key) {
+    function seenKey(owner) {
+      var name = cacheKey(owner, 'key');
+      return keep('readonly', function (store) { return store.get(name); }).then(function (key) {
         if (key) return key;
-        // Not extractable: the browser seals and opens with it, and gives it to no one.
+        // A concurrent tab may already have made this pairing's key.
+        // Keep that key, not a replacement that would lose its notes.
         return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']).then(function (made) {
-          return keep('readwrite', function (store) { return store.put(made, 'seen-key'); }).then(function () { return made; });
+          return keep('readwrite', function (store, done) {
+            var read = store.get(name);
+            read.onsuccess = function () {
+              if (read.result) { done(read.result); return; }
+              store.put(made, name); done(made);
+            };
+          });
         });
       });
     }
-    function writeKept() {
-      if (!link) return Promise.resolve();
-      var text = JSON.stringify({ view: keptView, notes: myNotes });
-      if (text === keptText) return Promise.resolve();
-      keptText = text;
-      return seenKey().then(function (key) {
-        var iv = crypto.getRandomValues(new Uint8Array(12));
-        return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: SEEN_AAD }, key, new TextEncoder().encode(text)).then(function (box) {
-          return keep('readwrite', function (store) { return store.put({ iv: iv, box: box }, 'seen'); });
+    function writeKept(cache, kind) {
+      var field = kind + 'Text', text = JSON.stringify(cache[kind]);
+      if (text === cache[field]) return cache.writes[kind];
+      cache[field] = text;
+      // Preserve order within this page. A queued old note's write still
+      // belongs to its own pairing, even after the screen has changed.
+      var owner = cache.owner;
+      var job = cache.writes[kind].then(function () {
+        return seenKey(owner).then(function (key) {
+          var iv = crypto.getRandomValues(new Uint8Array(12));
+          return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: seenAad(owner, kind) }, key, new TextEncoder().encode(text)).then(function (box) {
+            return keep('readwrite', function (store) {
+              if (kind === 'notes') return store.put({ iv: iv, box: box }, cacheKey(owner, kind));
+              // A previous tab's slow write cannot bring back a retired view.
+              var read = store.get(cacheKey(owner, 'retired'));
+              read.onsuccess = function () {
+                if (!read.result) store.put({ iv: iv, box: box }, cacheKey(owner, kind));
+              };
+            });
+          });
         });
-      }).catch(function () { keptText = ''; });
+      }).then(function () { return true; }, function () { if (cache[field] === text) cache[field] = ''; return false; });
+      cache.writes[kind] = job;
+      return job;
     }
-    function readKept() {
-      return Promise.all([seenKey(), keep('readonly', function (store) { return store.get('seen'); })]).then(function (got) {
+    // If this page confirmed a note, replacement must not drop its last
+    // local copy merely because the first disk save did not succeed.
+    function preserveWaitingNotes(cache) {
+      if (!cache || !cache.notesKnown) return Promise.resolve(true);
+      return cache.writes.notes.then(function () { return writeKept(cache, 'notes'); });
+    }
+    function readPart(owner, kind) {
+      return Promise.all([
+        keep('readonly', function (store) { return store.get(cacheKey(owner, 'key')); }),
+        keep('readonly', function (store) { return store.get(cacheKey(owner, kind)); })
+      ]).then(function (got) {
         var sealed = got[1];
-        if (!sealed || !sealed.iv || !sealed.box) return;
-        return crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.iv, additionalData: SEEN_AAD }, got[0], sealed.box).then(function (plain) {
-          var text = new TextDecoder().decode(plain), value = JSON.parse(text);
-          keptText = text;
-          keptView = value && value.view && typeof value.view.at === 'number' ? value.view : null;
-          myNotes = value && Array.isArray(value.notes) ? value.notes.filter(function (one) { return one && typeof one.note === 'string' && typeof one.text === 'string'; }) : [];
+        if (sealed === undefined) return { known: true, value: kind === 'notes' ? [] : null };
+        if (!sealed || !sealed.iv || !sealed.box || !got[0]) return { known: false };
+        return crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.iv, additionalData: seenAad(owner, kind) }, got[0], sealed.box).then(function (plain) {
+          var value = JSON.parse(new TextDecoder().decode(plain));
+          if (kind === 'view') return value && typeof value.at === 'number' && Array.isArray(value.conversations) && value.turns && typeof value.turns === 'object'
+            ? { known: true, value: value } : { known: false };
+          return Array.isArray(value) && value.every(function (one) { return one && typeof one.note === 'string' && typeof one.text === 'string'; })
+            ? { known: true, value: value } : { known: false };
         });
-      }).catch(function () {});
+      }).catch(function () { return { known: false }; });
+    }
+    function readKept(current) {
+      var cache = newCache(current);
+      kept = cache;
+      // Legacy unlabelled seen/seen-key remain intact. No record can prove
+      // which pairing owned those words, so do not attach them to this one.
+      return Promise.all([readPart(cache.owner, 'view'), readPart(cache.owner, 'notes')]).then(function (got) {
+        if (thisCache(current) !== cache) return;
+        if (got[0].known) { cache.view = got[0].value; cache.viewText = JSON.stringify(cache.view); }
+        if (got[1].known) { cache.notes = got[1].value; cache.notesText = JSON.stringify(cache.notes); cache.notesKnown = true; }
+      });
     }
     function cut(text, most) { return typeof text === 'string' && text.length > most ? text.slice(0, most) + '…' : text; }
-    function noteAsk(frame) {
+    function noteAsk(frame, current) {
       return new Promise(function (resolve, reject) {
+        if (!current || current !== link) { reject(new Error('unpaired')); return; }
         if (!socket || !ready) { reject(new Error(trouble || 'Reaching Locust’s relay…')); return; }
         nextId += 1;
         var id = 'n-' + nextId;
@@ -309,18 +403,23 @@ const RELAY = `
     }
     // Which of this phone's notes still wait: one the relay no longer has, inside its week, was sent by Locust.
     function syncNotes() {
-      if (!link || !socket || !ready) return;
-      noteAsk({ t: 'notes' }).then(function (answer) {
-        var there = {};
-        (Array.isArray(answer.items) ? answer.items : []).forEach(function (item) { if (item && typeof item.id === 'string') there[item.id] = item; });
+      var current = link, cache = thisCache(current);
+      if (!cache || !cache.notesKnown || !socket || !ready) return;
+      noteAsk({ t: 'notes' }, current).then(function (answer) {
+        if (thisCache(current) !== cache || !Array.isArray(answer.items)) return;
+        var there = new Map();
+        for (var item of answer.items) {
+          if (!item || typeof item.id !== 'string' || there.has(item.id)) return;
+          there.set(item.id, item);
+        }
         var sent = 0;
-        myNotes = myNotes.filter(function (one) {
-          var item = there[one.note];
+        cache.notes = cache.notes.filter(function (one) {
+          var item = there.get(one.note);
           if (item) { one.held = item.held === 'old' || item.held === 'gone' || item.held === 'failed' ? item.held : null; return true; }
           if (Date.now() - one.t < 7 * 24 * 3600 * 1000) sent += 1;
           return false;
         });
-        writeKept();
+        writeKept(cache, 'notes');
         if (sent > 0 && self.onSent) self.onSent(sent);
         changed();
       }, function () {});
@@ -359,6 +458,7 @@ const RELAY = `
     }
     function failAll(message) {
       Object.keys(waiting).forEach(function (id) { var wait = waiting[id]; delete waiting[id]; clearTimeout(wait.timer); wait.reject(new Error(message)); });
+      if (message === 'unpaired') Object.keys(noteWaits).forEach(function (id) { var wait = noteWaits[id]; delete noteWaits[id]; clearTimeout(wait.timer); wait.reject(new Error(message)); });
     }
     function closeSocket() {
       var ws = socket;
@@ -367,17 +467,21 @@ const RELAY = `
       if (ws) { ws.onclose = null; try { ws.close(); } catch (e) {} }
     }
     function unpair(message) {
-      link = null; note = message; trouble = '';
+      var current = link;
+      retiringCache = kept || retiringCache;
+      link = null; kept = null; note = message; trouble = '';
       closeSocket(); failAll('unpaired');
-      forget().catch(function () {});
+      forget(current).catch(function () {});
       changed(true);
     }
 
-    var signinFailed = false;
+    var signinFailed = false, pairingAttempt = 0;
     function pair(code) {
+      var attempt = ++pairingAttempt;
+      var previousCache = retiringCache = kept || retiringCache;
       signinFailed = false;
       closeSocket(); failAll('unpaired');
-      link = null; note = 'Pairing with Locust…'; changed(true);
+      link = null; kept = null; note = 'Pairing with Locust…'; changed(true);
       var device, publicKey, keys;
       return crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']).catch(function () {
         throw new Error('This browser cannot make the keys Locust needs. Update it, or open the code in Safari or Chrome.');
@@ -429,13 +533,22 @@ const RELAY = `
           };
         });
       }).then(function (token) {
+        if (attempt !== pairingAttempt) return;
         var next = { room: code.room, device: device, token: token, seal: keys.seal, open: keys.open, seq: 0 };
-        return save(next).then(function () {
-          // Opened for the full window: on to it, with the pairing it shares.
-          if (code.desk) { location.replace('/desk/'); return; }
-          link = next; note = ''; connect(); changed(true);
+        return preserveWaitingNotes(previousCache).then(function (savedNotes) {
+          if (attempt !== pairingAttempt) return;
+          if (!savedNotes) throw new Error('Locust could not keep this phone’s earlier waiting notes. The new pairing was not saved.');
+          return installPairing(next).then(function () {
+            if (attempt !== pairingAttempt) return;
+            retiringCache = null;
+            // Opened for the full window: on to it, with the pairing it shares.
+            if (code.desk) { location.replace('/desk/'); return; }
+            link = next; note = '';
+            return readKept(next).then(function () { if (link === next) { connect(); changed(true); } });
+          });
         });
       }).catch(function (error) {
+        if (attempt !== pairingAttempt) return;
         signinFailed = !!code.ticket;
         link = null; note = error && error.message ? error.message : 'Pairing did not work. Make a new code and scan it again.';
         changed(true);
@@ -445,6 +558,7 @@ const RELAY = `
     function answer(frame) {
       var current = link;
       lock.open(current.open, frame.n, frame.c, lock.aad(current.room, current.device, 'pc-to-device')).then(function (said) {
+        if (link !== current) return;
         // Only an answer to a question this page asked: anything else, an old one included, is dropped.
         var wait = said && said.v === 1 && said.kind === 'res' && typeof said.id === 'string' ? waiting[said.id] : undefined;
         if (!wait) return;
@@ -463,6 +577,7 @@ const RELAY = `
       ready = false;
       ws.onopen = function () { ws.send(JSON.stringify({ t: 'auth', as: 'device', device: link.device, token: link.token })); };
       ws.onmessage = function (event) {
+        if (socket !== ws) return;
         var frame;
         try { frame = JSON.parse(event.data); } catch (e) { return; }
         if (frame.t === 'ok') { ready = true; retry = 0; pcOn = !!frame.pc; trouble = pcOn ? '' : OFFLINE; changed(); syncNotes(); if (pcOn) { refreshAlerts(); awayAsked = false; refreshAway(); } else readLetters(); return; }
@@ -594,47 +709,52 @@ const RELAY = `
       onSent: null,
       /** The relay answers and the computer does not: what is written now waits for it. */
       offline: function () { return !!link && ready && !!socket && !pcOn; },
-      kept: function () { return link ? keptView : null; },
+      kept: function () { var cache = thisCache(link); return cache ? cache.view : null; },
       keepState: function (state) {
-        if (!link || !state || !Array.isArray(state.conversations)) return;
-        keptView = { at: Date.now(), conversations: state.conversations.slice(0, 40).map(function (c) {
+        var cache = thisCache(link);
+        if (!cache || !state || !Array.isArray(state.conversations)) return;
+        cache.view = { at: Date.now(), conversations: state.conversations.slice(0, 40).map(function (c) {
           return { missionId: c.missionId, title: cut(c.title, 200), agent: c.agent, at: c.at, snippet: cut(c.snippet, 300) };
-        }), turns: keptView && keptView.turns ? keptView.turns : {} };
-        writeKept();
+        }), turns: cache.view && cache.view.turns ? cache.view.turns : {} };
+        writeKept(cache, 'view');
       },
       keepTurns: function (ids, turns) {
-        if (!link || !keptView || !Array.isArray(turns)) return;
+        var cache = thisCache(link);
+        if (!cache || !cache.view || !Array.isArray(turns)) return;
         var shown = turns.slice(-20).map(function (turn) { return { missionId: turn.missionId, asked: cut(turn.asked, 2000), agent: turn.agent, answer: cut(turn.answer, 4000), at: turn.at, phase: turn.phase }; });
         // Newest last, so the oldest are the first let go.
-        ids.forEach(function (id) { if (id) { delete keptView.turns[id]; keptView.turns[id] = shown; } });
+        ids.forEach(function (id) { if (id) { delete cache.view.turns[id]; cache.view.turns[id] = shown; } });
         // The conversations read last, each kept under the ids it was opened by.
-        var names = Object.keys(keptView.turns);
-        if (names.length > 20) names.slice(0, names.length - 20).forEach(function (name) { delete keptView.turns[name]; });
-        writeKept();
+        var names = Object.keys(cache.view.turns);
+        if (names.length > 20) names.slice(0, names.length - 20).forEach(function (name) { delete cache.view.turns[name]; });
+        writeKept(cache, 'view');
       },
-      notes: function () { return link ? myNotes.slice() : []; },
+      notes: function () { var cache = thisCache(link); return cache ? cache.notes.slice() : []; },
       leave: function (missionId, title, text) {
-        var current = link;
+        var current = link, cache = thisCache(current);
         if (!current) return Promise.reject(new Error('unpaired'));
+        if (!cache || !cache.notesKnown) return Promise.reject(new Error('Locust could not read this phone’s waiting notes. Nothing was left.'));
         var nid = lock.b64(crypto.getRandomValues(new Uint8Array(16))), t = Date.now();
         return lock.seal(current.seal, { v: 1, kind: 'note', nid: nid, missionId: missionId, text: text, t: t }, lock.aad(current.room, current.device, 'device-to-pc')).then(function (box) {
-          return noteAsk({ t: 'note', n: box.n, c: box.c });
+          return noteAsk({ t: 'note', n: box.n, c: box.c }, current);
         }).then(function (answer) {
-          if (link !== current) return;
-          myNotes.push({ note: answer.note, missionId: missionId, title: cut(title, 200), text: text, t: t, held: null });
-          writeKept();
-          changed();
+          // An acknowledged old note belongs only to that old cache.
+          cache.notes.push({ note: answer.note, missionId: missionId, title: cut(title, 200), text: text, t: t, held: null });
+          writeKept(cache, 'notes');
+          if (thisCache(current) === cache) changed();
         });
       },
       /** Taken back from the relay: 'gone' when Locust had already taken it. */
       takeBack: function (entry) {
-        return noteAsk({ t: 'unnote', note: entry.note }).then(function () { return 'taken'; }, function (error) {
+        var current = link, cache = thisCache(current);
+        if (!cache || !cache.notesKnown || !cache.notes.some(function (one) { return one === entry; })) return Promise.reject(new Error('unpaired'));
+        return noteAsk({ t: 'unnote', note: entry.note }, current).then(function () { return 'taken'; }, function (error) {
           if (error.code === 'note-gone') return 'gone';
           throw error;
         }).then(function (how) {
-          myNotes = myNotes.filter(function (one) { return one.note !== entry.note; });
-          writeKept();
-          changed();
+          cache.notes = cache.notes.filter(function (one) { return one.note !== entry.note; });
+          writeKept(cache, 'notes');
+          if (thisCache(current) === cache) changed();
           return how;
         });
       },
@@ -674,7 +794,10 @@ const RELAY = `
         saved().then(function (kept) {
           loaded = true;
           if (code) { pair(code); return; }
-          if (kept && kept.room && kept.seal && kept.open) { link = kept; connect(); readKept().then(function () { changed(); }); }
+          if (kept && kept.room && kept.seal && kept.open && ownerOf(kept)) {
+            link = kept;
+            readKept(kept).then(function () { if (link === kept) { connect(); changed(); } });
+          }
           changed();
         }, function () {
           loaded = true;

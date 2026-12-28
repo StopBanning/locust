@@ -434,3 +434,76 @@ fn job255_f2304_an_older_read_never_reverts_the_current_composer_or_arms_a_secon
 fn job255_f2304_an_older_list_success_or_refusal_never_replaces_the_latest_list() {
     phone_ui_case("overlappingListReadsLeaveOnlyTheLatestReceipt");
 }
+
+// The exact relay transport against local transaction, crypto and socket
+// stand-ins. A promise left forever pending is a failing fixture, not green.
+fn phone_relay_cache_case(name: &str) {
+    let fixture = include_str!("phone_page_cache_fixture.js");
+    let script = format!("{fixture}\nlet completed = false; process.on('beforeExit', () => {{ if (!completed) {{ console.error('fixture never completed'); process.exitCode = 1; }} }}); {name}({}).then(() => {{ completed = true; }}, why => {{ completed = true; console.error(why); process.exitCode = 1; }});", serde_json::to_string(RELAY).unwrap());
+    node(&script);
+}
+
+#[test]
+fn job255_d_replacement_keeps_old_unsent_note_in_its_own_cache() {
+    phone_relay_cache_case("replacementKeepsOldUnsentNoteOnlyInOldCache");
+}
+
+#[test]
+fn job255_d_failed_replacement_keeps_old_local_cache_and_link() {
+    phone_relay_cache_case("failedReplacementRetainsOldCacheAndLink");
+}
+
+#[test]
+fn job255_d_late_cache_read_and_view_write_cannot_cross_pairings() {
+    phone_relay_cache_case("lateCacheReadAndViewWriteCannotCrossPairings");
+}
+
+#[test]
+fn job255_d_stale_note_operations_stay_in_their_own_cache() {
+    phone_relay_cache_case("staleNoteOperationsStayInTheirOwnCache");
+}
+
+#[test]
+fn job255_d_legacy_cache_is_preserved_but_not_assumed_owned() {
+    phone_relay_cache_case("legacyCacheIsPreservedButNeverAssumedOwned");
+}
+
+#[test]
+fn job255_d_old_sequence_save_cannot_replace_new_pairing() {
+    phone_relay_cache_case("oldSequenceSaveCannotReplaceNewPairing");
+}
+
+#[test]
+fn job255_d_unreadable_note_cache_is_not_overwritten() {
+    phone_relay_cache_case("unreadableNoteCacheIsNotOverwritten");
+}
+
+#[test]
+fn job255_d_old_sync_receipt_does_not_change_held_old_notes() {
+    phone_relay_cache_case("oldSyncReceiptDoesNotChangeHeldOldNotes");
+}
+
+#[test]
+fn job255_d_concurrent_first_key_creation_reuses_exact_key() {
+    phone_relay_cache_case("concurrentFirstKeyCreationKeepsBothCacheParts");
+}
+
+#[test]
+fn job255_d_new_pairing_cannot_lose_acknowledged_note_after_failed_local_write() {
+    phone_relay_cache_case("newPairingCannotLoseAnAcknowledgedNoteWhoseLocalWriteFailed");
+}
+
+#[test]
+fn job255_d_unpaired_old_view_retires_only_after_later_pairing() {
+    phone_relay_cache_case("unpairedCacheRetiresOnlyAfterLaterSuccess");
+}
+
+#[test]
+fn job255_d_malformed_note_sync_is_not_empty() {
+    phone_relay_cache_case("malformedNoteSyncDoesNotEraseWaitingNotes");
+}
+
+#[test]
+fn job255_d_superseded_pairing_answers_cannot_replace_latest_pairing() {
+    phone_relay_cache_case("supersededPairingAnswersCannotReplaceLatestPairing");
+}
