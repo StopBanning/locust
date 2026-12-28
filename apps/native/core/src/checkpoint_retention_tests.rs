@@ -790,3 +790,36 @@ fn job251_windows_resume_damaged_saved_copy_keeps_pending_for_deliberate_retry()
     assert_eq!(fs::read(f.work.join("note")).unwrap(),b"abcdefgh");
     assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"later file");
 }
+
+#[test]
+fn a_turns_folder_that_cannot_be_read_whole_never_lets_a_pending_collection_remove_a_copy(){
+    let f=Fixture::new();let (before,after,obsolete)=f.seed();
+    // A sweep was left due, so collection does not stop at "too few turns".
+    fs::write(f.dir.join("collection-pending"),b"Checkpoint collection is pending").unwrap();
+    // Something in the turns folder that is not a turn: the list cannot be read whole.
+    fs::create_dir_all(f.row_path("not_a_turn")).unwrap();
+    assert!(f.collect().is_err(),"half a list is no authority to remove anything");
+    assert!(f.blob(&before).is_file()&&f.blob(&after).is_file()&&f.blob(&obsolete).is_file());
+    assert!(f.row_path("old_before").is_file()&&f.row_path("keep_00").is_file());
+}
+
+#[test]
+fn turns_dated_after_now_by_an_odd_clock_count_as_young_and_are_kept(){
+    let f=Fixture::new();let (before,_,obsolete)=f.seed();
+    for entry in fs::read_dir(f.dir.join("turns")).unwrap(){f.age(&entry.unwrap().path(),f.now+Duration::from_secs(3600));}
+    assert_eq!(f.collect().unwrap(),Collected::default());
+    assert!(f.row_path("old_before").is_file()&&f.row_path("old_after").is_file());
+    assert!(f.blob(&before).is_file()&&f.blob(&obsolete).is_file());
+}
+
+#[test]
+fn a_before_copy_waits_for_the_plain_copies_directory_to_be_on_the_drive_too(){
+    let f=Fixture::new();
+    fs::write(f.work.join("note.txt"),"new before bytes").unwrap();
+    let plain=f.dir.join("blobs");
+    FAIL_DIR_SYNC.with(|slot|*slot.borrow_mut()=Some(plain.clone()));
+    let turn=Turn::begin(&f.store,&f.work);
+    assert!(FAIL_DIR_SYNC.with(|slot|slot.borrow().is_none()),"the capture never synced the plain copies' directory");
+    assert!(turn.before_text(&f.store,"note.txt").is_none(),"no before copy may be exposed after a failed directory sync");
+    drop(turn);
+}
