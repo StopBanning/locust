@@ -19,6 +19,8 @@ pub const MAX_MISSION_TITLES: usize = 1_000;
 pub const MAX_MISSION_TITLE_LENGTH: usize = 120;
 pub const MAX_MISSION_SETTLED: usize = 1_000;
 const MAX_FILE_BYTES: u64 = 1_000_000;
+/// The teammates file names the teammate of every turn there ever was; the store reads as much of it (`most_bytes`).
+const MAX_TEAMMATES_BYTES: u64 = 64 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OrgState {
@@ -179,7 +181,7 @@ pub fn load_org(store: &Store) -> OrgState {
     let mut state = OrgState::default();
     let electron = store.electron();
 
-    match read_capped(&electron.join("teammates.json"), MAX_FILE_BYTES) {
+    match read_capped(&electron.join("teammates.json"), MAX_TEAMMATES_BYTES) {
         Ok(Some(text)) => match parse_teammates_org(&text) {
             Ok((titles, pins, settled)) => {
                 state.titles = titles;
@@ -193,7 +195,7 @@ pub fn load_org(store: &Store) -> OrgState {
     }
 
     if let Ok(path) = store.teammates_json_path() {
-        match read_capped(&path, MAX_FILE_BYTES) {
+        match read_capped(&path, MAX_TEAMMATES_BYTES) {
             Ok(None) => {}
             Ok(Some(text)) => match parse_teammates_org(&text) {
                 Ok((titles, pins, settled)) => {
@@ -360,7 +362,7 @@ fn persist_teammates(store: &Store, state: &OrgState) -> Result<(), String> {
         return Err("Teammates could not be read".into());
     }
     let path = store.teammates_json_path().map_err(|e| e.to_string())?;
-    let mut body = source_file(store, &path, "teammates.json", MAX_FILE_BYTES)?;
+    let mut body = source_file(store, &path, "teammates.json", MAX_TEAMMATES_BYTES)?;
     let org: Value = serde_json::from_str(&teammates_body(state)).map_err(|e| e.to_string())?;
     for key in ["missionTitles", "missionPins", "missionSettled"] {
         body[key] = org[key].clone();
@@ -778,6 +780,17 @@ mod review_tests {
             assert_eq!(native[key], source[key]);
         }
         assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_pin_is_kept_after_a_very_long_history_of_turns() {
+        let (_dir, store) = temp_store();
+        let owners: serde_json::Map<String, Value> = (0..30_000).map(|n| (format!("mission_{n:060}"), json!("tm_wren"))).collect();
+        std::fs::write(store.teammates_json_path().unwrap(), json!({"schemaVersion":1,"teammates":[],"missionOwners":owners}).to_string()).unwrap();
+        let mut state = load_org(&store);
+        assert!(!state.teammates_org_unreadable);
+        change(&store, &mut state, |store, org| pin_mission(store, org, "m_1", true)).unwrap();
+        assert_eq!(load_org(&store).pins, ["m_1"]);
     }
 
     #[test]

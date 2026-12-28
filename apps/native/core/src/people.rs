@@ -290,7 +290,8 @@ pub fn taken_name<'a>(name: &str, taken: &'a [&str]) -> Option<&'a str> {
 
 pub const MAX_TEAMMATES: usize = 64;
 pub const MAX_CONNECTORS: usize = 16;
-pub const MAX_MISSION_OWNERS: usize = 5_000;
+/// Every turn there ever was has one, so this is far past what a person reaches (teammate-store.ts stops at 5,000).
+pub const MAX_MISSION_OWNERS: usize = 200_000;
 const CHATGPT_VOICES: [&str; 9] = [
     "juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol", "cove",
 ];
@@ -1284,7 +1285,7 @@ fn kept_json(path: &Path) -> Option<std::sync::Arc<Value>> {
     kept_json_if(path, || true)
 }
 
-const MAX_KEPT_JSON: u64 = 2 * 1024 * 1024;
+const MAX_KEPT_JSON: u64 = 64 << 20;
 
 #[derive(PartialEq, Eq)]
 struct OwnerStamp {
@@ -1459,8 +1460,9 @@ pub fn presentation_owners(store: &Store) -> Result<(HashMap<String, String>, Ha
             Err(_) => return Err(UNREADABLE.into()),
         };
         let mut bytes = Vec::new();
-        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
-        if bytes.len() > 2 * 1024 * 1024 { return Err(UNREADABLE.into()); }
+        let most = crate::store::most_bytes("teammates.json");
+        file.take(most + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
+        if bytes.len() as u64 > most { return Err(UNREADABLE.into()); }
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
         if value["schemaVersion"] != 1 || !value["teammates"].is_array()
             || value.get("missionOwners").is_some_and(|m| !m.is_object())
