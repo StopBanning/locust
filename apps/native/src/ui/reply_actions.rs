@@ -162,6 +162,9 @@ pub(super) fn request_copy_for(tx: &mut Tx, body: String, key: String) {
 }
 pub fn file_target(raw: &str) -> Option<FileTarget> {
     let raw = raw.trim().trim_start_matches("file://");
+    // A link writes a space as %20. A name that only holds a percent sign cannot be decoded and stays as written.
+    let decoded = raw.contains('%').then(|| locust_core::reply_pictures::decode_file_path(raw)).flatten();
+    let raw = decoded.as_deref().unwrap_or(raw);
     if raw.contains("://") || raw.contains('\0') {
         return None;
     }
@@ -2304,6 +2307,10 @@ mod tests {
             assert_eq!((t.start, t.end), (12, 18));
             assert_eq!(t.path, "src/main.rs");
         }
+        let spaced = file_target("docs/my%20file.md:12").unwrap();
+        assert_eq!((spaced.path.as_str(), spaced.start), ("docs/my file.md", 12));
+        assert_eq!(file_target("docs/100%.md").unwrap().path, "docs/100%.md");
+        assert!(file_target("src/main.rs%00:1").is_none());
         assert!(file_target("https://example.com/a.rs").is_none());
         assert!(file_target("hello").is_none());
     }
