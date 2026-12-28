@@ -750,6 +750,17 @@ fn workspace_in(file: &Path) -> Option<PathBuf> {
     path.is_absolute().then_some(path).filter(|p| p.is_dir())
 }
 
+/// The project a conversation belongs to: the folder an app started it in, else the one its record names, else (a
+/// record from before that was kept) the one that is open now.
+fn project_it_worked_in(store: &Store, metadata: &Value) -> Option<PathBuf> {
+    crate::door_tools::conversation_folder(&metadata["startedBy"]).map(PathBuf::from)
+        .or_else(|| {
+            let recorded = metadata["workspaceId"].as_str().filter(|id| *id != "native")?;
+            known_folder_of(store, store.electron(), recorded).ok()?.map(PathBuf::from).filter(|folder| folder.is_dir())
+        })
+        .or_else(|| workspace_folder(store.electron()))
+}
+
 /// The folder Locust has open: the native app's own choice (its `workspace.json`), else the one Electron last had open
 /// (read only).
 fn workspace_folder(electron: &Path) -> Option<PathBuf> {
@@ -866,7 +877,7 @@ fn record_disk_observation(
     let Some(after) = crate::disk_observation::snapshot_workspace(folder, &host) else {
         return Vec::new();
     };
-    let changed = crate::disk_observation::changed_paths(&before, &after);
+    let changed = crate::disk_observation::changed_files(&before, &after, folder, &host);
     if changed.is_empty() {
         return Vec::new();
     }
@@ -1831,7 +1842,11 @@ impl Drop for Registered {
 #[allow(clippy::too_many_arguments)]
 fn register_turn(id: &str, anchor: &str, teammate: &Teammate, folder: &Path,
     runtime_name: &str, effective_account: Option<&str>, side_slot: Option<&str>,
-    compare_slot: Option<&str>, flag: &Arc<AtomicBool>, handoff: Option<&live_handoff::Reservation>, cloud: bool) -> Result<Registered, String> {
+    compare_slot: Option<&str>, flag: &Arc<AtomicBool>, handoff: Option<&live_handoff::Reservation>, cloud: bool,
+    // The turn this one continues, when the conversation was named by another of its turns: held as well, or a second
+    // start that names it otherwise finds nothing running.
+    tip: Option<&str>) -> Result<Registered, String> {
+    let tip = tip.filter(|tip| *tip != anchor && side_slot.is_none() && compare_slot.is_none());
     with_running(|m| {
         // Shutdown sets CLOSING before taking this same run-register
         // lock to capture its stop/checkpoint set. A slow admission may
@@ -1845,7 +1860,7 @@ fn register_turn(id: &str, anchor: &str, teammate: &Teammate, folder: &Path,
             if m.contains_key(slot) {
                 return Err("A turn is already running in this conversation.".to_owned());
             }
-        } else if m.contains_key(anchor) || live_handoff::blocks(anchor, handoff) {
+        } else if m.contains_key(anchor) || tip.is_some_and(|tip| m.contains_key(tip)) || live_handoff::blocks(anchor, handoff) {
             return Err("A turn is already running in this conversation.".to_owned());
         }
         if live_turns(m) >= MAX_LIVE_TURNS {
@@ -1862,6 +1877,10 @@ fn register_turn(id: &str, anchor: &str, teammate: &Teammate, folder: &Path,
         } else {
             m.insert(anchor.to_owned(), flag.clone());
             keys.push(anchor.to_owned());
+            if let Some(tip) = tip {
+                m.insert(tip.to_owned(), flag.clone());
+                keys.push(tip.to_owned());
+            }
         }
         m.insert(id.to_owned(), flag.clone());
         keys.push(id.to_owned());
@@ -2430,8 +2449,7 @@ fn route_switch_from_earlier(store: &Store, tip: &str, prior: TurnRecords, reply
     // A long task goes by file (long-task-file.ts, 0.513), into the project the conversation worked in.
     let task_file = if write {
         source_folder.map(Path::to_path_buf)
-            .or_else(|| crate::door_tools::conversation_folder(&prior.metadata["startedBy"]).map(PathBuf::from))
-            .or_else(|| workspace_folder(store.electron()))
+            .or_else(|| project_it_worked_in(store, &prior.metadata))
             .and_then(|project| crate::carry_on::long_task_file(original, &project, tip))
     } else {
         crate::carry_on::long_task_file_path(original, tip)
@@ -2697,9 +2715,7 @@ fn resume_from_checkpoint(
     }
     let original = prior.metadata["prompt"].as_str().unwrap_or_default();
     // A long task goes by file (long-task-file.ts, 0.513), into the project the conversation worked in.
-    let task_file = crate::door_tools::conversation_folder(&prior.metadata["startedBy"])
-        .map(PathBuf::from)
-        .or_else(|| workspace_folder(store.electron()))
+    let task_file = project_it_worked_in(store, &prior.metadata)
         .and_then(|project| crate::carry_on::long_task_file(original, &project, mission));
     let briefing = crate::carry_on::compose_handoff_brief(
         original,
@@ -4023,10 +4039,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             let tip_owned = tip.clone();
             let tip = tip.as_str();
             if owns(tip) {
-                return Err(
-                    "A turn is still running in that conversation. Wait for it or stop it first."
-                        .into(),
-                );
+                // In the words every queue waits on and tries again after.
+                return Err("A turn is already running in this conversation.".into());
             }
             let prior = prior_of(tip)?;
             if prior.running && !origin.allow_cut_off {
@@ -4141,6 +4155,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let project_folder = repository_root
         .clone()
         .or_else(|| origin.slot.as_ref().and_then(|s| s.cwd.as_ref()).and_then(|_| origin.folder.clone()))
+        // A switch of agent wrote a long task into the conversation's own project, so it is looked for there.
+        .or_else(|| continues_folder_mission.as_deref().filter(|_| switched.is_some()).and_then(turn_header)
+            .and_then(|record| project_it_worked_in(&store, &record)))
         .or_else(|| workspace_folder(&electron));
     let as_sent = switched.as_ref().map_or(job.prompt.as_str(), |carry| carry.prompt.as_str());
     let sent_words = crate::attachments_for_run::attachments_for_run(as_sent, project_folder.as_deref().unwrap_or(&folder), &folder);
@@ -4544,9 +4561,18 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     };
     let side_slot = side_req.as_ref().map(|s| format!("side:{}", s.of));
     let compare_slot = origin.slot.as_ref().map(|s| s.key.clone());
+    let continued = continues_folder_mission.clone().filter(|_| {
+        job.conversation.is_some() && !is_side && !is_slot && origin.rewind.is_none() && checkpoint_resume.is_none() && handoff.is_none()
+    });
     let flag = Arc::new(AtomicBool::new(false));
     let registered = register_turn(&id, &anchor, &job.teammate, &folder, runtime_name, effective_account.as_deref(),
-        side_slot.as_deref(), compare_slot.as_deref(), &flag, handoff.as_deref(), false)?;
+        side_slot.as_deref(), compare_slot.as_deref(), &flag, handoff.as_deref(), false, continued.as_deref())?;
+    // Another start may have come and gone between the reading of the newest turn and its reservation here.
+    if let (Some(conversation), Some(tip)) = (job.conversation.as_deref(), continued.as_deref())
+        && real_tip(conversation)? != tip
+    {
+        return Err("A turn is already running in this conversation.".into());
+    }
     // Now the ordinary anchor is reserved: a competing start cannot slip
     // between the final exact-tip read and the new ledger's admission.
     if let Some(prepared)=checkpoint_resume{
@@ -4842,6 +4868,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let memory_id = id.clone();
     let memory_prompt = job.prompt.clone();
     let check_teammate = job.teammate.clone();
+    let check_account = effective_account.clone();
     let check_mode = mode;
     let check_runtime = runtime_owned.clone();
     let check_model = turn.model.clone();
@@ -5281,6 +5308,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                         &check_runtime,
                         check_model.as_deref(),
                         check_effort.as_deref(),
+                        check_account.as_deref(),
                     );
                 } else if check_started_by_kind.as_deref() == Some("check-fix")
                     && edited == Some(false)
@@ -5295,6 +5323,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                         &check_runtime,
                         check_model.as_deref(),
                         check_effort.as_deref(),
+                        check_account.as_deref(),
                     );
                 }
             }
@@ -5319,6 +5348,19 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     })
 }
 
+/// How a failing check is sent back: where, how and on what the checked turn ran, its account too, whatever the
+/// teammate is set to.
+fn check_fix_origin(started_by: Value, mode: Mode, folder: &Path, runtime: &str, account: Option<&str>) -> Origin {
+    Origin {
+        mode: Some(mode),
+        folder: Some(folder.to_path_buf()),
+        started_by: Some(started_by),
+        runtime: Some(runtime.to_owned()),
+        account: Some(account.map(str::to_owned)),
+        ..Default::default()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_check_fix(
     store: &Store,
@@ -5330,6 +5372,7 @@ fn run_check_fix(
     runtime: &str,
     model: Option<&str>,
     effort: Option<&str>,
+    account: Option<&str>,
 ) {
     check_fix().on_checked(
         turn,
@@ -5357,13 +5400,7 @@ fn run_check_fix(
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
             };
-            let origin = Origin {
-                mode: Some(mode),
-                folder: Some(folder.to_path_buf()),
-                started_by: Some(req.started_by.to_json()),
-                runtime: Some(runtime.to_owned()),
-                ..Default::default()
-            };
+            let origin = check_fix_origin(req.started_by.to_json(), mode, folder, runtime, account);
             match crate::engine_api::api().send(job, origin) {
                 Ok(started) => {
                     let tip = real_tip(&started.conversation_id)

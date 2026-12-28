@@ -201,3 +201,21 @@ fn a_teammate_asked_by_another_works_in_their_own_folder() {
     assert_eq!(ask_penny(None).unwrap(), id(&senders), "the exchange's project, not the one on screen");
     assert!(ask_penny(Some(&t.0.join("gone"))).unwrap_err().contains("not there"));
 }
+
+/// A long request handed to another agent goes by file into the conversation's own project, not the one on screen.
+#[test]
+fn a_conversations_long_request_is_kept_in_its_own_project() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    let (its_own, open) = (t.0.join("its-own"), t.0.join("open"));
+    for folder in [&its_own, &open] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let recorded = crate::folders::use_folder(&t.store(), &its_own, "2026-12-01T00:00:00Z").unwrap().id;
+    set_open_folder(&t.store(), &open).unwrap();
+    let real = |folder: Option<PathBuf>| folder.map(|f| f.canonicalize().unwrap());
+    assert_eq!(real(project_it_worked_in(&t.store(), &json!({"workspaceId": recorded}))), real(Some(its_own.clone())));
+    assert_eq!(real(project_it_worked_in(&t.store(), &json!({"workspaceId": "native"}))), real(Some(open.clone())));
+    fs::remove_dir(&its_own).unwrap();
+    assert_eq!(real(project_it_worked_in(&t.store(), &json!({"workspaceId": recorded}))), real(Some(open)));
+}

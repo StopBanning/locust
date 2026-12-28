@@ -202,7 +202,7 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
     // anchor is visible as starting; no mission ledger has been created.
     let anchor = job.conversation.clone().unwrap_or_else(|| id.clone());
     let flag = Arc::new(AtomicBool::new(false));
-    let registered = register_turn(&id, &anchor, &job.teammate, &source, &runtime, None, None, None, &flag, None, true).map_err(refused)?;
+    let registered = register_turn(&id, &anchor, &job.teammate, &source, &runtime, None, None, None, &flag, None, true, None).map_err(refused)?;
     // Re-read the tip after acquiring the shared anchor: another completed
     // turn between the first read and registration is not ours to resume.
     if let Some(conversation) = &job.conversation {
