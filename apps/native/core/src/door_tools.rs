@@ -584,6 +584,13 @@ impl<L: Locust> Tools<L> {
         if matches.len() == 1 { matches.into_iter().next().unwrap() } else { id.to_owned() }
     }
 
+    /// One name for one conversation: its claim, its queue and its answers all go by it. A short id stops matching once a
+    /// new turn has started, and a message waiting under it would be left behind. A voice call keeps what it was given:
+    /// its own list is by that name.
+    fn one_name(&self, id: &str) -> String {
+        if self.voice.is_some() { id.to_owned() } else { self.whole_id(id) }
+    }
+
     /// A conversation this app may read: one an app started, or any while the person lets apps see theirs. Then its
     /// newest turn. Accepts a short id (eight or more characters, with or without `mission_`) matching one conversation.
     fn lookup(&self, asked: &str) -> Option<Turn> {
@@ -1710,6 +1717,8 @@ impl<L: Locust> Tools<L> {
         if is_cloud(id) {
             return ToolResult::refused("A Claude cloud chat has no question cards. Use send_message to reply in words. Nothing was sent.");
         }
+        let whole = self.one_name(id);
+        let id = whole.as_str();
         {
             let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
             if !starting.insert(id.to_owned()) {
@@ -1771,6 +1780,8 @@ impl<L: Locust> Tools<L> {
         let Some(id) = text_arg(&args["conversation_id"], 200) else {
             return ToolResult::refused("Give a conversation id returned by start_conversation.");
         };
+        let whole = self.one_name(id);
+        let id = whole.as_str();
         let sending = name == "send_message";
         {
             let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
@@ -1846,8 +1857,8 @@ impl<L: Locust> Tools<L> {
             .unwrap_or_else(|| format!("door_{}_{}", std::process::id(), crate::invariants::unique_nanos()));
         let queued = |position: usize, message_id: &str| {
             let place = if position > 1 { format!(" (number {position} in line)") } else { String::new() };
-            let mut r = ToolResult::ok(format!("It is working and cannot take a message part-way through, so yours waits{place} and goes as its next turn when this one finishes. read_reply later."));
-            r.structured = Some(json!({"message": r.text, "status": "queued", "position": position, "message_id": message_id}));
+            let mut r = ToolResult::ok(format!("It is working and cannot take a message part-way through, so yours waits{place} and goes as its next turn when this one finishes. read_reply later, with its full id: {id}."));
+            r.structured = Some(json!({"message": r.text, "status": "queued", "position": position, "message_id": message_id, "conversation_id": id}));
             r
         };
         if !args["message_id"].is_null() {
