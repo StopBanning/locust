@@ -24,6 +24,10 @@ pub const MAX_FIRES_PER_HOUR: usize = 6;
 pub const RELEASE_MS: i64 = 15_000;
 const MAX_ENTRIES: usize = 2_000;
 const MAX_PENDING: usize = 20;
+/// The files already run for, all routines together: past it the oldest is let go, or a busy folder would one day fill the
+/// record and stop every watcher.
+const MAX_CLAIMS: usize = 5_000;
+const MOST_BYTES: u64 = 32 * 1024 * 1024;
 const HOUR_MS: i64 = 3_600_000;
 
 /// `PASSING`: hidden, Office lock and partly downloaded names.
@@ -201,11 +205,17 @@ impl FileArrivals {
             })
     }
 
+    /// The owner's record, or a new one when it cannot be read: the old one is kept under another name, and the first look
+    /// counts every file already there as seen. So nothing runs twice, and what came while Locust was closed is missed.
+    pub(crate) fn load_or_start_over(store: &Store) -> Result<Self, String> {
+        Self::load(store).or_else(|_| crate::shared_write::set_aside(store, FILE).map(|()| Self::new()))
+    }
+
     /// The owner's durable observation. A corrupt file stays unknown.
     pub(crate) fn load(store: &Store) -> Result<Self, String> {
         let path = store.root().join(FILE);
         if store.check(&path).map_err(|_| UNREADABLE)? != path { return Err(UNREADABLE.into()); }
-        let Some(raw) = crate::desk_reads::read_json(&path)? else { return Ok(Self::new()); };
+        let Some(raw) = crate::scout::store::checked_receipt(&path, MOST_BYTES).map_err(|_| UNREADABLE)? else { return Ok(Self::new()); };
         if raw["version"] != 1 { return Err(UNREADABLE.into()); }
         let state: Self = serde_json::from_value(raw["state"].clone()).map_err(|_| UNREADABLE)?;
         if state.claims.values().flatten().any(|c| !leaf(&c.arrival.name)) || state.by_routine.values().any(|w| {
@@ -219,7 +229,7 @@ impl FileArrivals {
 
     pub(crate) fn save(&self, store: &Store) -> Result<(), String> {
         let value = serde_json::json!({"version":1, "state":self});
-        if value.to_string().len() > 4 * 1024 * 1024 { return Err(UNREADABLE.into()); }
+        if value.to_string().len() as u64 > MOST_BYTES { return Err(UNREADABLE.into()); }
         store.save_json(FILE, &value)?;
         #[cfg(unix)]
         std::fs::File::open(store.root()).and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
@@ -257,6 +267,10 @@ impl FileArrivals {
         for arrival in exact {
             let record = ClaimedFile { project: project.to_owned(), folder: folder.to_owned(), arrival: arrival.clone() };
             if !latest.contains(&record) { latest.push(record); }
+        }
+        while self.claims.values().map(Vec::len).sum::<usize>() > MAX_CLAIMS {
+            let Some(most) = self.claims.values_mut().max_by_key(|c| c.len()) else { break };
+            most.remove(0);
         }
     }
 

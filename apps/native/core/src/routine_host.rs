@@ -143,7 +143,7 @@ impl LiveHost {
 
     fn load_arrivals(&self, held: &mut FileArrivals) -> Result<(), String> {
         if !self.arrivals_loaded.load(Ordering::Acquire) {
-            *held = FileArrivals::load(&self.store)?;
+            *held = FileArrivals::load_or_start_over(&self.store)?;
             self.arrivals_loaded.store(true, Ordering::Release);
         }
         Ok(())
@@ -685,6 +685,26 @@ mod tests {
         assert!(row.get("execution").is_none(),"the first ordinary run is settled");
         assert!(second.tick(Utc::now()).unwrap().is_empty(),"a second watcher must not replay the same arrival");
         assert_eq!(starts.load(Ordering::SeqCst),1);
+    }
+
+    #[test]
+    fn a_damaged_arrivals_record_starts_over_without_running_what_was_already_there() {
+        let (_profile, store, _id, watch) = f1311_profile();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let rows = crate::routines::progress::all(&store).unwrap();
+        let file = store.root().join("routine-arrivals.json");
+        std::fs::write(&file, "half a rec").unwrap();
+        std::fs::write(watch.project.join("inbox/old.txt"), "already there").unwrap();
+        let owner = LiveHost::new(store.clone(), Utc::now());
+        assert!(!owner.watch(&rows));
+        owner.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(!owner.watch(&rows), "a file that was already there does not run");
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1, "the record is one that can be read again");
+        assert!(saved["state"]["by_routine"].to_string().contains("old.txt"));
+        let kept = std::fs::read_dir(store.root()).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("routine-arrivals.json.unreadable-")).expect("the damaged one is kept");
+        assert_eq!(std::fs::read(kept.path()).unwrap(), b"half a rec");
     }
 
     #[test]
