@@ -92,13 +92,21 @@ pub fn prepare_reply_markdown(body: &str) -> String {
         out.push_str(&rest[..start.byte]);
         let after_open = &rest[start.byte + start.open_len..];
         let lang = start.lang.as_str();
-        let is_diag = LANGUAGES.iter().any(|l| lang.eq_ignore_ascii_case(l));
+        let is_diag = start.mark == b'`' && LANGUAGES.iter().any(|l| lang.eq_ignore_ascii_case(l));
         if !is_diag {
-            out.push_str(&rest[start.byte..start.byte + start.open_len]);
-            rest = after_open;
+            // The enclosed source is literal, even if a nested sample looks like a diagram.
+            let Some(close_at) = find_fence_close(after_open, start.mark, start.ticks) else {
+                out.push_str(&rest[start.byte..]);
+                return out;
+            };
+            let after = &after_open[close_at..];
+            let close_line_end = after.find('\n').map(|i| i + 1).unwrap_or(after.len());
+            let end = start.byte + start.open_len + close_at + close_line_end;
+            out.push_str(&rest[start.byte..end]);
+            rest = &rest[end..];
             continue;
         }
-        match find_fence_close(after_open, start.ticks) {
+        match find_fence_close(after_open, start.mark, start.ticks) {
             None => {
                 // Still being written: its text, as a plain fence, until the fence closes (Electron's ReplyDiagram). A
                 // half-written diagram drawn as it streams flashes Mermaid's parse errors at every line.
@@ -223,6 +231,7 @@ pub(super) fn framed_code(text: &str, wanted: impl Fn(&str) -> bool) -> Vec<(usi
 
 struct FenceOpen {
     byte: usize,
+    mark: u8,
     ticks: usize,
     open_len: usize,
     lang: String,
@@ -234,8 +243,13 @@ fn find_fence_open(text: &str) -> Option<FenceOpen> {
     let mut i = 0usize;
     while i < bytes.len() {
         if i == 0 || bytes[i - 1] == b'\n' {
+            let mark = bytes[i];
+            if !matches!(mark, b'`' | b'~') {
+                i += 1;
+                continue;
+            }
             let mut ticks = 0usize;
-            while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
+            while i + ticks < bytes.len() && bytes[i + ticks] == mark {
                 ticks += 1;
             }
             if ticks >= 3 {
@@ -259,6 +273,7 @@ fn find_fence_open(text: &str) -> Option<FenceOpen> {
                 };
                 return Some(FenceOpen {
                     byte: i,
+                    mark,
                     ticks,
                     open_len,
                     lang,
@@ -271,13 +286,13 @@ fn find_fence_open(text: &str) -> Option<FenceOpen> {
     None
 }
 
-fn find_fence_close(text: &str, ticks: usize) -> Option<usize> {
+fn find_fence_close(text: &str, mark: u8, ticks: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         if i == 0 || bytes[i - 1] == b'\n' {
             let mut n = 0usize;
-            while i + n < bytes.len() && bytes[i + n] == b'`' {
+            while i + n < bytes.len() && bytes[i + n] == mark {
                 n += 1;
             }
             if n >= ticks {
@@ -379,6 +394,19 @@ mod tests {
             not_drawn_caption(DIAGRAM_UNDRAWN),
             "Not drawn as a diagram (Locust could not draw it). Its text is above, as written."
         );
+    }
+
+    #[test]
+    fn literal_markdown_examples_are_not_diagram_fences() {
+        for outer in ["````", "~~~~"] {
+            let example = format!("{outer}markdown\n```mmd\ngraph LR\n  A --> B\n```\n{outer}\n");
+            assert_eq!(prepare_reply_markdown(&example), example);
+            let open = format!("{outer}markdown\n```mmd\ngraph LR\n  A --> B\n```\n");
+            assert_eq!(prepare_reply_markdown(&open), open);
+            let real = "\n```mmd\ngraph LR\n  A --> B\n```\n";
+            let prepared = prepare_reply_markdown(&format!("{example}{real}"));
+            assert_eq!(prepared, format!("{example}{}", real.replacen("```mmd", "```mermaid", 1)));
+        }
     }
 
     #[test]
