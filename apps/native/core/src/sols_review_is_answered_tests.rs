@@ -352,6 +352,9 @@ fn job251_repository_top_identity_accepts_only_the_same_existing_folder() {
     assert!(!same_existing_top(root, &root.join("missing")));
     assert!(!same_existing_top(root, Path::new("")));
     assert!(!same_existing_top(root, Path::new(".")));
+    // Even a relative spelling that resolves to the very same folder is
+    // not an admissible Git top-level receipt.
+    assert!(!same_existing_top(&std::env::current_dir().unwrap(), Path::new(".")));
 }
 
 #[cfg(windows)]
