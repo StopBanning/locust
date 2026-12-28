@@ -128,3 +128,21 @@ fn every_provider_request_matches_the_offline_electron_capture() {
     }
     assert_eq!(actual_replay.into_inner().unwrap().len(), electron["calls"].as_object().unwrap().len());
 }
+
+/// A change whose text is not UTF-8 comes home as the bytes it is, not as an error.
+#[test]
+fn a_change_whose_text_is_not_utf8_is_read_as_its_bytes() {
+    let git = |_req: GitRequest<'_>| CommandAnswer { code: 0, stdout: Vec::new(), stderr: Vec::new() };
+    let gh = |req: GhRequest<'_>| {
+        let stdout = if req.args.last().is_some_and(|last| last.contains("--numstat")) {
+            b"1\t0\tlatin.txt\n".to_vec()
+        } else {
+            b"diff --git a/latin.txt b/latin.txt\n+caf\xe9\n".to_vec()
+        };
+        CommandAnswer { code: 0, stdout, stderr: Vec::new() }
+    };
+    let host = CloudComputerHost::new(&gh, &git, [("locust-hearth-abc".to_owned(), "acme/hearth".to_owned())]);
+    let change = host.change("locust-hearth-abc", "t_ab12cd34", &"a".repeat(40)).unwrap();
+    assert!(change.patch.ends_with(b"caf\xe9\n"));
+    assert_eq!(change.files[0].path, "latin.txt");
+}
