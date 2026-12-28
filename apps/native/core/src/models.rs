@@ -769,7 +769,7 @@ fn output_of(program: &str, args: &[&str], limit: Duration) -> Option<String> {
 fn window_name(minutes: Option<f64>, label: &str) -> String {
     match minutes {
         None => label.to_owned(),
-        Some(n) if n >= 10_080. => "weekly".into(),
+        Some(n) if n == 10_080. => "weekly".into(),
         Some(n) if n >= 1_440. => format!("{}-day", (n / 1_440.).round()),
         Some(n) if n >= 60. && n % 60. == 0. => format!("{}-hour", n / 60.),
         Some(n) => format!("{n}-minute"),
