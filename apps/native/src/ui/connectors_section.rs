@@ -309,15 +309,18 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .children(all.iter().map(|c| connector_row(c, &l, now)))
         }
     });
-    // ConnectorHealth.tsx:66–73 uses a disabled .lc-button for each action. Check again uses the same cached
-    // read as opening the pane (main/index.ts:5075–5082), rather than forcing a new Claude Code command.
+    // ConnectorHealth.tsx:66–73 uses a disabled .lc-button for each action. Unlike the
+    // Electron cached read on opening (main/index.ts:5075–5082), an explicit Check again
+    // really reads now. A still-painted action cannot enqueue another invalidation.
     let check_label = if card.reading { "Checking…" } else { "Check again" };
     let check = controls::button(&l, check_label, Tone::Neutral, card.reading).border_layout().key("connectors-check-again");
     let can_copy = card.connectors.is_some();
     let copy = controls::button(&l, "Copy report", Tone::Neutral, !can_copy).border_layout().key("connectors-copy-report");
     body = body.child(
         row().gap(l.t.px("space-3"))
-            .child(if card.reading { check } else { check.on_press(|s: &mut State| request_health(s, false)) })
+            .child(if card.reading { check } else { check.on_press(|s: &mut State| {
+                if !s.connectors.reading { request_health(s, true); }
+            }) })
             .child(if can_copy { copy.on_press_tx(copy_report) } else { copy }),
     );
     if let Some(notice) = &card.notice {
