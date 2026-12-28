@@ -568,6 +568,9 @@ fn job237_every_mounted_conversation_scene_keeps_the_same_tree_paint_and_registe
     let mut failures=Vec::new();
     for &(name,make) in crate::SCENES{
         if !prefixes.iter().any(|pre|name.starts_with(pre)){continue;}
+        // The folder a new conversation starts in is read from the engine's own store, which another test may set for
+        // its own while this runs: a scene's two windows are drawn with nobody else's store between them.
+        let _alone=locust_core::native::hooks::no_saved_rules();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||compare_named_scene(name,make))){
             Ok(accepted)=>{if accepted{typed+=1;}},
             Err(_)=>failures.push(name),
