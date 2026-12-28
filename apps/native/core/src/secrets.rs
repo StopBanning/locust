@@ -11,6 +11,25 @@ struct Shape {
     pattern: &'static str,
 }
 
+// A complete Basic authorization value is sensitive even when short.
+// Bind the scheme to the header name so ordinary prose about Basic
+// authentication still reads as written. The prefix is retained only in
+// display redaction; outgoing reports replace the entire sensitive piece.
+const BASIC_AUTH: &str = r#"(?i)((?-u:\b)authorization["']?\s*[:=]\s*["']?)Basic[ \t]+[A-Za-z0-9+/=]+"#;
+
+// One provider-token shape per kind for the display and public-report
+// rules. Detection's stricter legacy GitHub length remains separate.
+const AWS_ACCESS: &str = r"(?-u:\b)(?:AKIA|ASIA)[0-9A-Z]{16}(?-u:\b)";
+const GOOGLE_KEY: &str = r"(?-u:\b)AIza[0-9A-Za-z_-]{35}(?-u:\b)";
+const GITHUB_SCRUB: &str = r"(?-u:\b)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})";
+const GITLAB_TOKEN: &str = r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}";
+const SLACK_TOKEN: &str = r"(?-u:\b)xox[abprs]-[A-Za-z0-9-]{10,}";
+const SLACK_APP: &str = r"(?-u:\b)xapp-\d-[A-Za-z0-9-]{10,}";
+const DISCORD_TOKEN: &str = r"(?-u:\b)[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?-u:\b)";
+const TELEGRAM_TOKEN: &str = r"(?-u:\b)\d{5,15}:AA[A-Za-z0-9_-]{30,40}(?-u:\b)";
+const NPM_TOKEN: &str = r"(?-u:\b)npm_[A-Za-z0-9]{36}(?-u:\b)";
+const HF_TOKEN: &str = r"(?-u:\b)hf_[A-Za-z0-9]{30,}(?-u:\b)";
+
 const SHAPES: &[Shape] = &[
     Shape {
         kind: "an Anthropic API key",
@@ -22,11 +41,11 @@ const SHAPES: &[Shape] = &[
     },
     Shape {
         kind: "an AWS access key",
-        pattern: r"(?-u:\b)(?:AKIA|ASIA)[0-9A-Z]{16}(?-u:\b)",
+        pattern: AWS_ACCESS,
     },
     Shape {
         kind: "a Google API key",
-        pattern: r"(?-u:\b)AIza[0-9A-Za-z_-]{35}(?-u:\b)",
+        pattern: GOOGLE_KEY,
     },
     Shape {
         kind: "a GitHub token",
@@ -34,27 +53,27 @@ const SHAPES: &[Shape] = &[
     },
     Shape {
         kind: "a GitLab token",
-        pattern: r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}",
+        pattern: GITLAB_TOKEN,
     },
     Shape {
         kind: "a Slack token",
-        pattern: r"(?-u:\b)xox[abprs]-[A-Za-z0-9-]{10,}",
+        pattern: SLACK_TOKEN,
     },
     Shape {
         kind: "a Slack app token",
-        pattern: r"(?-u:\b)xapp-\d-[A-Za-z0-9-]{10,}",
+        pattern: SLACK_APP,
     },
     Shape {
         kind: "a Discord bot token",
-        pattern: r"(?-u:\b)[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?-u:\b)",
+        pattern: DISCORD_TOKEN,
     },
     Shape {
         kind: "a Telegram bot token",
-        pattern: r"(?-u:\b)\d{5,15}:AA[A-Za-z0-9_-]{30,40}(?-u:\b)",
+        pattern: TELEGRAM_TOKEN,
     },
     Shape {
         kind: "an npm token",
-        pattern: r"(?-u:\b)npm_[A-Za-z0-9]{36}(?-u:\b)",
+        pattern: NPM_TOKEN,
     },
     Shape {
         kind: "a signed token (JWT)",
@@ -67,6 +86,10 @@ const SHAPES: &[Shape] = &[
     Shape {
         kind: "a bearer token",
         pattern: r"(?-u:\b)Bearer\s+[A-Za-z0-9._~+/-]{20,}",
+    },
+    Shape {
+        kind: "a password or key",
+        pattern: BASIC_AUTH,
     },
     Shape {
         kind: "a password or key",
@@ -284,16 +307,13 @@ pub fn redact_secrets(text: &str) -> String {
 pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
     static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
-        [
+        let mut rules:Vec<_>=[
+            (BASIC_AUTH, "${1}[redacted]"),
             (
                 r"(?i)(?-u:\b)Bearer\s+[A-Za-z0-9._~+/=-]{8,}",
                 "Bearer [redacted]",
             ),
             (r"(?-u:\b)(?:sk|pk)-[A-Za-z0-9_-]{12,}(?-u:\b)", "[redacted]"),
-            (
-                r"(?-u:\b)(?:gh[opusr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[A-Z0-9]{16})(?-u:\b)",
-                "[redacted]",
-            ),
             (
                 r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
                 "[redacted]",
@@ -302,8 +322,8 @@ pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
                 r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
                 "[redacted]",
             ),
-            (r"(?-u:\b)AIza[0-9A-Za-z_-]{35}(?-u:\b)", "[redacted]"),
-            (r"(?-u:\b)hf_[A-Za-z0-9]{30,}(?-u:\b)", "[redacted]"),
+            (GOOGLE_KEY, "[redacted]"),
+            (HF_TOKEN, "[redacted]"),
             (
                 r#"(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|authorization|password|secret|cookie|credential)["']?\s*[=:]\s*["']?)([^\s,"';}]+)"#,
                 "${1}[redacted]",
@@ -312,7 +332,15 @@ pub(crate) fn redacted_text(text: &str) -> Cow<'_, str> {
         ]
         .into_iter()
         .map(|(p, r)| (invariants::regex(p).clone(), r))
-        .collect()
+        .collect();
+        // One search, as the former combined provider-token rule was.
+        // Compile once, without adding a scan per token to each streamed
+        // fragment. The alternatives are the outgoing scrub's exact shapes.
+        let provider=Regex::new(&[GITHUB_SCRUB,GITLAB_TOKEN,SLACK_TOKEN,SLACK_APP,
+            AWS_ACCESS,DISCORD_TOKEN,TELEGRAM_TOKEN,NPM_TOKEN].join("|"))
+            .expect("literal provider-token patterns");
+        rules.insert(3,(provider,"[redacted]"));
+        rules
     });
     let mut safe = if text.contains('\0') {
         let without_nul = text.replace('\0', "");
@@ -382,18 +410,19 @@ pub fn scrub_secrets(text: &str) -> (String, usize) {
     let shapes = SHAPES.get_or_init(|| {
         [
             r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?",
+            BASIC_AUTH,
             r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
             r"(?-u:\b)(?:sk|pk)-[A-Za-z0-9_-]{12,}",
-            r"(?-u:\b)(?:AKIA|ASIA)[0-9A-Z]{16}(?-u:\b)",
-            r"(?-u:\b)AIza[0-9A-Za-z_-]{35}(?-u:\b)",
-            r"(?-u:\b)(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})",
-            r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}",
-            r"(?-u:\b)xox[abprs]-[A-Za-z0-9-]{10,}",
-            r"(?-u:\b)xapp-\d-[A-Za-z0-9-]{10,}",
-            r"(?-u:\b)[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?-u:\b)",
-            r"(?-u:\b)\d{5,15}:AA[A-Za-z0-9_-]{30,40}(?-u:\b)",
-            r"(?-u:\b)npm_[A-Za-z0-9]{36}(?-u:\b)",
-            r"(?-u:\b)hf_[A-Za-z0-9]{30,}(?-u:\b)",
+            AWS_ACCESS,
+            GOOGLE_KEY,
+            GITHUB_SCRUB,
+            GITLAB_TOKEN,
+            SLACK_TOKEN,
+            SLACK_APP,
+            DISCORD_TOKEN,
+            TELEGRAM_TOKEN,
+            NPM_TOKEN,
+            HF_TOKEN,
             r"(?i)(?-u:\b)Bearer\s+[A-Za-z0-9._~+/=-]{8,}",
             r"(?i)(?-u:\b)[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s@/]+@",
             r#"(?i)(?-u:\b)(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|authorization|cookie|credential)["']?\s*[:=]\s*["']?[^\s"'<>,;}]{8,}"#,
@@ -415,9 +444,12 @@ pub fn scrub_secrets(text: &str) -> (String, usize) {
 
     let mut replaced = 0usize;
     let mut clean = text.to_owned();
-    // Apply the first 15 shapes, then AWS secret keys (shape 16 in TS), then the remaining 2 shapes,
-    // matching SCRUB_SHAPES order in shared/secrets.ts.
-    for re in &shapes[..15] {
+    // Whole private keys first, then Basic before other individual
+    // tokens, then the original remaining pre-AWS shapes, AWS secret
+    // keys (shape 16 in TS), and the final 2 named-value shapes.
+    // Keep their relative order from SCRUB_SHAPES in shared/secrets.ts.
+    const BEFORE_AWS:usize=16;
+    for re in &shapes[..BEFORE_AWS] {
         let mut next = String::with_capacity(clean.len());
         let mut last = 0;
         for m in re.find_iter(&clean) {
@@ -430,7 +462,7 @@ pub fn scrub_secrets(text: &str) -> (String, usize) {
         clean = next;
     }
     clean = scrub_aws_secret_keys(&clean, &mut replaced);
-    for re in &shapes[15..] {
+    for re in &shapes[BEFORE_AWS..] {
         let mut next = String::with_capacity(clean.len());
         let mut last = 0;
         for m in re.find_iter(&clean) {
@@ -605,6 +637,54 @@ mod streaming_scrub_tests {
         )), "the real fold keeps the whole clean output");
         let buffers = sizes.iter().filter(|&&bytes| bytes >= output.len()).count();
         assert_eq!(buffers, 0, "no full-size scrub buffers: {sizes:?}");
+    }
+
+    #[test]
+    fn job254_basic_authorization_and_shared_provider_shapes_are_removed_from_actual_ledger_output() {
+        let fixture=crate::runtime::opencode_serve::base64(b"made-up-name:made-up-value");
+        let tokens=[
+            format!("github{}_{}","_pat","Q".repeat(22)),
+            format!("gl{}-{}","pat","Q".repeat(20)),
+            format!("x{}-1-{}","app","Q".repeat(16)),
+            format!("np{}_{}","m","Q".repeat(36)),
+            format!("AS{}{}","IA","Q".repeat(16)),
+            // These are fabricated display-shape fixtures, not usable credentials.
+            format!("M{}.{}.{}","Q".repeat(23),"Q".repeat(6),"Q".repeat(27)),
+            format!("12345:AA{}","Q".repeat(30)),
+        ];
+        for header in [
+            format!("Authorization: Basic {fixture}"),
+            format!("aUtHoRiZaTiOn: bAsIc\t{fixture}"),
+            format!(r#"{{"authorization":"Basic {fixture}"}}"#),
+        ] {
+            let original=format!("before safe words\n{header}\n{}\nafter safe words",tokens.join("\n"));
+            let mut transcript=Transcript::default();
+            transcript.apply(vec![
+                json!({"recordType":"mission.event","event":{"sequence":1,"type":"tool.started","occurredAt":"2026-01-01T00:00:00Z","payload":{"itemId":"read","name":"Read"}}}),
+                json!({"recordType":"mission.event","event":{"sequence":2,"type":"tool.completed","occurredAt":"2026-01-01T00:00:00Z","payload":{"itemId":"read","name":"Read","output":original}}}),
+            ]);
+            let output=transcript.items.iter().find_map(|item|match item {
+                Item::Tool {detail,..}=>Some(detail.output.as_str()),_=>None,
+            }).expect("actual folded tool output");
+            assert!(!output.contains(&fixture),"encoded fixture value remains in displayed tool output");
+            for (i,token) in tokens.iter().enumerate() {
+                assert!(!output.contains(token),"provider shape {i} remains in displayed tool output");
+            }
+            assert!(output.contains("before safe words")&&output.contains("after safe words"));
+            assert!(output.contains("[redacted]"));
+            assert_eq!(redact_secrets(output),output,"the display scrub is stable");
+        }
+    }
+
+    #[test]
+    fn job254_basic_header_is_recognized_but_ordinary_basic_words_are_not() {
+        let fixture=crate::runtime::opencode_serve::base64(b"sample:sample");
+        let text=format!("The output says Authorization: Basic {fixture}");
+        assert_eq!(secret_in(&text),Some("a password or key"));
+        let ordinary="Basic authentication is described in the documentation. The authorization header's name appears here.";
+        assert_eq!(secret_in(ordinary),None);
+        assert_eq!(redact_secrets(ordinary),ordinary);
+        assert_eq!(scrub_secrets(ordinary),(ordinary.to_owned(),0));
     }
 
     // case: packages/runtime-adapters/src/codex-events.ts:455-475 — strip NUL first, then apply all rules in order.
