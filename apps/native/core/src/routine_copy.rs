@@ -163,6 +163,11 @@ fn at(tree: &Path, path: &str) -> PathBuf {
     path.split('/').fold(tree.to_path_buf(), |at, part| at.join(part))
 }
 
+/// Why a copy's file is not brought in: its place in the person's folder is a link, or behind one, and can be anywhere.
+pub(crate) fn through_a_link(path: &str) -> String {
+    format!("{path} goes through a link in your folder, and Locust does not write through links. Nothing was changed.")
+}
+
 /// The left-out folders a program's own files can be moved into. The others hold what a tool downloads.
 const MADE_BY_A_BUILD: &[&str] = &["dist", "build", ".next", "target", ".cache", ".turbo"];
 
@@ -446,8 +451,8 @@ impl RoutineCopies {
             let mut joined=folder.clone();
             for part in parts{
                 joined.push(part);
-                if checked&&std::fs::symlink_metadata(&joined).is_ok_and(|m|m.file_type().is_symlink()){
-                    return Err("The fix named a link outside the checked folder. Nothing was changed.".into());
+                if std::fs::symlink_metadata(&joined).is_ok_and(|m|m.file_type().is_symlink()){
+                    return Err(if checked{"The fix named a link outside the checked folder. Nothing was changed.".into()}else{through_a_link(path)});
                 }
             }
             Ok(joined)
@@ -588,6 +593,26 @@ pub(crate) mod tests {
         assert!(copies.changes("rt_abc").unwrap_err().contains("notes.md is a link"));
         assert!(copies.keep("rt_abc").is_err());
         assert_eq!(fs::read_to_string(folder.0.join("notes.md")).unwrap(), "mine\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keep_never_writes_through_a_link_the_folder_holds() {
+        let (folder, root, away) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"), temp("locust-rtcopy-away-"));
+        // One names a file that is not there yet, the other a folder outside.
+        std::os::unix::fs::symlink(away.0.join("new-file"), folder.0.join("config")).unwrap();
+        std::os::unix::fs::symlink(&away.0, folder.0.join("notes")).unwrap();
+        let copies = RoutineCopies::new(&root.0);
+        for (link, file) in [("config", "config"), ("notes", "notes/a.txt")] {
+            let copy = copies.make("rt_abc", &folder.0).unwrap();
+            // The run puts a file of its own where the link was.
+            let _ = fs::remove_file(copy.join(link));
+            fs::create_dir_all(copy.join(file).parent().unwrap()).unwrap();
+            fs::write(copy.join(file), "planted\n").unwrap();
+            let refused = copies.keep("rt_abc").unwrap_err();
+            assert!(refused.starts_with(&format!("{file} goes through a link in your folder")), "{refused}");
+        }
+        assert_eq!(fs::read_dir(&away.0).unwrap().count(), 0);
     }
 
     #[test]

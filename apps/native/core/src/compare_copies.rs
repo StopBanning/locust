@@ -145,7 +145,18 @@ pub fn bring_in_copy(
     if touched.is_empty() {
         return Ok(BringIn::Nothing);
     }
-    let place = |path: &str| in_folder(folder, path);
+    // Reading a column's changes names the same files, and may: only the writing stops at a link.
+    let place = |path: &str| -> Result<PathBuf, String> {
+        let full = in_folder(folder, path)?;
+        let mut at = folder.to_path_buf();
+        for part in path.split('/') {
+            at.push(part);
+            if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(crate::routine_copy::through_a_link(path));
+            }
+        }
+        Ok(full)
+    };
     let yours = crate::routine_copy::changed_by_the_person(&before, &changes, &place)?;
     if !yours.is_empty() {
         return Ok(BringIn::YourChanges(yours));
@@ -731,6 +742,23 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_column_is_never_brought_in_through_a_link() {
+        let (folder, root, away) = (temp_dir("link-src"), temp_dir("link-root"), temp_dir("link-away"));
+        std::os::unix::fs::symlink(&away, folder.join("notes")).unwrap();
+        let copy = make_compare_copy(&folder, "cmp_link1", CompareSlotId::A, &root, None).unwrap();
+        let _ = fs::remove_file(copy.join("notes"));
+        fs::create_dir_all(copy.join("notes")).unwrap();
+        fs::write(copy.join("notes/a.txt"), "planted\n").unwrap();
+        let refused = bring_in_copy(&folder, "cmp_link1", CompareSlotId::A, &root).unwrap_err();
+        assert!(refused.starts_with("notes/a.txt goes through a link in your folder"), "{refused}");
+        assert_eq!(fs::read_dir(&away).unwrap().count(), 0);
+        for dir in [&folder, &root, &away] {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
