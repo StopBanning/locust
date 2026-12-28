@@ -299,6 +299,9 @@ fn claude_tool_result_text(block: &Value) -> Option<String> {
 /// claude-events.ts LOCUST_GUARD_SAID: how the command guard's refusals begin.
 pub(crate) const LOCUST_GUARD_SAID: &str = "Locust stopped this command before it ran";
 
+/// What Claude Code is told when a card's wait ran out (permission_bridge.rs), and how its call is known again here.
+pub(crate) const NOBODY_ANSWERED: &str = "Nobody answered in 10 minutes.";
+
 /// claude-events.ts claudeFilePatch: the change a file call made, from the record that answers it (`tool_use_result`):
 /// its hunks written out, or, for a new or rewritten file, its text compared with what it was.
 fn claude_file_patch(result: &Value) -> Option<Value> {
@@ -431,6 +434,10 @@ pub struct ClaudeNormalizer {
     /// Calls Locust's command guard stopped (claude-events.ts guardedCalls, guardedCommands, 0.717), by call and by
     /// command, for the result's denials to say as the guard's, not the mode's.
     guarded_calls: HashMap<String, String>,
+    /// Claude's own questions by their call, for the line that says one ran out.
+    asked: HashMap<String, String>,
+    /// Calls whose card nobody answered: already said, so the turn's list of refusals leaves them out.
+    unanswered: HashSet<String>,
     guarded_commands: HashMap<String, String>,
     /// Calls of Claude Code's own plan and to-do tools (ExitPlanMode, TaskCreate, TaskUpdate), by id: they are the
     /// turn's steps, never tool rows, so their results close nothing (round 32, Colin's ask 50).
@@ -1269,6 +1276,11 @@ impl ClaudeNormalizer {
                 let Some(open) = self.open_tools.get(&item_id) else {
                     continue;
                 };
+                if open.name == "AskUserQuestion" {
+                    let asked: Vec<&str> = block["input"]["questions"].as_array().into_iter().flatten()
+                        .filter_map(|q| q["question"].as_str()).map(str::trim).filter(|q| !q.is_empty()).collect();
+                    self.asked.insert(item_id.clone(), text(&asked.join(" "), 2_000));
+                }
                 let target = claude_tool_target(&open.name, &block["input"]);
                 let title = claude_tool_title(&open.name, &block["input"]);
                 let display_target = target.is_none().then(|| crate::tool_fold::short_tool_argument(&open.name, &block["input"])).flatten();
@@ -1457,6 +1469,13 @@ impl ClaudeNormalizer {
                     }
                     refused_for = Some(reason);
                 }
+                let asked = self.asked.remove(&item_id);
+                let ran_out = failed
+                    && claude_tool_result_text(block).is_some_and(|said| said.trim().ends_with(NOBODY_ANSWERED));
+                if ran_out {
+                    refused_for = Some(NOBODY_ANSWERED.to_owned());
+                    self.unanswered.insert(item_id.clone());
+                }
                 let subagent_kind = self.subagent_kinds.remove(&item_id);
                 let subagent_summary = self.subagent_summaries.remove(&item_id);
                 let name = open.as_ref().map(|o| o.name.clone()).unwrap_or_else(|| "tool".into());
@@ -1512,6 +1531,21 @@ impl ClaudeNormalizer {
                     payload["output"] = json!(text(&printed, 16384));
                 }
                 events.push(self.event(if failed { "tool.failed" } else { "tool.completed" }, payload));
+                // The card is gone, so the conversation says what was asked and that nobody answered it.
+                if ran_out {
+                    let message = match asked.filter(|asked| !asked.is_empty()) {
+                        Some(question) => format!("Claude asked: {question} {NOBODY_ANSWERED} Send your answer as a message."),
+                        None => {
+                            let tool = named_tool(&name);
+                            let what = match open.as_ref().and_then(|o| o.target.as_deref()) {
+                                Some(target) => format!("{tool} `{}`", briefly_put(target)),
+                                None => tool,
+                            };
+                            format!("Claude asked to use {what}. Nobody answered in 10 minutes, so Locust said no. Ask Claude to try again.")
+                        }
+                    };
+                    events.push(self.diagnostic("claude.permission_denied", &message));
+                }
             }
             return events;
         }
@@ -1627,6 +1661,8 @@ impl ClaudeNormalizer {
                 .iter()
                 // ExitPlanMode is denied so nothing runs, and a question the person dismissed was theirs to dismiss.
                 .filter(|d| obj(d) && !matches!(s(d, "tool_name"), "ExitPlanMode" | "AskUserQuestion"))
+                // Said when it happened, with the true reason.
+                .filter(|d| !self.unanswered.contains(&identity(d, "tool_use_id")))
                 .map(|d| {
                     let tool = s(d, "tool_name");
                     let tool = if tool.is_empty() { "a tool" } else { tool };

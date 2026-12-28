@@ -387,7 +387,7 @@ const APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 fn settled(answer: Option<Value>, ended: bool, late: bool) -> Option<Value> {
     match (ended, late) {
         (true, _) => None,
-        (false, true) => Some(json!({"behavior":"deny","message":"Nobody answered in time."})),
+        (false, true) => Some(json!({"behavior":"deny","message":super::claude_events::NOBODY_ANSWERED})),
         (false, false) => answer,
     }
 }
@@ -539,7 +539,8 @@ mod tests {
     fn a_card_nobody_answered_says_so_and_not_that_the_run_ended() {
         let yes = json!({"behavior": "allow"});
         assert_eq!(settled(Some(yes.clone()), false, false), Some(yes.clone()));
-        assert_eq!(settled(None, false, true).unwrap()["message"], "Nobody answered in time.");
+        assert_eq!(settled(None, false, true).unwrap()["message"], super::super::claude_events::NOBODY_ANSWERED);
+        assert_eq!(APPROVAL_WAIT.as_secs(), 10 * 60, "the words name the wait");
         assert_eq!(settled(Some(yes), true, true), None);
     }
 
