@@ -4175,7 +4175,7 @@ fn a_link_opens_a_new_conversation_with_its_message_ready_and_never_sends_it() {
     let link = locust_core::locust_link::locust_link_for(&format!("Explain this project to me.{hidden}"));
     rt.update(|s, _| crate::link_open::open(s, &format!("{link}&send=1&folder=%2Ftmp")));
     settle(&mut rt);
-    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Settings) && !crate::pages::is(&rt.state, crate::pages::Page::Home));
+    assert!(!crate::pages::is(&rt.state, crate::pages::Page::Settings) && crate::pages::is(&rt.state, crate::pages::Page::Home));
     assert_eq!(rt.state.draft.text, "Explain this project to me.");
     assert!(rt.state.draft.focused);
     assert!(rt.state.flight.is_none(), "a link sent its message");
