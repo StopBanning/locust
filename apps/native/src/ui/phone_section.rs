@@ -1159,18 +1159,48 @@ fn scout_away_policy() -> Option<String> {
 }
 
 fn scout_away_time_zone() -> String {
+    #[cfg(windows)]
+    return scout_away_time_zone_with(
+        std::env::var("TZ").ok(),
+        || iana_time_zone::get_timezone().ok(),
+        || None,
+        || None,
+    );
+    #[cfg(not(windows))]
+    scout_away_time_zone_with(
+        std::env::var("TZ").ok(),
+        || None,
+        || std::fs::read_to_string("/etc/timezone").ok(),
+        || std::fs::read_link("/etc/localtime").ok(),
+    )
+}
+
+// Separate reading the platform from choosing its identifier. No platform
+// authority is necessary to exercise this selection with a held stand-in.
+fn scout_away_time_zone_with(
+    explicit: Option<String>,
+    platform: impl FnOnce() -> Option<String>,
+    timezone_file: impl FnOnce() -> Option<String>,
+    localtime_link: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> String {
     fn zone(s: &str) -> Option<&str> {
         let s = s.trim();
         (!s.is_empty() && !s.starts_with('/') && s.len() <= 100
             && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_+-".contains(&c))).then_some(s)
     }
-    if let Some(tz) = std::env::var("TZ").ok().as_deref().and_then(zone) {
+    if let Some(tz) = explicit.as_deref().and_then(zone) {
         return tz.to_owned();
     }
-    if let Some(tz) = std::fs::read_to_string("/etc/timezone").ok().as_deref().and_then(zone) {
+    // Windows returns an IANA identifier directly, not a registry display
+    // name or an offset guessed to belong to a region. The remote workflow's
+    // existing config permits at most 64 characters for this identifier.
+    if let Some(tz) = platform().as_deref().and_then(zone).filter(|tz| tz.len() <= 64) {
         return tz.to_owned();
     }
-    std::fs::read_link("/etc/localtime").ok().and_then(|p| {
+    if let Some(tz) = timezone_file().as_deref().and_then(zone) {
+        return tz.to_owned();
+    }
+    localtime_link().and_then(|p| {
         zone(p.to_str()?.split_once("zoneinfo/")?.1).map(str::to_owned)
     }).unwrap_or_else(|| "UTC".into())
 }
@@ -3583,6 +3613,36 @@ mod tests {
             });
             rt.frame(0.05);
             std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn job255_away_timezone_uses_the_platforms_iana_zone_when_tz_is_absent() {
+        for id in ["America/Los_Angeles", "Asia/Kolkata", "Australia/Lord_Howe"] {
+            let asked = std::cell::Cell::new(0);
+            let tz = scout_away_time_zone_with(None, || {
+                asked.set(asked.get()+1);
+                Some(id.into())
+            }, || None, || None);
+            assert_eq!(asked.get(),1,"the platform resolver was asked");
+            assert_eq!(tz,id,"keep the IANA id, not a fixed UTC offset");
+        }
+        assert_eq!(scout_away_time_zone_with(Some("Europe/Paris".into()),
+            || panic!("valid explicit TZ wins"), || panic!("must not read file"), || panic!("must not read link")),
+            "Europe/Paris");
+        let tz = scout_away_time_zone_with(Some("/invalid".into()),||Some("Asia/Kathmandu".into()),
+            ||None,||None);
+        assert_eq!(tz,"Asia/Kathmandu");
+    }
+
+    #[test]
+    fn job255_away_timezone_preserves_the_old_unix_fallbacks_and_rejects_invalid_os_answers() {
+        assert_eq!(scout_away_time_zone_with(None,||None,||Some(" Europe/Paris\n".into()),
+            ||panic!("the first valid file wins")),"Europe/Paris");
+        assert_eq!(scout_away_time_zone_with(None,||None,||None,
+            ||Some("/usr/share/zoneinfo/America/Chicago".into())),"America/Chicago");
+        for bad in [None,Some("".into()),Some("/tmp/not-a-zone".into()),Some("Eastern Standard Time".into()),Some("x".repeat(65))] {
+            assert_eq!(scout_away_time_zone_with(None,||bad,||None,||None),"UTC");
         }
     }
 

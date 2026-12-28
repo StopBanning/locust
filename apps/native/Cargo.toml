@@ -92,6 +92,10 @@ codegen-units = 1
 opt-level = "s"
 strip = "symbols"
 
+[target.'cfg(windows)'.dependencies]
+# Already resolved by chrono's clock support. Read the Windows Calendar's IANA zone for Scout's away workflow.
+iana-time-zone = "0.1.65"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The browser's WKWebView, through the maintained objc2 bindings (Electron used its own Chromium and
 # sandboxed pdf.js).
