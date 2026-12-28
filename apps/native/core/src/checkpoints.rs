@@ -232,6 +232,8 @@ pub struct Snapshot {
     /// listing does not go into. A folder stands for everything in it. Without this a file that only came into the
     /// listing during the turn looked like one the turn had made, and Undo deleted it.
     unseen: std::collections::BTreeSet<String>,
+    /// The repositories inside this one: nothing in them is kept, so the person is told Undo does not reach there.
+    own_repositories: std::collections::BTreeSet<String>,
     /// The permissions of a file that has others than most.
     modes: BTreeMap<String, u32>,
     // A direct public capture has no Turn hold or final record. Keep its
@@ -341,6 +343,7 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
     let mut kept = Vec::new();
     let mut not_kept = vec![];
     let mut modes = BTreeMap::new();
+    let mut own_repositories = std::collections::BTreeSet::new();
     let mut total = 0u64;
     for p in listed {
         let full = match safe(workspace, &p) {
@@ -363,6 +366,10 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
             }
         };
         if !info.is_file() {
+            // Locust's own folder holds the teammates' copies, which are nobody's repository to name.
+            if info.is_dir() && !p.starts_with(".locust/") && full.join(".git").exists() {
+                own_repositories.insert(p.trim_end_matches('/').to_owned());
+            }
             unseen.push(p);
             continue;
         }
@@ -414,7 +421,7 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
     }
     cache.persist(store,&dir);
     let unseen = unseen.into_iter().map(|p| p.trim_end_matches('/').to_owned()).collect();
-    Ok(Snapshot { files, not_kept, unseen, modes, _lease:None })
+    Ok(Snapshot { files, not_kept, unseen, own_repositories, modes, _lease:None })
 }
 pub struct Turn {
     workspace: PathBuf,
@@ -563,7 +570,8 @@ impl Turn {
             .chain(before.files.iter().filter(|(p, was)| !after.files.contains_key(*p) && still_there(&self.workspace, p, was, &after)).map(|(p, _)| p))
             .collect();
         let modes: BTreeMap<_, _> = before.modes.iter().filter(|(p, _)| !after.files.contains_key(*p)).collect();
-        let value = json!({"workspace":self.workspace,"before":before.files,"after":after.files,"notKept":not,"unseen":unseen,"modes":modes,"shared":self.shared.load(Ordering::SeqCst),"holdId":hold.token()});
+        let own_repositories: std::collections::BTreeSet<&String> = before.own_repositories.union(&after.own_repositories).collect();
+        let value = json!({"workspace":self.workspace,"before":before.files,"after":after.files,"notKept":not,"unseen":unseen,"ownRepositories":own_repositories,"modes":modes,"shared":self.shared.load(Ordering::SeqCst),"holdId":hold.token()});
         #[cfg(test)] retention::pause_at("before-record");
         retention::durable_save(
             store,
@@ -845,7 +853,8 @@ pub enum UndoState {
     Shared,
     Unknown(String),
     Resume { path:String },
-    Ready { files: usize, not_kept: Vec<String> },
+    /// `own_repositories`: the ones inside the folder, whose changes Undo does not reach.
+    Ready { files: usize, not_kept: Vec<String>, own_repositories: Vec<String> },
     Undone { restored: Vec<String>, left_alone: Vec<(String, String)> },
 }
 
@@ -871,7 +880,7 @@ pub fn undo_state(store: &Store, workspace: &Path, id: &str) -> UndoState {
         if record["shared"]==true{return Ok(UndoState::Shared);}
         match changed(&record).len(){
             0=>Ok(UndoState::None),
-            files=>Ok(UndoState::Ready{files,not_kept:strings(&record["notKept"])}),
+            files=>Ok(UndoState::Ready{files,not_kept:strings(&record["notKept"]),own_repositories:strings(&record["ownRepositories"])}),
         }
     }
     read(store,workspace,id).unwrap_or_else(|e|{
@@ -947,6 +956,18 @@ fn typed_undo_receipt(receipt:&Value)->io::Result<Value>{
     Ok(json!({"kind":"undone","at":at,"restored":restored,"leftAlone":left}))
 }
 
+/// What the Undo card adds when a repository of its own stands inside the folder; nothing when there is none.
+pub fn not_covered_words(own_repositories: &[String]) -> String {
+    match own_repositories {
+        [] => String::new(),
+        [one] => format!(" Not covered: changes inside {one}, a repository of its own."),
+        several => format!(" Not covered: changes inside {}, each a repository of its own.", several.join(", ")),
+    }
+}
+/// The same, from a turn's record.
+pub fn not_covered_by(record: &Value) -> String {
+    not_covered_words(&strings(&record["ownRepositories"]))
+}
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect()
 }
@@ -1808,7 +1829,7 @@ mod tests {
         let turn = Turn::begin(&s, &w);
         edit(&w);
         turn.finish(&s, "run_1").unwrap();
-        assert_eq!(undo_state(&s, &w, "run_1"), UndoState::Ready { files: 3, not_kept: vec![] });
+        assert_eq!(undo_state(&s, &w, "run_1"), UndoState::Ready { files: 3, not_kept: vec![], own_repositories: vec![] });
         assert!(!undo_state(&s, &w, "run_1").put_back());
         undo(&s, &w, "run_1").unwrap();
         let after = undo_state(&s, &w, "run_1");

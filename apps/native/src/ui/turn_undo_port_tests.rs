@@ -150,7 +150,7 @@ fn window_in(folder: &Path, mission: &str, state: UndoState, width: f32, smoothi
 }
 
 fn ready(files: usize, not_kept: &[&str]) -> UndoState {
-    UndoState::Ready { files, not_kept: not_kept.iter().map(|s| (*s).to_owned()).collect() }
+    UndoState::Ready { files, not_kept: not_kept.iter().map(|s| (*s).to_owned()).collect(), own_repositories: Vec::new() }
 }
 
 fn settle(rt: &mut Runtime<State>) {

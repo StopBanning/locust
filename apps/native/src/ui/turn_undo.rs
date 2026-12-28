@@ -295,7 +295,7 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
             }
             Some(done)
         }
-        UndoState::Ready { files, not_kept } => {
+        UndoState::Ready { files, not_kept, own_repositories } => {
             let run = mission.to_owned();
             if !s.turn_undo.asking.contains(mission) {
                 return Some(
@@ -308,6 +308,7 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
             }
             let files = if *files == 1 { "1 file".to_owned() } else { format!("{files} files") };
             let too_large = if not_kept.is_empty() { String::new() } else { format!(" Too large to have been kept: {}.", not_kept.join(", ")) };
+            let not_covered = locust_core::checkpoints::not_covered_words(own_repositories);
             let working = s.turn_undo.undoing || s.undo_job.is_pending();
             let folder = folder(s);
             let refusal = s.turn_undo.refusal.as_ref().filter(|(asked_folder, id, _)| {
@@ -346,7 +347,7 @@ pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option
                         .items_center()
                         .gaps(l.t.px("space-2"), l.t.px("space-3"))
                         .child(
-                            text(format!("Put back the {files} this turn changed, as they were before it? A file changed since is left as it is.{too_large}"))
+                            text(format!("Put back the {files} this turn changed, as they were before it? A file changed since is left as it is.{too_large}{not_covered}"))
                                 .key(format!("{scope}/undo-question"))
                                 .font(words_style())
                                 .color(l.c("text-secondary"))
