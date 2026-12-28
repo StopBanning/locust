@@ -65,7 +65,8 @@ so the patch reads on its own:
    build), 22 `.wgsl` files from `rune-fx` and `rune-light` and IBM Plex Mono with its licence from
    `themes/opencode/assets/fonts` sit at their usual paths under `vendor/rune`, with no crate around them.
 
-Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
+Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace). Building
+them takes about 20 GB of memory, so use a large machine.
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
 - **Anchored transient menu scrolling** (Job 208): opt-in `El::modal_scroll_anchor` lets a
@@ -269,7 +270,7 @@ Move it on purpose, in its own commit, never alongside a feature.
 1. Refresh the mirror, then read Rune's log from the old commit to the new one (`git log --oneline OLD..NEW` in the
    mirror). Note anything touching text input, IME, scrolling, images, `rune-kit` components, Markdown or Mermaid.
 2. Change the `rev` in both lines of `Cargo.toml`, then `cargo update -p rune -p rune-kit`.
-3. `cargo build --release` with no new warnings, and `cargo test --release` with every test passing.
+3. `cargo build --release` with no new warnings, and every test passing on GitHub.
 4. Render the scenes headless and compare them with the last ones, at least `home`, `home-light`, `approval`,
    `approval-light`, `thread-rich-open`, `settings` and the composer scenes:
    `locust-native --snap out.png --scene <name> --size 1200x800 --scale 1`.
