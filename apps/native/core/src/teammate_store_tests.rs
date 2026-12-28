@@ -1224,3 +1224,31 @@ fn removing_one_teammate_leaves_the_others_their_conversations() {
         [("mission_2".to_owned(), other.to_owned())]
     );
 }
+
+/// Many saves let go at the same moment each keep their teammate: the saves wait for one another.
+#[test]
+fn saves_let_go_at_once_each_keep_their_teammate() {
+    let t = Temp::new();
+    let store = Arc::new(t.store.clone());
+    let names: Vec<String> = (0..12).map(|n| format!("Mate {n:02}")).collect();
+    let start = Arc::new(std::sync::Barrier::new(names.len()));
+    let handles: Vec<_> = names
+        .iter()
+        .cloned()
+        .map(|name| {
+            let store = Arc::clone(&store);
+            let start = Arc::clone(&start);
+            std::thread::spawn(move || {
+                start.wait();
+                save_teammate_id(&store, json!({"name": name, "hue": "lime", "role": "Docs & QA"})).unwrap();
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let mut saved: Vec<String> = roster_in(&t.store).unwrap().into_iter().map(|m| m.name).collect();
+    saved.sort();
+    assert_eq!(saved, names);
+}
+
