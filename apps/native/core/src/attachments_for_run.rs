@@ -289,7 +289,7 @@ impl Drop for PickedCopies {
 }
 
 /// Electron's `distinctName`: the name, or the first `-2`, `-3` before its extension that is not taken.
-fn distinct_name(name: &str, taken: &HashSet<String>) -> String {
+pub(crate) fn distinct_name(name: &str, taken: &HashSet<String>) -> String {
     if !taken.contains(name) {
         return name.to_owned();
     }
@@ -300,7 +300,9 @@ fn distinct_name(name: &str, taken: &HashSet<String>) -> String {
 
 /// The message's files, placed where a run outside the project folder reads them (above).
 fn placed_for_run(attachments: &[String], workspace: &Path, run_cwd: &Path, copy: impl Fn(&Path, &str, &Path, &str) -> bool) -> Vec<String> {
-    let mut taken: HashSet<String> = HashSet::new();
+    // The files already in Locust's own folder keep their names there, wherever they stand in the list.
+    let ours = format!("{ATTACHMENT_DIR}/");
+    let mut taken: HashSet<String> = attachments.iter().filter_map(|path| path.strip_prefix(&ours)).map(str::to_owned).collect();
     let mut placed = Vec::with_capacity(attachments.len());
     let mut copied = false;
     for path in attachments {

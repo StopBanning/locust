@@ -275,6 +275,25 @@ fn two_pdfs_of_one_name_are_opened_under_two_names() {
     assert!(sent.contains(".locust/attachments/report.pdf.txt") && sent.contains(".locust/attachments/report-2.pdf.txt"), "{sent}");
 }
 
+/// A second PDF of a name, sent later or attached beside it, never takes the first one's text.
+#[test]
+fn a_later_pdf_of_the_same_name_leaves_the_first_ones_text() {
+    let f = Folder::new();
+    f.write("a/report.pdf", b"%PDF a");
+    f.write("b/report.pdf", b"%PDF b");
+    let saying = |words: &str| PdfReading { pages: 1, text: vec![words.into()], pictures: vec![PNG.to_vec()] };
+    let open = |pdf: &str, words: &str| readable_pdf_with(&f.0, pdf, "report.pdf", 30, |_| Ok(saying(words))).unwrap();
+    let first = open("a/report.pdf", "words of a");
+    let second = open("b/report.pdf", "words of b");
+    assert_eq!(first.text.as_deref(), Some(".locust/attachments/report.pdf.txt"));
+    assert_eq!(second.text.as_deref(), Some(".locust/attachments/report-2.pdf.txt"));
+    let read = |of: &ReadablePdf| std::fs::read_to_string(f.0.join(of.text.as_ref().unwrap())).unwrap();
+    assert!(read(&first).contains("words of a") && read(&second).contains("words of b"));
+    // Each is found again under its own name, not read once more.
+    let again = readable_pdf_with(&f.0, "b/report.pdf", "report.pdf", 30, |_| panic!("already read")).unwrap();
+    assert_eq!(again, second);
+}
+
 /// A one-page PDF saying `words` (the reader tests' own, in pdf.rs).
 #[cfg(target_os = "macos")]
 fn one_page_pdf(words: &str) -> Vec<u8> {
