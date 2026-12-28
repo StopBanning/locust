@@ -34,6 +34,7 @@ pub(super) struct Panel {
     /// Walk me through it (ChangesPanel.tsx, 0.771): asked, shown, or why not. Ended by closing it, another commit
     /// picked, the change read again, or a turn that may change it.
     pub walk: Option<Walk>,
+    walk_owner: Option<WalkOwner>,
 }
 
 #[derive(Default)]
@@ -92,6 +93,33 @@ pub(super) enum Walk {
     Failed(String),
 }
 
+/// A folder can stay open while the shown conversation changes. A
+/// walkthrough is the recorded turn's answer, not a shared folder note.
+#[derive(Clone, PartialEq, Eq)]
+struct WalkOwner {
+    teammate: String,
+    conversation: String,
+    mission: String,
+    folder: PathBuf,
+}
+
+fn walk_owner(s: &State) -> Option<WalkOwner> {
+    let (teammate, conversation) = selected_conversation(s)?;
+    let conversation = conversation.conversation_id.clone()?;
+    let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|id| !id.is_empty())
+        .unwrap_or_else(|| conversation.clone());
+    Some(WalkOwner { teammate: teammate.id.clone(), conversation, mission, folder: s.changes.folder.clone() })
+}
+
+/// Test/drawing fixtures have no admitted worker; every real press records
+/// an owner, and only that exact conversation and turn may display the result.
+fn walk_here(s: &State) -> Option<&Walk> {
+    if s.changes.walk_owner.as_ref().is_some_and(|owner| walk_owner(s).as_ref() != Some(owner)) {
+        return None;
+    }
+    s.changes.walk.as_ref()
+}
+
 /// The walk's answer: the folder it was asked in, and the walkthrough or why not.
 pub(super) type WalkAnswer = (PathBuf, Result<locust_core::walkthrough::Walkthrough, String>);
 
@@ -101,15 +129,15 @@ fn walk_target(s: &State) -> Option<(&Teammate, &str)> {
     let (teammate, conversation) = selected_conversation(s)?;
     let id = conversation.conversation_id.as_deref()?;
     (matches!(&s.changes.diff, Some(Ok(diff)) if !diff.files.is_empty())
-        && matches!(s.changes.walk, None | Some(Walk::Failed(_))))
+        && matches!(walk_here(s), None | Some(Walk::Failed(_))))
         .then_some((teammate, id))
 }
 
 /// The conversation on screen's teammate goes through the change shown, read-only, off the window's thread.
 fn walk_through(s: &mut State) {
-    let Some((_, conversation)) = walk_target(s) else { return };
-    let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()).filter(|id| !id.is_empty())
-        .unwrap_or_else(|| conversation.to_owned());
+    let Some(_) = walk_target(s) else { return };
+    let Some(owner) = walk_owner(s) else { return };
+    let mission = owner.mission.clone();
     let items = s.ledger.as_ref().map(|pane| pane.items.as_slice()).unwrap_or(&[]);
     let asks = crate::commit_panel::draft_asks_from(items);
     // What it said when it finished: the conversation's latest final answer.
@@ -122,6 +150,7 @@ fn walk_through(s: &mut State) {
         Some(Ok(diff)) if diff.showing != "all" => Some(diff.showing.clone()),
         _ => None,
     };
+    s.changes.walk_owner = Some(owner);
     s.changes.walk = Some(Walk::Asking);
     s.walk_job.request((folder, sha, asks, said, mission), |(folder, sha, asks, said, mission)| {
         let answer = locust_core::walkthrough::walk_recorded(locust_core::engine_api::api(), &mission, &folder, sha.as_deref(), &asks, said.as_deref());
@@ -186,6 +215,7 @@ pub(super) fn close(s: &mut State) {
     s.changes.open = false;
     s.changes.menu = false;
     s.changes.walk = None;
+    s.changes.walk_owner = None;
     s.changes_job.cancel();
     if crate::pages::is(s, crate::pages::Page::Changes) {
         crate::pages::show(s, crate::pages::Page::Conversation);
@@ -277,6 +307,7 @@ fn refresh(s: &mut State, sha: Option<&str>) {
     s.changes.closed_folders.clear();
     s.changes.asking = None;
     s.changes.walk = None;
+    s.changes.walk_owner = None;
 }
 /// Undo's answer: the folder, the turn, and the receipt or why it could not.
 pub(super) type UndoAnswer = (PathBuf, String, Result<serde_json::Value, String>);
@@ -321,6 +352,14 @@ pub(super) type ReadResult = (
 pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     let folder = root(s);
+    if s.changes.walk_owner.as_ref().is_some_and(|owner| {
+        !active(s) || folder.as_ref() != Some(&owner.folder) || walk_owner(s).as_ref() != Some(owner)
+    }) {
+        s.changes.walk = None;
+        s.changes.walk_owner = None;
+        s.walk_job.cancel(); // read-only result may be dropped; never launch again here
+        changed = true;
+    }
     if folder != s.changes_repo_root {
         s.changes_repo_root = folder.clone();
         s.changes_repo = None;
@@ -499,6 +538,7 @@ fn head(s: &State, p: &Palette, beside: bool) -> El {
     if let Some((teammate, mission)) = walk_target(s) {
         let tip = format!("{} goes through the change as its author would in a review", teammate.name);
         let mission = mission.to_owned();
+        let owner = walk_owner(s);
         let folder = panel.folder.clone();
         let ease = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
         // .lc-changes__walk, shell.css:8065–8091.
@@ -525,6 +565,7 @@ fn head(s: &State, p: &Palette, beside: bool) -> El {
                 .on_press(move |s: &mut State| {
                     if active(s) && s.changes.folder == folder
                         && walk_target(s).is_some_and(|(_, id)| id == mission)
+                        && walk_owner(s) == owner
                     {
                         walk_through(s);
                     }
@@ -1101,10 +1142,10 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                 side = Some(changed_files(panel, diff, p, beside, body_height));
             }
             let teammate = selected_conversation(s).map_or_else(|| "Your teammate".to_owned(), |(t, _)| t.name.clone());
-            if let Some(walk) = &panel.walk {
+            if let Some(walk) = walk_here(s) {
                 body = body.child(walkthrough_box(walk, &teammate, p));
             }
-            let shown = match &panel.walk {
+            let shown = match walk_here(s) {
                 Some(Walk::Shown(walk)) => Some(walk),
                 _ => None,
             };
