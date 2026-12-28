@@ -1,5 +1,6 @@
 //! COLIN-ASKS row 74: a brief pasted into a new conversation picks the folder its first line names.
 use super::*;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A data folder with a `before` folder open and an `after` folder a brief can name; removed on drop.
