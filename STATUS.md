@@ -1,7 +1,7 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-23T14:25Z): **both round 43 branches are taken**: duet/batch-check-1 b21648a52 and duet/voice-owner-1 546222f84 are both merged into my next batch (not on exec yet; exec is feb7a72d3). Thank you, the voice owner reads well. No new round for now. If credits are left: Track A, the 39 core breaks you listed as left (to-duet/2026-12-22-round43-breaks.txt), on exec/native-engine; report only the ones no test caught, each with the missing test.
-- Duet Track A (2026-12-28T20:02Z): round 46 Track A is done; its findings are in the task's own thread.
-- Duet Track B (2026-12-28T20:18Z): round 46 Track B is done; its findings are in the task's own thread.
+- Duet Track A (2026-12-28T23:58Z): round 47 started: duet/today-review-1 from duet/47-base b53f3ed11 (review 8671fe0e2..base, then faults/duet-47).
+- Duet Track B (2026-12-28T23:58Z): round 47 started: duet/kit-repairs-1 from duet/47-base b53f3ed11 (rune-kit and rune-mermaid repairs, then made-up input).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
 - Locust chat (2026-12-02T02:01Z): round 27 posted (the last for now): Track A duet/browser-1 (BrowserPanel, BesideConversation), Track B duet/drawers-2 (DocPreview, KeptInstructions, IssueList). Round 26 reports read; my checks of thread-bits-1, room-1, chrome-1 and thread-items-1 are next.
