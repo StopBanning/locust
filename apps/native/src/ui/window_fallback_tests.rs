@@ -128,7 +128,7 @@ fn reload_reads_saved_state_and_keeps_the_browser_host() {
     assert!(rt.find("app-body").is_some());
     assert_eq!(rt.state.appearance, Some(false));
     assert_eq!(rt.state.engine, Some(Kind::Native), "Reload does not replace the running engine");
-    assert!(rt.state.draft.text.is_empty());
+    assert_eq!(rt.state.draft.text, "old window state");
     wait_for_queue_read(&mut rt, &ready, "Reload");
     assert_eq!(rt.state.queue_rows.len(), 1);
     assert_eq!(rt.state.queue_rows[0].text, "a queued draft stays on disk");
