@@ -127,6 +127,17 @@ fn remove_tree(file: File, depth: usize) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_COPY_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(crate) fn before_copy_remove(f: impl FnOnce() + 'static) {
+    BEFORE_COPY_REMOVE.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
+}
+
 pub(crate) fn remove_copy(copy: &Path) -> io::Result<()> {
     let parent = copy.parent().ok_or_else(refused)?;
     let leaf = copy.file_name().ok_or_else(refused)?;
@@ -149,6 +160,10 @@ pub(crate) fn remove_copy(copy: &Path) -> io::Result<()> {
         parent.verify()?;
         unlink(&root, dependency)?;
     }
+    #[cfg(test)]
+    BEFORE_COPY_REMOVE.with(|slot| {
+        if let Some(f) = slot.borrow_mut().take() { f(); }
+    });
     remove_tree(root, 0)?;
     match open_relative(Some(parent.top()), leaf, READ_ATTR, SHARE_READ | SHARE_WRITE,
         FILE_OPEN, OPEN_REPARSE, false) {

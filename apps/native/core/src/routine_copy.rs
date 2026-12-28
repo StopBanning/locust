@@ -435,6 +435,13 @@ pub(crate) mod tests {
         for dependency in LINKED_DEPENDENCIES {
             assert_eq!(fs::read_to_string(copy.join(dependency).join("kept.txt")).unwrap(), *dependency);
         }
+        let before = copy.clone();
+        crate::store_windows::routine_links::before_copy_remove(move || {
+            for dependency in LINKED_DEPENDENCIES {
+                assert_eq!(fs::symlink_metadata(before.join(dependency)).unwrap_err().kind(),
+                    std::io::ErrorKind::NotFound, "links go before any ordinary child can be removed");
+            }
+        });
         let held = fs::OpenOptions::new().read(true).share_mode(0).open(copy.join("held.txt")).unwrap();
         assert!(copies.discard("rt_deps").is_err());
         for dependency in LINKED_DEPENDENCIES {
