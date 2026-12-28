@@ -153,6 +153,11 @@ pub(super) fn send_email(s: &mut State) {
     }
 }
 
+#[cfg(test)]
+type TestReportWrite = std::sync::Arc<dyn Fn(&std::path::Path,&str)->std::io::Result<()> + Send + Sync>;
+#[cfg(test)]
+thread_local! { static TEST_REPORT_WRITE: std::cell::RefCell<Option<TestReportWrite>> = const { std::cell::RefCell::new(None) }; }
+
 pub(super) fn save_file(s: &mut State, tx: &mut Tx) {
     if !ready(s) {
         return;
@@ -183,16 +188,28 @@ pub(super) fn save_file(s: &mut State, tx: &mut Tx) {
         match answer {
             Ok(None) => {}
             Ok(Some(path)) => {
-                if std::fs::write(&path, &content).is_ok() {
-                    let shown = path.display().to_string();
-                    panel.saved_path = Some(shown.clone());
-                    panel.last_sent = Some(FeedbackSent::File(shown));
-                } else {
-                    panel.error = Some(
-                        "The report could not be saved. What you wrote is still here; Email or Send still work."
-                            .into(),
-                    );
-                }
+                #[cfg(test)]
+                let test_write = TEST_REPORT_WRITE.with(|slot| slot.borrow().clone());
+                let shown = path.display().to_string();
+                panel.saving = true;
+                // The accepted chooser owns these bytes and its path. Use the
+                // existing bounded desktop action worker and preserve its
+                // receipt even if this sheet is closed before it finishes.
+                crate::desktop_open_ui::request(s, move || {
+                    #[cfg(test)]
+                    if let Some(work) = test_write { return work(&path,&content).map_err(|e|e.to_string()); }
+                    std::fs::write(&path,&content).map_err(|e|e.to_string())
+                }, move |s,result| {
+                    if !current(s,generation) { return; }
+                    let panel=&mut s.feedback_dialog;
+                    panel.saving=false;
+                    if result.is_ok() {
+                        panel.saved_path=Some(shown.clone());
+                        panel.last_sent=Some(FeedbackSent::File(shown));
+                    } else {
+                        panel.error=Some("The report could not be saved. What you wrote is still here; Email or Send still work.".into());
+                    }
+                });
             }
             Err(_) => {
                 panel.error = Some("The report could not be saved. What you wrote is still here.".into());
