@@ -957,3 +957,28 @@ fn a_file_that_cannot_be_read_just_now_stays_in_the_synced_copy() {
     assert!(matches!(res, SyncPushed::Err { ref reason } if reason.contains("mission-ledger")), "{res:?}");
     assert_eq!(relay.held.lock().unwrap().len(), before);
 }
+
+/// A relay that keeps the line open and says no more ends the wait once it has been quiet, not when it lets go.
+#[test]
+fn a_relay_that_keeps_the_line_open_and_says_nothing_ends_the_wait() {
+    let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/piece", relay.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut line, _) = relay.accept().unwrap();
+        let mut asked = Vec::new();
+        let mut byte = [0u8; 1];
+        while !asked.ends_with(b"\r\n\r\n") && std::io::Read::read(&mut line, &mut byte).unwrap() == 1 {
+            asked.push(byte[0]);
+        }
+        line.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\nword").unwrap();
+        // The line stays open until the other end lets go of it.
+        let mut rest = [0u8; 64];
+        while matches!(std::io::Read::read(&mut line, &mut rest), Ok(n) if n > 0) {}
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(UreqSyncHttpFetch::quiet_for(std::time::Duration::from_millis(300)).send(&url, "GET", "Bearer t", None));
+    });
+    let answer = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the wait on a silent relay never ended");
+    assert!(answer.is_err());
+}
