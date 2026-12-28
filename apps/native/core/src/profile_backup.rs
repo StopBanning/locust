@@ -148,6 +148,9 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     // Native-only files/folders in the native data directory:
     ("guard", "command guard hooks and settings generated for runs on this computer"),
     ("buddy-hook-header", "Locust Buddy's token for the hooks Claude Code runs on this computer: a new one is made when the buddy is set up again after a restore"),
+    ("routine-arrivals.json", "machine-local settled file arrivals and consumed receipt identities"),
+    ("routine-arrival-owner.lock", "the routine collector and runner lease on this computer"),
+    ("routine-hooks-write.lock", "the routine link receipt writer lock on this computer"),
     ("engine.lock", "the shared engine process lock on this computer"),
     ("scout.json.lock", "the shared Scout receipt writer lock on this computer"),
     ("scout-looks.json.lock", "the shared Scout look-log writer lock on this computer"),

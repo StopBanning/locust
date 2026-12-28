@@ -283,6 +283,7 @@ pub struct Options {
 struct Inner {
     saved: Saved,
     loaded: bool,
+    disk: Option<String>,
     /// Link ids closed this process because their record could not be used: not asked again every sync.
     unusable: BTreeSet<String>,
 }
@@ -291,6 +292,7 @@ struct Inner {
 pub struct RoutineHooks {
     options: Options,
     diagnostic_root: Option<PathBuf>,
+    arrival_owner: Option<Arc<crate::routine_host::ArrivalOwner>>,
     inner: Mutex<Inner>,
 }
 
@@ -299,7 +301,8 @@ impl RoutineHooks {
         Self {
             options,
             diagnostic_root: None,
-            inner: Mutex::new(Inner { saved: Saved::default(), loaded: false, unusable: BTreeSet::new() }),
+            arrival_owner: None,
+            inner: Mutex::new(Inner { saved: Saved::default(), loaded: false, disk: None, unusable: BTreeSet::new() }),
         }
     }
 
@@ -307,6 +310,24 @@ impl RoutineHooks {
     pub(crate) fn with_sync_diagnostics(mut self, root: PathBuf) -> Self {
         self.diagnostic_root = Some(root);
         self
+    }
+
+    pub(crate) fn with_arrival_owner(mut self, owner: Arc<crate::routine_host::ArrivalOwner>) -> Self {
+        self.arrival_owner = Some(owner);
+        self
+    }
+
+    fn owns_arrivals(&self) -> bool {
+        self.arrival_owner.as_ref().is_none_or(|owner| owner.owns())
+    }
+
+    // One file writer; every decision re-reads the durable image while this gate is held.
+    fn write_gate(&self) -> Result<crate::shared_write::Locked, String> {
+        let dir = self.options.file.parent().ok_or(CANNOT_READ)?;
+        if let Some(owner) = &self.arrival_owner {
+            return crate::shared_write::lock(&owner.store, "routine-hooks-write");
+        }
+        crate::shared_write::hold(dir, "routine-hooks-write")
     }
 
     fn now_ms(&self) -> i64 {
@@ -321,17 +342,16 @@ impl RoutineHooks {
     }
 
     fn load(&self, inner: &mut Inner) -> Result<(), String> {
-        if inner.loaded {
-            return Ok(());
-        }
         let text = match std::fs::read_to_string(&self.options.file) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if inner.loaded && !inner.saved.entries.is_empty() { return Err(CANNOT_READ.into()); }
                 inner.loaded = true;
                 return Ok(());
             }
             Err(_) => return Err(CANNOT_READ.into()),
         };
+        if inner.loaded && inner.disk.as_deref() == Some(text.as_str()) { return Ok(()); }
         if text.len() > 4 * 1024 * 1024 {
             return Err(CANNOT_READ.into());
         }
@@ -424,8 +444,10 @@ impl RoutineHooks {
         inner.unusable.clear();
         // Upgrade the earlier private-but-unencrypted file before displaying or registering any saved link.
         if version == 1 {
+            if !self.owns_arrivals() { return Err(CANNOT_READ.into()); }
             self.persist(inner, parsed).map_err(|_| CANNOT_READ.to_owned())?;
         }
+        if version == 2 { inner.disk = Some(text); }
         inner.loaded = true;
         Ok(())
     }
@@ -577,6 +599,9 @@ impl RoutineHooks {
             f.sync_all().map_err(|e| e.to_string())?;
         }
         std::fs::rename(&temp, &self.options.file).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        std::fs::File::open(self.options.file.parent().ok_or(CANNOT_READ)?)
+            .and_then(|dir| dir.sync_all()).map_err(|e| e.to_string())?;
 
         // Forget any sealed tokens no longer present in `next`.
         let mut kept_sealed: BTreeSet<&str> = BTreeSet::new();
@@ -605,6 +630,7 @@ impl RoutineHooks {
             }
         }
         inner.saved = next;
+        inner.disk = Some(body);
         Ok(())
     }
 
@@ -694,6 +720,8 @@ impl RoutineHooks {
     }
 
     pub fn state(&self, id: &str, replace: bool) -> Result<RoutineHookState, String> {
+        if replace && !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.state_inner(&mut inner, id, replace)
     }
@@ -721,6 +749,8 @@ impl RoutineHooks {
     }
 
     fn sync_inner(&self) -> Result<(), String> {
+        if !self.owns_arrivals() { return Ok(()); }
+        let _gate = self.write_gate()?;
         let should_tick = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let routines = (self.options.routines)()?;
@@ -825,16 +855,35 @@ impl RoutineHooks {
                     self.put(&mut inner, &id, confirmed)?;
                 }
 
+                // A dispatch receipt keeps these exact calls even while
+                // newer calls arrive. A relay repeat of a claimed call is
+                // never another pending call on this same routine.
+                let active_ids: BTreeSet<&str> = routines.iter()
+                    .find(|r| r["routineId"] == id).and_then(|r| r["execution"]["arrivalLinkIds"].as_array())
+                    .into_iter().flatten().filter_map(Value::as_str).collect();
                 // Collect page by page; acknowledgement follows the local write, never the other way around.
                 for _page in 0..21 {
                     let Ok(Some(got)) = relay.hook_letters(&id) else { break };
                     let Some(mut entry) = inner.saved.entries.get(&id).cloned() else { break };
                     let prev_lost = entry.lost;
-                    let fresh: Vec<&HookLetter> = got
-                        .items
-                        .iter()
-                        .filter(|letter| letter.hook == id && !entry.seen.contains(&letter.id))
-                        .collect();
+                    // Never acknowledge a letter we cannot name in the durable batch.
+                    let mut room = 200usize.saturating_sub(entry.pending.as_ref().map_or(0, |p| p.ids.len()));
+                    let fresh: Vec<&HookLetter> = got.items.iter()
+                        .filter(|letter| letter.hook == id && !entry.seen.contains(&letter.id)
+                            && !active_ids.contains(letter.id.as_str())
+                            && !entry.pending.as_ref().is_some_and(|p| p.ids.contains(&letter.id)))
+                        .filter(|letter| {
+                            if now - letter.at >= WEEK_MS { return true; }
+                            if room == 0 { return false; }
+                            room -= 1;
+                            true
+                        }).collect();
+                    let item_ids: Vec<String> = got.items.iter()
+                        .filter(|item| item.hook == id && (entry.seen.contains(&item.id)
+                            || active_ids.contains(item.id.as_str())
+                            || entry.pending.as_ref().is_some_and(|p| p.ids.contains(&item.id))
+                            || fresh.iter().any(|letter| letter.id == item.id)))
+                        .map(|item| item.id.clone()).collect();
                     let expired_count = fresh.iter().filter(|letter| now - letter.at >= WEEK_MS).count() as u64;
                     let lost = got.lost.saturating_sub(entry.lost) + expired_count;
                     if lost > 0 {
@@ -844,9 +893,6 @@ impl RoutineHooks {
                     for letter in fresh.iter().filter(|letter| now - letter.at < WEEK_MS) {
                         let mut ids = pending.as_ref().map(|p| p.ids.clone()).unwrap_or_default();
                         ids.push(letter.id.clone());
-                        if ids.len() > 200 {
-                            ids.drain(..ids.len() - 200);
-                        }
                         let count = pending.as_ref().map_or(0, |p| p.count) + 1;
                         let cleaned_body = Self::clean(&inner.saved, &letter.body);
                         let body = head16(&cleaned_body, HOOK_BODY_CHARS + 1).to_owned();
@@ -857,15 +903,16 @@ impl RoutineHooks {
                     for letter in &fresh {
                         entry.seen.push(letter.id.clone());
                     }
-                    if entry.seen.len() > 400 {
-                        let drop_n = entry.seen.len() - 400;
-                        entry.seen.drain(..drop_n);
+                    while entry.seen.len() > 400 {
+                        let Some(oldest) = entry.seen.iter().position(|letter|
+                            !active_ids.contains(letter.as_str()) && !pending.as_ref().is_some_and(|p| p.ids.contains(letter)))
+                        else { return Err(CANNOT_READ.into()); };
+                        entry.seen.remove(oldest);
                     }
                     entry.pending = pending;
                     if !fresh.is_empty() || got.lost != prev_lost {
                         self.put(&mut inner, &id, entry)?;
                     }
-                    let item_ids: Vec<String> = got.items.iter().map(|item| item.id.clone()).collect();
                     if item_ids.is_empty() || relay.hook_collected(&id, &item_ids) != Ok(true) {
                         break;
                     }
@@ -873,6 +920,7 @@ impl RoutineHooks {
             }
             true
         };
+        drop(_gate);
         if should_tick {
             (self.options.tick)();
         }
@@ -880,6 +928,8 @@ impl RoutineHooks {
     }
 
     pub fn ready(&self, id: &str) -> Result<Option<HookBatch>, String> {
+        if !self.owns_arrivals() { return Ok(None); }
+        let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
         let Some(entry) = inner.saved.entries.get(id).cloned() else {
@@ -891,6 +941,9 @@ impl RoutineHooks {
         let Some(pending) = entry.pending.clone() else {
             return Ok(None);
         };
+        if pending.count != pending.ids.len() as u64 || pending.ids.iter().collect::<BTreeSet<_>>().len() != pending.ids.len() {
+            return Err("This may already have started. The exact saved link calls could not be established.".into());
+        }
         let now = self.now_ms();
         if now - pending.at >= WEEK_MS {
             (self.options.lost)(id, pending.count, &iso_millis(now))?;
@@ -904,6 +957,8 @@ impl RoutineHooks {
 
     /// Called after the runner has saved dispatch intent, before it starts anything: an uncertain run is never replayed.
     pub fn fired(&self, id: &str, batch: &HookBatch) -> Result<(), String> {
+        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
         let changed = || "The pending link calls changed. Nothing was started.".to_owned();
@@ -913,7 +968,7 @@ impl RoutineHooks {
         let Some(pending) = entry.pending.clone() else {
             return Err(changed());
         };
-        if batch.ids.is_empty() || batch.count > pending.count || !batch.ids.iter().all(|letter| pending.ids.contains(letter)) {
+        if batch.ids.is_empty() || batch.ids.iter().collect::<BTreeSet<_>>().len() != batch.ids.len() || batch.count != batch.ids.len() as u64 || pending.count != pending.ids.len() as u64 || batch.count > pending.count || !batch.ids.iter().all(|letter| pending.ids.contains(letter)) {
             return Err(changed());
         }
         if pending.ids.iter().all(|letter| batch.ids.contains(letter)) {
@@ -929,8 +984,30 @@ impl RoutineHooks {
         self.put(&mut inner, id, entry)
     }
 
+    /// Recovery does not send. Retire only these exact ids, including a crash
+    /// after the dispatch intent but before the pending receipt was consumed.
+    pub(crate) fn retire_claim(&self, id: &str, ids: &[String]) -> Result<(), String> {
+        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        let _gate = self.write_gate()?;
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.load(&mut inner)?;
+        let Some(mut entry) = inner.saved.entries.get(id).cloned() else { return Err(CANNOT_READ.into()); };
+        let Some(pending) = entry.pending.clone() else { return Ok(()); };
+        if !ids.iter().any(|letter| pending.ids.contains(letter)) { return Ok(()); }
+        if pending.count != pending.ids.len() as u64 || !ids.iter().all(|letter| pending.ids.contains(letter)) {
+            return Err("The exact saved link calls could not be established.".into());
+        }
+        let remaining: Vec<_> = pending.ids.into_iter().filter(|letter| !ids.contains(letter)).collect();
+        entry.pending = (!remaining.is_empty()).then(|| HookBatch {
+            count: remaining.len() as u64, ids: remaining, ..pending
+        });
+        self.put(&mut inner, id, entry)
+    }
+
     /// A proven preflight refusal dispatched nothing; keep its data for the next permitted start.
     pub fn restore(&self, id: &str, batch: &HookBatch) -> Result<(), String> {
+        if !self.owns_arrivals() { return Err("Routines are owned by another Locust window.".into()); }
+        let _gate = self.write_gate()?;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.load(&mut inner)?;
         let Some(mut entry) = inner.saved.entries.get(id).cloned() else {
@@ -940,6 +1017,15 @@ impl RoutineHooks {
             return Ok(());
         }
         let waiting = entry.pending.take();
+        if batch.count != batch.ids.len() as u64 || waiting.as_ref().is_some_and(|w| w.count != w.ids.len() as u64) {
+            return Err("The exact saved link calls could not be established.".into());
+        }
+        if let Some(w) = &waiting {
+            if batch.ids.iter().all(|id| w.ids.contains(id)) { return Ok(()); }
+            if batch.ids.iter().any(|id| w.ids.contains(id)) {
+                return Err("The pending link calls changed.".into());
+            }
+        }
         let (newest_at, newest_body, newest_ct) = match &waiting {
             Some(w) if w.at >= batch.at => (w.at, w.body.clone(), w.content_type.clone()),
             _ => (batch.at, batch.body.clone(), batch.content_type.clone()),
@@ -948,10 +1034,7 @@ impl RoutineHooks {
         if let Some(w) = &waiting {
             ids.extend(w.ids.iter().cloned());
         }
-        if ids.len() > 200 {
-            let drop_n = ids.len() - 200;
-            ids.drain(..drop_n);
-        }
+        if ids.len() > 200 { return Err("The pending link calls could not all be kept.".into()); }
         let count = batch.count + waiting.as_ref().map_or(0, |w| w.count);
         entry.pending = Some(HookBatch {
             ids,

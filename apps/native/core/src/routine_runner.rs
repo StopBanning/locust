@@ -197,15 +197,30 @@ pub trait Host: Send + Sync {
     }
     /// A run now waits for the person's OK before `step`.
     fn asks_first(&self, _name: Option<&str>, _routine: &str, _step: u64, _mission: &str) {}
+    fn arrival_owner(&self) -> bool { true }
+    fn requires_exact_arrivals(&self) -> bool { false }
     fn arrivals_ready(&self, _routine: &str, _now: i64) -> Vec<String> {
         Vec::new()
     }
     fn arrivals_fired(&self, _routine: &str, _files: &[String], _now: i64) {}
+    fn arrivals_ready_checked(&self, routine: &str, now: i64) -> Result<Vec<String>, String> {
+        Ok(self.arrivals_ready(routine, now))
+    }
+    fn arrival_file_receipt(&self, _routine: &str, _files: &[String]) -> Result<Option<Value>, String> { Ok(None) }
+    fn consume_file_receipt(&self, _routine: &str, _receipt: &Value, _at: i64, _recovery: bool) -> Result<(), String> { Ok(()) }
+    fn restore_file_receipt(&self, _routine: &str, _receipt: &Value, _at: i64) -> Result<(), String> { Ok(()) }
     fn hook_ready(&self, _routine: &str) -> Option<crate::routine_hooks::HookBatch> {
         None
     }
     fn hook_fired(&self, _routine: &str, _batch: &crate::routine_hooks::HookBatch) -> Result<(), String> { Ok(()) }
     fn hook_restore(&self, _routine: &str, _batch: &crate::routine_hooks::HookBatch) {}
+    fn hook_restore_checked(&self, routine: &str, batch: &crate::routine_hooks::HookBatch) -> Result<(), String> {
+        self.hook_restore(routine, batch); Ok(())
+    }
+    fn hook_ready_checked(&self, routine: &str) -> Result<Option<crate::routine_hooks::HookBatch>, String> {
+        Ok(self.hook_ready(routine))
+    }
+    fn retire_hook_claim(&self, _routine: &str, _ids: &[String]) -> Result<(), String> { Ok(()) }
     /// Where a routine was made (M15).
     fn home_of(&self, routine: &Value) -> Option<String> {
         routine["workspaceId"].as_str().map(str::to_owned)
@@ -448,16 +463,20 @@ impl RoutineRunner {
     }
 
     pub fn reconcile(&self) -> Result<(), String> {
-        self.lock().reconcile()
+        let mut inner = self.lock();
+        if !inner.host.arrival_owner() { return Ok(()); }
+        inner.reconcile()
     }
 
     pub fn recover(&self, request: &RecoveryRequest) -> Answer<()> {
-        self.lock().recover(request)
+        let mut inner = self.lock();
+        if !inner.host.arrival_owner() { return Ok(Err("Routines are owned by another Locust window.".into())); }
+        inner.recover(request)
     }
 
     /// `arrived`: the new files a watching routine runs for, named to step 1.
     pub fn run(&self, routine_id: &str, arrived: Option<&Arrival>) -> Answer<Begun> {
-        self.lock().run_with_inputs(routine_id, arrived, None, None)
+        self.run_with_inputs(routine_id, arrived, None, None)
     }
 
     /// Run a routine with entered input values and optional folder-picker check.
@@ -468,24 +487,31 @@ impl RoutineRunner {
         given: Option<&Value>,
         folder_was_chosen: Option<&dyn Fn(&str) -> bool>,
     ) -> Answer<Begun> {
-        self.lock()
-            .run_with_inputs(routine_id, arrived, given, folder_was_chosen)
+        let mut inner = self.lock();
+        if !inner.host.arrival_owner() { return Ok(Err("Routines are owned by another Locust window.".into())); }
+        inner.run_with_inputs(routine_id, arrived, given, folder_was_chosen)
     }
 
     /// Any turn ending, however it ended. Only a routine's own current step moves it.
     pub fn on_run_ended(&self, mission_id: &str) -> Result<(), String> {
-        self.lock().on_run_ended(mission_id)
+        let mut inner = self.lock();
+        if !inner.host.arrival_owner() { return Ok(()); }
+        inner.on_run_ended(mission_id)
     }
 
     /// The ends of the steps being followed, without the schedule: what `tick` does first, for a window that looks
     /// often. A live turn is not one that ended.
     pub fn ended(&self) -> Result<(), String> {
-        self.lock().ended()
+        let mut inner = self.lock();
+        if !inner.host.arrival_owner() { return Ok(()); }
+        inner.ended()
     }
 
     /// Start every scheduled routine whose next run has passed, as of `now`. Returns the ids started.
     pub fn tick(&self, now: DateTime<Utc>) -> Result<Vec<String>, String> {
-        self.lock().tick(now)
+        let mut inner = self.lock();
+        if !inner.host.arrival_owner() { return Ok(Vec::new()); }
+        inner.tick(now)
     }
 }
 
@@ -661,7 +687,7 @@ impl Inner {
             let reason = if confirmed {
                 "The saved step completed. Review the remaining steps before continuing.".to_owned()
             } else if mission.is_none() {
-                "Dispatch outcome is uncertain: the app stopped before saving a mission receipt. Review external work; nothing will be replayed.".to_owned()
+                "Dispatch outcome is uncertain: the app stopped before saving a mission receipt. This may already have started. Review external work; nothing will be replayed.".to_owned()
             } else {
                 let asked = if question && phase == Some(Phase::Completed) { ", but it asked a question or its answer could not be checked" } else { "" };
                 format!("Review required: {}{asked}. Nothing will be replayed.", phase_words(phase))
@@ -757,6 +783,13 @@ impl Inner {
         let mut intent = serde_json::Map::new();
         if hook {
             intent.insert("hook".into(), json!(true));
+            if let Some(Arrival::Hook(batch)) = arrived
+                && self.host.requires_exact_arrivals()
+            {
+                intent.insert("arrivalLinkIds".into(), json!(batch.ids));
+            } else if let Some(ids) = prior.as_ref().and_then(|p| p.get("arrivalLinkIds")) {
+                intent.insert("arrivalLinkIds".into(), ids.clone());
+            }
         }
         let attempt = match &prior {
             Some(p) if !fresh => text(&p["attemptId"]).to_owned(),
@@ -793,10 +826,28 @@ impl Inner {
         if let Some(f) = &follow_up_of {
             intent.insert("followUpOf".into(), json!(f));
         }
+        if let Some(Arrival::Files { files, .. }) = arrived {
+            if let Some(receipt) = self.host.arrival_file_receipt(&id, files)? {
+                intent.insert("arrivalFiles".into(), receipt);
+                intent.insert("arrivalFileAt".into(), json!(self.host.now().timestamp_millis()));
+            }
+        } else if let Some(prior) = prior.as_ref() {
+            for key in ["arrivalFiles", "arrivalFileAt"] {
+                if let Some(value) = prior.get(key) { intent.insert(key.into(), value.clone()); }
+            }
+        }
         let intent = Value::Object(intent);
         // Persist BEFORE spawn: a spawn whose id was not recorded stays uncertain and is never replayed.
         let expected = if abandoned(&prior) { None } else { prior.as_ref().map(|p| text(&p["attemptId"]).to_owned()) };
         self.routines.save_progress(&id, &intent, expected.as_deref())?;
+        if matches!(arrived, Some(Arrival::Files { .. }))
+            && let Some(receipt) = intent.get("arrivalFiles")
+        {
+            if let Err(message) = self.host.consume_file_receipt(&id, receipt, intent["arrivalFileAt"].as_i64().ok_or("The saved file receipt could not be read.")?, false) {
+                self.hold(routine, &intent, &message, false, true, false)?;
+                return Ok(Err(Refusal { message }));
+            }
+        }
         if let Some(Arrival::Hook(batch)) = arrived
             && self.host.hook_fired(&id, batch).is_err()
         {
@@ -847,7 +898,7 @@ impl Inner {
         if let Some(Arrival::Files { files, .. }) = arrived {
             let definitely_not_started = matches!(&result, Err(StartError::Refused { code, .. })
                 if step == 1 && fresh && PREFLIGHT.contains(&code.as_str()));
-            if !definitely_not_started {
+            if !definitely_not_started && intent.get("arrivalFiles").is_none() {
                 // Caller losing a start or its saved acknowledgement is
                 // not proof of no effects. Consume these exact arrivals
                 // before attempting to settle the dispatch receipt.
@@ -867,10 +918,13 @@ impl Inner {
             Err(StartError::Refused { code, message }) => {
                 if step == 1 && fresh && PREFLIGHT.contains(&code.as_str()) {
                     // Only preflight refusals prove no dispatch.
-                    self.routines.clear_progress(&id, &attempt)?;
                     if let Some(Arrival::Hook(batch)) = arrived {
-                        self.host.hook_restore(&id, batch);
+                        self.host.hook_restore_checked(&id, batch)?;
                     }
+                    if matches!(arrived, Some(Arrival::Files { .. })) && let Some(receipt) = intent.get("arrivalFiles") {
+                        self.host.restore_file_receipt(&id, receipt, intent["arrivalFileAt"].as_i64().ok_or("The saved file receipt could not be read.")?)?;
+                    }
+                    self.routines.clear_progress(&id, &attempt)?;
                 } else if code == "SPEND_LIMIT_REACHED" || code == "SESSION_HELD" {
                     self.hold(routine, intent, &format!("Step {step} was not started: {message}"), true, true, false)?;
                 } else {
@@ -919,6 +973,24 @@ impl Inner {
         }
         let id = text(&routine["routineId"]).to_owned();
         let attempt = text(&execution["attemptId"]).to_owned();
+        if self.host.requires_exact_arrivals() && execution.get("missionId").is_none()
+            && matches!(request.decision, Decision::Keep | Decision::Abandon)
+            && (((execution["hook"] == true || routine["schedule"]["kind"] == "hook") && execution.get("arrivalLinkIds").is_none())
+                || (routine["schedule"]["kind"] == "files" && execution.get("arrivalFiles").is_none()))
+        {
+            return Ok(Err("This may already have started. The old arrival receipt does not identify its files or calls; it cannot safely be cleared.".into()));
+        }
+        if matches!(request.decision, Decision::Keep | Decision::Abandon)
+            && let Some(receipt) = execution.get("arrivalFiles")
+        {
+            self.host.consume_file_receipt(&id, receipt, execution["arrivalFileAt"].as_i64().ok_or("The saved file receipt could not be read.")?, true)?;
+        }
+        if matches!(request.decision, Decision::Keep | Decision::Abandon)
+            && let Some(ids) = execution.get("arrivalLinkIds").and_then(Value::as_array)
+        {
+            let ids: Vec<String> = ids.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            self.host.retire_hook_claim(&id, &ids)?;
+        }
         match request.decision {
             Decision::Keep => {
                 self.routines.keep_schedule(&id, &attempt, &iso(self.host.now()))?;
@@ -1283,8 +1355,18 @@ impl Inner {
             }
             let kind = text(&schedule["kind"]);
             // On a new file (0.522): due when the watcher has settled files for it and its hour is not full.
-            let arrived = if kind == "files" { self.host.arrivals_ready(&id, now.timestamp_millis()) } else { Vec::new() };
-            let hook_batch = if kind == "hook" { self.host.hook_ready(&id) } else { None };
+            let arrived = if kind == "files" {
+                match self.host.arrivals_ready_checked(&id, now.timestamp_millis()) {
+                    Ok(files) => files,
+                    Err(reason) => { failed.get_or_insert(reason); continue; }
+                }
+            } else { Vec::new() };
+            let hook_batch = if kind == "hook" {
+                match self.host.hook_ready_checked(&id) {
+                    Ok(batch) => batch,
+                    Err(reason) => { failed.get_or_insert(reason); continue; }
+                }
+            } else { None };
             let due = match kind {
                 "hook" => hook_batch.is_some(),
                 "files" => !arrived.is_empty(),
