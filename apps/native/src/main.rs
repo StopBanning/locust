@@ -1785,7 +1785,7 @@ fn can_queue(s: &State) -> bool {
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
-        && !s.draft.text.trim().is_empty()
+        && (!s.draft.text.trim().is_empty() || composer_wiring::carries_more(s))
 }
 
 /// On the native engine, a teammate that is not a Codex one runs in Locust for now: nothing is sent.

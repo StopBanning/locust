@@ -55,6 +55,15 @@ impl Notes {
         self.switch(next);
     }
 
+    /// These notes of `owner`'s are in a queued message now. One added or rewritten since still waits.
+    pub(super) fn went(&mut self, owner: Option<&String>, notes: &[DiffNote]) {
+        let kept = match owner {
+            Some(owner) if self.owner.as_ref() != Some(owner) => self.by_conversation.get_mut(owner),
+            _ => Some(&mut self.waiting),
+        };
+        if let Some(kept) = kept { kept.retain(|note| !notes.contains(note)); }
+    }
+
     /// Notes that were taken from `owner` go back to it, on screen or parked. A newer note on the same line stays.
     pub(super) fn give_back(&mut self, owner: Option<String>, notes: Vec<DiffNote>) {
         if notes.is_empty() { return; }

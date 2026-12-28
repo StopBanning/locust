@@ -540,6 +540,23 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
     true
 }
 
+/// The notes on the changes go with an ordinary message to this conversation. A comparison, a background turn and the
+/// cloud are given the words alone, and leave the notes waiting.
+fn notes_go_along(s: &State) -> bool {
+    !s.diff_notes.waiting.is_empty()
+        && s.compare.composer_mode == compare_view::CompareComposerMode::Direct
+        && crate::compare_view::asked(s).is_none()
+        && crate::cloud_window::selected_agent(s).is_none()
+        && !crate::background_runs::chosen(s)
+        && !(s.cloud.on && crate::claude_cloud_panel::claude_picked(s))
+        && !s.cloud.codex.on
+}
+
+/// Something beside words and files that is a message by itself: parts of a page, or notes on the changes.
+pub(super) fn carries_more(s: &State) -> bool {
+    !s.page_points.chips.is_empty() || notes_go_along(s)
+}
+
 pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
     if crate::startup_engine_waiting(s) { return Some(locust_core::engine_api::OWNER_UNKNOWN); }
     composer::send_blocked_reason(composer::SendBlocked {
@@ -548,7 +565,7 @@ pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
         runtime_ready: selected_ready_now(s) && !native_blocked(s),
         route_can_run: s.route_can_run,
         busy: s.team.is_pending() || (page_shown(s) == pages::Page::Conversation && s.opening_teammate.is_some()),
-        empty: s.draft.text.trim().is_empty() && s.attached.is_empty(),
+        empty: s.draft.text.trim().is_empty() && s.attached.is_empty() && !carries_more(s),
     })
 }
 
@@ -1137,7 +1154,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         }
         return;
     }
-    if typed.is_empty() && s.attached.is_empty() && s.page_points.chips.is_empty() {
+    if typed.is_empty() && s.attached.is_empty() && !carries_more(s) {
         if let Some(why) = send_blocked_now(s) {
             s.composer_note = Some(why.to_owned());
         }
@@ -1188,12 +1205,15 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         // A queued message carries the parts pointed at too; they leave the box only once it is queued.
         let (queued, attached) = crate::page_points_ui::with_points(s, &typed, &s.attached);
         if queue_front(s).is_some() { return; }
+        let (notes_of, notes) = (s.diff_notes.owner.clone(), if notes_go_along(s) { s.diff_notes.waiting.clone() } else { Vec::new() });
+        let queued = locust_core::diff_notes::with_diff_notes(&queued, &notes);
         if s.queue_io.managed() {
-            queue_io::enqueue(s, queued, attached, typed, here_is_running, send_now);
+            queue_io::enqueue(s, queued, attached, typed, here_is_running, send_now, (notes_of, notes));
             return;
         }
         let issue = crate::issue_list::staged_for(s, &typed).map(|issue| issue.to_json());
         if !enqueue_follow_up_with_issue(s, queued, attached, issue) { return; }
+        s.diff_notes.went(notes_of.as_ref(), &notes);
         crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &s.attached));
         crate::page_points_ui::sent(s);
         s.draft.clear();

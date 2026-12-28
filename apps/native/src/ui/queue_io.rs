@@ -104,6 +104,9 @@ impl DraftAtPress {
     fn matches(&self, s: &State) -> bool { *self == Self::capture(s) }
 }
 
+/// The notes on the changes a queued message took into its words, and the conversation they were left in.
+type NotesAtPress = (Option<String>, Vec<locust_core::diff_notes::DiffNote>);
+
 struct TrackedStart {
     attempt: u64,
     ids: Vec<String>,
@@ -115,7 +118,7 @@ enum Intent {
     Rekey { from: String, to: String, hold: bool, cloud_mission: Option<String> },
     Add {
         row: composer::QueuedRow,
-        draft: Option<(DraftAtPress, String, bool, bool)>,
+        draft: Option<(DraftAtPress, String, bool, bool, NotesAtPress)>,
     },
     Remove {
         row: composer::QueuedRow,
@@ -184,7 +187,7 @@ pub(super) fn add(s: &mut State, text: String, attachments: Vec<String>) -> bool
     defer(s, Intent::Add { row, draft: None })
 }
 
-pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool) {
+pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool, notes: NotesAtPress) {
     if !crate::send_away::claim_queue(s) { return; }
     let Some(mut row) = row(s, text, attachments) else {
         if crate::cloud_window::selected_agent(s).is_some() {
@@ -197,7 +200,7 @@ pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typ
     let repeats = s.queue_io.deferred.iter().chain(s.queue_io.writing.iter()).any(|intent|
         matches!(intent, Intent::Add { draft: Some((old, ..)), .. } if old == &draft));
     if !repeats {
-        defer(s, Intent::Add { row, draft: Some((draft, typed, running, send_now)) });
+        defer(s, Intent::Add { row, draft: Some((draft, typed, running, send_now, notes)) });
     }
 }
 
@@ -531,8 +534,10 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         }
         return;
     }
+    // The words are saved with these notes in them, whatever the box did meanwhile.
+    if let Intent::Add { draft: Some((.., (owner, notes))), .. } = &intent { s.diff_notes.went(owner.as_ref(), notes); }
     match intent {
-        Intent::Add { row,draft: Some((draft, typed, running, send_now)) } if draft.matches(s) => {
+        Intent::Add { row,draft: Some((draft, typed, running, send_now, _)) } if draft.matches(s) => {
             crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &s.attached));
             crate::page_points_ui::sent(s);
             s.draft.clear();

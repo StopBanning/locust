@@ -110,6 +110,49 @@ fn pressing_queue_during_first_read_keeps_the_saved_other_conversation() {
     assert!(rt.state.draft.text.is_empty());
 }
 
+fn a_note(text: &str) -> locust_core::diff_notes::DiffNote {
+    locust_core::diff_notes::DiffNote {
+        key: format!("app.ts:add::{text}"), path: "app.ts".into(), line: Some(1), kind: '+', code: String::new(), text: text.into(),
+    }
+}
+
+// Electron Composer.tsx:1255: notes on the changes are a message by themselves, and one sent during a turn carries them.
+#[test]
+fn notes_alone_are_queued_behind_the_running_turn_and_sent_when_none_runs() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_here(&mut s);
+    let (release, writing) = pause_write(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    rt.update(|s, tx| {
+        s.diff_notes.waiting = vec![a_note("Read it from PORT.")];
+        assert!(can_queue(s));
+        submit_composer(s, tx, false);
+    });
+    writing.recv_timeout(WAIT).expect("the notes were not queued");
+    // One left while the first is being saved is for the next message.
+    rt.update(|s, _| s.diff_notes.waiting.push(a_note("And log it.")));
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    let words = "Notes on your changes (1):\n- app.ts, line 1: Read it from PORT.";
+    assert_eq!(pairs(&disk.rows()), [("run_one", words)]);
+    assert_eq!(rt.state.diff_notes.waiting, [a_note("And log it.")]);
+
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    let told = heard(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    rt.update(|s, tx| {
+        s.diff_notes.waiting = vec![a_note("Read it from PORT.")];
+        assert!(send_blocked_now(s).is_none());
+        submit_composer(s, tx, false);
+    });
+    assert_eq!(told.recv_timeout(WAIT).unwrap(), (Some("run_one".into()), words.into()));
+    assert!(rt.state.diff_notes.waiting.is_empty());
+}
+
 fn pause_write(s: &mut State) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
     let (release, wait) = mpsc::channel();
     let (started, writing) = mpsc::channel();
