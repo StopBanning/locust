@@ -660,7 +660,7 @@ fn job233_cloud_handed_file_is_named_but_never_a_local_action_without_receipt() 
 
 #[cfg(unix)]
 #[test]
-fn job250_handed_show_and_save_refuse_an_inside_link_before_the_os_action(){
+fn job250_handed_show_and_save_refuse_a_link_that_leads_out_before_the_os_action(){
     use std::sync::{Arc,Mutex,mpsc,atomic::{AtomicU64,Ordering}};
     use std::time::{Duration,Instant};
     static NEXT:AtomicU64=AtomicU64::new(0);
@@ -669,12 +669,13 @@ fn job250_handed_show_and_save_refuse_an_inside_link_before_the_os_action(){
     impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
     let _cleanup=Cleanup(root.clone());
     let work=root.join("work");
-    std::fs::create_dir_all(work.join("real")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(root.join("elsewhere")).unwrap();
     std::fs::create_dir_all(root.join("electron")).unwrap();
     let store=locust_core::store::Store::new(root.join("native"),root.join("electron")).unwrap();
-    let target=work.join("real/report.md");
+    let target=root.join("elsewhere/report.md");
     std::fs::write(&target,"made-up words").unwrap();
-    std::os::unix::fs::symlink(work.join("real"),work.join("alias")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"),work.join("alias")).unwrap();
     let asked=work.join("alias/report.md");
     let opened=Arc::new(Mutex::new(Vec::new()));let seen=opened.clone();
     let _fake=test_file_action(None,Arc::new(move|path|{seen.lock().unwrap().push(path.to_owned());Ok(())}));

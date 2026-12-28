@@ -474,11 +474,7 @@ mod tests{
         let request=|p:&Path|f.ask("workspace:download",vec![json!(p)]).unwrap();
         assert_eq!(request(&name),json!({"ok":true,"name":"file.bin","bytes":{"$bytes":"/wAE"}}));
         let link=f.folder.join("alias.bin");std::os::unix::fs::symlink(&name,&link).unwrap();
-        // A same-root alias is a link too: the authority refuses before any traversal.
-        let refused=request(&link);
-        assert_eq!(refused["ok"],false);
-        assert_eq!(refused["message"],DOWNLOAD_OUTSIDE);
-        assert!(refused.get("bytes").is_none());
+        assert_eq!(request(&link)["name"],"alias.bin");
         let other=f.root.join("outside.bin");std::fs::write(&other,"not shared").unwrap();
         assert_eq!(request(&other)["message"],DOWNLOAD_OUTSIDE);
         let outbound=f.folder.join("outgoing.bin");std::os::unix::fs::symlink(&other,&outbound).unwrap();

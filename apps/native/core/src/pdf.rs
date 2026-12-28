@@ -666,18 +666,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn job250_a_pdf_link_is_refused_even_when_the_target_is_inside() {
+    fn a_pdf_link_opens_when_it_stays_in_the_folder_and_is_refused_when_it_leads_out() {
         use std::sync::atomic::{AtomicU64,Ordering};
         static NEXT:AtomicU64=AtomicU64::new(0);
         let dir=std::env::temp_dir().join(format!("pdf-links-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
         struct Cleanup(PathBuf);
         impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
         let _cleanup=Cleanup(dir.clone());
-        fs::create_dir_all(dir.join("real")).unwrap();
-        fs::write(dir.join("real/a.pdf"),b"%PDF").unwrap();
-        std::os::unix::fs::symlink(dir.join("real"),dir.join("alias")).unwrap();
-        assert_eq!(decide_pdf_pages("alias/a.pdf",&dir.to_string_lossy()).unwrap_err(),pages_refusal("outside"));
-        assert!(decide_pdf_pages("real/a.pdf",&dir.to_string_lossy()).is_ok());
+        fs::create_dir_all(dir.join("work/real")).unwrap();
+        fs::write(dir.join("work/real/a.pdf"),b"%PDF").unwrap();
+        fs::write(dir.join("b.pdf"),b"%PDF").unwrap();
+        let work=dir.join("work");
+        std::os::unix::fs::symlink(work.join("real"),work.join("alias")).unwrap();
+        std::os::unix::fs::symlink(&dir,work.join("out")).unwrap();
+        assert_eq!(decide_pdf_pages("out/b.pdf",&work.to_string_lossy()).unwrap_err(),pages_refusal("outside"));
+        assert!(decide_pdf_pages("alias/a.pdf",&work.to_string_lossy()).is_ok());
+        assert!(decide_pdf_pages("real/a.pdf",&work.to_string_lossy()).is_ok());
     }
 
     /// A one-page PDF (612 x 792) drawing `content` in Helvetica, its cross-reference table counted.

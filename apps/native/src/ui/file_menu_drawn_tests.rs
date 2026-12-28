@@ -136,10 +136,7 @@ fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
     let alias = root.join("visible.md");
     std::fs::write(&safe, "inside").unwrap();
     std::fs::write(&outside, "outside").unwrap();
-    // D2: no reply-controlled link is tried, even one that leads inside.
-    // Begin with an ordinary allowed file so the original held-worker
-    // witness still exercises the later substitution, not initial refusal.
-    std::fs::write(&alias, "inside").unwrap();
+    std::os::unix::fs::symlink(&safe, &alias).unwrap();
     let platform = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
     let mut rt = Box::new(viewer_open(alias.to_str().unwrap(), root.to_str().unwrap(), platform, &[]));
     let opened = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
@@ -156,7 +153,7 @@ fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
     }, |_, _| {});
     enters.recv_timeout(Duration::from_secs(8)).unwrap();
     // Press the actual mounted default-app menu item; its first check
-    // still sees the ordinary inside file, then it queues behind the held job.
+    // still sees the valid inside alias, then it queues behind the held job.
     let key = rt.elements().iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some("Open in the default app"))
         .and_then(|e| e.key.clone()).expect("default app offered");
     let (x,y) = rt.find(&key).unwrap();
@@ -183,16 +180,18 @@ fn job249_a_queued_inline_file_open_rechecks_the_same_root_before_the_opener() {
 
 #[cfg(unix)]
 #[test]
-fn job250_inline_menu_refuses_a_reply_link_before_the_opener_is_asked(){
+fn job250_inline_menu_refuses_a_link_that_leads_out_before_the_opener_is_asked(){
     use std::{path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicU64,Ordering}}};
     static NEXT:AtomicU64=AtomicU64::new(0);
     struct Cleanup(PathBuf);
     impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let root=std::env::temp_dir().join(format!("inline-link-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
-    let _cleanup=Cleanup(root.clone());
-    std::fs::create_dir_all(root.join("real")).unwrap();
-    std::fs::write(root.join("real/notes.md"),"inside").unwrap();
-    std::os::unix::fs::symlink(root.join("real"),root.join("alias")).unwrap();
+    let base=std::env::temp_dir().join(format!("inline-link-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    let _cleanup=Cleanup(base.clone());
+    let root=base.join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(base.join("elsewhere")).unwrap();
+    std::fs::write(base.join("elsewhere/notes.md"),"not this project's").unwrap();
+    std::os::unix::fs::symlink(base.join("elsewhere"),root.join("alias")).unwrap();
     let asked=root.join("alias/notes.md");
     let platform=if cfg!(target_os="macos"){"darwin"}else{"linux"};
     #[inline(never)]
@@ -219,5 +218,5 @@ fn job250_inline_menu_refuses_a_reply_link_before_the_opener_is_asked(){
     }
     assert!(rt.state.composer_note.as_deref().is_some_and(|why|why.contains("outside the folders")));
     assert!(opened.lock().unwrap().is_empty());
-    assert_eq!(std::fs::read_to_string(root.join("real/notes.md")).unwrap(),"inside");
+    assert_eq!(std::fs::read_to_string(base.join("elsewhere/notes.md")).unwrap(),"not this project's");
 }

@@ -84,15 +84,12 @@ pub fn read_roots(path: &Path, named: bool, roots: &[PathBuf]) -> Vec<PathBuf> {
     if named { vec![path.parent().map(Path::to_path_buf).unwrap_or_default()] } else { roots.to_vec() }
 }
 
-/// Open a requested local name an approved folder owns. Only the folder
-/// itself is resolved as an authority (on Unix, a selected /tmp or other
-/// system alias is legitimate). Below it every component is opened from
-/// the previous directory's descriptor, never via a full-path lookup.
+/// A file or folder an approved folder owns, opened, and where it really is.
 pub struct RootedFile {
     pub path: PathBuf,
     pub file: fs::File,
 }
-#[cfg(test)]
+#[cfg(all(test,windows))]
 thread_local! {
     static DESCENTS: std::cell::RefCell<Vec<std::ffi::OsString>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -102,62 +99,70 @@ fn failed_descent(error: io::Error) -> ReadRefusal {
     else { ReadRefusal::LinkedOut }
 }
 
-#[cfg(any(unix,windows))]
+/// Open a requested local name an approved folder owns. As in Electron (`insideOnDisk`, 0.543), a link is followed when
+/// what it leads to is itself inside an approved folder, and one that leads out is refused. The real place is asked for
+/// once; from there every component is opened from the previous directory's descriptor without following anything, so a
+/// link put in after the question is refused.
+#[cfg(unix)]
+pub fn rooted_file(path: &Path, roots: &[PathBuf]) -> Result<RootedFile, ReadRefusal> {
+    // Decide from names alone before looking at any disk.
+    if !path.is_absolute() || !path.to_str().is_some_and(local_path) || !roots.iter().any(|r| r.is_absolute() && contains(r, path)) {
+        return Err(ReadRefusal::Outside);
+    }
+    let real = normalize(path).canonicalize().map_err(failed_descent)?;
+    let root = roots.iter().filter(|r| r.is_absolute()).filter_map(|r| r.canonicalize().ok()).find(|r| contains(r, &real))
+        .ok_or(ReadRefusal::LinkedOut)?;
+    // A file its owner may not read is there all the same; the read says it could not be read.
+    let unopened = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => ReadRefusal::Missing,
+        _ if fs::metadata(&real).is_ok_and(|meta| !meta.is_file() && !meta.is_dir()) => ReadRefusal::NotFile,
+        _ => ReadRefusal::LinkedOut,
+    };
+    let base = fs::File::open(&root).map_err(unopened)?;
+    if held_location(&base).map_err(unopened)? != root { return Err(ReadRefusal::LinkedOut); }
+    let below = real.strip_prefix(&root).map_err(|_| ReadRefusal::LinkedOut)?;
+    let file = crate::page_preview::open_beneath(&base, below).map_err(unopened)?;
+    // A held directory survives a rename: ask where the opened thing is, not what its name says.
+    if held_location(&file).map_err(unopened)? != real { return Err(ReadRefusal::LinkedOut); }
+    Ok(RootedFile { path: real, file })
+}
+
+/// Windows never follows a link here, not even one that stays inside: asking where it leads can reach another computer
+/// and hand it the person's sign-in. Only the folder itself is resolved as an authority; below it every component is
+/// opened from the previous directory's handle.
+#[cfg(windows)]
 pub fn rooted_file(path: &Path, roots: &[PathBuf]) -> Result<RootedFile, ReadRefusal> {
     // Decide from names alone before looking at any disk.
     if !path.is_absolute(){return Err(ReadRefusal::Outside);}
     let root=roots.iter().find(|r|r.is_absolute() && contains(r,path)).ok_or(ReadRefusal::Outside)?;
-    #[cfg(not(windows))]
-    if !path.to_str().is_some_and(local_path){return Err(ReadRefusal::Outside);}
-    #[cfg(windows)]
-    {
-        // Internal callers can hold the canonical verbatim DOS name
-        // alongside its equally canonical root. The exact lexical root
-        // match above is still required, and no UNC/device is parsed.
-        crate::store_windows::preview_local_spelling(path).map_err(|_|ReadRefusal::Outside)?;
-    }
+    // Internal callers can hold the canonical verbatim DOS name
+    // alongside its equally canonical root. The exact lexical root
+    // match above is still required, and no UNC/device is parsed.
+    crate::store_windows::preview_local_spelling(path).map_err(|_|ReadRefusal::Outside)?;
     let path=normalize(path);
     let root=normalize(root);
     let relative=path.strip_prefix(&root).map_err(|_|ReadRefusal::Outside)?;
-    #[cfg(unix)]
-    let (canonical, mut held) = {
-        let canonical=root.canonicalize().map_err(failed_descent)?;
-        let base=fs::File::open("/").map_err(failed_descent)?;
-        let held=crate::page_preview::open_beneath(&base,canonical.strip_prefix("/").map_err(|_|ReadRefusal::Outside)?).map_err(failed_descent)?;
-        (canonical,held)
-    };
-    #[cfg(windows)]
-    let (canonical, mut held)={
-        // C3's held local NTFS traversal rejects reparse points at each
-        // component, including the approved root, without resolving them.
-        let held=crate::store_windows::open_preview_root(&root).map_err(failed_descent)?;
-        let actual=crate::store_windows::preview_final_path(&held).map_err(failed_descent)?;
-        (actual,held)
-    };
+    // C3's held local NTFS traversal rejects reparse points at each
+    // component, including the approved root, without resolving them.
+    let mut held=crate::store_windows::open_preview_root(&root).map_err(failed_descent)?;
+    let canonical=crate::store_windows::preview_final_path(&held).map_err(failed_descent)?;
     if !held.metadata().map_err(failed_descent)?.is_dir(){return Err(ReadRefusal::NotFile);}
     let mut parts=relative.components().peekable();
     while let Some(part)=parts.next(){
         let Component::Normal(name)=part else{return Err(ReadRefusal::Outside)};
         #[cfg(test)]
         DESCENTS.with(|list|list.borrow_mut().push(name.to_owned()));
-        // One normal component only; the existing page reader uses
-        // openat(O_NOFOLLOW) or NtCreateFile(OPEN_REPARSE_POINT,
-        // OBJ_DONT_REPARSE) and verifies its tag before any next descent.
+        // One normal component only: NtCreateFile(OPEN_REPARSE_POINT,
+        // OBJ_DONT_REPARSE), whose tag is checked before any next descent.
         let next=crate::page_preview::open_beneath(&held,Path::new(name)).map_err(failed_descent)?;
         if parts.peek().is_some() && !next.metadata().map_err(failed_descent)?.is_dir(){
             return Err(ReadRefusal::LinkedOut);
         }
         held=next;
     }
-    let expected=canonical.join(relative);
+    // The no-share-delete handles and each actual ordinal name protect it.
     let actual=held_location(&held).map_err(failed_descent)?;
-    // POSIX directory descriptors can survive a rename. Check the actual
-    // held object's location, not another path lookup. On Windows the
-    // no-share-delete handles and each actual ordinal name protect it.
-    #[cfg(unix)]
-    if actual!=expected {return Err(ReadRefusal::LinkedOut);}
-    #[cfg(windows)]
-    if !crate::store_windows::preview_path_matches(&expected,&actual){return Err(ReadRefusal::LinkedOut);}
+    if !crate::store_windows::preview_path_matches(&canonical.join(relative),&actual){return Err(ReadRefusal::LinkedOut);}
     Ok(RootedFile{path:actual,file:held})
 }
 #[cfg(not(any(unix,windows)))]
@@ -183,8 +188,7 @@ fn held_location(file:&fs::File)->io::Result<PathBuf>{
     {let _=file;Err(io::Error::other("The opened path could not be verified."))}
 }
 
-/// A checked local regular file's actual path; no reply-controlled link
-/// is followed in establishing it. Path-based callers must re-check at
+/// A checked local regular file's actual path. Path-based callers must re-check at
 /// their worker boundary or use RootedFile::file for the actual read.
 pub fn checked_regular_file(path:&Path,roots:&[PathBuf])->Result<PathBuf,ReadRefusal>{
     let checked=rooted_file(path,roots)?;
@@ -192,8 +196,9 @@ pub fn checked_regular_file(path:&Path,roots:&[PathBuf])->Result<PathBuf,ReadRef
     Ok(checked.path)
 }
 
-/// A missing name with no link along the path is still inside; the
-/// subsequent read says it is missing. Unknown and every link are refused.
+/// Whether a file a read would open is inside one of `roots` on disk, links followed (`insideOnDisk`, 0.543, SEC-01): by
+/// path arithmetic a link in the folder that leads out of it is inside; on disk it is not. A file that is not there has no
+/// link to follow, so it is inside, and the read itself says it is missing.
 pub fn inside_on_disk(path: &Path, roots: &[PathBuf]) -> bool {
     matches!(rooted_file(path,roots),Ok(_) | Err(ReadRefusal::Missing))
 }
@@ -354,7 +359,7 @@ fn job226_non_file_is_refused_before_any_descriptor_open() {
 
 #[cfg(unix)]
 #[test]
-fn job250_never_descends_beyond_a_link_inside_an_approved_root(){
+fn a_link_that_stays_inside_is_followed_and_one_that_leads_out_is_not(){
     use std::sync::atomic::{AtomicU64,Ordering};
     static NEXT:AtomicU64=AtomicU64::new(0);
     let base=std::env::temp_dir().join(format!("rooted-files-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
@@ -362,24 +367,45 @@ fn job250_never_descends_beyond_a_link_inside_an_approved_root(){
     impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
     let _cleanup=Cleanup(base.clone());
     let root=base.join("project");
-    fs::create_dir_all(root.join("real")).unwrap();
-    fs::write(root.join("real/words.txt"),"made-up local words").unwrap();
-    std::os::unix::fs::symlink(root.join("real"),root.join("alias")).unwrap();
-    std::os::unix::fs::symlink(root.join("real/words.txt"),root.join("leaf.txt")).unwrap();
+    fs::create_dir_all(root.join("Real")).unwrap();
+    fs::create_dir_all(base.join("elsewhere")).unwrap();
+    fs::write(root.join("Real/words.txt"),"made-up local words").unwrap();
+    fs::write(base.join("elsewhere/words.txt"),"not this project's").unwrap();
+    let link=|to:&Path,name:&str|std::os::unix::fs::symlink(to,root.join(name)).unwrap();
+    link(&root.join("Real"),"alias");
+    link(&root.join("Real/words.txt"),"leaf.txt");
+    link(&base.join("elsewhere"),"out");
+    link(&base.join("elsewhere/words.txt"),"out.txt");
+    link(&root.join("never made"),"broken.txt");
     let roots=[root.clone()];
-    let take=||DESCENTS.with(|walk|std::mem::take(&mut *walk.borrow_mut()));
-    take();
-    let read=checked_read(&root.join("alias/words.txt").to_string_lossy(),&roots,|_|false);
-    assert_eq!(read.err(),Some(ReadRefusal::LinkedOut));
-    assert_eq!(take(),[std::ffi::OsString::from("alias")],"the child behind the local stand-in link was never asked of the filesystem");
-    assert_eq!(checked_regular_file(&root.join("leaf.txt"),&roots).err(),Some(ReadRefusal::LinkedOut));
-    assert_eq!(take(),[std::ffi::OsString::from("leaf.txt")]);
-    let bytes=checked_read(&root.join("real/words.txt").to_string_lossy(),&roots,|_|false).unwrap().bytes(100).unwrap();
-    assert_eq!(bytes,b"made-up local words");
-    assert_eq!(take(),["real","words.txt"].map(std::ffi::OsString::from));
-    assert_eq!(checked_regular_file(&base.join("outside.txt"),&roots).err(),Some(ReadRefusal::Outside));
-    assert!(take().is_empty(),"no path outside approved roots was looked up");
-    assert!(inside_on_disk(&root.join("missing.txt"),&roots),"missing is distinct from an unproved path");
+    let real=root.join("Real/words.txt").canonicalize().unwrap();
+    for name in ["Real/words.txt","alias/words.txt","leaf.txt"] {
+        let file=root.join(name);
+        assert_eq!(checked_regular_file(&file,&roots),Ok(real.clone()),"{name}");
+        assert_eq!(checked_read(&file.to_string_lossy(),&roots,|_|false).unwrap().bytes(100).unwrap(),b"made-up local words","{name}");
+        assert!(inside_on_disk(&file,&roots),"{name}");
+    }
+    // A disk that takes either spelling (a Mac's) opens the file whichever way it was typed.
+    if root.join("real/WORDS.txt").exists() {
+        assert_eq!(checked_regular_file(&root.join("real/WORDS.txt"),&roots),Ok(real.clone()));
+    }
+    for name in ["out/words.txt","out.txt"] {
+        let file=root.join(name);
+        assert_eq!(checked_regular_file(&file,&roots),Err(ReadRefusal::LinkedOut),"{name}");
+        assert!(checked_read(&file.to_string_lossy(),&roots,|_|false).is_err(),"{name}");
+        assert!(!inside_on_disk(&file,&roots),"{name}");
+        // The folder it leads to is one of the approved ones: the file is inside.
+        assert!(checked_regular_file(&file,&[root.clone(),base.join("elsewhere")]).is_ok(),"{name}");
+    }
+    assert_eq!(checked_regular_file(&base.join("elsewhere/words.txt"),&roots),Err(ReadRefusal::Outside));
+    assert_eq!(checked_regular_file(&root.join("alias"),&roots),Err(ReadRefusal::NotFile));
+    for name in ["missing.txt","broken.txt"] {
+        assert_eq!(checked_regular_file(&root.join(name),&roots),Err(ReadRefusal::Missing),"{name}");
+        assert!(inside_on_disk(&root.join(name),&roots),"{name}: the read itself says it is missing");
+    }
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&real,fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(inside_on_disk(&root.join("leaf.txt"),&roots),"a file nobody may read is still where it is");
 }
 
 #[cfg(windows)]

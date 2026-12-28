@@ -510,23 +510,23 @@ fn job239_compare_fence_changes_ink_when_its_own_turn_settles() {
     colour(&paint(&rt),"text-secondary");
 }
 
-// A reply-controlled link is no longer followed even when its target
-// happens to be another file in the same approved worktree.
 #[cfg(unix)]
 #[test]
-fn job250_column_open_and_show_refuse_an_inside_replacement_link(){
+fn job250_column_open_and_show_refuse_a_replacement_link_that_leads_out(){
     let (f,mut rt)=window();
     REVEALS.with_borrow_mut(|targets|*targets=Some(Vec::new()));
     open_activity(&mut rt);
     let open=key(&rt,OPEN).unwrap();let reveal=key(&rt,REVEAL).unwrap();
     let member=f.worktree.join("same.txt");
-    std::fs::write(f.worktree.join("other.txt"),"inside the same copy").unwrap();
+    let other=std::env::temp_dir().join(format!("column-link-{}.txt",std::process::id()));
+    std::fs::write(&other,"not this copy's").unwrap();
     std::fs::remove_file(&member).unwrap();
-    std::os::unix::fs::symlink(f.worktree.join("other.txt"),&member).unwrap();
+    std::os::unix::fs::symlink(&other,&member).unwrap();
     press(&mut rt,&open);
     rt.update(|s,_|crate::reply_actions::wait_for_file_open_test(s));rt.frame(0.016);
     press(&mut rt,&reveal);
     assert!(rt.state.file_view.is_none());
     assert!(REVEALS.with_borrow(|targets|targets.as_ref().unwrap().is_empty()));
-    assert_eq!(std::fs::read_to_string(f.worktree.join("other.txt")).unwrap(),"inside the same copy");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(),"not this copy's");
+    std::fs::remove_file(other).unwrap();
 }

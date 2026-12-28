@@ -69,7 +69,9 @@ pub fn workspace_image(requested: &str, folder: &Path, roots: &[PathBuf]) -> Res
     if !crate::file_menu::contains(folder, &wanted) {
         return Err("Outside the workspace.");
     }
-    let checked=disk(||locust_core::file_authority::rooted_file(&wanted,roots))
+    // The folder must itself be one of the known ones on disk, and the picture inside that folder, not only inside them.
+    if !disk(||crate::file_menu::inside_on_disk(folder,roots)) { return Err("Outside the workspace."); }
+    let checked=disk(||locust_core::file_authority::rooted_file(&wanted,&[folder.to_path_buf()]))
         .map_err(picture_refusal)?;
     checked_picture(checked)
 }
