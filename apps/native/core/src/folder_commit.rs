@@ -334,7 +334,9 @@ fn private_path(path: &str) -> bool {
     // A default Mac or Windows volume may see these as the same directory.
     // Reserve the spelling on a case-sensitive Mac too: never guess the
     // volume's case mode from a string. Linux preserves its distinct names.
-    first == ".locust" || (cfg!(any(windows,target_os="macos")) && first.eq_ignore_ascii_case(".locust"))
+    // A Mac disk reads the long s and its joined forms as s and st too.
+    first == ".locust" || (cfg!(any(windows,target_os="macos"))
+        && first.replace('ſ', "s").replace(['ﬅ', 'ﬆ'], "st").eq_ignore_ascii_case(".locust"))
 }
 
 fn valid_commit_name(name:&str)->bool {

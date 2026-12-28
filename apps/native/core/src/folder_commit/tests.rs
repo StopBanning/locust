@@ -453,6 +453,15 @@ fn pull_request_cache_does_not_drop_unexpired_folder_early() {
     assert_eq!(hot_views(), 1, "unexpired folder entry must not be evicted before one minute");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn locusts_own_folder_is_kept_out_however_its_s_is_written() {
+    for path in [".locust/x", ".LOCUST/x", ".locuſt/x", ".locuﬆ/x", ".locuﬅ/x"] {
+        assert!(private_path(path), "{path}");
+    }
+    assert!(!private_path("locust/x"));
+}
+
 #[test]
 fn a_file_shown_as_changed_and_deleted_since_is_not_committed_as_deleted() {
     let (folder, _bare) = repository();
