@@ -73,6 +73,7 @@ struct FakeRelay {
     full: bool,
     held: Mutex<HashMap<String, (Vec<u8>, u64)>>,
     gets: Mutex<Vec<String>>,
+    listed: AtomicUsize,
     removed_all: AtomicUsize,
     clock_ms: AtomicI64,
 }
@@ -84,6 +85,7 @@ impl FakeRelay {
             full,
             held: Mutex::new(HashMap::new()),
             gets: Mutex::new(Vec::new()),
+            listed: AtomicUsize::new(0),
             removed_all: AtomicUsize::new(0),
             clock_ms: AtomicI64::new(1_761_933_600_000),
         })
@@ -187,6 +189,7 @@ impl SyncAccountRemote for FakeRemote {
     }
 
     fn copies(&self) -> Result<Vec<ListedCopy>, SyncRefused> {
+        self.relay.listed.fetch_add(1, Ordering::SeqCst);
         let prefix = format!("u/{}/", self.relay.user);
         let mut by_room: HashMap<String, (u64, u64, Vec<String>)> = HashMap::new();
         for (k, (b, at)) in self.relay.held.lock().unwrap().iter() {
@@ -1090,4 +1093,38 @@ fn job217_account_transport_never_echoes_credentials_or_turns_malformed_list_int
     assert!(remote.copies().is_err(),"unknown list is not an empty answer");
     assert!(remote.copies().unwrap().is_empty(),"valid empty list means nothing remains");
     assert!(remote.copies().unwrap_err().message.contains("bad-file"),"known relay words remain");
+}
+
+/// With two other computers keeping a copy, the code opens the one that synced last, so the newest work comes here.
+#[test]
+fn with_two_other_computers_the_code_opens_the_one_synced_last() {
+    let (relay, code, mac_profile, mac, _restores) = two_computers("newest");
+    let laptop_profile = TempDir::new("newest-laptop");
+    fs::write(
+        laptop_profile.0.join("teammates.json"),
+        format!("{}\n", json!({ "schemaVersion": 15, "teammates": [{ "name": "Kestrel" }] })),
+    )
+    .unwrap();
+    let laptop = an_account(&laptop_profile.0, Some(link_as(7, "colin")), Some(Arc::clone(&relay)), true, "Colin's Laptop", None, None);
+    assert_eq!(laptop.account.bring_here(&code), BringHereResult::Ok { computer: "Colin's PC".into() }, "the laptop takes the key");
+    laptop.account.turn_on();
+    assert!(laptop.account.status().last_synced.is_some());
+    laptop.account.stop();
+
+    assert_eq!(mac.account.bring_here(&code), BringHereResult::Ok { computer: "Colin's Laptop".into() });
+    assert!(apply_pending_restore(&mac_profile.0, "0.845.0", Local::now()).unwrap().ok);
+    let teammates = fs::read_to_string(mac_profile.0.join("teammates.json")).unwrap();
+    assert!(teammates.contains("Kestrel"), "{teammates}");
+}
+
+/// A code copied wrong is refused before the relay is asked anything: no list of copies, no copy read.
+#[test]
+fn a_code_copied_wrong_asks_the_relay_nothing() {
+    let (relay, code, _mac_profile, mac, _restores) = two_computers("bad-code-quiet");
+    let ch = if &code[2..3] == "0" { "1" } else { "0" };
+    let bad = format!("{}{ch}{}", &code[..2], &code[3..]);
+    let (listed, read) = (relay.listed.load(Ordering::SeqCst), relay.gets.lock().unwrap().len());
+    assert!(matches!(mac.account.bring_here(&bad), BringHereResult::Err { .. }));
+    assert_eq!(relay.listed.load(Ordering::SeqCst), listed, "no list of copies was asked for");
+    assert_eq!(relay.gets.lock().unwrap().len(), read, "no copy was read");
 }

@@ -7,7 +7,7 @@ type SecondaryCode = Rc<dyn Fn(&str) -> Option<String>>;
 
 pub(super) struct SecondaryWire {
     install: LinkWire,
-    code: Option<SecondaryCode>,
+    pub(super) code: Option<SecondaryCode>,
 }
 
 pub(super) type PassiveLinkLook = Rc<dyn Fn(&str, f32) -> Option<Span>>;

@@ -849,6 +849,72 @@ fn read_scout_github_asks_nothing_more_when_first_read_fails_and_classifies_reas
     assert_eq!(github_unread_why(&GhError::Failed("timeout".into())), ScoutGithubUnread::Unreadable);
 }
 
+#[test]
+fn job255_scout_checks_only_runs_of_the_branch_not_pull_requests() {
+    let read = read_scout_github(Path::new("/fixture"), |args, _| {
+        let joined=args.join(" ");
+        if joined.starts_with("repo view") { return Ok("main".into()); }
+        if joined.starts_with("run list") {
+            assert!(args.last().unwrap().split(',').any(|f|f=="event"),"the query must ask for each run's event");
+            return Ok(json!([
+                {"databaseId":30,"status":"completed","conclusion":"failure","workflowName":"CI",
+                 "url":"https://github.com/acme/app/actions/runs/30","event":"pull_request"},
+                {"databaseId":29,"status":"completed","conclusion":"failure","workflowName":"CI",
+                 "url":"https://github.com/acme/app/actions/runs/29","event":"pull_request_target"},
+                {"databaseId":28,"status":"completed","conclusion":"success","workflowName":"CI",
+                 "url":"https://github.com/acme/app/actions/runs/28","event":"push"},
+                {"databaseId":27,"status":"completed","conclusion":"failure","workflowName":"Lint",
+                 "url":"https://github.com/acme/app/actions/runs/27","event":"schedule"}
+            ]).to_string());
+        }
+        Ok("[]".into())
+    }, None, None).unwrap();
+    let branch=read.branch.unwrap();
+    assert_eq!(branch.runs.iter().map(|r|r.id).collect::<Vec<_>>(), vec![28,27]);
+    let facts=branch_facts(&branch.name,&branch.runs);
+    assert_eq!(facts.len(),1);
+    assert_eq!(facts[0].said,"Lint failed on main.");
+}
+
+#[test]
+fn job255_scout_never_calls_a_half_read_quiet_but_accepts_disabled_issues() {
+    for fail in ["review", "branch", "run", "issue", "bad_json", "disabled", "unknown_setting", "bad_setting", "none"] {
+        let mut unread = None;
+        let mut callback = |why| unread=Some(why);
+        let read = read_scout_github(Path::new("/fixture"), |args,_| {
+            let joined=args.join(" ");
+            if joined.starts_with("pr list --search") && fail=="review" { return Err(GhError::Failed("timeout".into())); }
+            if joined.starts_with("repo view") && joined.contains("hasIssuesEnabled") {
+                return match fail {
+                    "disabled"=>Ok("false\n".into()),
+                    "unknown_setting"=>Err(GhError::Failed("timeout".into())),
+                    "bad_setting"=>Ok("null".into()),
+                    _=>Ok("true".into()),
+                };
+            }
+            if joined.starts_with("repo view") {
+                return if fail=="branch" {Err(GhError::Failed("timeout".into()))} else {Ok("main".into())};
+            }
+            if joined.starts_with("run list") && fail=="run" { return Err(GhError::Failed("timeout".into())); }
+            if joined.starts_with("issue list") {
+                return match fail {
+                    "issue"|"disabled"|"unknown_setting"|"bad_setting"=>Err(GhError::Failed("issue query failed".into())),
+                    "bad_json"=>Ok("not an array".into()),
+                    _=>Ok("[]".into()),
+                };
+            }
+            Ok("[]".into())
+        },None,Some(&mut callback));
+        if matches!(fail,"disabled"|"none") {
+            assert!(read.is_some(),"{fail}: a complete read is still usable");
+            assert_eq!(unread,None);
+        } else {
+            assert!(read.is_none(),"{fail}: an incomplete read must not count as quiet");
+            assert_eq!(unread,Some(ScoutGithubUnread::Unreadable));
+        }
+    }
+}
+
 // ---- main/scout-folder.ts folder_mark_of ----
 
 #[test]
@@ -1090,4 +1156,59 @@ fn an_interval_settings_does_not_offer_is_never_kept() {
 fn local_dt_for_review(hour: u32) -> chrono::DateTime<chrono::FixedOffset> {
     use chrono::TimeZone;
     chrono::FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 10, 22, hour, 30, 0).unwrap()
+}
+
+#[test]
+fn job255_scout_never_reports_malformed_rows_as_a_complete_read() {
+    for malformed in ["mine", "review", "run", "issue", "run_missing_id", "run_missing_url", "run_missing_status", "valid"] {
+        let mut unread = None;
+        let mut cb = |why| unread = Some(why);
+        let read = read_scout_github(Path::new("/fixture"), |args, _| {
+            let joined = args.join(" ");
+            if joined.starts_with("repo view") { return Ok("main".into()); }
+            if joined.starts_with("pr list --author") {
+                let mut rows = vec![json!({"number":1,"url":"https://github.com/acme/app/pull/1"})];
+                if malformed == "mine" { rows.push(json!({"title":"unknown PR"})); }
+                return Ok(json!(rows).to_string());
+            }
+            if joined.starts_with("pr list --search") {
+                let mut rows = vec![json!({"number":2,"url":"https://github.com/acme/app/pull/2"})];
+                if malformed == "review" { rows.push(json!(null)); }
+                return Ok(json!(rows).to_string());
+            }
+            if joined.starts_with("run list") {
+                let mut rows = vec![
+                    json!({"databaseId":30,"status":"in_progress","event":"push","conclusion":"","url":"https://github.com/acme/app/actions/runs/30"}),
+                    json!({"databaseId":29,"status":"completed","event":"pull_request","conclusion":"failure","workflowName":"CI","url":"https://github.com/acme/app/actions/runs/29"}),
+                    json!({"databaseId":28,"status":"completed","event":"push","conclusion":"success","workflowName":"CI","url":"https://github.com/acme/app/actions/runs/28"}),
+                    json!({"databaseId":27,"status":"completed","event":"push","conclusion":"success","workflowName":"CI","url":"https://github.com/acme/app/actions/runs/27"})
+                ];
+                match malformed {
+                    "run" => rows.push(json!(null)),
+                    "run_missing_id" => rows.push(json!({"status":"completed","url":"https://github.com/acme/app/actions/runs/26"})),
+                    "run_missing_url" => rows.push(json!({"status":"completed","databaseId":26})),
+                    "run_missing_status" => rows.push(json!({"databaseId":26,"url":"https://github.com/acme/app/actions/runs/26"})),
+                    _ => {}
+                }
+                return Ok(json!(rows).to_string());
+            }
+            if joined.starts_with("issue list") {
+                let mut rows = vec![json!({"number":3,"url":"https://github.com/acme/app/issues/3","createdAt":"2026-10-12T09:00:00Z"})];
+                if malformed == "issue" { rows.push(json!({"number":4,"url":"https://github.com/acme/app/issues/4","createdAt":"not a date"})); }
+                return Ok(json!(rows).to_string());
+            }
+            Err(GhError::Failed("unexpected fixture call".into()))
+        }, None, Some(&mut cb));
+        if malformed == "valid" {
+            let github = read.expect("legitimate optional fields and deliberate run filters remain supported");
+            assert_eq!(github.prs.len(), 1);
+            assert_eq!(github.reviews.len(), 1);
+            assert_eq!(github.issues.len(), 1);
+            assert_eq!(github.branch.unwrap().runs.iter().map(|r| r.id).collect::<Vec<_>>(), vec![28]);
+            assert_eq!(unread, None);
+        } else {
+            assert!(read.is_none(), "{malformed}: a partly malformed receipt cannot report a quiet look");
+            assert_eq!(unread, Some(ScoutGithubUnread::Unreadable), "{malformed}");
+        }
+    }
 }

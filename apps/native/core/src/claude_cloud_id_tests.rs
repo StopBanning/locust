@@ -172,6 +172,18 @@ fn falls_back_to_the_window_when_the_hidden_terminal_cannot_run() {
     assert_eq!(seen.windows.borrow().len(), 1);
 }
 
+#[test]
+fn an_unconfirmed_hidden_start_is_not_started_again_in_a_window() {
+    let dir = TempDir::new();
+    let seen = Seen::default();
+    let cloud = cloud(&dir, &seen, Some("Claude Code ended without a readable session receipt"));
+    assert_eq!(cloud.start("C:/work/app", "Write the docs", None, None), ClaudeCloudAnswer::Err {
+        message: "Locust could not confirm that Claude Code started a cloud session. Check claude.ai before trying again, so it does not start twice.".into(),
+    });
+    assert_eq!(seen.runs.borrow().len(), 1);
+    assert!(seen.windows.borrow().is_empty(), "a missing receipt is not a refusal before starting");
+}
+
 /// Electron's `known(gitChanges)`: a session started out of sight, then the windows list emptied.
 fn known<'a>(
     dir: &TempDir,

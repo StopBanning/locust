@@ -518,7 +518,7 @@ for line in sys.stdin:
             send(dict(id=msg['id'], result={'rateLimits': {
                 'limitId': 'codex',
                 'primary': {'usedPercent': 34, 'windowDurationMins': 300, 'resetsAt': 1790363478},
-                'secondary': {'usedPercent': 71, 'windowDurationMins': 10080, 'resetsAt': 1790363478 + 86400},
+                'secondary': {'usedPercent': 71, 'windowDurationMins': 43200 if scenario == 'models-usage-month' else 10080, 'resetsAt': 1790363478 + 86400},
                 'credits': {'hasCredits': False, 'unlimited': False, 'balance': '0'},
                 'planType': 'plus'}}))
     elif method == 'thread/goal/get':

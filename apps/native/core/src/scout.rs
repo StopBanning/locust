@@ -48,7 +48,7 @@ use self::fix::{FixApplyResult, ScoutFixOutcome, new_fix_id};
 use self::github::{ScoutGithub, ScoutGithubUnread};
 use self::log::{
     LogGithubReason, LookEntryInput, SCOUT_LOG_DAYS, ScoutAsideWhy, ScoutHeldAlert, ScoutLogAside,
-    ScoutLogEntry, ScoutLogItem, ScoutLogWatch, look_entry, scout_log_brief, with_look,
+    ScoutLogEntry, ScoutLogItem, ScoutLogWatch, look_entry, scout_log_brief_in, with_look,
 };
 use self::scheduler::{RealScheduler, ScoutScheduler};
 use self::store::{
@@ -153,6 +153,10 @@ pub struct ScoutLogSnapshot {
 pub trait ScoutDeps: Send + Sync {
     fn files(&self) -> ScoutFiles;
     fn now(&self) -> DateTime<FixedOffset>;
+    /// Stand-in clocks retain their fixed offset; the live host resolves the historical local offset.
+    fn log_time(&self, at: DateTime<FixedOffset>) -> DateTime<FixedOffset> {
+        at.with_timezone(self.now().offset())
+    }
     fn github(&self) -> Result<Option<ScoutGithub>, ScoutGithubUnread>;
     fn waiting(&self) -> Result<Vec<WaitingCard>, String>;
     fn failed_turn(&self, mission_id: &str) -> Result<Option<FailedTurn>, String>;
@@ -2259,7 +2263,7 @@ impl Scout {
     pub fn why_brief(&self) -> String {
         let log = self.load_log();
         let held = self.held_in_log();
-        scout_log_brief(&log, &held, self.deps.now())
+        scout_log_brief_in(&log, &held, self.deps.now(), &|at| self.deps.log_time(at))
     }
 
     pub fn teammate_id(&self) -> Option<String> {

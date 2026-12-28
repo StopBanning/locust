@@ -584,6 +584,36 @@ fn ignores_a_saved_phone_opt_in_and_refuses_forged_pairing_without_a_listener_or
 }
 
 #[test]
+fn unsupported_local_wifi_keeps_the_host_off_on_load_and_enable() {
+    let (dir, former, _, secrets, _, _) = harness();
+    assert!(former.set_enabled(true).enabled, "a formerly supported computer saved an enabled setting");
+    former.dispose();
+    let path = dir.0.join(PHONE_FILE);
+    let previous = std::fs::read(&path).unwrap();
+    let listener = FakeListenerFactory::new();
+    let host = PhoneHost::new(PhoneHostOptions {
+        directory: dir.0.clone(),
+        page: Arc::new(String::new),
+        calls: FakeCalls::new(),
+        secrets: secrets.clone(),
+        listener: listener.clone(),
+        refusal: Arc::new(|| crate::phone_server::wifi_platform_refusal(false).map(str::to_owned)),
+        addresses: Arc::new(Vec::new),
+        port: 0,
+        now_ms: Arc::new(|| 0),
+    });
+    assert_eq!(crate::phone_server::wifi_platform_refusal(true), None);
+    for state in [host.load(), host.set_enabled(true), host.settings()] {
+        assert!(!state.enabled);
+        assert!(state.url.is_none());
+        assert_eq!(state.message.as_deref(), Some("Only on this Wi-Fi is not available on this system yet."));
+    }
+    assert_eq!(listener.bind_count.load(Ordering::Relaxed), 0);
+    assert_eq!(secrets.sealed.lock().unwrap().len(), 1, "no new key and no deletion");
+    assert_eq!(std::fs::read(&path).unwrap(), previous);
+}
+
+#[test]
 fn pairing_key_is_sealed_in_secret_box_never_plaintext_and_scrubbed_from_errors() {
     let (dir, host, _, secrets, _, _) = harness();
     let on = host.set_enabled(true);
@@ -1006,4 +1036,61 @@ fn job249_c0_phone_entropy_failure_neither_binds_nor_keeps_a_key() {
     assert_eq!(std::fs::read(dir.0.join(PHONE_FILE)).unwrap(), before);
     assert_eq!(secrets.sealed.lock().unwrap().len(), 1);
     host.dispose();
+}
+
+/// A card link that only begins like GitHub's never reaches the phone: another host behind a dot or an @, plain http,
+/// or a second line holding another address.
+#[test]
+fn a_scout_link_that_only_looks_like_githubs_never_reaches_the_phone() {
+    for url in [
+        "https://github.com.evil.example/x",
+        "https://github.com@evil.example/x",
+        "http://github.com/acme/app",
+        "https://github.com/a\nhttps://evil.example",
+    ] {
+        let card = make_scout_card(1, |c| c.fact.open = Some(ScoutOpen::Url { url: url.into(), label: "Open".into() }));
+        assert_eq!(phone_scout_cards(&[card])[0].url, None, "{url}");
+    }
+    let card = make_scout_card(1, |c| {
+        c.fact.open = Some(ScoutOpen::Url { url: "https://github.com/acme/app/issues/9".into(), label: "Open".into() })
+    });
+    assert_eq!(phone_scout_cards(&[card])[0].url.as_deref(), Some("https://github.com/acme/app/issues/9"));
+}
+
+/// A key of the wrong length, or none at all, counts as a wrong key like any other: enough of them and that address is
+/// refused, the right key included.
+#[test]
+fn a_key_of_the_wrong_length_or_none_is_counted_as_wrong() {
+    let (_dir, host, _, _, listener, _) = harness();
+    let on = host.set_enabled(true);
+    let key = key_of(on.url.as_deref());
+    let port = port_of(on.url.as_deref());
+    assert_eq!(listener.request(get_req(port, "/api/state", Some(&"é".repeat(32)))).status, 401);
+    assert_eq!(listener.request(get_req(port, "/api/state", Some("short"))).status, 401);
+    let handler = listener.active_handler.lock().unwrap().clone().unwrap();
+    assert_eq!(handler.wrong.lock().unwrap().by_address["192.168.1.50"].len(), 2);
+    for _ in 2..MAX_WRONG {
+        assert_eq!(listener.request(get_req(port, "/api/state", None)).status, 401);
+    }
+    assert_eq!(listener.request(get_req(port, "/api/state", Some(&key))).status, 429);
+    host.dispose();
+}
+
+/// A conversation two teammates answered names the one who answered last, and each turn names its own.
+#[test]
+fn a_conversation_two_teammates_answered_names_each_turns_own() {
+    let first = mission("a1", "2026-10-15T10:00:00.000Z", "Fix the login bug");
+    let mut reply = mission("a2", "2026-10-15T10:05:00.000Z", "and add a test");
+    reply.continues_from_mission_id = Some("a1".into());
+    reply.continues_from_reason = Some("follow-up".into());
+    let names = |id: &str| match id {
+        "a1" => Some("Mira".to_owned()),
+        "a2" => Some("Wren".to_owned()),
+        _ => None,
+    };
+    let (list, chains) = phone_conversations(&[first, reply], &[], Some(&names));
+    assert_eq!(list[0].agent, "Wren");
+    let agents: Vec<String> =
+        phone_turns(&chains, "a1", &[], Some(&names)).unwrap().into_iter().map(|t| t.agent).collect();
+    assert_eq!(agents, vec!["Mira", "Wren"]);
 }

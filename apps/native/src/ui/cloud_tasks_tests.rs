@@ -693,3 +693,41 @@ fn a_followed_cloud_thread_keeps_one_row_from_its_start_to_its_end() {
     land(&mut rt, Answer::Listed { folder, tasks: vec![stale] }, "a stale read", |s| s.cloud.codex.inbox.lock().unwrap().is_empty());
     assert_eq!(rt.state.cloud.codex.tasks, vec![done]);
 }
+
+/// A Cloud task that has started empties the box only when the box still holds what was sent: words typed or files
+/// added while it started stay, and the next send is let through.
+#[test]
+fn a_started_cloud_task_takes_only_the_words_it_was_sent_with() {
+    for (in_the_box, files, left) in [
+        ("Fix the cart", Vec::<String>::new(), ""),
+        ("Fix the cart, and the total", Vec::new(), "Fix the cart, and the total"),
+        ("Fix the cart", vec!["new.md".to_owned()], "Fix the cart"),
+    ] {
+        let (_w, mut rt) = cloud_open(serde_json::json!([]));
+        let folder = rt.state.teammates[0].folder.clone().unwrap();
+        let kept = files.clone();
+        rt.update(move |s, _| {
+            s.cloud.codex.starting = true;
+            s.draft.replace_text(in_the_box);
+            s.attached = kept;
+        });
+        // The box the words were sent from, as the send itself names it.
+        let target = crate::composer_wiring::conversation_draft_key(&rt.state).map(|key| rt.state.drafts.destination(key));
+        assert!(target.is_some());
+        let task = CloudTask {
+            task_id: THREAD.into(), url: String::new(), runtime: "codex".into(), repo: "acme/widgets".into(), branch: None,
+            prompt: "Fix the cart".into(), folder: folder.clone(), created_at: chrono::Utc::now().to_rfc3339(),
+            teammate_id: Some("tm_codex".into()), applied_at: None,
+            status: locust_core::cloud_tasks::CloudStatus { state: CloudState::Pending, title: None, added: None, removed: None, files: None },
+        };
+        let started = Answer::Started {
+            input: CloudStartInput { folder, prompt: "Fix the cart".into(), teammate_id: Some("tm_codex".into()) },
+            target, draft: "Fix the cart".into(), attached: Vec::new(), following: true,
+            result: CloudStartResult::Ok { task, notes: Vec::new() },
+        };
+        land(&mut rt, started, "the start", |s| s.cloud.codex.tasks.len() == 1);
+        assert_eq!(rt.state.draft.text, left, "box held {in_the_box:?} with {files:?}");
+        assert_eq!(rt.state.attached, files, "box held {in_the_box:?}");
+        assert!(!rt.state.cloud.codex.starting, "the next send is let through");
+    }
+}

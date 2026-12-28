@@ -310,6 +310,11 @@ impl PhoneListenerFactory for TcpPhoneListener {
     }
 }
 
+/// Until local interface discovery is available, the Wi-Fi mode cannot provide an address to pair.
+pub fn wifi_platform_refusal(available: bool) -> Option<&'static str> {
+    (!available).then_some("Only on this Wi-Fi is not available on this system yet.")
+}
+
 /// This computer's IPv4 addresses with their interfaces' names, as Node's `os.networkInterfaces()` gives them to
 /// Electron: `phone_addresses` then keeps the home-network ones. Only IPv4 is listed; loopback counts as internal.
 pub fn interfaces() -> Vec<crate::phone_host::NetworkInterface> {

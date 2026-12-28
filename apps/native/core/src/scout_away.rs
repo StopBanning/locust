@@ -1248,6 +1248,77 @@ impl ScoutAway {
         secret.is_ok() && end.is_ok()
     }
 
+    /// A complete successful list can prove that a named item is gone.
+    /// A refused read, incomplete page, invalid shape or inconsistent count cannot.
+    fn cleanup_list(&self, held: &SavedAway, folder: &str, kind: &str) -> Option<Vec<Value>> {
+        let api = format!("repos/{}/actions/{kind}", held.repo);
+        let raw = self.deps.gh.run(&["api", "-X", "GET", &api, "-f", "per_page=100"], folder, None).ok()?;
+        let body: Value = serde_json::from_str(&raw).ok()?;
+        let total = body["total_count"].as_u64()?;
+        let rows = body[kind].as_array()?;
+        (rows.len() as u64 == total).then(|| rows.clone())
+    }
+
+    fn secret_gone(&self, held: &SavedAway, folder: &str) -> bool {
+        let Some(rows) = self.cleanup_list(held, folder, "secrets") else { return false };
+        let mut names = std::collections::BTreeSet::new();
+        for row in &rows {
+            let Some(name) = row["name"].as_str().filter(|name| !name.is_empty()) else { return false };
+            if !names.insert(name.to_ascii_uppercase()) { return false; }
+        }
+        !names.contains(AWAY_SECRET)
+    }
+
+    fn workflow_gone_or_disabled(&self, held: &SavedAway, folder: &str) -> bool {
+        let Some(rows) = self.cleanup_list(held, folder, "workflows") else { return false };
+        let mut paths = std::collections::BTreeSet::new();
+        let mut disabled = true;
+        for row in &rows {
+            let Some(path) = row["path"].as_str().filter(|path| !path.is_empty()) else { return false };
+            if !paths.insert(path) { return false; }
+            if path == AWAY_WORKFLOW_PATH {
+                disabled = matches!(row["state"].as_str(),
+                    Some("disabled_manually" | "disabled_inactivity" | "disabled_fork"));
+            }
+        }
+        disabled
+    }
+
+    /// Only the saved pull request's exact identity is evidence about it.
+    fn checked_pr(&self, held: &SavedAway, pr: &SavedPr, folder: &str) -> Option<Value> {
+        let api = format!("repos/{}/pulls/{}", held.repo, pr.number);
+        let row = self.deps.gh.run(&["api", &api], folder, None).ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())?;
+        let same_repo = |value: &Value| value.as_str().is_some_and(|name| name.eq_ignore_ascii_case(&held.repo));
+        if row["number"].as_u64() != Some(pr.number)
+            || row["html_url"].as_str().is_none_or(|url| !url.eq_ignore_ascii_case(&pr.url))
+            || row["head"]["ref"] != AWAY_BRANCH || !same_repo(&row["head"]["repo"]["full_name"])
+            || row["base"]["ref"].as_str() != Some(held.branch.as_str())
+            || !same_repo(&row["base"]["repo"]["full_name"])
+        {
+            return None;
+        }
+        Some(row)
+    }
+
+    /// A refused close may mean the pull request is already closed. A
+    /// merged PR is different: its workflow must also be known to be off.
+    fn pr_already_clean(&self, held: &SavedAway, pr: &SavedPr, folder: &str) -> bool {
+        let Some(row) = self.checked_pr(held, pr, folder) else { return false };
+        if row["state"] != "closed" { return false; }
+        match row["merged"].as_bool() {
+            Some(false) => true,
+            Some(true) => self.workflow_gone_or_disabled(held, folder),
+            None => false,
+        }
+    }
+
+    fn pr_closed_without_merge(&self, held: &SavedAway, pr: &SavedPr) -> bool {
+        let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
+        self.checked_pr(held, pr, &folder)
+            .is_some_and(|row| row["state"] == "closed" && row["merged"].as_bool() == Some(false))
+    }
+
     fn turn_off(&self, st: &mut ScoutAwayState, mut held: SavedAway, room_gone: bool) -> bool {
         let mut progress = held.cleanup.clone().unwrap_or_default();
         progress.relay |= room_gone;
@@ -1265,13 +1336,16 @@ impl ScoutAway {
         }
         let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
         if !progress.secret {
-            progress.secret = self.deps.gh.run(&["secret", "delete", AWAY_SECRET, "--repo", &held.repo], &folder, None).is_ok();
+            progress.secret = self.deps.gh.run(&["secret", "delete", AWAY_SECRET, "--repo", &held.repo], &folder, None).is_ok()
+                || self.secret_gone(&held, &folder);
         }
         if !progress.workflow {
             progress.workflow = if held.merged {
                 self.deps.gh.run(&["workflow", "disable", AWAY_WORKFLOW_NAME, "--repo", &held.repo], &folder, None).is_ok()
+                    || self.workflow_gone_or_disabled(&held, &folder)
             } else if let Some(pr) = &held.pr {
                 self.deps.gh.run(&["pr", "close", &pr.number.to_string(), "--repo", &held.repo, "--delete-branch"], &folder, None).is_ok()
+                    || self.pr_already_clean(&held, pr, &folder)
             } else { true };
         }
         if progress.relay && progress.secret && progress.workflow {
@@ -1358,10 +1432,21 @@ impl ScoutAway {
         }
     }
 
-    fn on_default(&self, held: &SavedAway, workflow: &str, script: &str) -> bool {
+    fn default_contents(&self, held: &SavedAway) -> (Option<String>, Option<String>) {
         let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
+        // Resolve the branch once. Comparing two independently moving branch
+        // reads could combine files which never existed together.
+        let ref_name = format!("refs/heads/{}", held.branch);
+        let api = format!("repos/{}/git/ref/heads/{}", held.repo, held.branch);
+        let Some(reference) = self.deps.gh.run(&["api", &api], &folder, None).ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return (None, None); };
+        if reference["ref"].as_str() != Some(ref_name.as_str()) || reference["object"]["type"] != "commit" {
+            return (None, None);
+        }
+        let Some(commit) = reference["object"]["sha"].as_str().filter(|sha|
+            sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) else { return (None, None); };
         let read = |path: &str| {
-            let api = format!("repos/{}/contents/{path}?ref={}", held.repo, held.branch);
+            let api = format!("repos/{}/contents/{path}?ref={commit}", held.repo);
             self.deps
                 .gh
                 .run(&["api", &api, "-H", "Accept: application/vnd.github.raw"], &folder, None)
@@ -1369,26 +1454,98 @@ impl ScoutAway {
         };
         let had_wf = read(AWAY_WORKFLOW_PATH).map(|s| s.replace("\r\n", "\n"));
         let had_sc = read(AWAY_SCRIPT_PATH).map(|s| s.replace("\r\n", "\n"));
+        (had_wf, had_sc)
+    }
+
+    fn on_default(&self, held: &SavedAway, workflow: &str, script: &str) -> bool {
+        let (had_wf, had_sc) = self.default_contents(held);
         had_wf.as_deref() == Some(workflow) && had_sc.as_deref() == Some(script)
     }
 
-    fn merged_yet(&self, held: &SavedAway) -> Option<bool> {
+    /// Initial setup records the hash of both files it actually proposed.
+    /// A newer application may carry a different script before that PR lands.
+    fn saved_on_default(&self, held: &SavedAway) -> bool {
+        let Some(workflow) = held.workflow.as_deref() else { return false };
+        let (had_wf, had_sc) = self.default_contents(held);
+        had_wf.as_deref().is_some_and(|wf| sha256_b64url(wf) == workflow)
+            && had_sc.as_deref().is_some_and(|script| sha256_b64url(script) == held.script)
+    }
+
+    /// Read the declared workflow's state by its exact file, not a display
+    /// name. A status read never enables a workflow or retries a write.
+    fn workflow_active(&self, held: &SavedAway) -> Option<bool> {
         let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
-        let api = format!(
-            "repos/{}/contents/{AWAY_WORKFLOW_PATH}?ref={}",
-            held.repo, held.branch
-        );
-        if self.deps.gh.run(&["api", &api, "--jq", ".sha"], &folder, None).is_ok() {
-            return Some(true);
+        let api = format!("repos/{}/actions/workflows/locust-scout.yml", held.repo);
+        let raw = self.deps.gh.run(&["api", &api], &folder, None).ok()?;
+        let row: Value = serde_json::from_str(&raw).ok()?;
+        if row["path"] != AWAY_WORKFLOW_PATH { return None; }
+        match row["state"].as_str()? {
+            "active" => Some(true),
+            "disabled_manually" | "disabled_inactivity" | "disabled_fork" => Some(false),
+            _ => None,
         }
+    }
+
+    fn merged_yet(&self, held: &SavedAway) -> Option<bool> {
+        if self.saved_on_default(held) { return Some(true); }
+        // Old or unreadable default contents do not prove the current PR
+        // landed. Only its own explicit abandoned state allows cleanup.
         let pr = held.pr.as_ref()?;
-        let pr_api = format!("repos/{}/pulls/{}", held.repo, pr.number);
-        if let Ok(state) = self.deps.gh.run(&["api", &pr_api, "--jq", ".state"], &folder, None)
-            && state.trim() == "closed"
-        {
-            return Some(false); // closed without merging
+        if self.pr_closed_without_merge(held, pr) { return Some(false); }
+        None
+    }
+
+    /// Fresh setup needs positive absence of the actual workflow file, not
+    /// absence of an Actions registration or a discarded old secret. Resolve
+    /// the default branch once, then inspect complete, non-recursive trees
+    /// of that commit. A missing response is never a missing file.
+    fn fresh_workflow_present(&self, repo: &str, branch: &str, folder: &str) -> Option<bool> {
+        fn sha(value: &Value) -> Option<&str> {
+            value.as_str().filter(|text| text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit()))
+        }
+        let read = |path: &str| -> Option<Value> {
+            let api = format!("repos/{repo}/{path}");
+            serde_json::from_str(&self.deps.gh.run(&["api", &api], folder, None).ok()?).ok()
+        };
+        let reference = read(&format!("git/ref/heads/{branch}"))?;
+        if reference["ref"].as_str()? != format!("refs/heads/{branch}")
+            || reference["object"]["type"] != "commit" { return None; }
+        let commit_sha = sha(&reference["object"]["sha"])?;
+        let commit = read(&format!("git/commits/{commit_sha}"))?;
+        if sha(&commit["sha"])? != commit_sha { return None; }
+        let mut tree_sha = sha(&commit["tree"]["sha"])?.to_owned();
+        let mut components = AWAY_WORKFLOW_PATH.split('/').peekable();
+        while let Some(wanted) = components.next() {
+            let tree = read(&format!("git/trees/{tree_sha}"))?;
+            if sha(&tree["sha"])? != tree_sha || tree["truncated"].as_bool() != Some(false) { return None; }
+            let mut names = std::collections::BTreeSet::new();
+            let mut found = None;
+            for row in tree["tree"].as_array()? {
+                let path = row["path"].as_str().filter(|path| !path.is_empty() && *path != "." && *path != ".."
+                    && !path.contains('/') && !path.contains('\\') && !path.contains('\0'))?;
+                if !names.insert(path) { return None; }
+                let id = sha(&row["sha"])?;
+                let kind = row["type"].as_str()?;
+                let mode = row["mode"].as_str()?;
+                if !matches!((kind,mode),("tree","040000")|("blob","100644"|"100755"|"120000")|("commit","160000")) {
+                    return None;
+                }
+                if path == wanted { found = Some((id,kind)); }
+            }
+            let Some((id,kind)) = found else { return Some(false); };
+            if components.peek().is_none() {
+                // A directory or gitlink at the file's exact name cannot
+                // be replaced on the strength of an ambiguous read.
+                return (kind == "blob").then_some(true);
+            }
+            if kind != "tree" { return None; }
+            tree_sha = id.to_owned();
         }
         None
+    }
+
+    fn fresh_record_absent(&self) -> bool {
+        matches!(fs::symlink_metadata(&self.deps.file), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     }
 
     fn open_pr(
@@ -1450,20 +1607,45 @@ impl ScoutAway {
         {
             let patch_api = format!("repos/{repo}/git/{ref_name}");
             let patch_body = json!({ "sha": new_sha, "force": true }).to_string();
-            let _ = self.deps.gh.run(
+            self.deps.gh.run(
                 &["api", "-X", "PATCH", &patch_api, "--input", "-"],
                 folder,
                 Some(&patch_body),
-            );
+            )?;
         }
         let pulls_api = format!("repos/{repo}/pulls");
         let pr_body = json!({ "title": title, "head": AWAY_BRANCH, "base": branch, "body": body }).to_string();
-        let pr_json: Value = serde_json::from_str(&self.deps.gh.run(
+        let pr_json: Value = match self.deps.gh.run(
             &["api", "-X", "POST", &pulls_api, "--input", "-", "--jq", "{url: .html_url, number: .number}"],
             folder,
             Some(&pr_body),
-        )?)
-        .map_err(|e| e.to_string())?;
+        ) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|e| e.to_string())?,
+            Err(refused) => {
+                // Creation may have happened despite the missing answer.
+                // Only a read of this exact PR is allowed; never POST again.
+                let owner = repo.split_once('/').map(|(owner, _)| owner).ok_or_else(|| refused.clone())?;
+                let head = format!("head={owner}:{AWAY_BRANCH}");
+                let base = format!("base={branch}");
+                let raw = self.deps.gh.run(
+                    &["api", "-X", "GET", &pulls_api, "-f", "state=open", "-f", &head, "-f", &base, "-f", "per_page=2"],
+                    folder, None,
+                ).map_err(|_| refused.clone())?;
+                let open: Value = serde_json::from_str(&raw).map_err(|_| refused.clone())?;
+                let rows = open.as_array().filter(|rows| rows.len() == 1).ok_or_else(|| refused.clone())?;
+                let pr = &rows[0];
+                let same_repo = |value: &Value| value.as_str().is_some_and(|name| name.eq_ignore_ascii_case(repo));
+                if pr["state"] != "open" || pr["head"]["ref"] != AWAY_BRANCH
+                    || pr["head"]["sha"].as_str() != Some(new_sha.as_str())
+                    || !same_repo(&pr["head"]["repo"]["full_name"])
+                    || pr["base"]["ref"].as_str() != Some(branch)
+                    || !same_repo(&pr["base"]["repo"]["full_name"])
+                {
+                    return Err(refused);
+                }
+                json!({"url": pr["html_url"], "number": pr["number"]})
+            }
+        };
         let number = pr_json["number"].as_u64().filter(|number| *number > 0)
             .ok_or_else(|| "GitHub did not return a pull request number.".to_owned())?;
         let url = format!("https://github.com/{repo}/pull/{number}");
@@ -1520,11 +1702,7 @@ impl ScoutAway {
                 st.message = None;
                 self.persist_inner(&mut st, Some(next));
             } else {
-                let folder = (self.deps.folder)().unwrap_or_else(|| held.folder.clone());
-                let pr_api = format!("repos/{}/pulls/{}", held.repo, up.number);
-                if let Ok(state) = self.deps.gh.run(&["api", &pr_api, "--jq", ".state"], &folder, None)
-                    && state.trim() == "closed"
-                {
+                if self.pr_closed_without_merge(&held, up) {
                     let mut next = held;
                     next.update = None;
                     st.message = Some(
@@ -1538,6 +1716,17 @@ impl ScoutAway {
         if check && !held.merged {
             match self.merged_yet(&held) {
                 Some(true) => {
+                    match self.workflow_active(&held) {
+                        Some(true) => {}
+                        Some(false) => {
+                            st.message = Some("The away workflow is not enabled. Enable it on GitHub to finish.".into());
+                            return self.status_from(&st);
+                        }
+                        None => {
+                            st.message = Some("GitHub did not confirm that the away workflow is enabled.".into());
+                            return self.status_from(&st);
+                        }
+                    }
                     let mut next = held;
                     next.merged = true;
                     st.message = None;
@@ -1612,6 +1801,10 @@ impl ScoutAway {
                 if st.saved.is_some() {
                     return self.status_from(&st);
                 }
+                if !self.fresh_record_absent() {
+                    st.message = Some("Scout’s away record could not be read.".into());
+                    return self.status_from(&st);
+                }
                 let Some(relay) = (self.deps.relay)() else {
                     return self.status_from(&st);
                 };
@@ -1646,7 +1839,27 @@ impl ScoutAway {
                     return self.status_from(&st);
                 }
                 let is_private = repo_json["visibility"].as_str() != Some("PUBLIC");
-                let branch = repo_json["defaultBranchRef"]["name"].as_str().unwrap_or("main").to_owned();
+                let unknown = "GitHub could not confirm whether Scout's away workflow file is already there. Nothing was changed.";
+                let Some(branch) = repo_json["defaultBranchRef"]["name"].as_str().filter(|branch| !branch.is_empty()) else {
+                    st.message = Some(unknown.into());
+                    return self.status_from(&st);
+                };
+                let branch = branch.to_owned();
+                match self.fresh_workflow_present(&repo_name, &branch, &folder) {
+                    Some(false) => {}
+                    Some(true) => {
+                        st.message = Some("Scout's away look is already set up in this repository, but not by this Locust. Turn it off in the Locust that set it up, or delete its workflow file on GitHub, then try again.".into());
+                        return self.status_from(&st);
+                    }
+                    None => {
+                        st.message = Some(unknown.into());
+                        return self.status_from(&st);
+                    }
+                }
+                if !self.fresh_record_absent() {
+                    st.message = Some("Scout’s away record could not be read.".into());
+                    return self.status_from(&st);
+                }
                 let every: u8 = if is_private { 2 } else { 1 };
                 let login = self
                     .deps
@@ -1731,6 +1944,8 @@ impl ScoutAway {
                     }
                     if !self.persist_inner(&mut st, Some(merged.clone())) {
                         let _ = self.remove_remote(&merged);
+                    } else {
+                        st.message = None;
                     }
                 } else if let Ok(pr) = self.open_pr(
                     &repo_name,
@@ -1746,6 +1961,8 @@ impl ScoutAway {
                     waiting.pr = Some(pr);
                     if !self.persist_inner(&mut st, Some(waiting.clone())) {
                         let _ = self.remove_remote(&waiting);
+                    } else {
+                        st.message = None;
                     }
                 } else {
                     let _ = self.remove_remote(&draft);
@@ -1820,3 +2037,7 @@ mod sealed_result_tests {
 #[cfg(test)]
 #[path = "scout_away_workflow_tests.rs"]
 mod scout_away_workflow_tests;
+
+#[cfg(test)]
+#[path = "scout_away_owner255_tests.rs"]
+mod owner255_tests;

@@ -284,3 +284,19 @@ fn what_could_not_be_put_back_is_kept_and_not_taken_for_the_persons_choice() {
     assert_eq!(f.config(), merged(&[sign_in(), grok()], None));
     assert!(!f.kept.exists());
 }
+
+/// A settings file others on the computer may read is put back as it was, not made private.
+#[cfg(unix)]
+#[test]
+fn a_file_put_back_keeps_the_permissions_it_had() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("keeps-mode");
+    f.write(&merged(&[sign_in(), grok()], Some(1)));
+    fs::set_permissions(&f.file, fs::Permissions::from_mode(0o644)).unwrap();
+    let g = f.guard();
+    g.before("composer-2.5");
+    f.write(&merged(&[sign_in(), composer()], Some(1)));
+    g.after();
+    assert_eq!(f.config(), merged(&[sign_in(), grok()], Some(1)));
+    assert_eq!(fs::metadata(&f.file).unwrap().permissions().mode() & 0o777, 0o644);
+}

@@ -16,6 +16,11 @@ thread_local! {
 }
 
 fn found_in(body: &str) -> Vec<Published> {
+    // `published_in`'s own first question, asked before the kept answers: a long conversation has more replies than they
+    // hold, and each would push out one that names something.
+    if !body.contains("https://") {
+        return Vec::new();
+    }
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     body.hash(&mut hasher);

@@ -2,7 +2,7 @@ use crate::scout::store::ScoutFiles;
 use crate::scout::types::{ScoutQuietHours, ScoutUrgency};
 use crate::scout::{AnswerResult, AskResult, Scout, ScoutDeps, ScoutRoute, ScoutTeammate};
 use crate::scout_away::{
-    AWAY_ASK_KEY, AWAY_SCRIPT_PATH, AWAY_WORKFLOW_PATH, AwayComment, AwayConfig, AwayFetch,
+    AWAY_ASK_KEY, AWAY_BRANCH, AWAY_SCRIPT_PATH, AWAY_WORKFLOW_PATH, AwayComment, AwayConfig, AwayFetch,
     AwayFinding, AwayHttpResponse, AwayLetter, AwayLetterFrom, AwayLetterKind, ScoutAway,
     ScoutAwayDeps, ScoutAwayGh, ScoutAwayRelay, ScoutAwaySet, ScoutAwayStatus, SealedAwayBox,
     ask_of, away_ask, away_comment_of, away_workflow, new_away_key, open_away_letter,
@@ -369,6 +369,8 @@ struct DeskState {
     script: String,
     on_main: Option<(String, String)>,
     pr_state: String,
+    pr_merged: Option<bool>,
+    pr_wrong: Option<&'static str>,
     trees: Vec<Vec<(String, String)>>,
     titles: Vec<String>,
     /// GitHub refuses a new pull request.
@@ -393,17 +395,47 @@ impl ScoutAwayGh for FakeGh {
         if line == "api user --jq .login" {
             return Ok("person\n".into());
         }
-        if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_WORKFLOW_PATH}?ref=main")) {
+        if line == format!("api repos/{REPO}/actions/workflows/locust-scout.yml") {
+            return if st.on_main.is_some() { Ok(json!({"path": AWAY_WORKFLOW_PATH, "state": "active"}).to_string()) }
+                else { Err("Not merged".into()) };
+        }
+        if line == format!("api repos/{REPO}/git/ref/heads/main") {
+            return Ok(json!({"ref":"refs/heads/main","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}).to_string());
+        }
+        if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_WORKFLOW_PATH}?ref=main"))
+            || line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_WORKFLOW_PATH}?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) {
             let Some((wf, _)) = &st.on_main else {
                 return Err("HTTP 404".into());
             };
             return Ok(if line.contains("--jq") { "sha\n".into() } else { wf.clone() });
         }
-        if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_SCRIPT_PATH}?ref=main")) {
+        if line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_SCRIPT_PATH}?ref=main"))
+            || line.starts_with(&format!("api repos/{REPO}/contents/{AWAY_SCRIPT_PATH}?ref=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) {
             let Some((_, sc)) = &st.on_main else {
                 return Err("HTTP 404".into());
             };
             return Ok(sc.clone());
+        }
+        let commit="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let root="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let github="cccccccccccccccccccccccccccccccccccccccc";
+        let workflows="dddddddddddddddddddddddddddddddddddddddd";
+        let blob="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        if line == format!("api repos/{REPO}/git/commits/{commit}") {
+            return Ok(json!({"sha":commit,"tree":{"sha":root}}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{root}") {
+            return Ok(json!({"sha":root,"truncated":false,"tree":if st.on_main.is_some(){
+                json!([{"path":".github","type":"tree","mode":"040000","sha":github}])
+            }else{json!([])}}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{github}") {
+            return Ok(json!({"sha":github,"truncated":false,"tree":[{"path":"workflows","type":"tree","mode":"040000","sha":workflows}]}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{workflows}") {
+            return Ok(json!({"sha":workflows,"truncated":false,"tree":if st.on_main.is_some(){
+                json!([{"path":"locust-scout.yml","type":"blob","mode":"100644","sha":blob}])
+            }else{json!([])}}).to_string());
         }
         if line == format!("api repos/{REPO}/git/ref/heads/main --jq .object.sha") {
             return Ok("base1\n".into());
@@ -441,7 +473,23 @@ impl ScoutAwayGh for FakeGh {
             return Ok(json!({ "url": format!("https://github.com/{REPO}/pull/{num}"), "number": num }).to_string());
         }
         if line.starts_with(&format!("api repos/{REPO}/pulls/")) {
-            return Ok(format!("{}\n", st.pr_state));
+            if line.ends_with("--jq .state") { return Ok(format!("{}\n", st.pr_state)); }
+            let number = line.rsplit('/').next().unwrap().parse::<u64>().unwrap();
+            let mut row=json!({"state":st.pr_state,"merged":st.pr_merged,"number":number,
+                "html_url":format!("https://github.com/{REPO}/pull/{number}"),
+                "head":{"ref":AWAY_BRANCH,"repo":{"full_name":REPO}},
+                "base":{"ref":"main","repo":{"full_name":REPO}}});
+            match st.pr_wrong {
+                Some("number") => row["number"]=json!(number+1),
+                Some("url") => row["html_url"]=json!("https://github.com/acme/other/pull/12"),
+                Some("head") => row["head"]["ref"]=json!("other-branch"),
+                Some("head_repo") => row["head"]["repo"]["full_name"]=json!("acme/other"),
+                Some("base") => row["base"]["ref"]=json!("other-branch"),
+                Some("base_repo") => row["base"]["repo"]["full_name"]=json!("acme/other"),
+                Some("unmapped") => return Err("unreadable".into()),
+                _=>{}
+            }
+            return Ok(row.to_string());
         }
         Ok(String::new())
     }
@@ -476,6 +524,8 @@ fn make_desk() -> (PathBuf, Arc<Mutex<DeskState>>, impl Fn() -> ScoutAway) {
         script: "// the older away look\n".into(),
         on_main: None,
         pr_state: "open".into(),
+        pr_merged: Some(false),
+        pr_wrong: None,
         trees: Vec::new(),
         titles: Vec::new(),
         refuse_pr: false,
@@ -495,6 +545,33 @@ fn make_desk() -> (PathBuf, Arc<Mutex<DeskState>>, impl Fn() -> ScoutAway) {
         })
     };
     (dir, state, make)
+}
+
+#[test]
+fn a_new_away_look_clears_the_old_phone_off_message_only_after_success() {
+    for already_on_default in [false, true] {
+        let (dir, state, make) = make_desk();
+        let away = make();
+        assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
+        assert!(matches!(away.phone_gone(true), ScoutAwayStatus::Off { message: Some(ref m), .. }
+            if m == "Your phones were turned off, so Scout stopped looking while your computer is off. Turn it on again here."));
+        // Start on the now-empty repository. The previously successful
+        // setup branch is reached by this installation's own admitted PR.
+        let next = away.set(ScoutAwaySet::On);
+        let next = if already_on_default {
+            {
+                let mut st = state.lock().unwrap();
+                st.on_main = Some((away_workflow(1), st.script.clone()));
+            }
+            away.status(true)
+        } else { next };
+        if already_on_default {
+            assert!(matches!(next, ScoutAwayStatus::On { message: None, .. }));
+        } else {
+            assert!(matches!(next, ScoutAwayStatus::Waiting { message: None, .. }));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]
@@ -596,6 +673,75 @@ fn goes_on_as_it_was_when_the_update_is_closed_without_merging_and_can_be_offere
         } if m == "The update’s pull request was closed without merging, so the away look goes on as it was."
     ));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn job255_a_merged_setup_with_unreadable_files_keeps_its_pull_request() {
+    let (dir,state,make)=make_desk();
+    make().set(ScoutAwaySet::On);
+    let file=dir.join("scout-away.json");
+    let before=std::fs::read(&file).unwrap();
+    {
+        let mut st=state.lock().unwrap();
+        st.pr_state="closed".into();
+        st.pr_merged=Some(true);
+    }
+    assert!(matches!(make().status(true),ScoutAwayStatus::Waiting{..}));
+    assert_eq!(std::fs::read(&file).unwrap(),before,"a merged PR with unknown contents is not abandoned");
+    let _=std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job255_only_the_correct_closed_unmerged_setup_can_clear_its_receipt_even_with_old_default_files() {
+    let (dir,state,make)=make_desk();
+    make().set(ScoutAwaySet::On);
+    let file=dir.join("scout-away.json");
+    let before=std::fs::read(&file).unwrap();
+    {
+        let mut st=state.lock().unwrap();
+        st.pr_state="closed".into();
+        st.on_main=Some((away_workflow(1),"// older unrelated script".into()));
+    }
+    for wrong in ["unmapped","number","url","head","head_repo","base","base_repo"] {
+        state.lock().unwrap().pr_wrong=Some(wrong);
+        assert!(matches!(make().status(true),ScoutAwayStatus::Waiting{..}),"{wrong}");
+        assert_eq!(std::fs::read(&file).unwrap(),before,"{wrong}: the wrong PR cannot authorize cleanup");
+    }
+    {
+        let mut st=state.lock().unwrap();
+        st.pr_wrong=None;
+        st.pr_merged=None;
+    }
+    assert!(matches!(make().status(true),ScoutAwayStatus::Waiting{..}));
+    assert_eq!(std::fs::read(&file).unwrap(),before);
+    state.lock().unwrap().pr_merged=Some(false);
+    let status=make().status(true);
+    assert!(matches!(status, ScoutAwayStatus::Off{message:Some(ref m),..} if m.contains("without merging")));
+    assert!(!file.exists());
+    let _=std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job255_a_merged_older_update_does_not_claim_it_was_closed_without_merging() {
+    let (dir,state,make)=make_desk();
+    make().set(ScoutAwaySet::On);
+    {
+        let mut st=state.lock().unwrap();
+        st.on_main=Some((away_workflow(1),st.script.clone()));
+    }
+    make().status(true);
+    state.lock().unwrap().script="// second version".into();
+    let away=make();
+    away.set(ScoutAwaySet::Update);
+    {
+        let mut st=state.lock().unwrap();
+        st.pr_state="closed".into();
+        st.pr_merged=Some(true);
+        st.script="// third version not merged".into();
+    }
+    let status=away.status(true);
+    assert!(matches!(status, ScoutAwayStatus::On{update:Some(_),..}),"{status:?}");
+    let _=std::fs::remove_dir_all(dir);
 }
 
 #[test]

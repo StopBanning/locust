@@ -83,6 +83,78 @@ fn opens_claude_code_in_a_window_of_its_own_in_the_folder_with_the_task_in_the_v
 }
 
 #[test]
+fn a_visible_console_uses_only_its_checked_plan_or_refuses() {
+    let store = Store::new();
+    let seen = RefCell::new(Vec::new());
+    let cloud = ClaudeCloud::new(store.path(), CloudPlatform::Win32, claude).with_run_window(|run| {
+        let line = run.console_line.as_ref().ok_or(super::WINDOW_NOT_OPENED)?;
+        seen.borrow_mut().push(line.clone());
+        Ok(())
+    });
+    assert!(matches!(cloud.start("C:/work/app", "Write the docs.", None, None), ClaudeCloudAnswer::Ok { .. }));
+    assert_eq!(seen.borrow().len(), 1);
+    assert!(seen.borrow()[0].starts_with("/d /v:off /s /k "));
+    assert!(!seen.borrow()[0].contains("Write the docs."));
+    assert_eq!(cloud.start("C:/work/app", "Review the 50% result.", None, None), ClaudeCloudAnswer::Err {
+        message: super::WINDOW_NOT_OPENED.into(),
+    });
+    assert_eq!(seen.borrow().len(), 1, "a task the raw command host cannot accept did not open a second window");
+}
+
+#[test]
+fn a_console_refuses_an_unqualified_or_non_program_launcher_and_unchecked_prefix() {
+    for (file, prefix) in [
+        ("claude.cmd", Vec::new()),
+        ("C:/work/claude.txt", Vec::new()),
+        ("C:/work/Claude (copy).cmd", Vec::new()),
+        ("C:/work/node.exe", vec!["C:/work/tool (copy).js".to_owned()]),
+    ] {
+        let store = Store::new();
+        let opened = RefCell::new(0);
+        let launch = move || Some(ClaudeLaunch {
+            discovered_path: file.into(), executable_path: file.into(),
+            prefix_args: prefix.clone(), env: Some(Default::default()),
+        });
+        let cloud = ClaudeCloud::new(store.path(), CloudPlatform::Win32, launch).with_run_window(|run| {
+            let _ = run.console_line.as_ref().ok_or(super::WINDOW_NOT_OPENED)?;
+            *opened.borrow_mut() += 1;
+            Ok(())
+        });
+        assert_eq!(cloud.start("C:/work/app", "Write docs", None, None), ClaudeCloudAnswer::Err {
+            message: super::WINDOW_NOT_OPENED.into(),
+        }, "{file}");
+        assert_eq!(*opened.borrow(), 0);
+    }
+}
+
+#[test]
+fn a_console_worker_without_a_receipt_is_not_a_definite_launch_failure() {
+    let attempts = std::sync::Arc::new(AtomicU64::new(0));
+    let worker = attempts.clone();
+    let outcome = super::cloud_console_worker(move |_answer| {
+        worker.fetch_add(1, Ordering::SeqCst);
+        // The stand-in worker leaves without a receipt. Its outcome is not known.
+    });
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome, Err("Locust could not confirm that the window for Claude Code opened. Check before opening it again.".into()));
+    assert_eq!(super::cloud_console_worker(|answer| { let _ = answer.send(Err(super::WINDOW_NOT_OPENED.into())); }),
+        Err(super::WINDOW_NOT_OPENED.into()));
+    assert_eq!(super::cloud_console_worker(|answer| { let _ = answer.send(Ok(())); }), Ok(()));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_real_windows_console_can_start_a_system_cmd_and_refuses_an_impossible_launch() {
+    let store = Store::new();
+    let root = std::env::var_os("SystemRoot").expect("Windows system root");
+    let cmd = PathBuf::from(root).join("System32").join("cmd.exe");
+    assert_eq!(super::spawn_cloud_console(&cmd, "/d /v:off /s /c exit 0", &store.0, &Default::default()), Ok(()));
+    let missing = store.0.join("not-a-program.exe");
+    assert_eq!(super::spawn_cloud_console(&missing, "/d /v:off /s /c exit 0", &store.0, &Default::default()),
+        Err(super::WINDOW_NOT_OPENED.into()));
+}
+
+#[test]
 // case: brings one home with --teleport in its own folder, and forgets one on request
 fn brings_one_home_with_teleport_in_its_own_folder_and_forgets_one_on_request() {
     let store = Store::new();

@@ -2478,5 +2478,8 @@ mod file_view_history_tests;
 mod file_view_chrome_tests;
 
 #[cfg(test)]
+#[path = "arriving_reply_kept_tests.rs"]
+mod arriving_reply_kept_tests;
+#[cfg(test)]
 #[path = "job234_stream_caret_tests.rs"]
 mod job234_stream_caret_tests;

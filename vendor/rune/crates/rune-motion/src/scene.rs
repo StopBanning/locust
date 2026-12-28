@@ -441,6 +441,10 @@ impl Scene {
     pub fn presented(&self, id: NodeId) -> Option<Presented> {
         self.slot(id).and_then(|i| self.nodes[i].last)
     }
+    /// [`presented`](Self::presented) without the copy, for a pass that asks it of every node.
+    pub fn presented_ref(&self, id: NodeId) -> Option<&Presented> {
+        self.slot(id).and_then(|i| self.nodes[i].last.as_ref())
+    }
     /// The rect the node comes to rest at once every track (its own and its ancestors') reaches
     /// its target, snapped like [`Presented::rect`], while that differs from where it is: the
     /// difference from [`presented`](Self::presented) is the motion still in flight. Only a

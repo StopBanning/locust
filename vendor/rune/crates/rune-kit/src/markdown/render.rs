@@ -59,6 +59,44 @@ pub(super) struct Flow {
     pub(super) inset: f32,
 }
 
+thread_local! {
+    static KEEP_FINISHED: Cell<bool> = const { Cell::new(true) };
+    static FINISHED_BUILT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether a reply keeps its finished blocks, on this thread. For tests, which compare the two.
+#[doc(hidden)]
+pub fn keep_finished_blocks(on: bool) { KEEP_FINISHED.with(|keep| keep.set(on)); }
+
+/// How many kept blocks this thread has built since it was last asked. For tests.
+#[doc(hidden)]
+pub fn take_finished_blocks_built() -> usize { FINISHED_BUILT.with(|n| n.replace(0)) }
+
+/// A block [`Renderer::own_words`] took, hashed by everything that is drawn from it.
+struct Words<'a>(&'a Block);
+
+impl Hash for Words<'_> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        std::mem::discriminant(self.0).hash(h);
+        match self.0 {
+            Block::Para(inl) => inl.hash(h),
+            Block::Heading(level, inl) => (level, inl).hash(h),
+            Block::List { start, items } => {
+                (start, items.len()).hash(h);
+                for item in items {
+                    item.len().hash(h);
+                    for b in item { Words(b).hash(h); }
+                }
+            }
+            Block::Quote(inner) => {
+                inner.len().hash(h);
+                for b in inner { Words(b).hash(h); }
+            }
+            Block::Code(_) | Block::Rule | Block::Table(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => {}
+        }
+    }
+}
+
 /// Shell languages, which [`MarkdownStyle::shell_code`] styles apart (`markdown.tsx`'s list).
 const SHELLS: [&str; 7] = ["bash", "sh", "shell", "zsh", "fish", "console", "terminal"];
 /// Plain-text fence names, which [`MarkdownStyle::plain_code_text`] colours as a fence with none.
@@ -373,6 +411,8 @@ impl Renderer {
         if let Some(f) = flow { c = c.gap(f.gap); }
         let mut after_heading = false;
         let names = rendered_keys(blocks.len(), keys);
+        // While a reply arrives, its finished blocks and every reply above it are drawn again with every few words.
+        let look = (top_level && self.keeps()).then(|| rune::memo::digest(&(&self.s, self.selectable, self.streaming, self.reveal.to_bits())));
         if top_level && blocks.is_empty() && let Some((w,gap,h,ink))=self.tail_rule {
             let above = self.s.body.line_px() - rune::text::line_descent(self.s.body) - h;
             return c.child(row().w_full().h(self.s.body.line_px())
@@ -413,6 +453,32 @@ impl Renderer {
             }
             // Locust patch: a list item's first paragraph in the list font, where one is set.
             self.tail_active.set(top_level && i+1==blocks.len() && matches!(b,Block::Para(_)|Block::Code(_)));
+            let blanks = if top_level { i.checked_sub(1).and_then(|z| self.prose_blanks.get(z)).copied().unwrap_or(0) } else { 0 };
+            // The column already contributes its ordinary gap. Replace it only at a
+            // written prose boundary, not whenever a following block was separated in source.
+            let top = if blanks > 0 {
+                blanks as f32 * self.s.body.line_px() - flow.map_or(0.0, |f| f.gap)
+            } else {
+                top
+            };
+            let tasks_before = self.next_task.get();
+            let seated = |shown: El| {
+                let shown = shown.key(key.clone()).mt(top);
+                if flow.is_some() { shown.mb(mb) } else { shown }
+            };
+            if let Some(look) = look.filter(|_| !self.streaming || i + 1 < blocks.len()) && let Some(items) = self.own_words(b) {
+                let seat = (&key, top.to_bits(), flow.map(|_| mb.to_bits()));
+                let words = rune::memo::digest(&(look, seat, Words(b)));
+                c = c.child(rune::memo::cached(words, || {
+                    FINISHED_BUILT.with(|n| n.set(n.get() + 1));
+                    seated(self.block(b, maps.get(i).unwrap_or(&empty)))
+                }));
+                // A list built this time has counted its own; a kept one has not.
+                self.next_task.set(tasks_before + items);
+                prev_mb = mb;
+                after_heading = matches!(b, Block::Heading(..));
+                continue;
+            }
             let shown = match (b, self.s.list_body) {
                 (Block::Image { src, alt, title }, _) => {
                     let Some(shown) = self.image(src, alt, title) else { continue };
@@ -428,20 +494,48 @@ impl Renderer {
                 _ => self.block(b, maps.get(i).unwrap_or(&empty)),
             };
             self.tail_active.set(false);
-            let blanks = if top_level { i.checked_sub(1).and_then(|z| self.prose_blanks.get(z)).copied().unwrap_or(0) } else { 0 };
-            // The column already contributes its ordinary gap. Replace it only at a
-            // written prose boundary, not whenever a following block was separated in source.
-            let top = if blanks > 0 {
-                blanks as f32 * self.s.body.line_px() - flow.map_or(0.0, |f| f.gap)
-            } else {
-                top
-            };
-            let shown = shown.key(key).mt(top);
-            c = c.child(if flow.is_some() { shown.mb(mb) } else { shown });
+            c = c.child(seated(shown));
             prev_mb = mb;
             after_heading = matches!(b, Block::Heading(..));
         }
         c
+    }
+
+    /// Whether finished blocks are kept between renders. A highlight (find in page) is drawn into the text it is in, so
+    /// nothing is kept while there is one.
+    fn keeps(&self) -> bool {
+        self.highlights.is_empty() && KEEP_FINISHED.with(Cell::get)
+    }
+
+    /// The list items in `b` when its look comes from its words and the style alone: no link, no code the app has a menu
+    /// for, no code card, picture, table or tick box. Each of those asks the app, whose answer can change under the same
+    /// words. `None` for any other block.
+    fn own_words(&self, b: &Block) -> Option<usize> {
+        self.own_words_at(b, &mut self.next_task.get())
+    }
+
+    fn own_words_at(&self, b: &Block, task: &mut usize) -> Option<usize> {
+        let first = *task;
+        let menu = self.on_link_secondary.as_ref().and_then(|wire| wire.code.as_ref());
+        match b {
+            Block::Para(inl) | Block::Heading(_, inl) => {
+                let asks = !inl.links.is_empty() || inl.spans.iter().any(|&(a, b, style)| match style {
+                    Style::Code => menu.is_some_and(|menu| inl.text.get(a..b).is_some_and(|words| menu(words).is_some())),
+                    _ => false,
+                });
+                if asks { return None; }
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    if self.tasks.get(*task).copied().flatten().is_some() { return None; }
+                    *task += 1;
+                    for b in item { self.own_words_at(b, task)?; }
+                }
+            }
+            Block::Quote(inner) => for b in inner { self.own_words_at(b, task)?; },
+            Block::Code(_) | Block::Rule | Block::Table(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } => return None,
+        }
+        Some(*task - first)
     }
 
     pub(super) fn code(&self, code: &str, source: Option<&Source>, map: Option<&SpanMap>) -> El {

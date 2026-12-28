@@ -602,3 +602,51 @@ fn a_launch_folder_that_is_gone_does_not_replace_the_remembered_one() {
         WorkspaceResolution { path: Some("/work/shop".into()), source: WorkspaceSource::Remembered }
     );
 }
+
+/// Electron index.ts:2016–2019 chooses app.getPath('documents'), not a guessed
+/// child of homedir(). Walk the same default creation and refusal road as startup,
+/// with a stand-in system answer and without touching the actual user's Documents.
+#[test]
+fn f2812_windows_uses_the_system_documents_folder_and_never_guesses_after_a_failed_read() {
+    let home = r"C:\Users\person";
+    let documents = r"D:\Moved documents";
+    let expected = r"D:\Moved documents\Locust";
+    let argv = vec!["Locust.exe".into()];
+    for answer in [Some(documents.to_owned()), None, Some(String::new()), Some("relative".into())] {
+        let mut read = 0;
+        let default = crate::workspace_launch::startup_default_workspace(true, Some(home), || {
+            read += 1;
+            answer.clone()
+        });
+        assert_eq!(read, 1, "Windows asks the system for Documents once");
+        let mut created = Vec::new();
+        let resolved = prepare_startup_workspace(&ResolveOptions {
+            argv: &argv, cwd: home, install_directory: None, remembered: None,
+            default_workspace: default.as_deref(), win32: true,
+            home_directory: Some(home), system_directory: Some(r"C:\Windows"),
+        }, |path| { created.push(path.to_string_lossy().into_owned()); Ok(()) });
+        if answer.as_deref() == Some(documents) {
+            assert_eq!(resolved, WorkspaceResolution { path: Some(expected.into()), source: WorkspaceSource::Default });
+            assert_eq!(created, vec![expected]);
+        } else {
+            assert_eq!(resolved, WorkspaceResolution { path: None, source: WorkspaceSource::None });
+            assert!(created.is_empty(), "an unknown or unusable answer must not create a second Documents folder");
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn f2812_non_windows_retains_the_existing_default_and_does_not_ask_the_windows_system() {
+    let default = crate::workspace_launch::startup_default_workspace(false, Some("/home/person"), || {
+        panic!("the Windows lookup has no caller here")
+    });
+    let default = default.unwrap();
+    let argv = vec!["locust".into()];
+    let resolved = resolve_workspace_path(&ResolveOptions {
+        argv: &argv, cwd: "/home/person", install_directory: None, remembered: None,
+        default_workspace: Some(&default), win32: false,
+        home_directory: Some("/home/person"), system_directory: None,
+    });
+    assert_eq!(resolved, WorkspaceResolution { path: Some("/home/person/Documents/Locust".into()), source: WorkspaceSource::Default });
+}

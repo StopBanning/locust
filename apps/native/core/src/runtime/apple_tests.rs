@@ -556,16 +556,27 @@ fn mac_build(exit: u8) -> (String, String) {
     let asked = temp.0.join("asked");
     std::fs::write(bin.join("xcrun"), format!("#!/bin/sh\necho \"$*\" > '{}'\nexit {exit}\n", asked.display())).unwrap();
     std::fs::set_permissions(bin.join("xcrun"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let out = Command::new(&program)
-        .current_dir(root)
-        .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
-        .env("OUT_DIR", &temp.0)
-        .env("CARGO_CFG_TARGET_OS", "macos")
-        .env_remove("LOCUST_NO_APPLE_HELPER")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    (String::from_utf8_lossy(&out.stdout).into_owned(), std::fs::read_to_string(&asked).unwrap())
+    // Another test that starts a program just as the stand-in is written holds it open for a moment, and Linux will not
+    // start a file that is open for writing. The script says so and goes on, so it is run again.
+    for _ in 0..100 {
+        let out = Command::new(&program)
+            .current_dir(root)
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+            .env("OUT_DIR", &temp.0)
+            .env("CARGO_CFG_TARGET_OS", "macos")
+            .env_remove("LOCUST_NO_APPLE_HELPER")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        if said.contains("Text file busy") {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            continue;
+        }
+        let asked = std::fs::read_to_string(&asked).unwrap_or_else(|e| panic!("xcrun was never asked ({e}): {said}"));
+        return (said, asked);
+    }
+    panic!("the stand-in xcrun stayed busy");
 }
 
 /// build-mac-apple-model.cjs: built for macOS 26 on Apple silicon whatever Mac builds it, or every Mac older than that

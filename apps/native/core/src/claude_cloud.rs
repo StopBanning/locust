@@ -17,6 +17,7 @@ pub const TASK_VARIABLE: &str = "LOCUST_CLAUDE_CLOUD_TASK";
 pub const ASKS_THE_PERSON: &str =
     "Quick safety check|trust this folder|Do you trust|Workspace trust not yet accepted";
 const MAX_KEPT: usize = 30;
+const UNCONFIRMED_START_MESSAGE: &str = "Locust could not confirm that Claude Code started a cloud session. Check claude.ai before trying again, so it does not start twice.";
 pub const UNCONFIRMED_SEND_MESSAGE: &str = "Locust could not confirm that Claude Code sent that. Look at the session on claude.ai before sending it again, so it does not arrive twice.";
 
 fn env_id_re() -> &'static Regex {
@@ -494,6 +495,8 @@ pub struct WindowRun {
     pub args: Vec<String>,
     pub cwd: String,
     pub env: BTreeMap<String, String>,
+    // Only the exact checked command made from our typed launch may be passed to a real console.
+    console_line: Option<String>,
 }
 
 pub const WINDOW_NOT_OPENED: &str =
@@ -780,6 +783,11 @@ impl<'a> ClaudeCloud<'a> {
         (file, prefix, env): ResolvedLaunch,
     ) -> Result<(), String> {
         let start = action == CloudAction::Start;
+        if self.platform == CloudPlatform::Win32
+            && let Some(message) = crate::org_policy::terminal_refusal(Some(&crate::org_policy::current()))
+        {
+            return Err(message);
+        }
         let run = if self.platform != CloudPlatform::Win32 {
             let mut args = prefix;
             if start {
@@ -796,6 +804,7 @@ impl<'a> ClaudeCloud<'a> {
                 args,
                 cwd: folder.into(),
                 env: env.unwrap_or_default(),
+                console_line: None,
             }
         } else {
             let prefix_refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
@@ -813,12 +822,14 @@ impl<'a> ClaudeCloud<'a> {
             if start {
                 env.insert(TASK_VARIABLE.into(), cloud_task_text(task.unwrap_or("")));
             }
+            let console_line = checked_console_line(&file, &prefix, env.get(TASK_VARIABLE).map(String::as_str), &line);
             WindowRun {
                 kind: WindowKind::Console,
                 file: "cmd.exe".into(),
                 args: vec![line],
                 cwd: folder.into(),
                 env,
+                console_line,
             }
         };
         match self.run_window.as_ref() {
@@ -1327,6 +1338,9 @@ impl<'a> ClaudeCloud<'a> {
                 message: format!("Claude Code did not start a cloud session: {msg}"),
             };
         }
+        if matches!(unseen, Some(CloudStartReading::Failed { message: None })) {
+            return ClaudeCloudAnswer::Err { message: UNCONFIRMED_START_MESSAGE.into() };
+        }
         let mut asked = false;
         if !matches!(unseen, Some(CloudStartReading::Created { .. })) {
             // No terminal to hide in, or a question only the person answers: Claude Code's own window.
@@ -1519,6 +1533,63 @@ pub fn store_path_of(store: &crate::store::Store) -> PathBuf {
     store.root().join("claude-cloud.json")
 }
 
+/// A narrow checked console plan. The raw line is constructed above from typed choices and named/session fields;
+/// the Windows launcher may pass it verbatim only when the executable, prefix and cleaned task are plain enough
+/// for both cmd.exe and a batch launcher. Anything we cannot hand over exactly stays refused.
+fn checked_console_line(file: &str, prefix: &[String], task: Option<&str>, line: &str) -> Option<String> {
+    let plain = |part: &str| !part.ends_with('\\') && part.chars().all(|c|
+        c.is_ascii_alphanumeric() || " ._-/\\:'+,;=#@[]?".contains(c));
+    let bytes = file.as_bytes();
+    let absolute_drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    let lower = file.to_ascii_lowercase();
+    if !absolute_drive || !(lower.ends_with(".exe") || lower.ends_with(".cmd")) || !plain(file)
+        || !prefix.iter().all(|arg| plain(arg))
+        || task.is_some_and(|text| text.is_empty() || !plain(text))
+    {
+        return None;
+    }
+    // Turn off cmd's AutoRun and delayed expansion, and pass the generated, already quoted line.
+    line.strip_prefix("/d /k ").map(|rest| format!("/d /v:off /s /k {rest}"))
+}
+
+/// A process is started only inside its admitted worker. Once that worker is admitted, a lost answer
+/// cannot say the window failed to open: it might already belong to the person.
+#[cfg(any(windows, test))]
+fn cloud_console_worker(
+    run: impl FnOnce(std::sync::mpsc::SyncSender<Result<(), String>>) + Send + 'static,
+) -> Result<(), String> {
+    let (answer, receipt) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new().spawn(move || run(answer)).map_err(|_| WINDOW_NOT_OPENED)?;
+    receipt.recv().unwrap_or_else(|_| Err(
+        "Locust could not confirm that the window for Claude Code opened. Check before opening it again.".into()
+    ))
+}
+
+#[cfg(windows)]
+fn spawn_cloud_console(system: &Path, line: &str, folder: &Path, env: &BTreeMap<String, String>) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    if !system.is_absolute() || !folder.is_absolute() {
+        return Err(WINDOW_NOT_OPENED.into());
+    }
+    let folder = crate::child_paths::ordinary(folder).map_err(|_| WINDOW_NOT_OPENED)?;
+    let mut cmd = Command::new(system);
+    cmd.raw_arg(line).creation_flags(CREATE_NEW_CONSOLE).current_dir(folder).envs(env)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cloud_console_worker(move |answer| {
+        // The window belongs to the person. The same admitted worker reaps its own process.
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let _ = answer.send(Ok(()));
+                let _ = child.wait();
+            }
+            Err(_) => { let _ = answer.send(Err(WINDOW_NOT_OPENED.into())); }
+        }
+    })
+}
+
 /// This computer's Claude Code for the window (Electron's `createClaudeCloud` in index.ts): found on PATH, its
 /// sessions kept in the window's store, and its own window opened in the person's terminal app, the task passed as
 /// a word of the script it runs. A session is read in a hidden terminal (`run_in_pseudo_terminal`); a start still
@@ -1554,8 +1625,17 @@ pub(crate) fn on_this_computer_with(
     .with_exec(run_exec)
     .with_terminal(run_in_pseudo_terminal)
     .with_run_window(move |run: &WindowRun| {
-        if run.kind != WindowKind::ScriptTerminal {
-            return Err(WINDOW_NOT_OPENED.into());
+        if run.kind == WindowKind::Console {
+            let line = run.console_line.as_deref().ok_or(WINDOW_NOT_OPENED)?;
+            #[cfg(windows)]
+            {
+                crate::terminal::check_policy()?;
+                let root = std::env::var_os("SystemRoot").ok_or(WINDOW_NOT_OPENED)?;
+                let system = PathBuf::from(root).join("System32").join("cmd.exe");
+                return spawn_cloud_console(&system, line, Path::new(&run.cwd), &run.env);
+            }
+            #[cfg(not(windows))]
+            { let _ = line; return Err(WINDOW_NOT_OPENED.into()); }
         }
         let script = windows
             .attachments_dir()

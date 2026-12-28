@@ -38,6 +38,17 @@ fn comes_back_as_a_reading_beside_the_models_in_the_words_a_turns_reading_uses()
     assert_eq!(asked, "initialize\nmodel/list\naccount/rateLimits/read\n");
 }
 
+#[test]
+fn a_month_long_window_is_not_named_weekly_in_the_catalog() {
+    let (reply, asked) = read("models-usage-month");
+    let (models, codex_usage) = reply.expect("the models and limits were read");
+    let listed = Listed { codex: Some(models), codex_usage, ..Default::default() };
+    let reading = usage_windows(&listed).remove("codex").expect("the reading is kept");
+    assert!(reading.starts_with("30-day window 71% used"), "{reading}");
+    assert!(!reading.contains("weekly window"), "{reading}");
+    assert_eq!(asked, "initialize\nmodel/list\naccount/rateLimits/read\n");
+}
+
 // case: leaves the reading out -- and keeps the models -- when Codex cannot say
 #[test]
 fn leaves_the_reading_out_and_keeps_the_models_when_codex_cannot_say() {
