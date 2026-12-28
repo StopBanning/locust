@@ -1055,3 +1055,37 @@ fn job235_d_compared_effort_menu_keeps_244_point_card_and_visible_overflow() {
     assert!(near(short.target[3],natural_height),"the standalone menu retains its natural height on a short window: {:?}",short.target);
     assert!(rt.state.compare.active_id.is_none(),"a menu read starts nothing");
 }
+
+/// Composer.tsx:2808–2823, 2825–2845, 2870–2879: the comparison footer
+/// controls are ordinary buttons, in reading order, not pointer-only seats.
+fn keyboard_footer_button(key: &str, label: &str, menu: &str, activation: Key) {
+    let (_dirs, store, mut rt) = boxed_window();
+    let _hooks = native::hooks::install(store, None);
+    compare_on(&mut rt);
+    with_levels(&mut rt);
+    assert_eq!(one(&rt, key).label.as_deref(), Some(label));
+    for _ in 0..80 {
+        if one(&rt, key).focused { break; }
+        rt.key(Key::Tab.into());
+        settle(&mut rt);
+    }
+    assert!(one(&rt, key).focused, "Tab never reached {key}");
+    rt.key(activation.into());
+    settle(&mut rt);
+    assert!(shown(&rt, menu), "keyboard press did not open {menu}");
+}
+
+#[test]
+fn job256_tab_opens_the_comparison_model() {
+    keyboard_footer_button("compare-pick-0", "Model A: model-alpha", "compare-model-picker", Key::Enter);
+}
+
+#[test]
+fn job256_tab_opens_the_comparison_effort() {
+    keyboard_footer_button("compare-effort-0", "Effort for model A: Medium", "compare-effort-menu", Key::Enter);
+}
+
+#[test]
+fn job256_tab_opens_the_add_model_picker() {
+    keyboard_footer_button("compare-add-model", "Add a third model", "compare-model-picker", Key::Enter);
+}

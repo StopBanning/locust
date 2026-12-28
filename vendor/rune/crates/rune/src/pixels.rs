@@ -126,6 +126,13 @@ impl Pixels {
         if resized { self.source.notify_layout(); } else { self.source.notify(); }
     }
 
+    /// Whether a live runtime's scene still holds this image. This is
+    /// mount lifetime, not intersection with a viewport: a clipped image
+    /// remains mounted. A memo holding an old image alone does not count.
+    pub fn is_mounted(&self) -> bool {
+        self.source.has_active_listener()
+    }
+
     pub fn size(&self) -> (u32, u32) {
         let frame = self.frame.lock().unwrap();
         (frame.width, frame.height)
@@ -472,6 +479,30 @@ mod tests {
             let (drawn, _) = fit(Some(crate::SurfaceFit::Fit), place, [3.0, 4.0, side, side], (192, 208));
             assert!(drawn[2] <= side && drawn[3] <= side && drawn[0] >= 3.0 && drawn[1] >= 4.0, "{drawn:?} in {side}");
         }
+    }
+
+    #[test]
+    fn a_held_picture_is_mounted_only_while_a_runtime_actually_uses_it() {
+        use crate::{Cx, El, Env, Runtime, el};
+        fn view(s: &(Pixels, bool), _: &mut Cx<(Pixels, bool)>) -> El {
+            let root = el().size(32.0, 32.0);
+            if s.1 { root.child(el().key("picture").size(8.0, 8.0).pixels(&s.0)) } else { root }
+        }
+        let px = Pixels::new();
+        px.set(8, 8, vec![255; 8 * 8 * 4]);
+        assert!(!px.is_mounted(), "a producer alone is not a mount");
+        let mut rt = Runtime::new((px.clone(), true), view, (32., 32.), Env::new(true, 1.));
+        rt.frame(0.);
+        assert!(px.is_mounted());
+        rt.update(|s, _| s.1 = false);
+        rt.frame(0.);
+        rt.frame(0.);
+        assert!(!px.is_mounted(), "an inactive lease does not keep a removed picture mounted");
+        rt.update(|s, _| s.1 = true);
+        rt.frame(0.);
+        assert!(px.is_mounted(), "the same picture can be mounted again");
+        drop(rt);
+        assert!(!px.is_mounted(), "a dropped runtime is not a mount even if its lease was active");
     }
 
     #[test]

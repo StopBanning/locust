@@ -210,6 +210,9 @@ pub fn tick(s: &crate::State, now: f64) -> Option<Duration> {
         let mut m = m.borrow_mut();
         let Metal { decoded, shown } = &mut *m;
         let shown = shown.as_mut()?;
+        // Stop or a different page can remove the ring without calling
+        // `forget`. A kept image isn't a mounted one.
+        if !shown.pixels.is_mounted() { return None; }
         let set = decoded.get_mut(shown.key.as_str())?;
         if moving {
             shown.fade = None;

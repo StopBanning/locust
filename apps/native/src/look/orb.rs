@@ -65,10 +65,18 @@ struct Turning {
     tick: u64,
 }
 
+impl Turning {
+    fn shown(&self) -> bool {
+        self.visible.get() && self.pixels.is_mounted()
+    }
+}
+
 #[derive(Default)]
 struct Orbs {
     /// Every orb is drawn only while its turn runs (`messages::live_sweeping`, the plan's `underway`), and this set is
-    /// kept while any such turn does (`turning_somewhere`), so an orb is never on screen with its image out of the set.
+    /// kept while any such turn does (`turning_somewhere`). A kept memo may
+    /// still own its old image; only an active mount and intersection permit
+    /// publishing it or asking for the next beat.
     turning: std::collections::HashMap<String, Turning>,
     /// The beat of the window's last poll; a new orb starts there.
     tick: u64,
@@ -135,13 +143,13 @@ fn advance(turning: bool, now: f64) -> bool {
         let tick = crate::working_shimmer::grid_step(now.max(0.0), FPS).max(0) as u64;
         orbs.tick = tick;
         let mut drawn = 0;
-        for orb in orbs.turning.values_mut().filter(|orb| orb.visible.get() && orb.tick != tick) {
+        for orb in orbs.turning.values_mut().filter(|orb| orb.shown() && orb.tick != tick) {
             orb.tick = tick;
             orb.pixels.set(orb.side as u32, orb.side as u32, paint(&orb.preset.frame(sample_time(&orb.preset, Some(tick))), orb.side, orb.factor, orb.dark));
             drawn += 1;
         }
         orbs.drawn += drawn;
-        orbs.turning.values().any(|orb| orb.visible.get())
+        orbs.turning.values().any(Turning::shown)
     })
 }
 

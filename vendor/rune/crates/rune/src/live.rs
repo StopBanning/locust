@@ -428,6 +428,23 @@ impl Source {
             p = node.next;
         }
     }
+    /// Read the existing subscription leases, without publishing or registering
+    /// a new listener. A dead runtime or an inactive lease is not a mount.
+    pub(crate) fn has_active_listener(&self) -> bool {
+        let mut p = self.listeners.load(Ordering::Acquire);
+        while !p.is_null() {
+            // SAFETY: the caller holds the Source; listeners are immutable and
+            // are reclaimed only when the last Source Arc is dropped.
+            let node = unsafe { &*p };
+            if node.subscription.active.load(Ordering::Acquire)
+                && node.subscription.wake.strong_count() != 0 {
+                return true;
+            }
+            p = node.next;
+        }
+        false
+    }
+
     pub fn id(&self) -> u64 { self.id }
 }
 impl Drop for Source {
