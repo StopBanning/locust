@@ -983,6 +983,20 @@ fn is_block_starter(line: &str) -> bool {
     false
 }
 
+/// Whether a block starter also starts its block straight after a line of prose. A numbered list there must begin at 1
+/// (CommonMark), and a sentence may break before `2. `, `#5` or `|x|`.
+fn interrupts_prose(line: &str) -> bool {
+    let t = line.trim();
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 {
+        return &t[..digits] == "1";
+    }
+    if t.starts_with('#') {
+        return t.trim_start_matches('#').starts_with([' ', '\t']);
+    }
+    !t.starts_with('|') || (t.len() > 1 && t.ends_with('|'))
+}
+
 /// Parse a paragraph into prose and inline-math pieces when it contains at least one inline
 /// `![alt](locust-math:...)` listed in `inline_math`.
 fn parse_inline_math_pieces(
@@ -1091,7 +1105,8 @@ pub(super) fn split_inline_math_segments(
             && lead.ends_with(')')
             && lead.contains(crate::math_tex::MATH_SRC_PREFIX)
             && parse_inline_math_pieces(lead, inline_math).is_none();
-        if standalone_display_math || (para_buf.is_empty() && is_block_starter(trimmed)) {
+        let starts_a_block = is_block_starter(trimmed) && (para_buf.is_empty() || interrupts_prose(trimmed));
+        if standalone_display_math || starts_a_block {
             flush_para(&mut segments, &mut md_buf, &mut para_buf);
             md_buf.push_str(line);
             continue;

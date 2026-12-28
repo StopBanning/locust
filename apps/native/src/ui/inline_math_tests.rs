@@ -120,6 +120,27 @@ fn words_with_an_exclamation_mark_and_a_bracket_before_a_formula_are_kept() {
     ] }]);
 }
 
+/// A list, a heading or a table straight under a line of prose is still one when it holds formulas; a line of the same
+/// sentence that only looks like one stays in it.
+#[test]
+fn a_list_straight_after_prose_keeps_its_rows_when_they_hold_formulas() {
+    let src = format!("{}inline", crate::math_tex::MATH_SRC_PREFIX);
+    let inline = std::collections::HashMap::from([(src.clone(), 9.0f32)]);
+    let formula = format!("![O(n)]({src})");
+    for body in [
+        format!("Costs:\n- Insert: {formula}\n- Read: {formula}\n"),
+        format!("Costs:\n1. Insert: {formula}\n2. Read: {formula}\n"),
+        format!("Costs:\n## Insert {formula}\n"),
+        format!("Costs:\n| Insert | {formula} |\n| --- | --- |\n| Read | {formula} |\n"),
+    ] {
+        assert_eq!(split_inline_math_segments(&body, &inline), vec![ReplySegment::Markdown(body.clone())]);
+    }
+    for line in ["2. of", "#5 of", "|x| of"] {
+        let segments = split_inline_math_segments(&format!("The cost is\n{line} {formula}"), &inline);
+        assert!(matches!(&segments[..], [ReplySegment::InlineMathPara { .. }]), "{segments:?}");
+    }
+}
+
 #[test]
 fn wrapped_sentence_keeps_inline_formula_with_its_neighbouring_word() {
     // case: draws $...$ inside a sentence as inline math
