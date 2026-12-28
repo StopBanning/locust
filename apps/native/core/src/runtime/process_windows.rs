@@ -8,6 +8,8 @@ const CREATE_SUSPENDED:u32=0x4;
 const KILL_ON_JOB_CLOSE:u32=0x2000;
 const EXTENDED_LIMIT_INFORMATION:i32=9;
 const BASIC_ACCOUNTING_INFORMATION:i32=1;
+const BASIC_PROCESS_ID_LIST:i32=3;
+const MAX_JOB_MEMBERS:usize=4096;
 #[repr(C)]
 #[derive(Default)]
 struct BasicLimit {
@@ -32,14 +34,24 @@ unsafe extern "system" {
     fn TerminateJobObject(job:Handle,exit:u32)->i32;
     fn QueryInformationJobObject(job:Handle,class:i32,value:*mut c_void,len:u32,returned:*mut u32)->i32;
     fn ResumeThread(thread:Handle)->u32;
+    fn OpenProcess(access:u32,inherit:i32,pid:u32)->Handle;
+    fn IsProcessInJob(process:Handle,job:Handle,belongs:*mut i32)->i32;
+    fn WaitForSingleObject(process:Handle,millis:u32)->u32;
 }
 fn ok(value:i32)->io::Result<()>{
     if value==0{Err(io::Error::last_os_error())}else{Ok(())}
 }
+#[derive(Debug,Default)]
+struct StopState {
+    sent:bool,
+    // None after a sent stop means the exact process-handle sample failed,
+    // not that the job had no members.
+    members: Option<Vec<OwnedHandle>>,
+}
 #[derive(Debug)]
 pub(super) struct Job {
     handle:OwnedHandle,
-    stopped:Mutex<bool>,
+    stopped:Mutex<StopState>,
     #[cfg(test)]
     calls:std::sync::atomic::AtomicUsize,
 }
@@ -48,7 +60,7 @@ impl Job {
         // Null name and security attributes: no inherited or externally named handle.
         let raw=unsafe{CreateJobObjectW(std::ptr::null(),std::ptr::null())};
         if raw.is_null(){return Err(io::Error::last_os_error());}
-        let job=Self{handle:unsafe{OwnedHandle::from_raw_handle(raw)},stopped:Mutex::new(false),
+        let job=Self{handle:unsafe{OwnedHandle::from_raw_handle(raw)},stopped:Mutex::new(StopState::default()),
             #[cfg(test)]
             calls:std::sync::atomic::AtomicUsize::new(0)};
         let limit=ExtendedLimit{basic:BasicLimit{flags:KILL_ON_JOB_CLOSE,..Default::default()},..Default::default()};
@@ -60,17 +72,84 @@ impl Job {
     }
     pub(super) fn terminate(&self)->io::Result<()>{
         let mut stopped=crate::invariants::lock(&self.stopped);
-        if *stopped{return Ok(());}
+        if stopped.sent{return Ok(());}
+        // The process ID list belongs to this exact job, not a process
+        // table or name search. Acquire only observation handles, and
+        // verify every one still belongs to the job before retaining it.
+        // The sample is not a signal target. Terminate the actual job even
+        // if a process disappears or an observation is refused.
+        let members=self.members().ok();
         #[cfg(test)]
         self.calls.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
         ok(unsafe{TerminateJobObject(self.handle.as_raw_handle(),1)})?;
-        *stopped=true;
+        stopped.sent=true;
+        stopped.members=members;
         Ok(())
     }
+    fn members(&self)->io::Result<Vec<OwnedHandle>> {
+        #[cfg(test)]
+        fail_start("member-list")?;
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORDs, then a naturally
+        // aligned ULONG_PTR array. Initialized storage also permits reading
+        // the returned count when Windows asks for more space.
+        const HEADER_WORDS:usize=8/size_of::<usize>();
+        let mut capacity=16;
+        let ids=loop {
+            let mut buffer=vec![0usize;HEADER_WORDS+capacity];
+            let read=unsafe{QueryInformationJobObject(
+                self.handle.as_raw_handle(),BASIC_PROCESS_ID_LIST,buffer.as_mut_ptr().cast(),
+                (buffer.len()*size_of::<usize>()) as u32,std::ptr::null_mut()
+            )};
+            if read==0 {
+                let error=io::Error::last_os_error();
+                if error.raw_os_error()!=Some(234){return Err(error);} // ERROR_MORE_DATA
+            } else {
+                let count=buffer.as_ptr().cast::<u32>();
+                let assigned=unsafe{*count} as usize;
+                let listed=unsafe{*count.add(1)} as usize;
+                if listed>capacity||listed>assigned{return Err(io::Error::other("Invalid owned job member list"));}
+                if listed==assigned{break buffer[HEADER_WORDS..HEADER_WORDS+listed].to_vec();}
+            }
+            if capacity==MAX_JOB_MEMBERS{return Err(io::Error::other("The owned job has too many members to observe"));}
+            capacity=(capacity*2).min(MAX_JOB_MEMBERS);
+        };
+        let mut members=Vec::with_capacity(ids.len());
+        for id in ids {
+            let pid=u32::try_from(id).map_err(|_|io::Error::other("Invalid owned job member id"))?;
+            members.push(self.member(pid)?);
+        }
+        Ok(members)
+    }
+    fn member(&self,pid:u32)->io::Result<OwnedHandle> {
+        // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION: never
+        // PROCESS_TERMINATE, and never use a numeric PID to send Stop.
+        let raw=unsafe{OpenProcess(0x0010_1000,0,pid)};
+        if raw.is_null(){return Err(io::Error::last_os_error());}
+        let process=unsafe{OwnedHandle::from_raw_handle(raw)};
+        let mut belongs=0;
+        ok(unsafe{IsProcessInJob(process.as_raw_handle(),self.handle.as_raw_handle(),&mut belongs)})?;
+        if belongs==0{return Err(io::Error::other("An observed process was no longer in the owned job"));}
+        Ok(process)
+    }
     fn empty(&self)->io::Result<bool>{
+        let stopped=crate::invariants::lock(&self.stopped);
         let mut got=MaybeUninit::<Accounting>::uninit();
         ok(unsafe{QueryInformationJobObject(self.handle.as_raw_handle(),BASIC_ACCOUNTING_INFORMATION,got.as_mut_ptr().cast(),size_of::<Accounting>() as u32,std::ptr::null_mut())})?;
-        Ok(unsafe{got.assume_init()}.active_processes==0)
+        // Members created after the sample are covered by the actual job
+        // termination and its active-process count, not by the sampled
+        // handles. Do not confirm from the sample alone.
+        if unsafe{got.assume_init()}.active_processes!=0{return Ok(false);}
+        if stopped.sent {
+            let members=stopped.members.as_ref().ok_or_else(||io::Error::other("The stopped job's members could not be observed"))?;
+            for process in members {
+                match unsafe{WaitForSingleObject(process.as_raw_handle(),0)} {
+                    0=>{},
+                    258=>return Ok(false),
+                    _=>return Err(io::Error::last_os_error()),
+                }
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -221,12 +300,22 @@ mod tests{
         }
         assert!(root.try_wait().unwrap().is_none(),"an exited root does not confirm the job while its child holds the pipe");
         assert!(!super::super::process::await_owned_tree(&mut root,Duration::ZERO).confirmed,"the terminal receipt cannot confirm a job with a held member");
+        // A valid handle on an unrelated sibling is not proof of
+        // membership. The production helper must refuse it.
+        assert!(root.job.member(other.id()).is_err());
         let old=super::super::process::signal(&root);
         old.force();
         old.force();
         assert_eq!(root.job.calls.load(Ordering::Relaxed),1,"repeated stop sends exactly one real job termination");
         assert!(super::super::process::confirm_owned_exit(&mut root,crate::load_waits::UNDER_LOAD));
         assert!(super::super::process::await_owned_tree(&mut root,Duration::ZERO).confirmed,"the actual job now confirms the receipt");
+        {
+            let stopped=crate::invariants::lock(&root.job.stopped);
+            let members=stopped.members.as_ref().expect("the owned leaf could be observed before Stop");
+            assert!(!members.is_empty(),"the held leaf must be represented in the pre-Stop sample");
+            assert!(members.iter().all(|p|unsafe{WaitForSingleObject(p.as_raw_handle(),0)}==0),
+                "confirmation must mean each sampled process handle is signalled");
+        }
         eof(&root_lines);
         assert!(other.try_wait().unwrap().is_none(),"an unrelated sibling was stopped");
         drop(root);
@@ -249,6 +338,22 @@ mod tests{
 ").unwrap();
         drop(in_other);
         assert!(other.wait().unwrap().success());
+    }
+
+    #[test]
+    fn job252_windows_refused_member_sample_still_stops_but_does_not_confirm(){
+        let mut root=super::super::process::spawn(&mut peer("other"),Stdio::piped(),Stdio::piped()).unwrap();
+        let root_lines=lines(root.stdout.take().unwrap());
+        ready(&root_lines,"job250-ready");
+        START_FAIL.with(|v|v.set(Some("member-list")));
+        let stop=root.kill();
+        START_FAIL.with(|v|v.set(None));
+        stop.unwrap(); // actual TerminateJobObject was not withheld
+        assert_eq!(unsafe{WaitForSingleObject(root.as_raw_handle(),3000)},0,"the actual child was still stopped");
+        assert_eq!(root.job.calls.load(Ordering::Relaxed),1);
+        assert!(root.job.empty().is_err(),"a refused sample must not turn into an empty receipt");
+        assert!(!super::super::process::await_owned_tree(&mut root,Duration::ZERO).confirmed);
+        eof(&root_lines);
     }
 
     const START_TEST:&str="runtime::process_windows::tests::job250_windows_failed_ownership_never_runs_the_suspended_child";

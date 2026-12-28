@@ -972,7 +972,8 @@ pub(super) mod tests {
     #[cfg(windows)]
     pub(in crate::runtime) fn assert_members_gone(members:Vec<(u32,u64)>){
         for (pid,birth) in members{
-            assert!(crate::process_identity::observe(pid).gone(Some(birth)),"owned descendant survived");
+            let observed=crate::process_identity::observe(pid);
+            assert!(observed.gone(Some(birth)),"owned descendant survived or could not be observed: {observed:?}");
         }
     }
     #[cfg(windows)]
