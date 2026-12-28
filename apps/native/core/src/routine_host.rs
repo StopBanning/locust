@@ -329,8 +329,8 @@ impl Host for LiveHost {
         self.hooks.ready(routine).ok().flatten()
     }
 
-    fn hook_fired(&self, routine: &str, batch: &HookBatch) {
-        let _ = self.hooks.fired(routine, batch);
+    fn hook_fired(&self, routine: &str, batch: &HookBatch) -> Result<(), String> {
+        self.hooks.fired(routine, batch)
     }
 
     fn hook_restore(&self, routine: &str, batch: &HookBatch) {

@@ -208,8 +208,8 @@ impl Host for FakeRunnerHost {
     fn hook_ready(&self, routine: &str) -> Option<HookBatch> {
         self.hooks.ready(routine).ok().flatten()
     }
-    fn hook_fired(&self, routine: &str, batch: &HookBatch) {
-        let _ = self.hooks.fired(routine, batch);
+    fn hook_fired(&self, routine: &str, batch: &HookBatch) -> Result<(), String> {
+        self.hooks.fired(routine, batch)
     }
     fn hook_restore(&self, routine: &str, batch: &HookBatch) {
         let _ = self.hooks.restore(routine, batch);
@@ -571,6 +571,67 @@ fn expires_collected_data_while_the_routine_is_paused_without_waiting_for_a_disp
     assert_eq!(r["history"].as_array().unwrap().last().unwrap()["hookCalls"], 1);
     assert!(!std::fs::read_to_string(&f.hooks_file).unwrap().contains("paused data"));
     assert!(f.host.starts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn f1311_a_failed_link_consumption_write_refuses_the_start_and_holds_the_attempt() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("made up event");
+    f.hooks.sync().unwrap();
+    let pending = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    // The in-memory and on-disk batch both exist. Fault only the replacement
+    // of its receipt after the routine's dispatch intent has been saved.
+    let saved = f.root.join("fixture-held-hooks.json");
+    std::fs::rename(&f.hooks_file, &saved).unwrap();
+    std::fs::create_dir(&f.hooks_file).unwrap();
+    let admitted = f.tick();
+    std::fs::remove_dir(&f.hooks_file).unwrap();
+    std::fs::rename(&saved, &f.hooks_file).unwrap();
+    assert!(admitted.is_empty(), "a link's consumption receipt was not saved");
+    assert!(f.host.starts.lock().unwrap().is_empty(), "no agent may start without a link receipt");
+    let r = crate::routines::progress::get(&f.store, &f.routine_id).unwrap().unwrap();
+    assert_eq!(r["execution"]["status"], "held");
+    assert_eq!(r["execution"]["canContinue"], false);
+    assert!(r["execution"]["reason"].as_str().unwrap().contains("link receipt could not be saved"));
+    assert_eq!(f.hooks.ready(&f.routine_id).unwrap().unwrap().ids, pending.ids);
+    assert!(f.tick().is_empty(), "a held attempt cannot be silently started on the next tick");
+}
+
+#[test]
+fn f1311_a_link_batch_that_has_already_been_consumed_cannot_start_again() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("made up event");
+    f.hooks.sync().unwrap();
+    let pending = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    assert_eq!(f.tick(), vec![f.routine_id.clone()]);
+    f.end("mission_1");
+    assert!(f.hooks.ready(&f.routine_id).unwrap().is_none());
+    let result = f.runner.run(&f.routine_id, Some(&crate::routine_runner::Arrival::Hook(pending)));
+    assert!(result.unwrap().is_err(), "the stale batch cannot authorize another start");
+    assert_eq!(f.host.starts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn f1311_a_stale_batch_cannot_consume_a_newer_batch_for_the_same_routine() {
+    let f = Fixture::new(&["Summarize the event."]);
+    f.hooks.sync().unwrap();
+    f.call("first made up event");
+    f.hooks.sync().unwrap();
+    let first = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    assert_eq!(f.tick(), vec![f.routine_id.clone()]);
+    f.end("mission_1");
+    f.call("second made up event");
+    f.hooks.sync().unwrap();
+    let second = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    assert_ne!(first.ids, second.ids);
+    let result = f.runner.run(&f.routine_id, Some(&crate::routine_runner::Arrival::Hook(first)));
+    assert!(result.unwrap().is_err());
+    assert_eq!(f.host.starts.lock().unwrap().len(), 1);
+    let pending = f.hooks.ready(&f.routine_id).unwrap().unwrap();
+    assert_eq!(pending.ids, second.ids);
+    assert_eq!(pending.body, "second made up event");
 }
 
 #[test]

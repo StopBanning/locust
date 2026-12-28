@@ -166,6 +166,7 @@ impl Host for Fake {
     }
     fn arrivals_fired(&self, _routine: &str, files: &[String], _now: i64) {
         self.fired.lock().unwrap().push(files.to_vec());
+        self.ready.lock().unwrap().retain(|file| !files.contains(file));
     }
     fn home_of(&self, routine: &Value) -> Option<String> {
         match &self.home {
@@ -1370,6 +1371,50 @@ mod works_in_a_copy {
 mod file_arriving {
     //! a-file-arriving-starts-its-routine.test.ts, "a routine on a new file".
     use super::*;
+
+    #[test]
+    fn f1311_unknown_file_start_consumes_exactly_its_batch_but_preflight_does_not() {
+        for case in ["threw", "unknown", "definite"] {
+            let definite = case == "definite";
+            let saved = json!({"routineId":"rt_1", "name":"Watch", "teammateId":"tm_wren",
+                "route":{"runtime":"codex","model":"account-default","mode":"ask"},
+                "steps":["Summarize it."], "createdAt":"2026-10-01T00:00:00.000Z","runs":0,
+                "schedule":{"kind":"files","folder":"inbox"}});
+            let mem = Mem::with(vec![saved]);
+            let host = Arc::new(Fake::default());
+            let files = vec!["first.csv".to_owned(), "second.csv".to_owned()];
+            *host.ready.lock().unwrap() = files.clone();
+            *host.refuse.lock().unwrap() = Some(if definite {
+                StartError::Refused { code: "RUN_ALREADY_ACTIVE".into(), message: "Fixture busy".into() }
+            } else if case == "threw" {
+                StartError::Threw("Fixture start not confirmed".into())
+            } else {
+                StartError::Refused { code: "UNKNOWN".into(), message: "Fixture start not confirmed".into() }
+            });
+            let r = runner(&mem, &host);
+            let result = r.tick(at("2026-10-01T09:00:00Z"));
+            assert_eq!(host.starts().len(), 1);
+            if definite {
+                assert!(result.unwrap().is_empty());
+                assert!(host.fired.lock().unwrap().is_empty());
+                assert!(mem.execution("rt_1").is_null());
+            } else {
+                if case == "threw" {
+                    assert!(result.is_err());
+                    assert_eq!(mem.execution("rt_1")["status"], "dispatching");
+                } else {
+                    assert!(result.unwrap().is_empty());
+                    assert_eq!(mem.execution("rt_1")["status"], "held");
+                }
+                assert_eq!(*host.fired.lock().unwrap(), vec![files]);
+                r.reconcile().unwrap();
+                let e = mem.execution("rt_1");
+                ok(r.recover(&decide("rt_1", &e["attemptId"], &e["step"], Decision::Keep)));
+                assert!(r.tick(at("2026-10-01T09:01:00Z")).unwrap().is_empty());
+                assert_eq!(host.starts().len(), 1, "keeping the schedule may not consume the same arrivals twice");
+            }
+        }
+    }
 
     #[test]
     fn starts_on_the_tick_when_files_are_ready_tells_step_1_their_names_and_only_then() {
