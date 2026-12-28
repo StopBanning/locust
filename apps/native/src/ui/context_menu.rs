@@ -373,7 +373,7 @@ pub(super) fn choose(s: &mut State, item: &Item, tx: &mut Tx) {
     }
     // The second click of one double-click isn't a second decision
     // (ContextMenu.tsx:255–258).
-    if item.action == "teammate:remove" && tx.press_clicks() > 1 { return; }
+    if item.confirm_label.is_some() && tx.press_clicks() > 1 { return; }
     let target = menu.target.clone();
     s.row_menu = None;
     run(s, &target, &item.action, tx);
