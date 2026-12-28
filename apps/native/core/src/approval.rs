@@ -1742,6 +1742,9 @@ fn utf16_bounded(text: &str, limit: usize) -> String {
         .collect()
 }
 
+/// What the record says in place of an answer to a question its runtime marked secret.
+const SECRET_ANSWER: &str = "(a secret answer, not kept)";
+
 fn record_of(request: &Request, answer: &Answer) -> Recorded {
     let asked = [request.summary.as_str(), request.detail.as_str()]
         .into_iter()
@@ -1766,7 +1769,18 @@ fn record_of(request: &Request, answer: &Answer) -> Recorded {
         } => ("allowed-always", None),
         Answer::Decision { .. } => ("allowed", None),
         Answer::Answers { answers, .. } => {
-            let said: Vec<String> = answers.iter().filter(|(_, given)| !given.is_empty()).map(|(_, given)| given.join(", ")).collect();
+            let said: Vec<String> = answers
+                .iter()
+                .filter(|(_, given)| !given.is_empty())
+                .map(|(id, given)| {
+                    // The box hid it while it was typed; the record, which an export prints, never holds it.
+                    if request.questions.iter().any(|q| q.is_secret && &q.id == id) {
+                        SECRET_ANSWER.to_owned()
+                    } else {
+                        given.join(", ")
+                    }
+                })
+                .collect();
             ("answered", (!said.is_empty()).then(|| said.join("; ")))
         }
     };

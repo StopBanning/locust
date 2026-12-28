@@ -24,6 +24,37 @@ fn a_card_answer_is_bounded_to_the_ledger_fields() {
     crate::ledger_write::validate_approval(&empty).unwrap();
 }
 
+// The box hides what is typed to a secret question, so the conversation's record must not show it either.
+#[test]
+fn a_secret_answer_is_sent_but_never_recorded() {
+    let _rules = crate::native::hooks::no_saved_rules();
+    let params = json!({"questions": [
+        {"id": "user", "question": "Which user?", "options": []},
+        {"id": "password", "question": "The password?", "isSecret": true, "options": []},
+    ]});
+    let channel = Channel::new();
+    let asking = channel.clone();
+    let asked = params.clone();
+    let run = std::thread::spawn(move || {
+        asking.ask_codex("run_1", "mission_1", "item/tool/requestUserInput", &asked, json!(1), &|| false)
+    });
+    let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+    let card = loop {
+        if let Some(card) = channel.waiting().pop() {
+            break card;
+        }
+        assert!(Instant::now() < deadline, "no card came");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let answers = vec![("user".to_owned(), vec!["wren".to_owned()]), ("password".to_owned(), vec!["correct horse".to_owned()])];
+    let recorded = channel.decide(Answer::Answers { approval_id: card.approval_id, answers }).unwrap();
+    assert_eq!(recorded.words.as_deref(), Some("wren; (a secret answer, not kept)"));
+    assert!(!recorded.to_json().to_string().contains("correct horse"));
+    // The runtime that asked still gets it.
+    let sent = run.join().unwrap().unwrap();
+    assert_eq!(sent["answers"]["password"]["answers"], json!(["correct horse"]));
+}
+
 // One entry a turn, for as long as the engine runs: the oldest goes first, and the turn that just ended is still refused.
 #[test]
 fn ended_turns_are_remembered_newest_first_and_no_more_than_the_limit() {
