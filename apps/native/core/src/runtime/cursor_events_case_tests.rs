@@ -651,6 +651,24 @@ fn an_empty_todo_call_makes_no_plan() {
 
 // --- an edit whose result was too large to keep
 
+#[test]
+fn job254_cursor_skips_one_record_over_eight_mib_and_reads_the_next_result() {
+    let start=r#"{"type":"tool_call","subtype":"started","call_id":"big-edit","tool_call":{"editToolCall":{"args":{"path":"src/app.ts","streamContent":"new"}},"toolCallId":"big-edit"}}"#.to_owned();
+    let mut end=r#"{"type":"tool_call","subtype":"completed","call_id":"big-edit","tool_call":{"editToolCall":{"result":{"success":{"content":""#.to_owned();
+    end.push_str(&"x".repeat(9*1024*1024));
+    end.push_str(r#""}}},"toolCallId":"big-edit"}}"#);
+    let result=r#"{"type":"result","subtype":"success","is_error":false,"result":"finished"}"#.to_owned();
+    let events=run(&[start,end,result]);
+    let closed=of(&events,"tool.completed");
+    assert_eq!(closed.len(),1);
+    assert_eq!(closed[0].payload["itemId"],"big-edit");
+    assert_eq!(closed[0].payload["status"],"result too large to keep");
+    let completed=of(&events,"run.completed");
+    assert_eq!(completed.len(),1,"the real result after the large line must still be read");
+    assert!(of(&events,"run.failed").is_empty());
+    assert_eq!(completed[0].payload["process"]["oversizedRecordsDropped"],1);
+}
+
 // case: closes all four, on the id the start opened, and says the result was too large
 #[test]
 fn closes_four_oversized_edits_on_their_own_ids() {

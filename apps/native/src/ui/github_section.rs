@@ -942,4 +942,57 @@ mod parity_geometry {
         assert!(rt.state.github.opened.is_empty());
         assert_eq!(node(&rt, "github-said").text.as_deref(), Some("Your browser could not be opened. Nothing on this machine changed."));
     }
+
+    #[test]
+    fn job253_a_waiting_github_code_wakes_the_card_before_login_ends() {
+        use std::sync::mpsc::{self, Receiver, Sender};
+        use std::time::Duration;
+        use locust_core::github_account::{Exit, Gh, GhAnswer, Login, LoginEvent};
+        struct HeldLogin {
+            printed: bool,
+            waiting: Option<Sender<()>>,
+            finish: Receiver<()>,
+        }
+        impl Login for HeldLogin {
+            fn next(&mut self, _: Duration) -> LoginEvent {
+                if !self.printed {
+                    self.printed = true;
+                    return LoginEvent::Text("! First copy your one-time code: AB12-CD34\nhttps://github.com/login/device\n".into());
+                }
+                if let Some(waiting) = self.waiting.take() { let _ = waiting.send(()); }
+                let _ = self.finish.recv_timeout(Duration::from_secs(10));
+                LoginEvent::Ended(Exit::Code(1))
+            }
+            fn stop(&mut self) {}
+        }
+        struct Host(Mutex<Option<HeldLogin>>);
+        impl Gh for Host {
+            fn run_gh(&self, _: &[&str]) -> GhAnswer { GhAnswer::missing() }
+            fn start_login(&self, _: &[&str]) -> Box<dyn Login> {
+                Box::new(self.0.lock().unwrap().take().unwrap())
+            }
+            fn run_installer(&self, _: &str, _: &[&str]) -> GhAnswer { panic!("no installer") }
+            fn exists(&self, _: &str) -> bool { true }
+            fn platform(&self) -> &'static str { "darwin" }
+        }
+        let (waiting, ready) = mpsc::channel();
+        let (finish, held) = mpsc::channel();
+        let host = Host(Mutex::new(Some(HeldLogin { printed: false, waiting: Some(waiting), finish: held })));
+        let mut rt = draw(Card { account: Some(GithubAccount::SignedOut),
+            test_account: Some(Arc::new(Account::new(Arc::new(host)))), ..Card::default() }, true, 590.0);
+        let (signal, wake) = mpsc::channel();
+        let waker: Waker = Arc::new(move || { let _ = signal.send(()); });
+        rt.state.send_waker = Some(waker.clone());
+        rt.state.github_job.set_waker(waker);
+        press(&mut rt, "github-sign-in");
+        ready.recv_timeout(Duration::from_secs(10)).expect("the fake login printed its code");
+        let woke = wake.recv_timeout(Duration::from_secs(2)).is_ok();
+        if woke {
+            rt.update(|s, _| { poll(s); });
+            rt.frame(0.0);
+        }
+        let shown = rt.find("github-code").is_some();
+        let _ = finish.send(());
+        assert!(woke && shown, "the code must wake and appear before the login completes");
+    }
 }

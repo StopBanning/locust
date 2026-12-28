@@ -497,6 +497,23 @@ fn recover_unanswered_posts(kept:&mut Kept) {
     }
 }
 
+/// The phone uses the same exact retained look ids as Scout's view, not
+/// the broad `scout` origin kind (which also describes its fix turns).
+/// Missing owner receipt falls back to Electron; unreadable is unknown.
+pub(crate) fn phone_look_ids(store: &crate::store::Store) -> Result<Vec<String>, String> {
+    const REFUSED: &str = "Scout's saved looks could not be read.";
+    for path in [store.root().join(SCOUT_FILE), store.electron().join(SCOUT_FILE)] {
+        let Some(record) = self::store::checked_receipt(&path, 8 * 1024 * 1024).map_err(|_| REFUSED)? else { continue; };
+        if !record.is_object() { return Err(REFUSED.into()); }
+        let Some(ids) = record.get("lookIds") else { return Ok(Vec::new()); };
+        let rows = ids.as_array().ok_or(REFUSED)?;
+        if rows.iter().any(|row| !row.as_str().is_some_and(|id| !id.is_empty())) { return Err(REFUSED.into()); }
+        return Ok(rows.iter().skip(rows.len().saturating_sub(MAX_LOOK_IDS))
+            .map(|row| row.as_str().unwrap().to_owned()).collect());
+    }
+    Ok(Vec::new())
+}
+
 impl Scout {
     pub fn new(deps: Arc<dyn ScoutDeps>) -> Arc<Self> {
         let scheduler = RealScheduler::new();

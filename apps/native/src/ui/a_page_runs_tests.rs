@@ -228,8 +228,8 @@ fn comparison_pages(two_turns: bool, live_last: bool, viewport: (f32, f32)) -> (
     s.data = Some(data.clone());
     for slot in [CompareSlotId::A, CompareSlotId::B, CompareSlotId::C] {
         let letter = slot.as_str();
-        let copy = locust_core::compare_copies::compare_root(&data).join(format!("{}-{letter}", compare.compare_id));
-        std::fs::create_dir_all(&copy).unwrap();
+        let root = locust_core::compare_copies::compare_root(&data);
+        let copy = locust_core::compare_copies::make_compare_copy(&project, &compare.compare_id, slot, &root, None).unwrap();
         std::fs::write(copy.join("index.html"), format!("<h1>Page {letter}</h1>")).unwrap();
         std::fs::write(copy.join("later.html"), "<h1>Not the first new page</h1>").unwrap();
         let other = PAGE.replace("index.html", "later.html");
@@ -470,6 +470,52 @@ fn comparison_stage_does_not_treat_an_unreadable_record_as_its_old_view() {
 }
 
 #[test]
+fn job254_pressed_keep_drops_stage_pages_and_does_not_remount_during_the_held_worker() {
+    use locust_core::compare::CompareSlotId;
+    let (_temp,store,mut rt)=comparison_pages(false,false,(1350.0,1250.0));
+    let id=rt.state.compare.active_id.clone().unwrap();
+    let project=PathBuf::from(rt.state.home.folder_path.as_deref().unwrap());
+    let stage=rt.state.page_cards.host().unwrap().clone();
+    let old={
+        let host=crate::invariants::lock(&stage);
+        let old:Vec<_>=host.tabs.iter().map(|tab|(tab.id,host.preview_mount(tab.id).unwrap().to_owned())).collect();
+        assert_eq!(old.len(),3);
+        old
+    };
+    let (entered,entering)=std::sync::mpsc::channel();
+    let (release,released)=std::sync::mpsc::channel();
+    rt.state.compare.file_work_test_gate=Some(Box::new(move||{
+        entered.send(()).unwrap();
+        let _=released.recv_timeout(std::time::Duration::from_secs(10));
+    }));
+    rt.poll=Some(|s,_,tx|crate::compare_view::poll_file_work(s)|crate::page_card_ui::poll(s,tx));
+    press(&mut rt,"compare-keep-a");
+    entering.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    settle_comparison(&mut rt);
+    {
+        let host=crate::invariants::lock(&stage);
+        assert!(host.tabs.is_empty(),"old copy page reopened while Keep owns the copies");
+        for (tab,url) in old{assert_eq!(host.read_preview(tab,&url,&url).status,404);}
+    }
+    assert!(!texts(&rt).contains("The page's folder could not be checked."),"closing for Keep is not a folder refusal");
+    assert!(store.get(&id).unwrap().unwrap().kept.is_none(),"worker still held");
+    release.send(()).unwrap();
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(10);
+    loop{
+        rt.frame(0.05);
+        if rt.state.compare.compares.iter().any(|cmp|cmp.compare_id==id&&cmp.kept.is_some()){break;}
+        assert!(std::time::Instant::now()<until,"Keep did not land: {:?}",rt.state.compare.problem);
+        std::thread::yield_now();
+    }
+    settle_comparison(&mut rt);
+    assert_eq!(store.get(&id).unwrap().unwrap().kept.unwrap().slot,CompareSlotId::A);
+    assert_eq!(std::fs::read(project.join("index.html")).unwrap(),b"<h1>Page a</h1>");
+    let now=actual_pages(&rt.state);
+    assert_eq!(now.len(),1);
+    assert_eq!(now[0].1,b"<h1>Page a</h1>");
+}
+
+#[test]
 fn comparison_keep_withdraws_the_losing_page_and_only_uses_the_stamped_project() {
     use locust_core::compare::CompareSlotId;
     let (_temp, store, mut rt) = comparison_pages(false, false, (1350.0, 1250.0));
@@ -480,11 +526,14 @@ fn comparison_keep_withdraws_the_losing_page_and_only_uses_the_stamped_project()
     std::fs::write(project.join("index.html"), "<h1>Kept Page A</h1>").unwrap();
     let kept = store.keep(&id, CompareSlotId::A, Some(vec!["index.html".into()])).unwrap();
     let copy_root = locust_core::compare_copies::compare_root(rt.state.data.as_ref().unwrap());
-    for letter in ["a", "b", "c"] { std::fs::remove_dir_all(copy_root.join(format!("{id}-{letter}"))).unwrap(); }
     rt.poll = None;
     rt.update(|s, _| s.compare.compares = vec![kept]);
     rt.frame(0.05);
     assert!(actual_pages(&rt.state).is_empty(), "the build closes retired copy owners before another poll");
+    // Windows cannot remove a directory while its checked preview handle
+    // is held. The build above remains the actual proof that every old
+    // card closes; now the fixture can physically remove those copies.
+    for letter in ["a", "b", "c"] { std::fs::remove_dir_all(copy_root.join(format!("{id}-{letter}"))).unwrap(); }
     rt.poll = Some(|s, _, tx| crate::page_card_ui::poll(s, tx));
     settle_comparison(&mut rt);
     let pages = actual_pages(&rt.state);

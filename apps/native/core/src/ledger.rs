@@ -914,7 +914,7 @@ fn decode_value(mut value: Value) -> Option<Record> {
             }
             let check = value.get("check")?;
             let command = check.get("command")?.as_str()?;
-            if command.is_empty() || command.len() > 500 {
+            if command.is_empty() || command.encode_utf16().count() > 500 {
                 return None;
             }
             crate::edit_check::EditCheckOutcome::parse(check.get("outcome")?.as_str()?)?;

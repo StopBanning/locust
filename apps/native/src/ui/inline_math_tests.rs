@@ -341,3 +341,11 @@ fn inline_math_paragraph_draws_strikethrough() {
         "struck prose and inline formula must stay on one line"
     );
 }
+
+#[test]
+fn job253_literal_brackets_before_an_equation_do_not_eat_the_intervening_prose() {
+    let els = draw_reply("The literal `![` is only punctuation. Keep these words before $x^2$, then finish.", 700.0);
+    let text = els.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Keep these words before"), "the real reply lost its prose: {text}");
+    assert!(els.iter().any(|e| e.role == "image" && e.label.as_deref() == Some("x^2")), "the equation has its own name");
+}

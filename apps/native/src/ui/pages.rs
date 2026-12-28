@@ -50,12 +50,15 @@ pub(super) fn show_without_draft(s: &mut State, page: Page) {
 /// conversation and its folder question. The turn itself keeps running in its own folder.
 pub(crate) fn open_project_folder(s: &mut State, path: &std::path::Path, now: &str, tx: &mut Tx) -> Result<(), String> {
     let store = s.data.as_ref().ok_or("The data folder is unavailable.")?;
-    let entry = save_project_folder(store, path, now, None)?;
+    if !path.is_dir() {
+        return Err(format!("{} is not there any more.", path.display()));
+    }
+    let entry = native::try_switch_open_folder(store, path, now)?;
     land_project_folder(s, entry, tx);
     Ok(())
 }
 
-/// The same persistent switch for a local chooser and the paired browser.
+/// The persistent switch on the paired browser's worker.
 /// The browser supplies the workspace receipt it read, so a later chooser
 /// cannot be overwritten. It runs this part on the desk's action worker.
 pub(super) fn save_project_folder(store: &store::Store, path: &std::path::Path, now: &str,

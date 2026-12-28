@@ -8,7 +8,7 @@ use serde_json::json;
 #[cfg(unix)]
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::{fd::AsRawFd, unix::net::{UnixListener, UnixStream}},
     path::PathBuf,
 };
 #[cfg(any(unix, test))]
@@ -226,13 +226,19 @@ impl Registration {
                             }
                             let v: Value =
                                 serde_json::from_str(&line).map_err(|e| e.to_string())?;
-                            let deadline = Instant::now() + Duration::from_secs(300);
-                            let cancelled = || {
-                                stop.load(Ordering::Relaxed)
-                                    || cancel.load(Ordering::Relaxed)
-                                    || Instant::now() >= deadline
+                            // Only the current MCP helper opts into progress frames. Older
+                            // helpers still get exactly one answer with their original bound.
+                            let modern = v["browserBridge"] == 1 && v.get("request").is_some();
+                            let v = if modern { v["request"].clone() } else { v };
+                            let budget = if modern { CallBudget::new(&Instant::now) } else { CallBudget::legacy(&Instant::now) };
+                            let cancelled = || stop.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed)
+                                || (modern && callback::closed(stream.as_raw_fd()));
+                            let progress = || {
+                                let mut socket = &stream;
+                                writeln!(socket, "{}", json!({"approvalPending":true})).map_err(|_| callback::LOST.to_owned())
                             };
-                            let call = |v: &Value| call_registered(&target, &mission, &teammate, &folder, &channel, v, &cancelled);
+                            let progress: Option<&dyn Fn() -> Result<(), String>> = modern.then_some(&progress);
+                            let call = |v: &Value| call_registered_budget(&target, &mission, &teammate, &folder, &channel, v, &cancelled, &budget, progress);
                             call(&v).map(|answer| spoken(v["name"].as_str().unwrap_or_default(), &v["arguments"], &answer, &call))
                         })();
                         let answer = match result {
@@ -266,20 +272,82 @@ impl Registration {
         Err("Browser tools are unavailable on this platform.".into())
     }
 }
+/// The call's original deadline, with a monotonic clock seam for the held
+/// approval witness. No wall-clock sleep is needed to reach the bound.
+#[cfg(unix)]
+struct CallBudget<'a> {
+    now: &'a dyn Fn() -> Instant,
+    deadline: std::cell::Cell<Instant>,
+    paused: std::cell::Cell<bool>,
+    approval_can_pause: bool,
+}
+#[cfg(unix)]
+impl<'a> CallBudget<'a> {
+    fn new(now: &'a dyn Fn() -> Instant) -> Self {
+        Self { now, deadline: (now() + Duration::from_secs(300)).into(), paused: false.into(), approval_can_pause: true }
+    }
+    fn legacy(now: &'a dyn Fn() -> Instant) -> Self {
+        Self { approval_can_pause: false, ..Self::new(now) }
+    }
+    fn expired(&self) -> bool { !self.paused.get() && (self.now)() >= self.deadline.get() }
+
+    /// Only the existing human approval callback may pause the work clock.
+    /// Stop and EOF are separate cancellation checks and remain live.
+    fn approval<T>(&self, ask: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if self.expired() { return Err("This turn already ended. Nothing was changed.".into()); }
+        if !self.approval_can_pause { return ask(); }
+        let began = (self.now)();
+        self.paused.set(true);
+        let answer = ask();
+        self.deadline.set(self.deadline.get() + (self.now)().saturating_duration_since(began));
+        self.paused.set(false);
+        answer
+    }
+}
+
 /// The exact MCP call boundary used by local and split-process registrations. Agent-supplied
 /// mission, teammate, folder or profile fields are ignored; only the tool name and arguments go.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 fn call_registered(target: &Target, mission: &str, teammate: &str, folder: &Path,
     channel: &crate::approval::Channel, v: &Value, cancelled: &dyn Fn() -> bool) -> Result<Value, String>
 {
+    call_registered_budget(target, mission, teammate, folder, channel, v, cancelled, &CallBudget::new(&Instant::now), None)
+}
+
+#[cfg(unix)]
+fn call_registered_budget(target: &Target, mission: &str, teammate: &str, folder: &Path,
+    channel: &crate::approval::Channel, v: &Value, cancelled: &dyn Fn() -> bool, budget: &CallBudget<'_>,
+    progress: Option<&dyn Fn() -> Result<(), String>>) -> Result<Value, String>
+{
+    let expired = || cancelled() || budget.expired();
     let mut args = v["arguments"].clone();
     if v["name"] == "browser_open" {
         let u = crate::browser::resolve(args["url"].as_str().ok_or("Enter a web address.")?, Some(folder))?;
         args["url"] = json!(u.as_str());
     }
     let name = v["name"].as_str().unwrap_or_default();
-    let ask = |title: &str, detail: &str, stopped: &dyn Fn() -> bool| channel.ask_browser(mission, title, detail, stopped);
-    target.call(teammate, folder, name, &args, &ask, cancelled)
+    let ask = |title: &str, detail: &str, stopped: &dyn Fn() -> bool| budget.approval(|| {
+        if stopped() { return Err("This turn already ended. Nothing was changed.".into()); }
+        if let Some(progress) = progress { progress()?; }
+        let last = std::cell::Cell::new((budget.now)());
+        let failed = std::cell::Cell::new(false);
+        // The existing approval waiter already calls its cancellation check.
+        // Send a tiny heartbeat only while it is actually waiting; the MCP
+        // helper's ordinary read timeout stays in force between all frames.
+        let waiting = || {
+            if stopped() { return true; }
+            let now = (budget.now)();
+            if let Some(progress) = progress && now.saturating_duration_since(last.get()) >= Duration::from_secs(60) {
+                last.set(now);
+                if progress().is_err() { failed.set(true); return true; }
+            }
+            false
+        };
+        let answer = channel.ask_browser(mission, title, detail, &waiting);
+        if failed.get() { return Err(callback::LOST.to_owned()); }
+        answer
+    });
+    target.call(teammate, folder, name, &args, &ask, &expired)
 }
 /// The words a teammate reads: the answer itself, and after a click, a key or typing the page as it then is
 /// (browser-host.ts:873-1016). A page that cannot be read again, as one that is loading, never makes the action that
@@ -633,7 +701,11 @@ fn execute_in(
                 return Err("This turn already ended. Nothing was changed.".into());
             }
             h.scoped(id, profile)?;
-            h.navigate(id, resolved.as_str(), false)?;
+            if let Some(folder) = folder {
+                h.navigate_for_run(id, resolved.as_str(), folder)?;
+            } else {
+                h.navigate(id, resolved.as_str(), false)?;
+            }
             Ok(json!({"opened":resolved.as_str()}))
         }
         // History traversal can leave an origin too; ask rather than guessing where WebKit will land.
@@ -684,13 +756,8 @@ pub fn serve(socket: &str) -> io::Result<()> {
             }
             "tools/call" => {
                 let mut stream = UnixStream::connect(socket)?;
-                stream.set_read_timeout(Some(Duration::from_secs(305)))?;
-                writeln!(stream, "{}", v["params"])?;
-                let mut reply = String::new();
-                BufReader::new(stream)
-                    .take(4 * 1024 * 1024)
-                    .read_line(&mut reply)?;
-                serde_json::from_str(&reply)?
+                writeln!(stream, "{}", json!({"browserBridge":1,"request":v["params"]}))?;
+                read_helper_reply(stream)?
             }
             _ => json!({}),
         };
@@ -698,6 +765,21 @@ pub fn serve(socket: &str) -> io::Result<()> {
         io::stdout().flush()?;
     }
     Ok(())
+}
+/// One private connection per call. Only an exact progress frame can
+/// extend the read by another bounded wait; no new request is ever sent.
+#[cfg(unix)]
+fn read_helper_reply(stream: UnixStream) -> io::Result<Value> {
+    stream.set_read_timeout(Some(Duration::from_secs(305)))?;
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut reply = String::new();
+        (&mut reader).take(4 * 1024 * 1024).read_line(&mut reply)?;
+        if !reply.ends_with('\n') { return Err(io::Error::other(callback::LOST)); }
+        let value: Value = serde_json::from_str(&reply)?;
+        if value == json!({"approvalPending":true}) { continue; }
+        return Ok(value);
+    }
 }
 #[cfg(not(unix))]
 pub fn serve(_socket: &str) -> io::Result<()> {

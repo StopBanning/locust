@@ -195,8 +195,9 @@ pub(super) fn known_runs(file: &Path) -> (Vec<BackgroundRun>, bool) {
     (known, unclear)
 }
 
-/// Only a valid provider listing of the same account can retire a known
-/// receipt. Unknown-ID pending records cannot be resolved by guessing.
+/// A valid provider listing of the same account or deliberate dismissal of
+/// a missing default-account folder can retire its exact known receipt.
+/// Unknown-ID pending records cannot be resolved by guessing.
 pub(super) fn retire(file: &Path, run: &BackgroundRun) {
     let dir = account_dir(file, run.account.as_deref());
     if !dir.is_dir() { return; }
@@ -266,12 +267,15 @@ pub(super) fn proves_no_unidentified_launch(file: &Path, pending: &BackgroundRun
             !matches!((prior, actual), (Some(prior), Some(actual)) if prior < earliest && actual >= earliest)
         });
         if known_receipt { continue; }
-        let Some(agent_folder) = agent.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute())
-            .and_then(|cwd| fs::canonicalize(cwd).ok()) else { return false };
         let Some(agent_when) = agent.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
             return false;
         };
-        if agent_folder == folder && agent_when >= earliest { return false; }
+        // A run older than even the allowed start-time slack cannot be
+        // this launch, including when its old folder is no longer there.
+        if agent_when < earliest { continue; }
+        let Some(agent_folder) = agent.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute())
+            .and_then(|cwd| fs::canonicalize(cwd).ok()) else { return false };
+        if agent_folder == folder { return false; }
     }
     true
 }

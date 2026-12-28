@@ -778,6 +778,16 @@ pub fn set_open_folder(store: &Store, path: &Path) -> Result<(), String> {
     let mut gate = crate::shared_write::lock(store, "workspace.json")?;
     write_open_folder(store,path,&mut gate).map(|_|())
 }
+/// Local window chooser: obtain BOTH mutation gates without waiting before
+/// changing the registry or open-folder receipt. Worker roads keep the
+/// existing blocking calls. The order here is workspace then registry;
+/// those workers do not hold either gate when taking the other.
+pub fn try_switch_open_folder(store: &Store, path: &Path, now: &str) -> Result<crate::folders::KnownFolder, String> {
+    let mut gate = crate::shared_write::try_lock(store, "workspace.json")?;
+    let entry = crate::folders::try_use_known_folder(store, path, now)?;
+    write_open_folder(store, Path::new(&entry.path), &mut gate)?;
+    Ok(entry)
+}
 /// The workspace JSON keeps Electron's exact shape. Its existing native
 /// shared lock file carries the revision of the chooser, under that lock.
 /// An atomic rewrite with identical path bytes is still a different choice.

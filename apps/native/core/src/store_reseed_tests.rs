@@ -53,8 +53,35 @@ impl Drop for Folders {
 const STALE: &str = r#"{"schemaVersion":1,"teammates":[{"teammateId":"old","name":"Old"}],"missionOwners":{},"settings":{}}"#;
 const FRESH: &str = r#"{"schemaVersion":1,"teammates":[{"teammateId":"new","name":"New"}],"missionOwners":{},"settings":{}}"#;
 
+// The multi-file replacement has no checked Windows road yet. The refusal
+// is tested against the actual Store, with both profiles left byte-for-byte
+// as they were, not against a stand-in for reseed.
+fn windows_reseed_refusal() {
+    let f = Folders::new("platform-refusal");
+    fs::write(f.electron.join("teammates.json"), FRESH).unwrap();
+    fs::write(f.root.join("teammates.json"), STALE).unwrap();
+    let store = f.store();
+    let before = f.electron_as_it_is();
+    let native_names = || {
+        let mut names: Vec<_> = fs::read_dir(&f.root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let names = native_names();
+    assert_eq!(store.reseed_from_electron("20261125-120000").err().as_deref(),
+        Some("Seeding again requires checked data replacement on Windows. Nothing was changed."));
+    assert_eq!(fs::read_to_string(f.root.join("teammates.json")).unwrap(), STALE);
+    assert_eq!(f.electron_as_it_is(), before);
+    assert_eq!(native_names(), names, "no staged or old-profile directory was written");
+}
+
+
 #[test]
 fn a_fresh_copy_replaces_a_stale_one_and_the_stale_one_is_kept_aside() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     let f = Folders::new("fresh");
     fs::write(f.electron.join("teammates.json"), FRESH).unwrap();
     fs::write(f.electron.join("memories.json"), r#"{"schemaVersion":1,"memories":[{"text":"new"}]}"#).unwrap();
@@ -84,6 +111,10 @@ fn a_fresh_copy_replaces_a_stale_one_and_the_stale_one_is_kept_aside() {
 
 #[test]
 fn an_unreadable_or_invalid_electron_file_leaves_the_rust_copy_untouched() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     let f = Folders::new("bad");
     fs::write(f.electron.join("teammates.json"), "{\"schemaVersion\":1, cut off").unwrap();
     // A folder where a file should be: it cannot be read as one.
@@ -108,6 +139,10 @@ fn an_unreadable_or_invalid_electron_file_leaves_the_rust_copy_untouched() {
 
 #[test]
 fn electrons_folder_is_never_written() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     let f = Folders::new("electron");
     fs::write(f.electron.join("teammates.json"), FRESH).unwrap();
     fs::write(f.electron.join("appearance.json"), "not json").unwrap();
@@ -125,6 +160,10 @@ fn electrons_folder_is_never_written() {
 
 #[test]
 fn seeding_again_is_refused_while_an_engine_holds_the_folder() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     let f = Folders::new("engine");
     fs::write(f.electron.join("teammates.json"), FRESH).unwrap();
     fs::write(f.root.join("teammates.json"), STALE).unwrap();
@@ -146,6 +185,10 @@ fn seeding_again_is_refused_while_an_engine_holds_the_folder() {
 
 #[test]
 fn every_file_the_app_seeds_from_electron_is_seeded_again() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     // The nine names the app's own readers ask `seeded_json` for (people, folders, routines, approval rules, references,
     // appearance, terminal imports, folder cautions): one left out would stay days old on the switch.
     let names = [
@@ -251,6 +294,10 @@ fn remote_on() -> String {
 
 #[test]
 fn the_teammates_chosen_looks_come_across_with_the_pets_electron_added() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     // Electron's `pets/` holds what Argon (the Macintosh) and Scout (the cat) wear; the Rust app draws a face from its
     // own `pets/`, so a pet that never came across is a face that falls back to a bot.
     let f = Folders::new("pets");
@@ -274,6 +321,10 @@ fn the_teammates_chosen_looks_come_across_with_the_pets_electron_added() {
 
 #[test]
 fn a_pet_that_changed_replaces_the_old_one_which_is_kept_aside_and_one_that_is_the_same_is_left() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     let f = Folders::new("petsaside");
     let electron = f.temp.join("electron");
     put_pet(&electron, "macintosh", "Macintosh", 9);
@@ -301,6 +352,10 @@ fn a_pet_that_changed_replaces_the_old_one_which_is_kept_aside_and_one_that_is_t
 
 #[test]
 fn a_pet_that_does_not_read_is_not_carried_and_the_rust_one_stays() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     let f = Folders::new("petsbad");
     let electron = f.temp.join("electron");
     put_pet(&electron, "macintosh", "Macintosh", 1);
@@ -355,6 +410,10 @@ fn a_pet_whose_pet_json_is_a_link_is_not_carried() {
 
 #[test]
 fn the_door_and_from_anywhere_switches_come_across_and_each_reader_sees_them_on() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     let f = Folders::new("mcp");
     fs::write(f.electron.join("locust-mcp.json"), MCP_ON).unwrap();
     fs::write(f.electron.join("remote-mcp.json"), remote_on()).unwrap();
@@ -387,6 +446,10 @@ fn the_door_and_from_anywhere_switches_come_across_and_each_reader_sees_them_on(
 
 #[test]
 fn sign_in_and_key_files_are_never_carried() {
+    if cfg!(windows) {
+        windows_reseed_refusal();
+        return;
+    }
     // Own models' keys, agent accounts and the teammates' keys stay where they are made: the seed names none of them.
     let f = Folders::new("secrets");
     for name in ["own-models.json", "teammate-keys.json", "account-sync.json", "phone.json", "phone-relay.json"] {

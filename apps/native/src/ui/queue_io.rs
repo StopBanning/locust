@@ -129,6 +129,8 @@ enum Intent {
     Add {
         row: composer::QueuedRow,
         draft: Option<(DraftAtPress, String, bool, bool, NotesAtPress)>,
+        /// The page parts and their notes that went into its words.
+        points: Vec<crate::page_points_ui::Part>,
     },
     Remove {
         row: composer::QueuedRow,
@@ -194,7 +196,7 @@ pub(super) fn rekey(s: &mut State, from: &str, to: &str, hold: bool, cloud_missi
 pub(super) fn add(s: &mut State, text: String, attachments: Vec<String>) -> bool {
     if !crate::send_away::claim_queue(s) { return false; }
     let Some(row) = row(s, text, attachments) else { return false; };
-    defer(s, Intent::Add { row, draft: None })
+    defer(s, Intent::Add { row, draft: None, points: Vec::new() })
 }
 
 pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool, notes: NotesAtPress) {
@@ -215,7 +217,8 @@ pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typ
     let repeats = s.queue_io.deferred.iter().chain(s.queue_io.writing.iter()).any(|intent|
         matches!(intent, Intent::Add { draft: Some((old, ..)), .. } if old == &draft));
     if !repeats {
-        defer(s, Intent::Add { row, draft: Some((draft, typed, running, send_now, notes)) });
+        let points = crate::page_points_ui::waiting(s);
+        defer(s, Intent::Add { row, draft: Some((draft, typed, running, send_now, notes)), points });
     }
 }
 
@@ -560,9 +563,9 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
     // The words are saved with these notes in them, whatever the box did meanwhile.
     if let Intent::Add { draft: Some((.., (owner, notes))), .. } = &intent { s.diff_notes.went(owner.as_ref(), notes); }
     match intent {
-        Intent::Add { row,draft: Some((draft, typed, running, send_now, _)) } if draft.still_holds_it(s) => {
+        Intent::Add { row, draft: Some((draft, typed, running, send_now, _)), points } if draft.still_holds_it(s) => {
             crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &draft.attachments));
-            crate::page_points_ui::sent(s);
+            crate::page_points_ui::went(s, &points);
             // Left in the box, the words now queued would go twice. What was typed while they were saved stays.
             let since = s.draft.text[draft.text.len()..].trim_start().to_owned();
             s.draft.clear();

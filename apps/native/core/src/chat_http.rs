@@ -28,6 +28,19 @@ pub trait WsConnection: Send + Sync {
     fn close(&self, code: u16, reason: &str);
 }
 
+// A missing send completion is an unknown outcome, not permission to
+// submit that message again. The caller may close its exact socket.
+#[cfg(any(target_os = "macos", test))]
+fn wait_ws_send(
+    pair: &(std::sync::Mutex<Option<Result<(), String>>>, std::sync::Condvar),
+    limit: std::time::Duration,
+) -> Option<Result<(), String>> {
+    let (lock, cvar) = pair;
+    let guard = lock.lock().unwrap();
+    let (mut guard, _) = cvar.wait_timeout_while(guard, limit, |answer| answer.is_none()).unwrap();
+    guard.take()
+}
+
 pub trait WsCallbacks: Send + Sync {
     fn on_message(&self, text: String);
     fn on_close(&self, code: u16);
@@ -326,12 +339,16 @@ pub mod mac {
                 cvar.notify_one();
             });
             unsafe { self.task.sendMessage_completionHandler(&msg, &block) };
-            let (lock, cvar) = &*pair;
-            let mut guard = lock.lock().unwrap();
-            while guard.is_none() {
-                guard = cvar.wait(guard).unwrap();
+            // Bound the socket write by Electron's command-answer budget
+            // (phone-anywhere.ts:35). It may already have left: close the
+            // line, never submit a second copy of this text.
+            match wait_ws_send(&pair, std::time::Duration::from_secs(10)) {
+                Some(answer) => answer,
+                None => {
+                    self.close(1001, "");
+                    Err("WebSocket send confirmation timed out.".into())
+                }
             }
-            guard.take().unwrap()
         }
 
         fn close(&self, code: u16, reason: &str) {
@@ -406,5 +423,18 @@ pub mod mac {
             });
             Ok(conn)
         }
+    }
+}
+
+
+#[cfg(test)]
+mod ws_send_wait_tests {
+    use super::*;
+    #[test]
+    fn f505_a_missing_websocket_completion_is_unknown_not_a_second_send() {
+        let pair = (std::sync::Mutex::new(None), std::sync::Condvar::new());
+        assert!(wait_ws_send(&pair, std::time::Duration::ZERO).is_none());
+        *pair.0.lock().unwrap() = Some(Ok(()));
+        assert_eq!(wait_ws_send(&pair, std::time::Duration::ZERO), Some(Ok(())));
     }
 }

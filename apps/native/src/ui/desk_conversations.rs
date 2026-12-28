@@ -69,11 +69,14 @@ fn organize(store: &Store, channel: &str, args: &[DeskValue]) -> Answer {
     let Some(request) = object(args) else { return teammate_failure(failing) };
     let Some(mission) = id(&request["missionId"]) else { return teammate_failure(failing) };
     let result = (|| {
-        let _gate = locust_core::people::hold_writes_for(store)?;
-        checked_team(store)?;
-        // Seed a genuinely absent native copy as the ordinary team reader
-        // does, so a first rename cannot create an org-only, invalid roster.
-        locust_core::people::team_locked(store)?;
+        {
+            let _gate = locust_core::people::hold_writes_for(store)?;
+            checked_team(store)?;
+            // Seed a genuinely absent native copy as the ordinary team reader
+            // does, so a first rename cannot create an org-only, invalid roster.
+            locust_core::people::team_locked(store)?;
+        }
+        // The change takes the same gate itself and reads the file again under it.
         let mut org = crate::org::load_org(store);
         if org.teammates_org_unreadable { return Err("The teammates file could not be read.".into()); }
         match channel {

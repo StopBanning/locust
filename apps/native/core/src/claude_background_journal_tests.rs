@@ -390,6 +390,40 @@ fn an_unidentified_candidate_or_incomplete_listing_never_authorizes_a_second_sen
 }
 
 #[test]
+fn job254_an_old_run_in_a_gone_folder_cannot_be_the_unidentified_launch() {
+    use std::cell::RefCell;
+    struct Reconcile { launches: Cell<usize>, list: RefCell<String> }
+    impl BackgroundHost for &Reconcile {
+        fn run_claude(&self, args: &[String], _: &Path, account: Option<&str>) -> ClaudeCliOutput {
+            assert_eq!(account, Some(ACCOUNT));
+            if args == ["agents", "--json", "--all"] {
+                return ClaudeCliOutput { code: 0, stdout: self.list.borrow().clone(), stderr: String::new() };
+            }
+            assert_eq!(args.first().map(String::as_str), Some("--bg"));
+            self.launches.set(self.launches.get()+1);
+            ClaudeCliOutput { code: 0, stdout: if self.launches.get()==1 { String::new() } else { "backgrounded · ad39859a".into() }, stderr: String::new() }
+        }
+        fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
+        fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { BringInOutcome::Refused("fixture".into()) }
+        fn now_iso(&self) -> String { if self.launches.get()==0 {"2026-10-06T22:00:00.000Z"}else{"2026-10-06T22:02:00.000Z"}.into() }
+    }
+    let dir=Scratch::new();
+    let folder=dir.0.canonicalize().unwrap();
+    let file=dir.0.join("claude-background.json");
+    let host=Reconcile { launches: Cell::new(0), list: RefCell::new("[]".into()) };
+    assert!(matches!(BackgroundRuns::new(file.clone(),&host).start(request(&folder)),StartBackgroundOutcome::Refused{..}));
+    let row=|time:Value| json!([{"kind":"background","id":"deadbeef","cwd":folder.join("gone"),"startedAt":time,"state":"done"}]);
+    for time in [Value::Null,json!("2026-10-06T21:59:30Z")] {
+        *host.list.borrow_mut()=row(time).to_string();
+        assert!(matches!(BackgroundRuns::new(file.clone(),&host).start(request(&folder)),StartBackgroundOutcome::Refused{..}));
+        assert_eq!(host.launches.get(),1,"a possible earlier launch remains unknown");
+    }
+    *host.list.borrow_mut()=row(json!("2026-10-06T21:58:00Z")).to_string();
+    assert!(matches!(BackgroundRuns::new(file,&host).start(request(&folder)),StartBackgroundOutcome::Started(_)));
+    assert_eq!(host.launches.get(),2);
+}
+
+#[test]
 fn a_reconciled_reservation_followed_by_a_definite_refusal_clears_only_the_old_warning() {
     struct RefusalAfterLook { starts: Cell<usize> }
     impl BackgroundHost for &RefusalAfterLook {

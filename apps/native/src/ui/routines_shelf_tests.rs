@@ -214,3 +214,39 @@ fn the_header_counts_what_is_saved_and_what_goes_on_its_own() {
     );
     assert_eq!(shown(&draw(shelf()), "routines-meta").as_deref(), Some("none saved"));
 }
+
+#[inline(never)]
+fn job253_shelf_two_finished_conversations() -> Box<Runtime<State>> {
+    let s = offered(vec![
+        row("m1", "Friday release checks", "completed", "Codec", "2026-09-10T05:00:00.000Z"),
+        row("long", "A long one", "completed", "Codec", "2026-09-10T04:00:00.000Z"),
+    ]);
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1200.0, 6000.0), Env::new(true, 1.0)));
+    rt.frame(0.016);
+    rt
+}
+
+// AutomationsScreen.tsx:240,257 identifies the mission, never its index
+// in the offers. A freshly landed reading may reorder the offers after
+// the last displayed frame and before input is delivered.
+#[test]
+fn job253_save_as_routine_from_the_old_frame_keeps_the_pressed_conversation() {
+    let mut rt = job253_shelf_two_finished_conversations();
+    assert_eq!(rt.state.routines.savable[0].row.id, "m1");
+    let (x, y) = rt.find("routine-save-from-m1").expect("first saved-conversation button");
+    rt.update(|s, _| {
+        // A newer completed-history snapshot arrived and its offer receipt
+        // landed. This is the same replacement performed by land_shelf_refresh.
+        s.recent.iter_mut().find(|r| r.id == "long").unwrap().updated =
+            "2026-09-10T06:00:00.000Z".into();
+        offer_savable(s);
+    });
+    assert_eq!(rt.state.routines.savable[0].row.id, "long");
+    // No frame in between: the visible button is still Friday release checks.
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.032);
+    assert_eq!(rt.state.routines.steps.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+        ["Check the release.", "Tag it."], "Save as routine must not open another conversation's words");
+    assert_eq!(rt.state.routines.entry["learnedFrom"], json!(["m1a", "m1"]));
+}

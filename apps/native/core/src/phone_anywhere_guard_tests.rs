@@ -877,6 +877,7 @@ fn a_browsers_frame_number_is_on_disk_before_its_action_and_its_own_session_is_n
         list_tx: None,
     });
     let (device, _link) = install_paired_device(&pc, wire, "room_desk_on_disk", now);
+    let message = DeviceMessage { connection: CURRENT, room: "room_desk_on_disk".into(), link: pc.inner.state.lock().unwrap().keys[&device], n: String::new(), c: String::new() };
     {
         let mut st = pc.inner.state.lock().unwrap();
         let entry = &mut st.saved.as_mut().unwrap().devices[0];
@@ -890,8 +891,8 @@ fn a_browsers_frame_number_is_on_disk_before_its_action_and_its_own_session_is_n
         json!({ "v": 1, "kind": "desk", "s": "page_just_opened", "q": q, "t": now,
             "items": [{ "kind": "call", "id": format!("ask{q}"), "channel": channel, "args": "[]" }] })
     };
-    pc.inner.handle_desk_frame(&device, &frame(1, "folder:switch"));
-    pc.inner.handle_desk_frame(&device, &frame(1, "folder:switch"));
+    pc.inner.handle_desk_frame(&device, &message, &frame(1, "folder:switch"));
+    pc.inner.handle_desk_frame(&device, &message, &frame(1, "folder:switch"));
     let heard = desk.heard.lock().unwrap().clone();
     assert_eq!(heard.len(), 1, "the same frame again does nothing");
     assert_eq!(heard[0]["devices"][0]["deskSeen"]["page_just_opened"], json!(1));

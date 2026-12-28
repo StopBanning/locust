@@ -958,3 +958,18 @@ fn job237_sidebar_names_keep_the_shared_input_frame_in_their_own_rows() {
     assert!(rt.find("rename-draft").is_none(),"blur abandons the uncreated project");
     assert_eq!(org::load_org(&store).groups.len(),1);
 }
+
+#[test]
+fn job253_pinning_from_a_held_sidebar_does_not_erase_a_title_saved_elsewhere() {
+    let (_dir,store,mut rt,_gid)=job207_naming_window();
+    // The window already holds its organization snapshot. The engine's
+    // ordinary title writer now saves another title to the same store.
+    locust_core::people::set_mission_title(&store,"m_one","Newer title from the engine").unwrap();
+    assert_eq!(org::load_org(&store).titles.get("m_one").map(String::as_str),Some("Newer title from the engine"));
+    job207_conversation_menu(&mut rt);
+    press(&mut rt,"row-menu-item-pin-to-top");
+    let saved=org::load_org(&store);
+    assert!(saved.pins.contains(&"m_one".to_owned()));
+    assert_eq!(saved.titles.get("m_one").map(String::as_str),Some("Newer title from the engine"),
+        "pinning is not permission to discard a newer title");
+}

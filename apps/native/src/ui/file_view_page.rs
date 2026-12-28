@@ -144,6 +144,14 @@ pub(super) fn opened(s: &mut State) {
     }
 }
 
+/// A retained file-viewer page from the copy must release its handle
+/// too. Do not close the viewer for a different folder.
+pub(super) fn close_copy_pages(s: &mut State, roots: &[PathBuf]) {
+    let Some(host) = &s.file_view_page.host else { return };
+    let closed = crate::invariants::lock(host).close_pages_in_roots(roots);
+    if s.file_view_page.tab.is_some_and(|id| closed.contains(&id)) { close(s); }
+}
+
 pub(super) fn close(s: &mut State) {
     untell(s);
     if let Some(host) = &s.file_view_page.host {

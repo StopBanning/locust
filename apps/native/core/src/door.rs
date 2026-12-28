@@ -835,18 +835,52 @@ fn call_live_tools(tools: &Tools<Engine>, name: &str, args: &Value) -> ToolResul
 /// remote-mcp.ts calls): what an app on this computer gets, with the same rules. The person's saved switches are read
 /// as each call comes, so a turn is Ask unless each teammate's own mode is on.
 pub fn tools_from_anywhere(store: Store) -> impl Fn(&str, &Value) -> crate::door_tools::ToolResult + Send + Sync + 'static {
-    let file = store.root().join(SETTINGS_FILE);
-    let settings = Arc::new(Mutex::new(Settings::default()));
-    let tools = Tools::new(Engine { store, settings: settings.clone(), voice: false });
-    move |name: &str, arguments: &Value| {
-        let saved = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .map(|v| Settings::parse(&v))
-            .unwrap_or_default();
-        *settings.lock().unwrap_or_else(|e| e.into_inner()) = saved;
-        call_live_tools(&tools, name, arguments)
+    let tools = AnywhereTools::new(store);
+    move |name: &str, arguments: &Value| tools.call_owned(name, arguments, &|| true)
+}
+
+struct AnywhereTools {
+    settings: Arc<Mutex<Settings>>,
+    file: PathBuf,
+    tools: Tools<Engine>,
+}
+
+impl AnywhereTools {
+    fn new(store: Store) -> Self {
+        let file = store.root().join(SETTINGS_FILE);
+        let settings = Arc::new(Mutex::new(Settings::default()));
+        let tools = Tools::new(Engine { store, settings: settings.clone(), voice: false });
+        Self { settings, file, tools }
     }
+
+    fn call_owned(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> ToolResult {
+        let saved = std::fs::read_to_string(&self.file)
+            .ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| Settings::parse(&v)).unwrap_or_default();
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+        if !keep_waiting() { return ToolResult::refused("Locust's connection closed. Nothing was started."); }
+        let answer = self.tools.call_cancellable(name, arguments, keep_waiting);
+        if name == "list_background_runs" && !answer.is_error {
+            listed_background(&self.tools.locust.store)
+        } else {
+            answer
+        }
+    }
+}
+
+impl crate::remote_mcp::McpTools for AnywhereTools {
+    fn call(&self, name: &str, arguments: &Value) -> Result<ToolResult, String> {
+        Ok(self.call_owned(name, arguments, &|| true))
+    }
+    fn call_cancellable(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> Result<ToolResult, String> {
+        Ok(self.call_owned(name, arguments, keep_waiting))
+    }
+}
+
+/// The relay's real tool owner passes its own connection lifetime into
+/// waiting reads. Local door and voice callers retain their old behavior.
+pub fn cancellable_tools_from_anywhere(store: Store) -> impl crate::remote_mcp::McpTools {
+    AnywhereTools::new(store)
 }
 
 /// The receiving routine owner checks an outside request with the same door rules again. Read the engine's
@@ -1490,12 +1524,27 @@ fn read_connection(path: &Path) -> Option<(String, String)> {
     fine.then(|| (address.to_owned(), token.to_owned()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static BRIDGE_BUDGET_FOR_TEST: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// One tool call through the door, in the bridge's words when it does not come back.
 pub fn bridge_call(connection: &Path, name: &str, arguments: &Value) -> Value {
     let Some((url, token)) = read_connection(connection) else {
         return bridge_result(NOT_RUNNING, true);
     };
-    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(60)).build();
+    // Only the read of an actual cloud-session-shaped id has the longer
+    // budget: the local Check can spend up to 120s reading its transcript
+    // (claude_cloud.rs). No mutation or other tool gains a retry or budget.
+    let cloud_read = name == "read_reply"
+        && arguments["conversation_id"].as_str().and_then(|id| id.strip_prefix("cc_"))
+            .is_some_and(|id| (1..=32).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    let budget = Duration::from_secs(if cloud_read { 150 } else { 60 });
+    #[cfg(test)]
+    BRIDGE_BUDGET_FOR_TEST.with(|seen| seen.set(Some(budget)));
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(budget).build();
     let answer = agent
         .post(&url)
         .set("authorization", &format!("Bearer {token}"))

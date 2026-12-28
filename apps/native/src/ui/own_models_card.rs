@@ -30,6 +30,7 @@ pub(super) struct Card {
     pub address: TextEdit,
     pub key: TextEdit,
     pub chat_only: bool,
+    visit: u64,
     /// What the last change said, and whether it went well.
     pub said: Option<(String, bool)>,
     /// What Test said for each kept model, and whether it went well.
@@ -64,6 +65,7 @@ impl Default for Card {
             address: model_edit(500),
             key: model_edit(4000),
             chat_only: false,
+            visit: 0,
             said: None,
             tested: HashMap::new(),
             pending_kept: HashMap::new(),
@@ -146,6 +148,23 @@ fn test_kept(s: &mut State, own_id: String) {
         })).unwrap_or_else(|_| Err(KEPT_TEST_REJECTED.into()))
     });
     card.pending_kept.insert(own_id, job);
+}
+
+/// OwnModels.tsx's local form is unmounted with its Settings page. Clear
+/// its unsubmitted secret and invalidate a draft-only probe; an already
+/// admitted Add retains its separate worker and authoritative receipt.
+pub(super) fn leave(s: &mut State) {
+    let card=&mut s.own_models;
+    card.visit=card.visit.wrapping_add(1);
+    card.key.replace_text("");
+    card.key=model_edit(4000);
+    card.name=model_edit(60);
+    card.model=model_edit(200);
+    card.address=model_edit(500);
+    card.chat_only=false;
+    card.said=None;
+    card.armed.clear();
+    if let Some(job)=card.pending_draft.take(){job.cancel();}
 }
 
 fn test_draft(s: &mut State) {
@@ -305,6 +324,7 @@ struct AddReceipt {
     /// The name, model, address and key that were in the form.
     sent: [String; 4],
     profile: std::path::PathBuf,
+    visit: u64,
     answer: Result<PublicOwnModel, String>,
 }
 
@@ -323,9 +343,11 @@ fn add(s: &mut State) {
     let gate = card.add_gate.take();
     card.said = None;
     let sent = [name.clone(), model.clone(), address.clone(), key.clone()];
+    let visit=card.visit;
     job.request((), move |()| AddReceipt {
         sent,
         profile,
+        visit,
         answer: catch_unwind(AssertUnwindSafe(|| {
             #[cfg(test)]
             if let Some(gate) = gate { gate(); }
@@ -347,19 +369,22 @@ fn poll_add(s: &mut State) -> bool {
     if !s.data.as_ref().is_some_and(|store| store.root() == receipt.profile) { return true; }
     match receipt.answer {
         Ok(added) => {
-            s.own_models.said = Some((format!("{} is in every teammate's model list, under Your models.", added.name), true));
+            if receipt.visit == s.own_models.visit {
+                // Only what was added goes: the next model's words, typed while this one was saved, stay.
+                let card = &mut s.own_models;
+                let [name, model, address, key] = &receipt.sent;
+                if card.model.text == *model && card.address.text == *address { card.chat_only = false; }
+                if card.name.text == *name { card.name = model_edit(60); }
+                if card.model.text == *model { card.model = model_edit(200); }
+                if card.address.text == *address { card.address = model_edit(500); }
+                if card.key.text == *key { card.key = model_edit(4000); }
+                card.said = Some((format!("{} is in every teammate's model list, under Your models.", added.name), true));
+            }
             s.own_models.models.retain(|model|model.own_id!=added.own_id);
             s.own_models.models.push(added);
-            // Only what was added goes: the next model's words, typed while this one was saved, stay.
-            let card = &mut s.own_models;
-            let [name, model, address, key] = &receipt.sent;
-            if card.model.text == *model && card.address.text == *address { card.chat_only = false; }
-            if card.name.text == *name { card.name = model_edit(60); }
-            if card.model.text == *model { card.model = model_edit(200); }
-            if card.address.text == *address { card.address = model_edit(500); }
-            if card.key.text == *key { card.key = model_edit(4000); }
         }
-        Err(why) => s.own_models.said = Some((why, false)),
+        Err(why) if receipt.visit == s.own_models.visit => s.own_models.said = Some((why, false)),
+        Err(_) => {},
     }
     reload(s);
     true

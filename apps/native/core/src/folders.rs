@@ -208,7 +208,17 @@ pub fn load(store: &Store) -> Result<Vec<KnownFolder>, String> {
     Ok(parse_folders(&value))
 }
 
+fn load_locked(store: &Store) -> Result<Vec<KnownFolder>, String> {
+    let value = store.seeded_json_locked(FOLDERS_FILE, json!({"schemaVersion": 1, "folders": []}))?;
+    Ok(parse_folders(&value))
+}
+
 pub fn save(store: &Store, folders: &[KnownFolder]) -> Result<(), String> {
+    let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
+    save_locked(store, folders)
+}
+
+fn save_locked(store: &Store, folders: &[KnownFolder]) -> Result<(), String> {
     store.save_json(FOLDERS_FILE, &to_json(folders))
 }
 
@@ -231,6 +241,23 @@ pub fn path_of(store: &Store, id: &str) -> Result<Option<String>, String> {
 }
 
 pub fn use_folder(store: &Store, path: &Path, now: &str) -> Result<KnownFolder, String> {
+    let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
+    let folders = load_locked(store)?;
+    use_folder_locked(store, path, now, folders)
+}
+
+/// Caller already holds the remembered workspace choice; the window cannot
+/// wait for another registry writer. Resolve the spelling from the same
+/// registry we'll update, after acquiring its immediate gate.
+pub(crate) fn try_use_known_folder(store: &Store, path: &Path, now: &str) -> Result<KnownFolder, String> {
+    let _gate = crate::shared_write::try_lock(store, FOLDERS_FILE)?;
+    let folders = load_locked(store)?;
+    let known = same_as_in(&folders, path).ok();
+    let path = known.as_deref().map(Path::new).unwrap_or(path);
+    use_folder_locked(store, path, now, folders)
+}
+
+fn use_folder_locked(store: &Store, path: &Path, now: &str, mut folders: Vec<KnownFolder>) -> Result<KnownFolder, String> {
     let full = absolute_path(path)?.to_string_lossy().into_owned();
     let entry = KnownFolder {
         id: workspace_id(Path::new(&full)),
@@ -240,15 +267,16 @@ pub fn use_folder(store: &Store, path: &Path, now: &str) -> Result<KnownFolder, 
         remote: None,
         last_used_at: Some(now.to_owned()),
     };
-    let mut folders = load(store)?;
     folders.retain(|f| f.id != entry.id);
     folders.push(entry.clone());
-    save(store, &folders)?;
+    save_locked(store, &folders)?;
     Ok(entry)
 }
 
 pub fn learn(store: &Store, found: &[(String, String)]) -> Result<(), String> {
-    let mut folders = load(store)?;
+    let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
+    let mut folders = load_locked(store)?;
+    let before = folders.len();
     for (id, path) in found {
         if folders.iter().any(|f| f.id == *id) {
             continue;
@@ -262,7 +290,8 @@ pub fn learn(store: &Store, found: &[(String, String)]) -> Result<(), String> {
             last_used_at: None,
         });
     }
-    save(store, &folders)
+    if folders.len() == before { return Ok(()); }
+    save_locked(store, &folders)
 }
 
 pub fn move_folder(store: &Store, id: &str, path: &Path) -> Result<(), String> {
@@ -270,7 +299,8 @@ pub fn move_folder(store: &Store, id: &str, path: &Path) -> Result<(), String> {
     if identity_of(Path::new(&full)).is_none() {
         return Err(CHOOSE_EXISTING.into());
     }
-    let mut folders = load(store)?;
+    let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
+    let mut folders = load_locked(store)?;
     let Some(old) = folders.iter().find(|f| f.id == id).cloned() else {
         return Err(UNKNOWN_FOLDER.into());
     };
@@ -281,12 +311,16 @@ pub fn move_folder(store: &Store, id: &str, path: &Path) -> Result<(), String> {
             entry.name = folder_name(&full);
         }
     }
-    save(store, &folders)
+    save_locked(store, &folders)
 }
 
 /// Same folder however spelled: inode identity, or previousPath match.
 pub fn same_as(store: &Store, path: &Path) -> Result<String, String> {
     let folders = load(store)?;
+    same_as_in(&folders, path)
+}
+
+fn same_as_in(folders: &[KnownFolder], path: &Path) -> Result<String, String> {
     let path_str = path.to_string_lossy();
     if let Some(moved) = folders
         .iter()
@@ -487,6 +521,116 @@ mod tests {
             UNKNOWN_FOLDER
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn each_folder_mutation_waits_for_the_latest_registry() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        for kind in ["use", "learn", "move"] {
+            let (root, store) = temp_pair();
+            let old = root.join("old");
+            let new = root.join("new");
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::create_dir_all(&new).unwrap();
+            let entry = use_folder(&store, &old, "first").unwrap();
+            let gate = crate::shared_write::lock(&store, FOLDERS_FILE).unwrap();
+            let mut first = load(&store).unwrap();
+            first.push(KnownFolder {
+                id: "ws_concurrent".into(), path: root.join("concurrent").display().to_string(),
+                name: "concurrent".into(), previous_path: None, remote: None, last_used_at: None,
+            });
+            let (sent, seen) = mpsc::channel();
+            let other = store.clone();
+            let moved = entry.id.clone();
+            let target = new.clone();
+            let worker = std::thread::spawn(move || {
+                let waiting = sent.clone();
+                crate::shared_write::on_contention_for_test(move || waiting.send("waiting").unwrap());
+                let result = match kind {
+                    "use" => use_folder(&other, &target, "later").map(|_| ()),
+                    "learn" => learn(&other, &[("ws_new".into(), target.display().to_string())]),
+                    _ => move_folder(&other, &moved, &target),
+                };
+                sent.send("finished").unwrap();
+                result
+            });
+            let first_event = seen.recv_timeout(Duration::from_secs(30)).unwrap();
+            // Complete the writer whose gate was already held, before admitting the second.
+            store.save_json(FOLDERS_FILE, &to_json(&first)).unwrap();
+            drop(gate);
+            worker.join().unwrap().unwrap();
+            let rows = list(&store).unwrap();
+            assert_eq!(first_event, "waiting", "{kind} bypassed the registry writer");
+            assert!(rows.iter().any(|r| r.id == "ws_concurrent"), "{kind} lost the other entry");
+            assert!(rows.iter().any(|r| r.path == new.to_string_lossy()), "{kind} lost its own entry");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_local_switch_never_waits_for_either_held_save_gate() {
+        use crate::{native, shared_write};
+        for name in [FOLDERS_FILE, "workspace.json"] {
+            let (root, store) = temp_pair();
+            let old = root.join("old");
+            let new = root.join("new");
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::create_dir_all(&new).unwrap();
+            use_folder(&store, &old, "first").unwrap();
+            native::set_open_folder(&store, &old).unwrap();
+            let registry = std::fs::read(store.root().join(FOLDERS_FILE)).unwrap();
+            let workspace = std::fs::read(store.root().join("workspace.json")).unwrap();
+            let receipt = native::open_folder_receipt(&store).unwrap();
+
+            let gate = shared_write::lock(&store, name).unwrap();
+            shared_write::on_contention_for_test(move || panic!("the local chooser waited for {name}"));
+            let result = native::try_switch_open_folder(&store, &new, "second");
+            // The hook is one-shot on wait, and remains armed when refusal
+            // correctly does not wait. Disarm it before testing the retry.
+            shared_write::on_contention_for_test(|| {});
+            assert_eq!(result.unwrap_err(),
+                "Another Locust is saving this data. Nothing was changed; please try again.");
+            drop(gate);
+
+            assert_eq!(std::fs::read(store.root().join(FOLDERS_FILE)).unwrap(), registry);
+            assert_eq!(std::fs::read(store.root().join("workspace.json")).unwrap(), workspace);
+            assert!(native::open_folder_receipt(&store).unwrap() == receipt);
+            let chosen = native::try_switch_open_folder(&store, &new, "second").unwrap();
+            assert_eq!(chosen.path, new.to_string_lossy());
+            assert!(native::open_folder_receipt(&store).unwrap() != receipt);
+            assert!(list(&store).unwrap().iter().any(|row| row.path == chosen.path));
+            assert!(list(&store).unwrap().iter().any(|row| row.path == old.to_string_lossy()));
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn learning_known_folders_leaves_the_saved_bytes_alone() {
+        let (root, store) = temp_pair();
+        let path = root.join("project").display().to_string();
+        learn(&store, &[("ws_known".into(), path.clone())]).unwrap();
+        let value = store.seeded_json(FOLDERS_FILE, json!({})).unwrap();
+        let compact = serde_json::to_vec_pretty(&value).unwrap();
+        let file = store.root().join(FOLDERS_FILE);
+        std::fs::write(&file, &compact).unwrap();
+        learn(&store, &[("ws_known".into(), path)]).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), compact);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn readers_do_not_reseed_an_empty_registry_under_a_writer() {
+        let (root, store) = temp_pair();
+        let file = store.root().join(FOLDERS_FILE);
+        std::fs::write(&file, []).unwrap();
+        let gate = crate::shared_write::lock(&store, FOLDERS_FILE).unwrap();
+        assert!(list(&store).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"");
+        drop(gate);
+        use_folder(&store, &root, "now").unwrap();
+        assert_eq!(list(&store).unwrap().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

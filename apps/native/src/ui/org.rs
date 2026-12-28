@@ -223,30 +223,6 @@ pub fn load_org(store: &Store) -> OrgState {
     state
 }
 
-/// Every change the window makes to names, pins and put-away marks: under teammates.json's own lock, and made to the
-/// file as it is now, so a name or a teammate the engine saved meanwhile (a relayed turn is named there) is kept.
-/// A refused change leaves what is on screen as it was. `make` takes no lock of its own.
-pub fn change(
-    store: &Store,
-    state: &mut OrgState,
-    make: impl FnOnce(&Store, &mut OrgState) -> Result<(), String>,
-) -> Result<(), String> {
-    let _gate = locust_core::people::hold_writes_for(store)?;
-    let now = load_org(store);
-    state.teammates_org_unreadable = now.teammates_org_unreadable;
-    if now.teammates_org_unreadable {
-        // What is on screen stays; there is no file to add to.
-        return Err("Teammates could not be read".into());
-    }
-    let mut next = state.clone();
-    next.titles = now.titles;
-    next.pins = now.pins;
-    next.settled = now.settled;
-    make(store, &mut next)?;
-    *state = next;
-    Ok(())
-}
-
 /// The saved routines from the same file, read only; none when it is missing or unreadable.
 pub fn routine_names(store: &Store) -> Vec<RoutineName> {
     let own = store.root().join("routines.json");
@@ -293,42 +269,6 @@ fn now_iso() -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".into())
 }
 
-fn write_atomic(store: &Store, path: &Path, body: &str) -> io::Result<()> {
-    let path = store.check(path)?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Invalid org path"))?;
-    std::fs::create_dir_all(parent)?;
-    // Refuse if create_dir somehow pointed at Electron/Codex (check the resolved parent).
-    let _ = store.check(parent)?;
-    let temporary = path.with_extension(format!(
-        "{}.tmp",
-        crate::invariants::unique_nanos()
-    ));
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| -> io::Result<()> {
-        let mut file = options.open(&temporary)?;
-        file.write_all(body.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
-    }
-    std::fs::rename(&temporary, &path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })?;
-    Ok(())
-}
-
 fn teammates_body(state: &OrgState) -> String {
     let titles = Value::Object(
         state
@@ -370,7 +310,7 @@ fn source_file(store: &Store, path: &Path, name: &str, max: u64) -> Result<Value
         None => read_capped(&store.electron().join(name), max)?,
     };
     match text {
-        None => Ok(json!({"schemaVersion": 1})),
+        None => Ok(json!({"schemaVersion": 1, "teammates": [], "missionOwners": {}, "settings": {}})),
         Some(text) => {
             let value: Value = serde_json::from_str(&text).map_err(|_| "unreadable".to_owned())?;
             if !value.is_object() {
@@ -381,22 +321,37 @@ fn source_file(store: &Store, path: &Path, name: &str, max: u64) -> Result<Value
     }
 }
 
-fn persist_teammates(store: &Store, state: &OrgState) -> Result<(), String> {
-    if state.teammates_org_unreadable {
-        return Err("Teammates could not be read".into());
-    }
+/// Every change the window makes to names, pins and put-away marks: under teammates.json's own lock, and made to the
+/// file as it is now, so a name or a teammate the engine saved meanwhile (a relayed turn is named there) is kept.
+/// A refused change leaves what is on screen as it was. It takes the lock itself: a caller already holding it would
+/// wait for itself and be refused.
+fn change_org(store: &Store, state: &mut OrgState,
+    change: impl FnOnce(&mut OrgState) -> Result<(), String>) -> Result<(), String> {
+    let _lock = locust_core::people::hold_writes_for(store)?;
     let path = store.teammates_json_path().map_err(|e| e.to_string())?;
-    let mut body = source_file(store, &path, "teammates.json", MAX_TEAMMATES_BYTES)?;
-    let org: Value = serde_json::from_str(&teammates_body(state)).map_err(|e| e.to_string())?;
-    for key in ["missionTitles", "missionPins", "missionSettled"] {
-        body[key] = org[key].clone();
+    let read = source_file(store, &path, "teammates.json", MAX_TEAMMATES_BYTES).ok()
+        .filter(|body| body["schemaVersion"] == json!(1));
+    // As the file is now, not as the window last found it: one put right since then takes the change.
+    state.teammates_org_unreadable = read.is_none();
+    let Some(mut body) = read else { return Err("Teammates could not be read".into()) };
+    let mut next = state.clone();
+    next.titles = parse_titles(&body);
+    next.pins = parse_pins(&body);
+    next.settled = parse_settled(&body);
+    let before = next.clone();
+    change(&mut next)?;
+    if next != before {
+        let org: Value = serde_json::from_str(&teammates_body(&next)).map_err(|e| e.to_string())?;
+        if before.titles != next.titles { body["missionTitles"] = org["missionTitles"].clone(); }
+        if before.pins != next.pins { body["missionPins"] = org["missionPins"].clone(); }
+        if before.settled != next.settled { body["missionSettled"] = org["missionSettled"].clone(); }
+        store.save_json("teammates.json", &body)?;
     }
-    let text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?;
-    write_atomic(store, &path, &text).map_err(|e| e.to_string())
+    *state = next;
+    Ok(())
 }
 
 fn pin_mission_inner(
-    store: &Store,
     state: &mut OrgState,
     mission_id: &str,
     pinned: bool,
@@ -415,7 +370,7 @@ fn pin_mission_inner(
             return Ok(());
         }
         state.pins = others;
-        return persist_teammates(store, state);
+        return Ok(());
     }
     if others.len() >= MAX_MISSION_PINS {
         return Err(format!(
@@ -425,11 +380,10 @@ fn pin_mission_inner(
     state.pins = std::iter::once(mission_id.to_owned())
         .chain(others)
         .collect();
-    persist_teammates(store, state)
+    Ok(())
 }
 
 fn rename_mission_inner(
-    store: &Store,
     state: &mut OrgState,
     mission_id: &str,
     title: &str,
@@ -443,17 +397,16 @@ fn rename_mission_inner(
             return Ok(());
         }
         state.titles.remove(mission_id);
-        return persist_teammates(store, state);
+        return Ok(());
     }
     if state.titles.len() >= MAX_MISSION_TITLES && !state.titles.contains_key(mission_id) {
         return Err("Too many renamed conversations".into());
     }
     state.titles.insert(mission_id.to_owned(), trimmed);
-    persist_teammates(store, state)
+    Ok(())
 }
 
 fn settle_mission_inner(
-    store: &Store,
     state: &mut OrgState,
     mission_id: &str,
     settled: Option<Option<String>>,
@@ -467,7 +420,7 @@ fn settle_mission_inner(
                 return Ok(());
             }
             state.settled.remove(mission_id);
-            persist_teammates(store, state)
+            Ok(())
         }
         Some(until) => {
             if let Some(ref until) = until
@@ -486,7 +439,7 @@ fn settle_mission_inner(
                     until,
                 },
             );
-            persist_teammates(store, state)
+            Ok(())
         }
     }
 }
@@ -661,10 +614,10 @@ pub fn pin_mission(
     mission_id: &str,
     pinned: bool,
 ) -> Result<(), String> {
-    let mut next = state.clone();
-    pin_mission_inner(store, &mut next, mission_id, pinned)?;
-    *state = next;
-    Ok(())
+    if pinned && state.pins.iter().filter(|id|id.as_str()!=mission_id).count() >= MAX_MISSION_PINS {
+        return Err(format!("At most {MAX_MISSION_PINS} conversations can be pinned"));
+    }
+    change_org(store, state, |next| pin_mission_inner(next, mission_id, pinned))
 }
 
 pub fn rename_mission(
@@ -673,10 +626,7 @@ pub fn rename_mission(
     mission_id: &str,
     title: &str,
 ) -> Result<(), String> {
-    let mut next = state.clone();
-    rename_mission_inner(store, &mut next, mission_id, title)?;
-    *state = next;
-    Ok(())
+    change_org(store, state, |next| rename_mission_inner(next, mission_id, title))
 }
 
 pub fn settle_mission(
@@ -685,10 +635,7 @@ pub fn settle_mission(
     mission_id: &str,
     settled: Option<Option<String>>,
 ) -> Result<(), String> {
-    let mut next = state.clone();
-    settle_mission_inner(store, &mut next, mission_id, settled)?;
-    *state = next;
-    Ok(())
+    change_org(store, state, |next| settle_mission_inner(next, mission_id, settled))
 }
 
 pub fn assign_to_group(
@@ -767,15 +714,11 @@ pub fn clear_org_for_deleted(
     state: &mut OrgState,
     deleted: &[&str],
 ) -> Result<(), String> {
-    let mut next = state.clone();
-    next.pins.retain(|id| !deleted.contains(&id.as_str()));
-    next.settled.retain(|id, _| !deleted.contains(&id.as_str()));
-    if next.pins == state.pins && next.settled == state.settled {
-        return Ok(());
-    }
-    persist_teammates(store, &next)?;
-    *state = next;
-    Ok(())
+    change_org(store,state,|next| {
+        next.pins.retain(|id| !deleted.contains(&id.as_str()));
+        next.settled.retain(|id, _| !deleted.contains(&id.as_str()));
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -813,7 +756,7 @@ mod review_tests {
         std::fs::write(store.teammates_json_path().unwrap(), json!({"schemaVersion":1,"teammates":[],"missionOwners":owners}).to_string()).unwrap();
         let mut state = load_org(&store);
         assert!(!state.teammates_org_unreadable);
-        change(&store, &mut state, |store, org| pin_mission(store, org, "m_1", true)).unwrap();
+        pin_mission(&store, &mut state, "m_1", true).unwrap();
         assert_eq!(load_org(&store).pins, ["m_1"]);
     }
 
@@ -823,7 +766,7 @@ mod review_tests {
         std::fs::write(store.teammates_json_path().unwrap(), r#"{"schemaVersion":1,"teammates":[]}"#).unwrap();
         let mut state = load_org(&store);
         locust_core::people::set_mission_title(&store, "m_relay", "Wren's replies").unwrap();
-        change(&store, &mut state, |store, org| pin_mission(store, org, "m_other", true)).unwrap();
+        pin_mission(&store, &mut state, "m_other", true).unwrap();
         let kept = load_org(&store);
         assert_eq!(kept.titles.get("m_relay").map(String::as_str), Some("Wren's replies"));
         assert_eq!(kept.pins, ["m_other"]);
@@ -835,13 +778,13 @@ mod review_tests {
         let (_dir, store) = temp_store();
         let mut state = load_org(&store);
         locust_core::people::set_mission_title(&store, "m_relay", "Wren's replies").unwrap();
-        change(&store, &mut state, |store, org| toggle_conversation_pin(store, org, "m_other", &["m_other".to_owned()])).unwrap();
+        toggle_conversation_pin(&store, &mut state, "m_other", &["m_other".to_owned()]).unwrap();
         let saved = load_org(&store);
         assert_eq!(saved.titles.get("m_relay").map(String::as_str), Some("Wren's replies"));
         assert_eq!(saved.pins, ["m_other"]);
         assert_eq!(state.titles, saved.titles, "the window shows the name as well");
         // The lock is let go: a second change goes through.
-        change(&store, &mut state, |store, org| settle_mission(store, org, "m_other", Some(None))).unwrap();
+        settle_mission(&store, &mut state, "m_other", Some(None)).unwrap();
         assert!(load_org(&store).titles.contains_key("m_relay"));
     }
 
@@ -852,7 +795,7 @@ mod review_tests {
         rename_mission(&store, &mut state, "m", "Named").unwrap();
         let path = store.teammates_json_path().unwrap();
         std::fs::write(&path, "{broken").unwrap();
-        assert!(change(&store, &mut state, |store, org| pin_mission(store, org, "m", true)).is_err());
+        assert!(pin_mission(&store, &mut state, "m", true).is_err());
         assert_eq!(state.titles.get("m").map(String::as_str), Some("Named"));
         assert!(state.pins.is_empty());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{broken");
@@ -934,18 +877,12 @@ pub fn toggle_conversation_pin(
     root: &str,
     keys: &[String],
 ) -> Result<(), String> {
-    let mut next = state.clone();
-    let pinned = next.pins.iter().any(|key| keys.contains(key));
-    next.pins.retain(|key| !keys.contains(key));
-    if !pinned {
-        return pin_mission(store, state, root, true);
-    }
-    if next.pins.len() > MAX_MISSION_PINS {
-        return Err("At most 50 conversations can be pinned".into());
-    }
-    persist_teammates(store, &next)?;
-    *state = next;
-    Ok(())
+    let pinned = state.pins.iter().any(|key| keys.contains(key));
+    change_org(store,state,|next| {
+        next.pins.retain(|key| !keys.contains(key));
+        if !pinned { pin_mission_inner(next, root, true)?; }
+        Ok(())
+    })
 }
 
 pub fn toggle_conversation_settled(
@@ -954,17 +891,12 @@ pub fn toggle_conversation_settled(
     root: &str,
     keys: &[String],
 ) -> Result<(), String> {
-    let mut next = state.clone();
-    let settled = keys.iter().any(|key| next.settled.contains_key(key));
-    for key in keys {
-        next.settled.remove(key);
-    }
-    if !settled {
-        return settle_mission(store, state, root, Some(None));
-    }
-    persist_teammates(store, &next)?;
-    *state = next;
-    Ok(())
+    let settled = keys.iter().any(|key| state.settled.contains_key(key));
+    change_org(store,state,|next| {
+        for key in keys { next.settled.remove(key); }
+        if !settled { settle_mission_inner(next, root, Some(None))?; }
+        Ok(())
+    })
 }
 
 pub fn rename_conversation(
@@ -980,20 +912,10 @@ pub fn rename_conversation(
     if !safe_id(root) {
         return Err("Mission id is invalid".into());
     }
-    let mut next = state.clone();
-    for key in keys {
-        next.titles.remove(key);
-    }
-    let title = utf16_prefix(title.trim(), MAX_MISSION_TITLE_LENGTH);
-    if !title.is_empty() {
-        if next.titles.len() >= MAX_MISSION_TITLES {
-            return Err("Too many renamed conversations".into());
-        }
-        next.titles.insert(root.into(), title);
-    }
-    persist_teammates(store, &next)?;
-    *state = next;
-    Ok(())
+    change_org(store,state,|next| {
+        for key in keys { next.titles.remove(key); }
+        rename_mission_inner(next,root,title)
+    })
 }
 
 pub fn assign_conversation(

@@ -5,7 +5,7 @@ use crate::approval::Mode;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
-    io::{self, BufReader, Write},
+    io::{self, BufRead, BufReader, Write},
     path::Path,
     process::{Command, Stdio},
     sync::{
@@ -39,11 +39,11 @@ pub struct Cursor {
 }
 
 const OVERFLOW: &str = "Cursor notification queue overflow (2048 records); terminating run";
-const LINE_TOO_LONG: &str = "Cursor stream-json line exceeds 8 MiB";
 
 enum Line {
     Json(Value),
     Raw(String),
+    Oversized { head: String, bytes: usize },
 }
 
 fn err(message: impl ToString) -> io::Error {
@@ -390,6 +390,33 @@ impl<R: std::io::Read> std::io::Read for ProjectedOutput<R> {
     }
 }
 
+/// The first read already reached the shared 8 MiB cap. Keep only the
+/// stand-in's useful prefix, consume the rest in bounded reader chunks,
+/// and count this entire physical line once. The next newline is the
+/// record boundary, not another parsing attempt at the tail.
+fn finish_oversized_line(reader: &mut impl BufRead, line: &[u8]) -> io::Result<Line> {
+    let mut bytes = line.len();
+    let mut last = line.last().copied();
+    let mut previous = line.iter().rev().nth(1).copied();
+    while last != Some(b'\n') {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() { break; }
+        let n = chunk.iter().position(|b| *b == b'\n').map_or(chunk.len(), |at| at+1);
+        previous = if n > 1 { Some(chunk[n-2]) } else { last };
+        last = Some(chunk[n-1]);
+        bytes = bytes.saturating_add(n);
+        reader.consume(n);
+    }
+    if last == Some(b'\n') {
+        bytes = bytes.saturating_sub(1);
+        if previous == Some(b'\r') { bytes = bytes.saturating_sub(1); }
+    }
+    Ok(Line::Oversized {
+        head: String::from_utf8_lossy(&line[..line.len().min(65_536)]).into_owned(),
+        bytes,
+    })
+}
+
 impl Cursor {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         let mut child = super::process::spawn_runtime(command, Stdio::piped(), Stdio::piped())?;
@@ -432,35 +459,37 @@ impl Cursor {
                 let result = super::process::read_line(&mut reader, &mut line);
                 match result {
                     Ok(0) => break, // clean EOF — do not spam the channel
-                    Ok(_) if line.len() as u64 > MAX_LINE => {
-                        let _ = tx.try_send(Err(err(LINE_TOO_LONG)));
-                        break;
-                    }
                     Ok(_) => {
-                        let trimmed = if line.last() == Some(&b'\n') {
-                            &line[..line.len() - 1]
+                        let value = if line.len() as u64 > MAX_LINE {
+                            finish_oversized_line(&mut reader, &line)
                         } else {
-                            &line[..]
-                        };
-                        let trimmed = if trimmed.last() == Some(&b'\r') {
-                            &trimmed[..trimmed.len() - 1]
-                        } else {
-                            trimmed
-                        };
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        let value = if trimmed.len() > RECORD_CAP {
-                            Ok(Line::Raw(String::from_utf8_lossy(trimmed).into_owned()))
-                        } else {
-                            match serde_json::from_slice::<Value>(trimmed) {
-                                Ok(v) => Ok(Line::Json(v)),
-                                Err(_) => {
-                                    Ok(Line::Raw(String::from_utf8_lossy(trimmed).into_owned()))
+                            let trimmed = if line.last() == Some(&b'\n') {
+                                &line[..line.len() - 1]
+                            } else {
+                                &line[..]
+                            };
+                            let trimmed = if trimmed.last() == Some(&b'\r') {
+                                &trimmed[..trimmed.len() - 1]
+                            } else {
+                                trimmed
+                            };
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if trimmed.len() > RECORD_CAP {
+                                Ok(Line::Raw(String::from_utf8_lossy(trimmed).into_owned()))
+                            } else {
+                                match serde_json::from_slice::<Value>(trimmed) {
+                                    Ok(v) => Ok(Line::Json(v)),
+                                    Err(_) => {
+                                        Ok(Line::Raw(String::from_utf8_lossy(trimmed).into_owned()))
+                                    }
                                 }
                             }
                         };
+                        let failed = value.is_err();
                         match tx.try_send(value) {
+                            Ok(()) if failed => break,
                             Ok(()) => {}
                             Err(mpsc::TrySendError::Full(_)) => {
                                 reader_control.fail(OVERFLOW);
@@ -564,6 +593,12 @@ impl Cursor {
                     self.close_stdin();
                 }
             }
+            Line::Oversized { head, bytes } => {
+                self.normal.note_oversized_drop();
+                if let Some(stand_in) = oversized_stand_in(&head, bytes) {
+                    self.queued.extend(self.normal.accept(&stand_in));
+                }
+            }
             Line::Raw(raw) => {
                 if raw.len() > RECORD_CAP {
                     self.normal.note_oversized_drop();
@@ -656,7 +691,7 @@ impl Runtime for Cursor {
             }
             Ok(None) => Ok(None),
             Err(why) => {
-                if [LINE_TOO_LONG, OVERFLOW].contains(&why.to_string().as_str()) {
+                if why.to_string() == OVERFLOW {
                     self.normal.note_output_limit_exceeded();
                 }
                 // Reader finished (EOF). Drain anything still queued on the channel, then finish.

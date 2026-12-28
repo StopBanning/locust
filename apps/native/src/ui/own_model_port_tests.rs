@@ -687,3 +687,22 @@ fn job247_add_tools_and_confirm_remove_reach_the_next_runs_provider_and_fresh_wi
     let (after, _) = job247_model_window(&data);
     assert!(after.find(&remove).is_none());
 }
+
+#[test]
+fn job253_unsubmitted_model_key_does_not_survive_page_unmount() {
+    let (_dir, mut rt, _, _) = window(false);
+    rt.update(|s, _| {
+        crate::pages::show(s, crate::pages::Page::Settings);
+        s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("models");
+    });
+    settle(&mut rt);
+    press(&mut rt, "own-model-key");
+    rt.paste("synthetic-fixture-only"); // public-guard: allow
+    settle(&mut rt);
+    assert!(!rt.state.own_models.key.text.is_empty());
+    press(&mut rt, "settings-nav-app");
+    assert!(rt.find("own-model-key").is_none());
+    press(&mut rt, "settings-nav-models");
+    assert!(rt.find("own-model-key").is_some());
+    assert!(rt.state.own_models.key.text.is_empty(), "the new mounted form inherits an abandoned secret");
+}

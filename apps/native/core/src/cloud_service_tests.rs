@@ -451,6 +451,15 @@ fn default_switch_requires_the_literal_one() {
     if let Some(expected) = std::env::var_os(CHILD) {
         let f = Fixture::new("must not be read on construction");
         let service = CloudService::new(f.paths(), CloudServiceHooks::default());
+        if cfg!(windows) {
+            // Even a literal 1 is not an admission on this platform.
+            assert!(service.0.is_none());
+            assert!(matches!(service.startup(), Err(reason) if reason == OFF_REASON));
+            assert!(matches!(service.request(Request::Computers), Err(reason) if reason == OFF_REASON));
+            assert_eq!(service.active(), 0);
+            assert_eq!(fs::read_dir(f.root.join("native")).unwrap().count(), 0);
+            return;
+        }
         assert_eq!(service.0.is_some(), expected == "enabled");
         if expected == "disabled" {
             assert!(matches!(service.startup(), Err(reason) if reason == OFF_REASON));

@@ -507,6 +507,32 @@ mod tests {
     }
 
     #[test]
+    fn job254_public_report_builders_remove_basic_authorization_and_keep_the_surrounding_words() {
+        let fixture=crate::runtime::opencode_serve::base64(b"made-up-name:made-up-value");
+        for header in [
+            format!("Authorization: Basic {fixture}"),
+            format!(r#"{{"authorization":"bAsIc {fixture}"}}"#),
+        ] {
+            let report=FeedbackReport {
+                description:format!("Description finished. {header}"),
+                conversation:Some(format!("Earlier words\n{header}\nLater words")),
+            };
+            let file=report_file_text(&win_facts(),&report);
+            let url=Url::parse(&feedback_url(&win_facts(),&report)).unwrap();
+            let mail=Url::parse(&support_mailto_url(&win_facts(),&report)).unwrap();
+            let decoded=|url:&Url|url.query_pairs().map(|(_,v)|v.into_owned()).collect::<Vec<_>>().join("\n");
+            for visible in [file,decoded(&url),decoded(&mail)] {
+                assert!(!visible.contains(&fixture),"encoded Basic fixture remains in the outgoing report");
+                assert!(visible.contains("Description finished.")&&visible.contains("Later words"));
+                assert!(visible.contains(crate::secrets::SECRET_SHAPED_TEXT_REMOVED));
+            }
+            let (clean,count)=crate::secrets::scrub_secrets(&header);
+            assert_eq!(count,1);
+            assert_eq!(crate::secrets::scrub_secrets(&clean),(clean.clone(),0));
+        }
+    }
+
+    #[test]
     fn diagnostic_log_and_conversation_text_helpers_match_electron() {
         assert!(!should_roll(None));
         assert!(!should_roll(Some(10)));

@@ -191,3 +191,36 @@ fn job225_paired_browser_cannot_select_or_clear_native_only_fonts() {
     call("unknown",json!({"codeFont":"jetbrains"}));
     assert_eq!(prefs::load(&store).unwrap().code_font,"paper");
 }
+
+#[test]
+fn job253_window_poll_does_not_wait_for_a_browser_settings_writer() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[inline(never)]
+    fn mount() -> Box<rune::Runtime<State>> {
+        let mut rt = Box::new(rune::Runtime::new(State::default(), |_, _| rune::col(), (400.0, 300.0), rune::Env::new(true, 1.0)));
+        rt.frame(0.0);
+        rt
+    }
+    let mut rt = mount();
+    let pending = rt.state.phone_anywhere_link.desk_settings.clone();
+    let (entered, holding) = mpsc::sync_channel(0);
+    let (returned, poll_returned) = mpsc::sync_channel(1);
+    let writer = std::thread::spawn(move || {
+        // The real browser write holds this exact mutex across the checked teammates.json
+        // write. Let that write finish only once the local window handled its next tick.
+        let mut slot = pending.lock().unwrap();
+        entered.send(()).unwrap();
+        let responsive = poll_returned.recv_timeout(Duration::from_secs(3)).is_ok();
+        let change = json!({"codeFont":"paper"});
+        *slot = Some((locust_core::workspace_settings::parse_settings(&change),change));
+        responsive
+    });
+    holding.recv().unwrap();
+    rt.update(|s, tx| {crate::settings_panel::sync_code_font(s,tx);});
+    let _ = returned.send(());
+    assert!(writer.join().unwrap(), "the local window waited for the paired browser's disk write");
+    rt.update(|s,tx| {crate::settings_panel::sync_code_font(s,tx);});
+    assert_eq!(rt.state.settings_panel.settings.code_font,"paper","the next tick lands the receipt");
+}
