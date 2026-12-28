@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 

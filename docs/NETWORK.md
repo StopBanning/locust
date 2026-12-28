@@ -249,10 +249,12 @@ names the preview it came from (a random name, not your folder's).
 - **Locust's permission host listens on `127.0.0.1` only.** Claude Code asks it
   before a connector call or a command, and each run gets its own token. Locust
   also reads Antigravity's own local server, at `127.0.0.1`.
-- **Locust Buddy listens on `127.0.0.1` only** (port 47615 by default). It
-  receives Claude Code's own hook posts, which carry a token from an owner-only
-  file the person's setup wrote, and a request without that token, or from a
-  web page, is refused. It sends nothing anywhere.
+- **Locust Buddy listens on a Unix socket, in a folder only your account can
+  open.** It receives Claude Code's own hook posts there, which carry a token
+  from an owner-only file the person's setup wrote, and a request without that
+  token, or from a web page, is refused. It sends nothing anywhere. If Claude
+  Code's settings still hold the lines an older buddy added, it also listens
+  where those post (`127.0.0.1`, port 47615) until they are updated.
 - **Locust's browser bridge listens on `127.0.0.1` only.** The in-window Browser
   panel runs in its own isolated Chromium session (`persist:locust-browser`),
   separate from your Chrome profile and cookies. When a teammate runs on an
