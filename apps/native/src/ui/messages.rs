@@ -1854,13 +1854,14 @@ fn run_with_edits_row(why: &str, action: &'static str, prompt: String, refused: 
         .child(row().w_full().gap(l.t.px("space-5")).center_y().child(crate::rerun_note::said(&l, why)).child(button));
     if let Some(said) = refused {
         const KEY: &str = "run-with-edits-said";
-        let open = s.activity_open.get(KEY).copied().unwrap_or(false);
+        let fold_key = format!("{}/{KEY}", conversation_history_key(s));
+        let open = s.activity_open.get(&fold_key).copied().unwrap_or(false);
         let mut fold = col().w_full().child(row().key(KEY).role("button").label(RUNTIME_SAID).expanded(open).focusable(true)
             .focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(l.t.px("space-3")).hover_group()
             .child(crate::settings_panel::components::more_marker(&l, KEY, open))
             .child(text(RUNTIME_SAID).font(RAIL_META.family(rune::Family::Sans)).color(p.muted).group_color(l.c("text-secondary")))
-            .on_press(|s: &mut State| {
-                if s.activity_open.remove(KEY).is_none() { s.activity_open.insert(KEY.into(), true); }
+            .on_press(move |s: &mut State| {
+                if s.activity_open.remove(&fold_key).is_none() { s.activity_open.insert(fold_key.clone(), true); }
             }));
         if open {
             fold = fold.child(text(said.to_owned()).key("run-with-edits-words").font(RAIL_META).color(p.muted)
@@ -2272,7 +2273,6 @@ fn thread_group_lines(
 
     let membership = conv_keys.iter().find_map(|k| s.org.members.get(k));
     let group = membership.and_then(|m| s.org.groups.iter().find(|g| g.group_id == m.group_id));
-    let active_group_id = group.map(|g| g.group_id.clone());
     let current_boundary = group.and_then(|g| {
         locust_core::groups::group_boundary(
             &starts,
@@ -2287,6 +2287,8 @@ fn thread_group_lines(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let mut joins = locust_core::groups::group_joins(&starts, left);
+    // The group the conversation is in now: its join is the last of `joins`, and none is drawn before its first turn.
+    let active_group_id = current_boundary.as_ref().and(group).map(|g| g.group_id.clone());
     if let Some(b) = current_boundary {
         joins.push(b);
     }
@@ -2311,7 +2313,8 @@ fn emit_group_lines_at(
     }
     let l=crate::look::controls::Look::of(p);
     for (idx, join) in joins.iter().enumerate().filter(|(_, j)| pred(j.before_turn)) {
-        let toggle_key = format!("group-join:{idx}:{}", join.group_name);
+        // Per conversation, as Electron keeps a thread's folds: the same group is joined in many.
+        let toggle_key = format!("group-join:{}:{idx}:{}", conversation_history_key(s), join.group_name);
         let open = s.activity_open.get(&toggle_key).copied().unwrap_or(false);
         let toggle_id = toggle_key.clone();
         let mut block = col().gap(4.0).child(
@@ -2353,7 +2356,8 @@ fn emit_group_lines_at(
                         .color(p.text)
                         .wrap(),
                 );
-            if let Some(gid) = active_group_id {
+            // Only the group it is in now: a past one's words here are what it was given, not that group's settings.
+            if let Some(gid) = active_group_id && idx + 1 == joins.len() {
                 let edit_gid = gid.to_owned();
                 quote = quote.child(
                     text("edit in Project settings")
@@ -3163,10 +3167,15 @@ mod tests {
 
         // Opening the join note reveals the instructions that applied.
         s.activity_open
-            .insert("group-join:0:Trading".into(), true);
+            .insert("group-join:m_1:0:Trading".into(), true);
         let expanded = thread_text(&items, &mut s);
         assert!(expanded.contains("hide"));
         assert!(expanded.contains("Ask before executing."));
+
+        // Opened here, not in another conversation that joined the same group.
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("m_other".into());
+        assert!(!thread_text(&items, &mut s).contains("Ask before executing."));
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("m_1".into());
 
         // If still a member, edit in Project settings is also shown.
         s.org.members.insert(
@@ -3184,9 +3193,10 @@ mod tests {
             });
         }
         s.activity_open
-            .insert("group-join:1:Trading".into(), true);
+            .insert("group-join:m_1:1:Trading".into(), true);
         let active = thread_text(&items, &mut s);
-        assert!(active.contains("edit in Project settings"));
+        assert_eq!(active.matches("Ask before executing.").count(), 2, "both joins are open");
+        assert_eq!(active.matches("edit in Project settings").count(), 1, "only the membership of now is edited there");
     }
 }
 
