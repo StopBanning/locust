@@ -262,6 +262,9 @@ pub(super) fn poll(s: &mut State) -> bool {
 /// App.tsx:3069–3086, Composer.tsx:1386–1395: replace the whole draft with the
 /// brief and only the pasted paths accepted for this issue. Nothing here sends.
 fn land_issue(s: &mut State, mut at: Target, draft: &composer::DraftTarget, brief: String, issue: StartedIssue, paths: Vec<String>) {
+    // A Home/pending draft key can be reused across projects. No old
+    // project's brief or relative attachment paths belong in that box.
+    if folder(s).as_ref() != Some(&at.folder) { return; }
     let (paths, _) = composer::attach_paths(&[], &paths);
     let shown = composer_wiring::fill_draft(s, draft, brief.clone(), paths);
     at.draft_key = composer_wiring::resolve_draft_key(s, draft);
