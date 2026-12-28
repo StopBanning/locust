@@ -2869,7 +2869,7 @@ fn press_discard(s: &mut State, tx: &Tx, target: &DiscardTarget) {
         let elapsed = Duration::from_millis(now.saturating_sub(*before));
         if elapsed >= Duration::from_millis(DISCARD_SETTLE_MS) {
             disarm_discard(s, target);
-            settle(s, &target.id, locust_core::routine_recovery::Settle::Discard);
+            settle_target(s, target, locust_core::routine_recovery::Settle::Discard);
         }
     } else {
         s.routines.armed_discard = Some((target.clone(), now));
@@ -2907,7 +2907,8 @@ fn changes_card(s: &State, r: &Value, card: El, p: &Palette) -> El {
     };
     let l = crate::look::controls::Look::of(p);
     let name = r["name"].as_str().unwrap_or("Routine");
-    let (keep, open) = (id.clone(), id.clone());
+    let keep = DiscardTarget::from_row(r, false);
+    let open = id.clone();
     let waiting = "Waiting for you";
     card.child(
         col()
@@ -2922,7 +2923,9 @@ fn changes_card(s: &State, r: &Value, card: El, p: &Palette) -> El {
             .child(
                 row()
                     .gap(10.0)
-                    .child(button("Keep", p).key(format!("routine-keep-{id}")).on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep)))
+                    .child(button("Keep", p).key(format!("routine-keep-{id}")).on_press(move |s: &mut State| {
+                        if let Some(keep) = &keep { settle_target(s, keep, locust_core::routine_recovery::Settle::Keep); }
+                    }))
                     .child(discard_button(s, &l, name, format!("routine-discard-{id}"), DiscardTarget::from_row(r, false)))
                     .child(button("Open the copy", p).key(format!("routine-open-copy-{id}")).on_press(move |s: &mut State| open_copy(s, &open))),
             ),
@@ -2940,7 +2943,8 @@ pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::
     let face = mate.map(|mate| crate::look::faces::worn_face(s, &format!("board-routine-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, l));
     let target = s.routines.file["routines"].as_array().into_iter().flatten()
         .find(|r| r["routineId"] == id).and_then(|r| DiscardTarget::from_row(r, true));
-    let (keep, copy, open) = (id.to_owned(), id.to_owned(), id.to_owned());
+    let keep = target.clone();
+    let (copy, open) = (id.to_owned(), id.to_owned());
     let head = wait_open(l, id, face, name, mate.map(|mate| mate.name.as_str()), "Waiting for you")
         .key(format!("board-routine-open-{id}"))
         .on_press_tx(move |s: &mut State, tx| {
@@ -2951,7 +2955,9 @@ pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::
         });
     let acts = vec![
         crate::look::controls::primary_button(l, "Keep", false).key(format!("board-routine-keep-{id}"))
-            .on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep)),
+            .on_press(move |s: &mut State| {
+                if let Some(keep) = &keep { settle_target(s, keep, locust_core::routine_recovery::Settle::Keep); }
+            }),
         discard_button(s, l, name, format!("board-routine-discard-{id}"), target),
         // `.lc-linkbutton` (shell.css:4029-4037), at the card's own size.
         row().center_y().key(format!("board-routine-copy-{id}")).role("button").label("Open the copy").focusable(true)
@@ -3154,17 +3160,33 @@ fn complete_recovery(s: &mut State, key: (String, String), error: Option<String>
     if let Some(error) = error { s.routines.recovery_error.insert(key, error); }
 }
 
-pub(super) fn settle(s: &mut State, id: &str, decision: locust_core::routine_recovery::Settle) {
+fn settle_target(s: &mut State, target: &DiscardTarget, decision: locust_core::routine_recovery::Settle) {
+    if !target.is_shown(s) { return; }
     let Some(store) = s.data.clone() else { return };
-    let id = id.to_owned();
+    let id = target.id.clone();
+    let staged = target.staged.clone();
     background(s, move |e| {
-        let answer = locust_core::routine_recovery::settle(&store, e.host.routine_copies(), &id, decision);
+        let answer = locust_core::routine_recovery::settle_exact(&store, e.host.routine_copies(), &id, &staged, decision);
         locust_core::routine_runner::Host::notify(&*e.host, locust_core::routine_runner::Update::RecoveryChanged);
         match answer {
             Ok(said) => Answer::Said(said),
             Err(refused) => Answer::Refused(refused),
         }
     });
+}
+
+// The startup-owner regression uses the old direct entry to prove that
+// no settlement worker can be launched before the engine is known.
+#[cfg(test)]
+pub(super) fn settle(s: &mut State, id: &str, decision: locust_core::routine_recovery::Settle) {
+    if crate::startup_engine_waiting(s) {
+        s.routines.error = locust_core::engine_api::OWNER_UNKNOWN.into();
+        return;
+    }
+    let target = s.routines.file["routines"].as_array().into_iter().flatten()
+        .find(|row| row["routineId"] == id)
+        .and_then(|row| DiscardTarget::from_row(row, crate::pages::is(s,crate::pages::Page::Board)));
+    if let Some(target) = target { settle_target(s,&target,decision); }
 }
 
 pub(super) fn poll(s: &mut State) -> bool {

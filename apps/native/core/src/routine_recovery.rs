@@ -51,13 +51,23 @@ pub enum Settle {
 /// nothing at all when the person has since changed any of those same files; Discard throws the copy away. Ok is
 /// what to say; Err is the refusal, said.
 pub fn settle(store: &Store, copies: &RoutineCopies, routine_id: &str, decision: Settle) -> Result<String, String> {
+    settle_current(store, copies, routine_id, None, decision)
+}
+
+/// The card's own press: only the changes it showed (`expected`), never a later run's.
+pub fn settle_exact(store: &Store, copies: &RoutineCopies, routine_id: &str, expected: &Value, decision: Settle) -> Result<String, String> {
+    settle_current(store, copies, routine_id, Some(expected), decision)
+}
+
+fn settle_current(store: &Store, copies: &RoutineCopies, routine_id: &str, expected: Option<&Value>, decision: Settle) -> Result<String, String> {
     // One at a time, whoever asks (this window's card, or the phone): the second reads that it was already settled, and
-    // Discard cannot throw the copy away while Keep is writing from it.
+    // Discard cannot throw the copy away while Keep is writing from it. Nothing starts while a run's changes still wait.
     static SETTLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
     let routine = crate::routines::progress::get(store, routine_id)
         .map_err(|_| "Your routines could not be read, so nothing was kept or discarded. Reload routines, then try again.")?;
-    let Some((routine, staged)) = routine.and_then(|r| r.get("staged").cloned().map(|s| (r, s))) else {
+    let Some((routine, staged)) = routine.and_then(|r| r.get("staged").cloned().map(|s| (r, s)))
+        .filter(|(_, staged)| expected.is_none_or(|shown| shown == staged)) else {
         return Err("Those changes were already kept or discarded.".into());
     };
     let name = routine["name"].as_str().unwrap_or("");

@@ -74,7 +74,7 @@ fn the_boards_keep_is_the_routines_screens_keep() {
     let card = &panel[panel.find("pub(super) fn board_wait_card").unwrap()..];
     let card = &card[..card.find("\n}\n").unwrap()];
     // The Board settles through the screen's own settle, and opens the screen on that routine.
-    assert!(card.contains("settle(s, &keep, locust_core::routine_recovery::Settle::Keep)"));
+    assert!(card.contains("settle_target(s, keep, locust_core::routine_recovery::Settle::Keep)"));
     // BoardScreen.tsx:248–255 uses ArmedButton: the target goes through shared confirmation
     // before the same authoritative settle call; the Board does not settle bare Discard.
     assert!(!card.contains("Settle::Discard"), "the Board must not bypass ArmedButton");
@@ -82,9 +82,10 @@ fn the_boards_keep_is_the_routines_screens_keep() {
     assert!(card.contains(r#"discard_button(s, l, name, format!("board-routine-discard-{id}"), target)"#));
     let press = &panel[panel.find("fn press_discard(").unwrap()..];
     let press = &press[..press.find("\n}\n").unwrap()];
-    assert!(press.contains("settle(s, &target.id, locust_core::routine_recovery::Settle::Discard)"));
+    assert!(press.contains("settle_target(s, target, locust_core::routine_recovery::Settle::Discard)"));
     assert!(card.contains("show_routine(s, &open, tx)"));
-    assert!(panel.contains("on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep))"), "the screen's Keep");
+    let shelf = &panel[panel.find("fn changes_card(").unwrap()..panel.find("pub(super) fn board_wait_card(").unwrap()];
+    assert!(shelf.contains("settle_target(s, keep, locust_core::routine_recovery::Settle::Keep)"), "the screen's Keep");
     // Waiting for you's routine row opens the same place.
     assert!(include_str!("rail.rs").contains("crate::routines_panel::show_routine(s, routine_id, tx)"));
 }

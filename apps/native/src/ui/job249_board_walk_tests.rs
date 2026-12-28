@@ -455,3 +455,38 @@ fn job249_board_staged_routine_discard_asks_then_preserves_original_and_reopens(
     drop(rt);
     job249_board_read_settled_again(&p,id,"mine\n",&copy);
 }
+
+#[test]
+fn job253_board_discard_confirms_only_the_run_drawn_when_armed() {
+    let id="rt_job253stale";
+    let (p,_guard,mut rt,work,copy)=job249_board_staged_routine(id);
+    let old=routine_now(&p.store,id)["staged"].clone();
+    let key=format!("board-routine-discard-{id}");
+    rt.state.routines.discard_test_ms=10;
+    click(&mut rt,&key);
+    assert_eq!(routine_now(&p.store,id)["staged"],old);
+    // Another owner discards the first run, and the same routine runs again
+    // before this Board gets another presentation. Use its real copy and
+    // real durable staged-receipt shape, not a replacement in window state.
+    let copies=locust_core::routine_copy::RoutineCopies::in_store(&p.store);
+    locust_core::routine_recovery::settle(&p.store,&copies,id,locust_core::routine_recovery::Settle::Discard).unwrap();
+    let nextcopy=copies.make(id,&work).unwrap();
+    assert_eq!(copy,nextcopy);
+    std::fs::write(nextcopy.join("second.txt"),"only in the second run").unwrap();
+    let mut next=old.clone();
+    next["attemptId"]=json!("attempt_next253");
+    next["changed"]=json!(["second.txt"]);
+    assert!(locust_core::routines::progress::valid_staged(&next));
+    let mut file:Value=serde_json::from_slice(&std::fs::read(p.store.root().join("routines.json")).unwrap()).unwrap();
+    let row=file["routines"].as_array_mut().unwrap().iter_mut().find(|r|r["routineId"]==id).unwrap();
+    row["staged"]=next.clone();
+    p.store.save_json("routines.json",&file).unwrap();
+    assert_eq!(routine_now(&p.store,id)["staged"],next);
+    rt.state.routines.discard_test_ms=410;
+    click(&mut rt,&key);
+    pump(&mut rt,"a final receipt or the replacement card from disk",|s|
+        !s.routines.said.is_empty() || !s.routines.error.is_empty() ||
+        s.routines.file["routines"].as_array().is_some_and(|rows|rows.iter().any(|r|r["routineId"]==id&&r["staged"]==next)));
+    assert_eq!(routine_now(&p.store,id)["staged"],next,"the old Discard destroyed another run's receipt");
+    assert_eq!(std::fs::read_to_string(nextcopy.join("second.txt")).unwrap(),"only in the second run");
+}
