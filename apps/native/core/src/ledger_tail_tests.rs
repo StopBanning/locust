@@ -358,4 +358,25 @@ fn a_record_the_reader_would_refuse_is_never_written() {
     assert_eq!(std::fs::read(&path).unwrap(), before, "nothing was written");
     append_note(&path, "host.relay_ended", "After.").unwrap();
     assert_whole(&path);
+
+// F205: the check command's limit is the writer's UTF-16 limit, including on the
+// reader that supplies the result card after reopening the conversation.
+#[test]
+fn job254_f205_a_non_latin_check_is_kept_whole_and_read_back() {
+    let (_temp, path) = ledger("unicode-check", 1);
+    let command = format!("check {}", "測".repeat(494));
+    assert_eq!(command.encode_utf16().count(), 500);
+    assert!(command.len() > 500);
+    let check = json!({"outcome":"passed", "command":command, "newLines":["OK"],
+        "unchanged":false, "first":true, "occurredAt":now()});
+    append_edit_check(&path, &check).unwrap();
+    assert_whole(&path);
+    let read = crate::ledger::read_transcript(&path);
+    assert!(read.items.iter().any(|item| matches!(item,
+        crate::ledger::Item::EditCheck { command, outcome: crate::edit_check::EditCheckOutcome::Passed, .. }
+        if command == check["command"].as_str().unwrap())),
+        "the reopened conversation lost its check card");
+    let mut too_long = check;
+    too_long["command"] = json!(format!("{}x", too_long["command"].as_str().unwrap()));
+    assert!(append_edit_check(&path, &too_long).is_err());
 }
