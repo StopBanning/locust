@@ -1,5 +1,6 @@
 //! Electron's main/a-teammates-keys-are-kept-for-it-alone.test.ts, with a box that visibly changes the text.
 use super::*;
+use std::sync::Mutex;
 
 const VALUE: &str = "locust-made-up-key-value-0042";
 
@@ -142,4 +143,32 @@ fn a_keys_value_never_shows_in_a_debug_print() {
 fn reach_only_the_agents_measured_to_pass_them_on() {
     assert!(reaches("claude") && reaches("cursor") && reaches("opencode"));
     assert!(!reaches("codex") && !reaches("antigravity") && !reaches("copilot"));
+}
+
+// A file that does not read is not a file with no keys: a change over it would drop every teammate's.
+#[test]
+fn a_keys_file_that_does_not_read_is_left_as_it_is() {
+    let (s, keys, secrets) = store(true);
+    keys.set("tm_mira", "STRIPE_KEY", VALUE).unwrap();
+    for damaged in ["{\"schemaVersion\":1,\"teamm", "{\"schemaVersion\":2,\"teammates\":{}}"] {
+        std::fs::write(s.0.join(FILE), damaged).unwrap();
+        assert_eq!(keys.set("tm_atlas", "OTHER_KEY", VALUE), Err((UNREAD_KEYS.to_owned(), vec![])));
+        assert_eq!(keys.remove("tm_mira", "STRIPE_KEY"), Err((UNREAD_KEYS.to_owned(), vec![])));
+        keys.forget("tm_mira");
+        assert_eq!(std::fs::read_to_string(s.0.join(FILE)).unwrap(), damaged);
+    }
+    assert!(secrets.forgotten.lock().unwrap().is_empty());
+}
+
+// Each window, and each Locust, opens the keys for itself.
+#[test]
+fn keys_kept_at_the_same_moment_are_all_kept() {
+    let (s, keys, secrets) = store(true);
+    std::thread::scope(|all| {
+        for at in 0..12 {
+            let (root, secrets) = (&s.0, secrets.clone());
+            all.spawn(move || TeammateKeys::new(root, secrets).set("tm_mira", &format!("KEY_{at}"), VALUE).unwrap());
+        }
+    });
+    assert_eq!(keys.names("tm_mira").len(), 12);
 }

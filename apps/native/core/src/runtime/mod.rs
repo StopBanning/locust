@@ -55,6 +55,7 @@ pub struct Turn {
     pub mission_id: String,
     pub run_id: String,
 }
+#[derive(Clone)]
 pub struct Event {
     pub kind: String,
     pub payload: Value,

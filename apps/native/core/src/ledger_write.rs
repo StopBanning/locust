@@ -970,6 +970,8 @@ pub struct LedgerWriter {
     bytes: u64,
     /// A teammate's keys given to this run: their values are taken out of every record before it is written.
     keys: Vec<crate::teammate_keys::RunKey>,
+    /// Streamed words that end like the start of a key: held until what follows shows whether it is one.
+    unsure: Vec<(crate::runtime::Event, String)>,
     /// Called once, the first time the runtime is seen to begin (`began`): what waits on the run being live.
     on_began: Vec<Box<dyn FnOnce() + Send>>,
 }
@@ -1259,6 +1261,7 @@ impl LedgerWriter {
             tail_end: Vec::new(),
             bytes: 0,
             keys: Vec::new(),
+            unsure: Vec::new(),
             on_began: Vec::new(),
         };
         writer.line(record)?;
@@ -1356,12 +1359,50 @@ impl LedgerWriter {
         self.unsynced.synced.fetch_max(written, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
+    /// The events with a key's value taken out of streamed words too: it arrives in pieces, and no piece holds it whole.
+    /// Words that could be the start of one wait for the next piece; anything else that happens lets them go.
+    fn with_whole_keys(&mut self, events: &[crate::runtime::Event]) -> Vec<crate::runtime::Event> {
+        let mut out = Vec::new();
+        for one in events {
+            let words = (one.kind == "message.delta" && one.payload["operation"] == "append").then(|| one.payload["text"].as_str()).flatten();
+            let Some(words) = words else {
+                out.extend(self.let_go_of_unsure());
+                out.push(one.clone());
+                continue;
+            };
+            let same = |held: &crate::runtime::Event| held.payload["itemId"] == one.payload["itemId"];
+            let before = self.unsure.iter().position(|(held, _)| same(held)).map(|at| self.unsure.remove(at).1).unwrap_or_default();
+            let mut words = crate::teammate_keys::without_key_values(&format!("{before}{words}"), &self.keys);
+            if one.payload["final"] != true {
+                let held = words.split_off(words.len() - crate::teammate_keys::could_become_a_key(&words, &self.keys));
+                if !held.is_empty() {
+                    self.unsure.push((one.clone(), held));
+                }
+            }
+            if !words.is_empty() || one.payload["final"] == true {
+                let mut one = one.clone();
+                one.payload["text"] = json!(words);
+                out.push(one);
+            }
+        }
+        out
+    }
+    fn let_go_of_unsure(&mut self) -> Vec<crate::runtime::Event> {
+        std::mem::take(&mut self.unsure).into_iter().map(|(mut event, held)| {
+            event.payload["text"] = json!(held);
+            event
+        }).collect()
+    }
     pub fn append(
         &mut self,
         kind: &str,
         payload: Value,
         thread: Option<&str>,
     ) -> io::Result<Value> {
+        if !self.unsure.is_empty() {
+            let held = self.let_go_of_unsure();
+            self.write_all(&held)?;
+        }
         let seq = self.sequence + 1;
         let ledger = self.ledger_seq;
         let at = now();
@@ -1392,6 +1433,13 @@ impl LedgerWriter {
     /// A streamed batch (mission-store `appendEvents`): each event its own record, as `append` makes it, and all of
     /// them in one write and one sync, so the batch is on disk whole before anything shows it.
     pub fn append_all(&mut self, events: &[crate::runtime::Event]) -> io::Result<Vec<Value>> {
+        if self.keys.is_empty() {
+            return self.write_all(events);
+        }
+        let events = self.with_whole_keys(events);
+        if events.is_empty() { Ok(Vec::new()) } else { self.write_all(&events) }
+    }
+    fn write_all(&mut self, events: &[crate::runtime::Event]) -> io::Result<Vec<Value>> {
         let (first_seq, first_ledger) = (self.sequence, self.ledger_seq);
         let mut written = Vec::new();
         let mut records = Vec::new();

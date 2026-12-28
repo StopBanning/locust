@@ -56,7 +56,7 @@ impl Row {
     }
 }
 
-/// The queue in one folder. Changes are serialized within the process; a damaged file is never overwritten.
+/// The queue in one folder. Changes are made one at a time, by one program; a damaged file is never overwritten.
 #[derive(Clone, Debug)]
 pub struct AppQueue {
     path: PathBuf,
@@ -122,6 +122,8 @@ impl AppQueue {
 
     fn change<T>(&self, edit: impl FnOnce(&mut Vec<Row>) -> (bool, T)) -> Result<T, String> {
         let _one = crate::invariants::gate(&WRITING);
+        // The engine takes a row while the window discards one: two programs, one file.
+        let _alone = crate::shared_write::hold(self.path.parent().ok_or("no folder")?, FILE)?;
         let mut rows = self.read()?;
         let (changed, answer) = edit(&mut rows);
         if changed {

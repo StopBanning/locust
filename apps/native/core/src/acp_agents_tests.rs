@@ -399,3 +399,32 @@ fn reads_electrons_list_until_it_has_its_own_and_the_first_change_keeps_what_ele
     assert_eq!(std::fs::read_to_string(&electron_file).unwrap(), saved.to_string(), "Electron's file is never written");
     assert_eq!(names(agents.list().unwrap()), vec!["Goose"], "native's own file is read once it has one");
 }
+
+// A list that does not read is not an empty one: the next Add or Remove once wrote over all of it.
+#[test]
+fn a_list_that_does_not_read_is_never_written_over() {
+    let at = TempDir::new("damaged");
+    let line = format!("python3 \"{}\"", write_stub(&at.0).display());
+    let store = AcpAgentsStore::new(at.0.clone(), |_| Some(python_launch()));
+    std::fs::write(at.0.join(ACP_AGENTS_FILE), "{\"agents\":[{\"id\":").unwrap();
+    let said = "The list of your own agents could not be read, so nothing was changed.";
+    assert_eq!(store.save("Mine", &line).unwrap_err(), said);
+    assert_eq!(store.remove("mine").unwrap_err(), said);
+    assert_eq!(std::fs::read_to_string(at.0.join(ACP_AGENTS_FILE)).unwrap(), "{\"agents\":[{\"id\":");
+}
+
+// An agent removed in another window while one is being tested stays removed.
+#[test]
+fn a_change_made_while_an_agent_is_tested_is_kept() {
+    let at = TempDir::new("meanwhile");
+    let line = format!("python3 \"{}\"", write_stub(&at.0).display());
+    let open = || AcpAgentsStore::new(at.0.clone(), |_| Some(python_launch()));
+    let first = open().save("First", &line).unwrap()[0].id.clone();
+    let root = at.0.clone();
+    let slow = AcpAgentsStore::new(at.0.clone(), move |_| {
+        AcpAgentsStore::new(root.clone(), |_| Some(python_launch())).remove(&first).unwrap();
+        Some(python_launch())
+    });
+    let names: Vec<String> = slow.save("Second", &line).unwrap().into_iter().map(|agent| agent.name).collect();
+    assert_eq!(names, ["Second"]);
+}

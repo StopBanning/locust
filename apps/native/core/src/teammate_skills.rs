@@ -173,7 +173,7 @@ fn save_index_at(base: &Path, skills: &[StoredTeammateSkill]) -> Result<(), Stri
         "skills": skills.iter().map(StoredTeammateSkill::to_json).collect::<Vec<_>>(),
     });
     let data = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-    let tmp = base.join(format!("{INDEX_FILE}.tmp"));
+    let tmp = base.join(format!("{INDEX_FILE}.{}.tmp", crate::invariants::unique_nanos()));
     fs::write(&tmp, data).map_err(|e| e.to_string())?;
     fs::rename(&tmp, base.join(INDEX_FILE)).map_err(|e| e.to_string())
 }
@@ -358,6 +358,7 @@ fn add_at(
     let clean = tune_skill_of(&skill.to_json()).filter(|_| is_safe_segment(teammate_id))
         .ok_or_else(|| INCOMPLETE.to_owned())?;
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
+    let _others = crate::shared_write::hold(store.root(), "teammate-skills")?;
     let base = ensure_native_seed(store)?;
     let mut skills = read_index_at(&base)?;
     skills.retain(|row| row.teammate_id != teammate_id || row.name != clean.name);
@@ -379,6 +380,7 @@ fn add_at(
 
 pub fn remove(store: &Store, skill_id: &str) -> Result<bool, String> {
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
+    let _others = crate::shared_write::hold(store.root(), "teammate-skills")?;
     let base = ensure_native_seed(store)?;
     let mut skills = read_index_at(&base)?;
     let Some(pos) = skills.iter().position(|s| s.skill_id == skill_id) else {
@@ -397,6 +399,7 @@ pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<usize, St
         return Ok(0);
     }
     let _g = LOCK.lock().map_err(|e| e.to_string())?;
+    let _others = crate::shared_write::hold(store.root(), "teammate-skills")?;
     let base = ensure_native_seed(store)?;
     let mut skills = read_index_at(&base)?;
     let before = skills.len();
@@ -573,7 +576,8 @@ mod tests {
         assert_eq!(list_checked(&store, Some("tm_wren")).unwrap()[0].skill_id, skill.skill_id);
         // The ancestor may also be the profile root itself.
         fs::remove_dir(&native).unwrap();
-        fs::remove_dir(store.root()).unwrap();
+        // The file programs take turns on (`shared_write`) stays in the profile.
+        fs::remove_dir_all(store.root()).unwrap();
         fs::write(store.root(), b"not a profile").unwrap();
         assert!(matches!(edit_index(&store, "tm_wren"), Err(error) if error == UNREADABLE));
         assert!(matches!(list_checked(&store, Some("tm_wren")), Err(error) if error == UNREADABLE));
