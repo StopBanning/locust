@@ -835,6 +835,17 @@ fn a_saved_deny_tells_the_run_which_rule_refused_it() {
     }
 }
 
+#[test]
+fn a_connector_rule_speaks_for_its_own_server_and_not_one_whose_name_begins_the_same() {
+    // case: a connector rule names its server, and optionally one tool (a longer name is another server)
+    let h = host();
+    save(&h, RuleEffect::Allow, RuleKind::Connector, "robinhood/get_quotes", None, None);
+    save(&h, RuleEffect::Deny, RuleKind::Connector, "gmail", None, None);
+    assert_eq!(claude(&h, "mission_wren", "mcp__robinhood2__get_quotes", json!({}), FOLDER), "ask");
+    assert_eq!(claude(&h, "mission_wren", "mcp__gmail2__send", json!({}), FOLDER), "ask");
+    assert_eq!(claude(&h, "mission_wren", "mcp__gmail__send", json!({}), FOLDER), "deny");
+}
+
 /// A runtime that names its files by their whole path inside the folder (Copilot does): only the folder-relative reading
 /// of the "never" can catch a spelling with other letter case.
 #[test]
@@ -847,4 +858,3 @@ fn a_never_on_a_file_named_by_its_whole_path_inside_the_folder_ignores_letter_ca
     assert_eq!(copilot_change(&h, "/work/src/Private/notes.ts", "/work"), "deny");
     assert_eq!(copilot_change(&h, "/work/src/open/notes.ts, /work/SRC/PRIVATE/notes.ts", "/work"), "deny");
 }
-
