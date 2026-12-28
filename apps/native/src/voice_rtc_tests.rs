@@ -130,6 +130,8 @@ fn step(sound: &[f32]) -> f32 {
 
 /// Both ends speak for `frames`, each at its own pitch, or not at all; what each heard.
 fn talk(mut ends: [&mut RtcTransport; 2], pitches: [Option<f32>; 2], frames: usize) -> [Vec<f32>; 2] {
+    // As the thread that carries a call's sound does (voice_peer.rs).
+    locust_core::live_sound::thread_comes_first();
     let (began, mut heard) = (Instant::now(), [Vec::new(), Vec::new()]);
     for frame in 0..frames {
         for ((end, heard), pitch) in ends.iter_mut().zip(&mut heard).zip(pitches) {

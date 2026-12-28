@@ -378,6 +378,7 @@ struct Line {
 
 impl Line {
     fn run(mut self) {
+        locust_core::live_sound::thread_comes_first();
         let _last_word = LastWord(self.shared.clone());
         let mut patience = Patience::new(self.timings, Instant::now());
         let mut events = Events::with_capacity(16);
