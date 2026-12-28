@@ -1237,7 +1237,8 @@ pub(super) fn submit_card_packet(s: &mut State, tx: &mut Tx, prompt: String, fil
     let had_packet = !s.draft.text.is_empty() || !s.attached.is_empty() || !s.tagged.is_empty()
         || !s.page_points.chips.is_empty() || !s.diff_notes.waiting.is_empty()
         || s.diff_notes.writing.is_some() || s.edit.editing.is_some()
-        || !s.terminal.commands.is_empty() || !s.left_out_by_you.is_empty();
+        || !s.terminal.commands.is_empty() || !s.left_out_by_you.is_empty()
+        || s.scout.pending_send_card_id.is_some() || s.scout.composer_card.is_some();
     if !composer_preflight(s) {
         if offer_refused_in_empty_box && !had_packet { s.draft.replace_text(prompt); }
         return;
@@ -1270,6 +1271,8 @@ pub(super) fn submit_card_packet(s: &mut State, tx: &mut Tx, prompt: String, fil
     let editing = s.edit.editing.take();
     let commands = std::mem::take(&mut s.terminal.commands);
     let left_out = std::mem::take(&mut s.left_out_by_you);
+    let scout_pending = s.scout.pending_send_card_id.take();
+    let scout_box = s.scout.composer_card.take();
     let pick = selected_conversation(s).map(|(mate,_)|mate.id.clone())
         .and_then(|id|s.picks.get(&id).cloned().map(|pick|(id,pick)));
     s.draft.replace_text(&prompt);
@@ -1291,6 +1294,8 @@ pub(super) fn submit_card_packet(s: &mut State, tx: &mut Tx, prompt: String, fil
     s.edit.editing = editing;
     s.terminal.commands = commands;
     s.left_out_by_you = left_out;
+    s.scout.pending_send_card_id = scout_pending;
+    s.scout.composer_card = scout_box;
     if let Some((id,pick)) = pick { s.picks.insert(id,pick); }
 }
 
