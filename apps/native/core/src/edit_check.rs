@@ -244,13 +244,20 @@ fn spawn_bounded_reader(
     })
 }
 
+#[cfg(all(test,windows))]
+thread_local! {
+    static CHECK_TREE_ENDED_BEFORE_DROP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 fn stop_check_tree(child:&mut crate::runtime::process::OwnedChild) {
     #[cfg(windows)]
     {
         // The job was assigned before the shell could start a worker. No
         // numeric PID lookup and no root-only wait.
         let _=child.kill();
-        let _=crate::runtime::process::confirm_owned_exit(child,Duration::from_secs(1));
+        let _confirmed=crate::runtime::process::confirm_owned_exit(child,Duration::from_secs(1));
+        #[cfg(test)]
+        CHECK_TREE_ENDED_BEFORE_DROP.with(|answer|answer.set(Some(_confirmed)));
     }
     #[cfg(not(windows))]
     {
