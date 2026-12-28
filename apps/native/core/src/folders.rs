@@ -345,6 +345,32 @@ pub fn move_folder(store: &Store, id: &str, path: &Path) -> Result<(), String> {
     save_locked(store, &folders)
 }
 
+/// A restored-folder plan can repeat its exact result after a lost receipt.
+/// It must not move a newer registry row that merely has the same ID.
+pub(crate) fn move_folder_reviewed(store: &Store, id: &str, old: &str, new: &str,
+    previous: Option<&str>, completed: bool, identity: &str) -> Result<(), String> {
+    let _gate = crate::shared_write::lock(store, FOLDERS_FILE)?;
+    let mut rows = load_locked(store)?;
+    let mut matching = rows.iter_mut().filter(|row| row.id == id);
+    let row = matching.next().ok_or(UNKNOWN_FOLDER)?;
+    if matching.next().is_some() { return Err(UNKNOWN_FOLDER.into()); }
+    if !crate::restored_folders::target_matches(Path::new(new), identity) {
+        return Err(crate::restored_folders::FOLDERS_CHANGED.into());
+    }
+    let after_previous = previous.unwrap_or(old);
+    if row.path == new && row.previous_path.as_deref() == Some(after_previous) {
+        return Ok(());
+    }
+    if completed || row.path != old || row.previous_path.as_deref() != previous
+        || crate::restored_folders::directory_exists(old) {
+        return Err(crate::restored_folders::FOLDERS_CHANGED.into());
+    }
+    row.path = new.to_owned();
+    row.name = folder_name(new);
+    row.previous_path = Some(after_previous.to_owned());
+    save_locked(store, &rows)
+}
+
 /// Same folder however spelled: inode identity, or previousPath match.
 pub fn same_as(store: &Store, path: &Path) -> Result<String, String> {
     let folders = load(store)?;

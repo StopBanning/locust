@@ -152,6 +152,64 @@ fn apply_folders_moves_the_folder_its_check_and_its_conversations_and_opens_it()
     assert_eq!(t.rt.state.home.folder_path.as_deref(), Some(path_text(&t.local).as_str()), "no folder was open, so this one is");
 }
 
+// A deliberate second Apply must finish the original move, even after
+// the registry has reached its new path. A healthy ledger must not be
+// told twice when another, later ledger could not be appended.
+#[test]
+fn job256_a_restored_folder_finishes_the_reviewed_move_on_the_next_press() {
+    let mut t = setup(None);
+    let store = t.rt.state.data.clone().unwrap();
+    let old_id = locust_core::people::workspace_id(Path::new(OLD));
+    let damaged = t.ledger.with_file_name("mission_second.jsonl");
+    let created = json!({"schemaVersion": 27, "recordType": "mission.created", "ledgerSequence": 1, "occurredAt": "2026-11-01T00:00:00.000Z",
+        "metadata": {"missionId": "mission_second", "runId": "run_second", "runtime": "codex", "workspaceId": old_id}});
+    let original = format!("{created}\n");
+    std::fs::write(&damaged, format!("{original}{{\"recordType\":\"mission.ev")).unwrap();
+    press(&mut t.rt, "restore-folders-apply");
+    assert!(t.rt.find("restore-folders").is_some(), "a partial move stays visible");
+    assert_eq!(locust_core::folders::path_of(&store, &old_id).unwrap(), Some(path_text(&t.local)),
+        "the registry phase had already completed");
+    let healthy = std::fs::read_to_string(&t.ledger).unwrap();
+    assert_eq!(healthy.matches("host.folder_moved").count(), 1);
+    // Repair only the synthetic cut record and make a fresh choice to resume.
+    std::fs::write(&damaged, original).unwrap();
+    press(&mut t.rt, "restore-folders-apply");
+    assert!(t.rt.find("restore-folders").is_none(), "the deliberate Apply finishes the pending plan");
+    assert_eq!(std::fs::read_to_string(&t.ledger).unwrap(), healthy, "the earlier marker is not repeated");
+    assert_eq!(std::fs::read_to_string(&damaged).unwrap().matches("host.folder_moved").count(), 1);
+}
+
+#[inline(never)]
+fn reopen_move_card(store: locust_core::store::Store, home: &Path) -> Box<rune::Runtime<State>> {
+    let mut s = State::default();
+    s.data = Some(store);
+    assert!(show_in(&mut s, home));
+    let mut rt = Box::new(rune::Runtime::new(
+        s, |s,_| card(s, &Palette::new(true)).unwrap_or_else(|| col().key("no-card")),
+        (900.0, 400.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn job256_a_pending_folder_move_is_offered_after_reopening_but_not_run_until_pressed() {
+    let mut t = setup(None);
+    let old_id = locust_core::people::workspace_id(Path::new(OLD));
+    let store = t.rt.state.data.clone().unwrap();
+    let original = std::fs::read_to_string(&t.ledger).unwrap();
+    std::fs::write(&t.ledger, format!("{original}{{\"recordType\":\"mission.ev")).unwrap();
+    press(&mut t.rt, "restore-folders-apply");
+    assert_eq!(locust_core::folders::path_of(&store, &old_id).unwrap(), Some(path_text(&t.local)));
+    std::fs::write(&t.ledger, &original).unwrap();
+    drop(t.rt);
+    let mut fresh = reopen_move_card(store, &t.home);
+    assert!(!fresh.state.restore_folders.matches.is_empty());
+    assert!(words(&fresh).contains(OLD), "the pending move is present after the registry changed");
+    assert_eq!(std::fs::read_to_string(&t.ledger).unwrap(), original, "reopening does not resume the move");
+    press(&mut fresh, "restore-folders-apply");
+    assert_eq!(std::fs::read_to_string(&t.ledger).unwrap().matches("host.folder_moved").count(), 1);
+}
+
 #[test]
 fn apply_leaves_the_open_folder_alone_when_it_was_another_one() {
     let mut t = setup(Some("/Users/someone/elsewhere"));

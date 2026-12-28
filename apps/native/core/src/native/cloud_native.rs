@@ -184,6 +184,7 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
         other => return Err(refused(other.refusal().unwrap_or_default())),
     };
     let source = source.canonicalize().map_err(|_| refused("That folder could not be opened."))?;
+    let restore_folder_lease = crate::restored_folders::hold_run_folders(&store, &[&source]).map_err(refused)?;
     let model = job.model.clone().or_else(|| job.teammate.model.clone()).filter(|m| !m.is_empty() && m != "account-default");
     let (model, effort) = if job.effort.is_some() {
         crate::run_effort::start_route(&crate::run_effort::catalog_as_read(), &runtime, model.as_deref(), job.effort.as_deref())
@@ -295,6 +296,7 @@ pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, cloc
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
     std::thread::Builder::new().name("native-cloud-turn".into()).spawn(move || {
+        let _restore_folder_lease = restore_folder_lease;
         #[cfg(any(test, feature = "test-hooks"))]
         let _counted = counted;
         let _clock = clock;
