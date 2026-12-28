@@ -1178,6 +1178,8 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     let (notes_of, notes) = (s.diff_notes.owner.clone(), std::mem::take(&mut s.diff_notes.waiting));
     let commands = terminal_panel::hold_carried(s);
     let editing = s.edit.editing.take();
+    // A Scout card waits on the words in the box, never on a button's.
+    let card = s.scout.pending_send_card_id.take();
     let off_the_queue = s.off_the_queue;
     s.draft.replace_text(words.clone());
     submit_composer(s, tx, false);
@@ -1193,6 +1195,7 @@ pub(super) fn send_beside_the_box(s: &mut State, tx: &mut Tx, words: String) -> 
     s.edit.editing = editing;
     s.off_the_queue = off_the_queue;
     s.compare.composer_mode = comparing;
+    s.scout.pending_send_card_id = card.filter(|_| !s.draft.text.is_empty());
     if went { return None; }
     if !s.draft.text.is_empty() || !s.attached.is_empty() {
         // The folder question's own Send would take the box as it stands now, which is another message.
