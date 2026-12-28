@@ -384,3 +384,22 @@ fn job253_switching_rooms_resets_the_audience_the_submit_button_promises() {
         "the submit control must not promise a private message to someone outside the new room");
     assert!(rt.find("room-ask-to").is_none());
 }
+
+#[test]
+fn job253_unreadable_room_list_does_not_mean_the_open_room_was_removed() {
+    let (dirs,store,_hook)=room_setup();
+    let mut rt=mounted(&store,&dirs.0);
+    let room=create(&mut rt,&store);
+    click(&mut rt,"room-composer");
+    rt.paste("Unsent review note"); settle(&mut rt);
+    std::fs::write(store.rooms_json_path().unwrap(), b"{").unwrap();
+    crate::room_screen::refresh(&mut rt.state);
+    pump(&mut rt,"the failed read landed",|s| !s.rooms.readable);
+    settle(&mut rt);
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Rooms),
+        "a failed read did not remove the room");
+    assert!(matches!(&rt.state.rooms.active,crate::room_screen::RoomView::Room(id) if id==&room));
+    assert!(has_in(&rt,"room-header",NAME));
+    assert!(words(&rt,room_store::UNREADABLE));
+    assert_eq!(rt.state.rooms.draft.text,"Unsent review note");
+}
