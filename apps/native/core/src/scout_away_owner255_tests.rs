@@ -230,14 +230,16 @@ fn f1906_an_unrelated_or_ambiguous_open_pr_never_authorizes_adoption() {
 #[test]
 fn f1901_an_old_default_file_or_disabled_workflow_is_not_a_running_away_look() {
     let dir = Temp::new();
-    let gh = Arc::new(Mutex::new(GhState {
-        on_default: Some((away_workflow(1), "// old away program".into())),
-        workflow_state: Some("disabled_manually".into()),
-        ..Default::default()
-    }));
+    let gh = Arc::new(Mutex::new(GhState::default()));
     let away = owner(&dir, gh.clone());
     assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
-    gh.lock().unwrap().workflow_state = Some("active".into());
+    // Metadata read after this installation admits its own setup can carry
+    // old files; they must not prove the saved PR arrived.
+    {
+        let mut st = gh.lock().unwrap();
+        st.on_default = Some((away_workflow(1), "// old away program".into()));
+        st.workflow_state = Some("active".into());
+    }
     assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }), "the old script is not this PR's contents");
     gh.lock().unwrap().on_default = Some((away_workflow(2), SCRIPT.into()));
     assert!(matches!(away.status(true), ScoutAwayStatus::Waiting { .. }), "the workflow itself must match too");

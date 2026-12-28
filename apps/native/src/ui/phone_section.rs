@@ -3950,10 +3950,13 @@ mod tests {
     #[test]
     fn switching_scout_away_off_cleans_remote_state_and_keeps_an_incomplete_cleanup_retryable() {
         let gh = Arc::new(ScoutGithubFake::default());
-        gh.merged.store(true, Ordering::Release);
         let (_root, store, relay, mut rt) = away_desk("away-off", gh.clone());
         enable_phone_for_scout(&mut rt);
         request_away(&mut rt, ScoutAwaySet::On);
+        // Exercise cleanup of this installation's admitted workflow, rather
+        // than taking over a workflow already on the remote default branch.
+        gh.merged.store(true, Ordering::Release);
+        probe_away_merge(&mut rt);
         assert!(matches!(rt.state.phone_anywhere_link.away_status, Some(ScoutAwayStatus::On { .. })));
         let away = rt.state.phone_anywhere_link.away.as_ref().unwrap().clone();
         assert!(away.for_phone().is_some());

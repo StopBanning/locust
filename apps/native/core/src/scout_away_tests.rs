@@ -555,11 +555,16 @@ fn a_new_away_look_clears_the_old_phone_off_message_only_after_success() {
         assert!(matches!(away.set(ScoutAwaySet::On), ScoutAwayStatus::Waiting { .. }));
         assert!(matches!(away.phone_gone(true), ScoutAwayStatus::Off { message: Some(ref m), .. }
             if m == "Your phones were turned off, so Scout stopped looking while your computer is off. Turn it on again here."));
-        if already_on_default {
-            let mut st = state.lock().unwrap();
-            st.on_main = Some((away_workflow(1), st.script.clone()));
-        }
+        // Start on the now-empty repository. The previously successful
+        // setup branch is reached by this installation's own admitted PR.
         let next = away.set(ScoutAwaySet::On);
+        let next = if already_on_default {
+            {
+                let mut st = state.lock().unwrap();
+                st.on_main = Some((away_workflow(1), st.script.clone()));
+            }
+            away.status(true)
+        } else { next };
         if already_on_default {
             assert!(matches!(next, ScoutAwayStatus::On { message: None, .. }));
         } else {
