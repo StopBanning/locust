@@ -36,7 +36,8 @@ fn window() -> (Dirs, Store, Runtime<State>) {
     window_in("ask")
 }
 
-fn window_in(mode: &str) -> (Dirs, Store, Runtime<State>) {
+#[inline(never)]
+fn window_state(mode: &str) -> (Dirs, Store, State) {
     let root = std::env::temp_dir().join(format!(
         "locust-drive-{}-{}",
         std::process::id(),
@@ -53,9 +54,23 @@ fn window_in(mode: &str) -> (Dirs, Store, Runtime<State>) {
     s.engine = Some(Kind::Native);
     s.data = Some(store.clone());
     apply_team(&mut s, vec![teammate(&root, mode)]);
+    (Dirs(root), store, s)
+}
+
+fn window_in(mode: &str) -> (Dirs, Store, Runtime<State>) {
+    let (dirs, store, s) = window_state(mode);
     let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    (Dirs(root), store, rt)
+    (dirs, store, rt)
+}
+
+#[inline(never)]
+fn boxed_version_window() -> (Dirs, Store, Box<Runtime<State>>) {
+    let (dirs, store, mut s) = window_state("ask");
+    s.browser.initialized = true;
+    let mut rt = Box::new(Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0)));
+    rt.frame(0.0);
+    (dirs, store, rt)
 }
 
 /// This headless fixture has no browser surface. Leave its process-wide browser bridge uninstalled.
@@ -5801,15 +5816,21 @@ fn two_turns() -> (Dirs, Store, Runtime<State>, native::hooks::Guard, String, St
 }
 
 fn two_turns_in((dirs, store, mut rt): (Dirs, Store, Runtime<State>)) -> (Dirs, Store, Runtime<State>, native::hooks::Guard, String, String) {
+    let (guard, first, second) = play_two_turns(&store, &mut rt);
+    (dirs, store, rt, guard, first, second)
+}
+
+#[inline(never)]
+fn play_two_turns(store: &Store, rt: &mut Runtime<State>) -> (native::hooks::Guard, String, String) {
     let guard = native::hooks::install(store.clone(), fake("m1-app-server.py", "success"));
-    type_and_send(&mut rt, "Synthetic prompt");
-    pump(&mut rt, "the first answer", answered);
-    let guard = scenario(&store, guard, "resume");
-    type_and_send(&mut rt, "Synthetic follow-up");
-    pump(&mut rt, "the second turn", |s| s.flight.is_none() && s.ledger.as_ref().is_some_and(|p| !p.loading && !p.snapshot.running && p.snapshot.turn_metas.len() == 2));
-    settle(&mut rt);
+    type_and_send(rt, "Synthetic prompt");
+    pump(rt, "the first answer", answered);
+    let guard = scenario(store, guard, "resume");
+    type_and_send(rt, "Synthetic follow-up");
+    pump(rt, "the second turn", |s| s.flight.is_none() && s.ledger.as_ref().is_some_and(|p| !p.loading && !p.snapshot.running && p.snapshot.turn_metas.len() == 2));
+    settle(rt);
     let ids: Vec<String> = rt.state.ledger.as_ref().unwrap().snapshot.turn_metas.iter().map(|m| m.mission_id.clone()).collect();
-    (dirs, store, rt, guard, ids[0].clone(), ids[1].clone())
+    (guard, ids[0].clone(), ids[1].clone())
 }
 
 fn edit_buttons(rt: &Runtime<State>, turns: &[&str]) -> usize {
@@ -5868,7 +5889,8 @@ fn editing_puts_the_words_in_the_box_under_a_line_that_says_what_sending_does_an
 
 #[test]
 fn sending_an_edit_starts_again_from_the_turn_before_says_so_above_it_and_both_versions_stay_reachable() {
-    let (_dirs, store, mut rt, g, first, second) = two_turns_in(window_without_browser_bridge("ask"));
+    let (_dirs, store, mut rt) = boxed_version_window();
+    let (g, first, second) = play_two_turns(&store, &mut rt);
     click(&mut rt, &format!("edit-message-{second}"));
     pump(&mut rt, "the records read", |s| !s.edit.offer_job.is_pending());
     let _g = scenario(&store, g, "rewind");
@@ -5908,6 +5930,15 @@ fn sending_an_edit_starts_again_from_the_turn_before_says_so_above_it_and_both_v
     let said = text_in(&rt, &format!("edit-note-{second}")).join(" ");
     assert!(said.contains("This message was edited later."), "{said}");
     assert!(rt.find(&format!("version-after-{second}")).is_some(), "and the way to the edited version");
+    // Job253: opening a fresh box parks the old pane. Its two recorded versions still exist.
+    let reopen = rt.state.ledger.as_ref().unwrap().conversation.conversation_id.clone().unwrap();
+    rt.update(|s, tx| { assert!(on_key(s, &KeyEvent::from(Key::Command('n')), tx)); });
+    pump(&mut rt, "parked thread to leave the visible version index", |s| s.ledger.is_none() && s.edit.versions.is_empty());
+    rt.update(move |s, tx| peer_thread::open_mission_by_id(s, reopen, tx));
+    pump(&mut rt, "the same recorded turn back on screen", |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == second));
+    rt.update(|s, tx| { poll(s, 0.0, tx); });
+    settle(&mut rt);
+    assert!(rt.find(&format!("version-after-{second}")).is_some(), "returning to the unchanged thread must not lose its edited-version link");
 }
 
 /// The folder as the set-aside reply left it: it made these files, recorded as that turn's own change.
@@ -8315,3 +8346,51 @@ mod job249_board_walk;
 
 #[path = "job250_people_walk_tests.rs"]
 mod job250_people_walk_tests;
+
+#[test]
+fn job253_return_while_a_reference_is_being_added_keeps_the_message() {
+    let (_dirs,store,mut rt)=window_without_browser_bridge("ask");
+    let _guard=native::hooks::install(store, fake("m1-app-server.py","success"));
+    pump(&mut rt,"chips bound to this composer",|s|!s.references_key.is_empty());
+    click(&mut rt,"folder-chip");
+    click(&mut rt,"folder-menu-reference");
+    click(&mut rt,"reference-github");
+    click(&mut rt,"reference-repository");
+    // Refused locally before a download; the real picker stays pending until
+    // its reply is consumed by poll. The frames below only drive real input.
+    rt.paste("invalid/fixture;not-a-repository");
+    rt.frame(0.016);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert!(rt.state.reference_work.busy);
+    type_and_send(&mut rt,"Read the reference I just chose");
+    assert!(rt.state.flight.is_none(),"Send admitted while the requested reference had no answer");
+    assert_eq!(rt.state.draft.text,"Read the reference I just chose");
+    assert_eq!(rt.state.composer_note.as_deref(),Some("Wait for the references to be ready. Your message is still in the box."));
+}
+
+// Job253: Home is not addressed to a teammate; @ names the open project.
+#[test]
+fn job253_home_file_picker_reads_its_open_folder_not_the_previous_teammates() {
+    let (dirs, store, mut rt) = window_without_browser_bridge("ask");
+    let _hook = native::hooks::install(store.clone(), None);
+    let project = dirs.0.join("home-project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("home-unique.md"), "made-up project note").unwrap();
+    std::fs::write(dirs.0.join("work").join("other-unique.md"), "made-up teammate note").unwrap();
+    rt.update(|s, _| {
+        s.home.folder_path = Some(project.to_string_lossy().into_owned());
+        sync_draft_key(s);
+    });
+    let home = if rt.find("sidebar-home-button").is_some() { "sidebar-home-button" } else { "rail-home-button" };
+    click(&mut rt, home);
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    click(&mut rt, "composer");
+    rt.paste("@unique");
+    rt.frame(0.016);
+    rt.update(|s,tx| { poll(s,0.0,tx); });
+    assert!(rt.state.files_root.is_some(), "Home must read the selected project's file list");
+    pump(&mut rt, "the file list for the query", |s| !s.project_files.is_empty());
+    assert!(rt.state.project_files.contains(&"home-unique.md".to_owned()), "Home list was {:?}", rt.state.project_files);
+    assert!(!rt.state.project_files.contains(&"other-unique.md".to_owned()), "the old teammate folder must not be offered");
+}

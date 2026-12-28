@@ -295,6 +295,15 @@ impl Host {
         self.clearing.insert(profile.clone());
         self.forgotten.push(profile);
     }
+    /// Retire only local pages in the comparison copies about to be
+    /// removed. Other local pages and ordinary browser tabs stay open.
+    pub fn close_pages_in_roots(&mut self, copies: &[PathBuf]) -> Vec<u64> {
+        let ids: Vec<_> = self.tabs.iter_mut().filter_map(|tab| {
+            tab.page.as_mut().is_some_and(|page| page.revoke_in_roots(copies)).then_some(tab.id)
+        }).collect();
+        for id in &ids { self.close(*id); }
+        ids
+    }
     pub fn close(&mut self, id: u64) {
         let index = self.tabs.iter().position(|t| t.id == id);
         self.tabs.retain(|t| t.id != id);
@@ -406,18 +415,38 @@ impl Host {
         self.tabs.iter().find(|t| t.id == id)?.page.as_ref()?.stamp(address)
     }
     pub fn navigate(&mut self, id: u64, raw: &str, person: bool) -> Result<(), String> {
+        let workspace = self.workspace.clone();
+        self.navigate_in(id, raw, person, workspace.as_deref())
+    }
+
+    /// Only the registered turn's tool road calls this, with the folder
+    /// fixed by its admission, not by tool arguments or the visible window.
+    #[cfg(any(unix,test))]
+    pub(crate) fn navigate_for_run(&mut self, id: u64, raw: &str, folder: &Path) -> Result<(), String> {
+        self.navigate_in(id, raw, false, Some(folder))
+    }
+
+    fn navigate_in(&mut self, id: u64, raw: &str, person: bool, workspace: Option<&Path>) -> Result<(), String> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
         let index = self.tabs.iter().position(|t| t.id == id).ok_or("That browser tab is no longer open.")?;
-        let resolved = resolve(raw, self.workspace.as_deref())?;
+        let resolved = resolve(raw, workspace)?;
         let page = if resolved.scheme() == "file" {
             Some(self.mount_page(
                 &resolved.to_file_path().map_err(|_| "Not an address.")?,
-                self.workspace.as_deref().ok_or("No conversation folder.")?,
+                workspace.ok_or("No conversation folder.")?,
             )?)
         } else { None };
-        let address = page.as_ref().map_or_else(|| resolved.to_string(), |page| page.address().to_owned());
+        let address = if let Some(page) = &page {
+            // The mount owns the path and origin; retain only the requested page's location within it.
+            let mut mounted = Url::parse(page.address()).map_err(|_| "Not an address.")?;
+            mounted.set_query(resolved.query());
+            mounted.set_fragment(resolved.fragment());
+            mounted.to_string()
+        } else {
+            resolved.to_string()
+        };
         let tab = &mut self.tabs[index];
         tab.page = page;
         tab.read.clear();

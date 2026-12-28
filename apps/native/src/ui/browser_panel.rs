@@ -477,6 +477,22 @@ fn conversation_runtime(s: &State) -> Option<String> {
 }
 
 /// BrowserPanel.tsx:49, 52–56: reflect the current page when the person is not editing.
+/// Same tab closing as the person's browser-tab button, but only
+/// exact local copy capabilities which must release their directory.
+pub(super) fn close_copy_pages(s: &mut State, roots: &[std::path::PathBuf]) {
+    let active_closed = {
+        let mut host = crate::invariants::lock(&s.browser.host);
+        let active = host.active;
+        let closed = host.close_pages_in_roots(roots);
+        active.is_some_and(|id| closed.contains(&id))
+    };
+    if active_closed {
+        s.browser.local_error = None;
+        s.browser.menu = false;
+        follow_address(s);
+    }
+}
+
 fn follow_address(s: &mut State) -> bool {
     if s.browser.editing_address || !shown(s) {
         return false;

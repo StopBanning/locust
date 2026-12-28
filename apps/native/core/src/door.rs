@@ -162,7 +162,32 @@ impl Request {
     }
 }
 
-pub(crate) fn read_head(stream: &mut TcpStream) -> Option<Request> {
+/// What a request comes in on: a TCP connection, or a Unix socket's (the buddy's private line).
+pub(crate) trait Wire: Read + Write {
+    fn wait_at_most(&self, time: Duration);
+    fn end_writing(&self);
+}
+
+impl Wire for TcpStream {
+    fn wait_at_most(&self, time: Duration) {
+        let _ = self.set_read_timeout(Some(time));
+    }
+    fn end_writing(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+#[cfg(unix)]
+impl Wire for std::os::unix::net::UnixStream {
+    fn wait_at_most(&self, time: Duration) {
+        let _ = self.set_read_timeout(Some(time));
+    }
+    fn end_writing(&self) {
+        let _ = self.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+pub(crate) fn read_head(stream: &mut impl Read) -> Option<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -190,7 +215,7 @@ pub(crate) fn read_head(stream: &mut TcpStream) -> Option<Request> {
     Some(Request { method, path, headers, rest: buffer[end + 4..].to_vec() })
 }
 
-pub(crate) fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) {
+pub(crate) fn respond(stream: &mut impl Write, status: &str, body: Option<&Value>) {
     let text = body.map(|b| b.to_string()).unwrap_or_default();
     let kind = if body.is_some() { "content-type: application/json\r\n" } else { "" };
     let _ = write!(stream, "HTTP/1.1 {status}\r\n{kind}content-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
@@ -200,10 +225,10 @@ pub(crate) fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>
 /// A refusal that leaves the rest of the request unread would make the close a reset, and a reset can throw away the
 /// refusal the client was about to read ("the connection ended" instead of "refused"). Like Node's server under
 /// Electron, read out what is still arriving, a bounded amount for a bounded time, then close.
-pub(crate) fn refuse(stream: &mut TcpStream, status: &str) {
+pub(crate) fn refuse(stream: &mut impl Wire, status: &str) {
     respond(stream, status, None);
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    stream.end_writing();
+    stream.wait_at_most(Duration::from_millis(500));
     let mut sink = [0u8; 16 * 1024];
     let mut left: usize = 1 << 20;
     while left > 0 {
@@ -231,7 +256,7 @@ pub(crate) fn body_length(request: &Request, limit: usize) -> Option<usize> {
 
 /// Reads the rest of a body of `length` bytes (`rest` is what came with the headers). None when the stream ends or
 /// errors first, or `started` is over 30 s old.
-pub(crate) fn read_body(stream: &mut TcpStream, rest: Vec<u8>, length: usize, started: Instant) -> Option<Vec<u8>> {
+pub(crate) fn read_body(stream: &mut impl Read, rest: Vec<u8>, length: usize, started: Instant) -> Option<Vec<u8>> {
     let mut body = rest;
     let mut chunk = [0u8; 8192];
     while body.len() < length {
@@ -810,18 +835,52 @@ fn call_live_tools(tools: &Tools<Engine>, name: &str, args: &Value) -> ToolResul
 /// remote-mcp.ts calls): what an app on this computer gets, with the same rules. The person's saved switches are read
 /// as each call comes, so a turn is Ask unless each teammate's own mode is on.
 pub fn tools_from_anywhere(store: Store) -> impl Fn(&str, &Value) -> crate::door_tools::ToolResult + Send + Sync + 'static {
-    let file = store.root().join(SETTINGS_FILE);
-    let settings = Arc::new(Mutex::new(Settings::default()));
-    let tools = Tools::new(Engine { store, settings: settings.clone(), voice: false });
-    move |name: &str, arguments: &Value| {
-        let saved = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .map(|v| Settings::parse(&v))
-            .unwrap_or_default();
-        *settings.lock().unwrap_or_else(|e| e.into_inner()) = saved;
-        call_live_tools(&tools, name, arguments)
+    let tools = AnywhereTools::new(store);
+    move |name: &str, arguments: &Value| tools.call_owned(name, arguments, &|| true)
+}
+
+struct AnywhereTools {
+    settings: Arc<Mutex<Settings>>,
+    file: PathBuf,
+    tools: Tools<Engine>,
+}
+
+impl AnywhereTools {
+    fn new(store: Store) -> Self {
+        let file = store.root().join(SETTINGS_FILE);
+        let settings = Arc::new(Mutex::new(Settings::default()));
+        let tools = Tools::new(Engine { store, settings: settings.clone(), voice: false });
+        Self { settings, file, tools }
     }
+
+    fn call_owned(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> ToolResult {
+        let saved = std::fs::read_to_string(&self.file)
+            .ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| Settings::parse(&v)).unwrap_or_default();
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+        if !keep_waiting() { return ToolResult::refused("Locust's connection closed. Nothing was started."); }
+        let answer = self.tools.call_cancellable(name, arguments, keep_waiting);
+        if name == "list_background_runs" && !answer.is_error {
+            listed_background(&self.tools.locust.store)
+        } else {
+            answer
+        }
+    }
+}
+
+impl crate::remote_mcp::McpTools for AnywhereTools {
+    fn call(&self, name: &str, arguments: &Value) -> Result<ToolResult, String> {
+        Ok(self.call_owned(name, arguments, &|| true))
+    }
+    fn call_cancellable(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> Result<ToolResult, String> {
+        Ok(self.call_owned(name, arguments, keep_waiting))
+    }
+}
+
+/// The relay's real tool owner passes its own connection lifetime into
+/// waiting reads. Local door and voice callers retain their old behavior.
+pub fn cancellable_tools_from_anywhere(store: Store) -> impl crate::remote_mcp::McpTools {
+    AnywhereTools::new(store)
 }
 
 /// The receiving routine owner checks an outside request with the same door rules again. Read the engine's
@@ -1465,12 +1524,27 @@ fn read_connection(path: &Path) -> Option<(String, String)> {
     fine.then(|| (address.to_owned(), token.to_owned()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static BRIDGE_BUDGET_FOR_TEST: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
 /// One tool call through the door, in the bridge's words when it does not come back.
 pub fn bridge_call(connection: &Path, name: &str, arguments: &Value) -> Value {
     let Some((url, token)) = read_connection(connection) else {
         return bridge_result(NOT_RUNNING, true);
     };
-    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(60)).build();
+    // Only the read of an actual cloud-session-shaped id has the longer
+    // budget: the local Check can spend up to 120s reading its transcript
+    // (claude_cloud.rs). No mutation or other tool gains a retry or budget.
+    let cloud_read = name == "read_reply"
+        && arguments["conversation_id"].as_str().and_then(|id| id.strip_prefix("cc_"))
+            .is_some_and(|id| (1..=32).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    let budget = Duration::from_secs(if cloud_read { 150 } else { 60 });
+    #[cfg(test)]
+    BRIDGE_BUDGET_FOR_TEST.with(|seen| seen.set(Some(budget)));
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(budget).build();
     let answer = agent
         .post(&url)
         .set("authorization", &format!("Bearer {token}"))

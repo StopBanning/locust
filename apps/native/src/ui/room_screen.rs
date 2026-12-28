@@ -776,6 +776,8 @@ pub(super) fn refresh(s: &mut State) {
 
 fn apply_snapshot(s: &mut State, snap: RoomsSnapshot) {
     s.rooms.readable = snap.readable;
+    // A refused read says nothing about whether a known room still exists.
+    if !snap.readable { return; }
     s.rooms.rooms = snap.rooms;
     s.rooms.transcripts = snap.transcripts;
     s.rooms.records = snap.records;

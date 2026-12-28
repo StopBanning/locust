@@ -33,6 +33,13 @@ impl SignInIo for Link {
 
 #[test]
 fn the_real_turn_service_and_provider_only_record_a_confirmed_sign_in() {
+    // Windows cloud admission is deliberately off, regardless of the
+    // environment. Prove the actual public-facing owner refuses; keep
+    // the provider/receipt fixture below unchanged for supported hosts.
+    if cfg!(windows) {
+        assert_eq!(crate::cloud_service::owner().err().as_deref(), Some(crate::cloud_service::OFF_REASON));
+        return;
+    }
     let name = "locust-hearth-x7q9";
     let repo = "acme/hearth";
     const PAGE: &str = "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A42233%2Fcallback";

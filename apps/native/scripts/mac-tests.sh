@@ -11,7 +11,8 @@
 # optimised before this): measured on GitHub's Mac, four such parts took 76 minutes in all, with at most 4 GB in the
 # compiler. MAC_TESTS_OPT=3 builds the window's tests as the release does.
 # The tests that listen to a live line (voice_hw::rtc) need the machine to keep up with real time, so they run by
-# themselves, one at a time, after the rest of their program.
+# themselves, one at a time, after the rest of their program. GitHub's own Mac wakes about 100 ms late (measured 27 Dec
+# 2026): what cannot be judged there is listed at the end as NOT JUDGED.
 # Every program runs even when one before it failed, so one run names every failure.
 set -euo pipefail
 
@@ -44,8 +45,14 @@ cargo test --workspace "${features[@]}" --doc || status=$?
 for program in "$kept"/out/*; do
   echo "mac-tests: running $(basename "$program")"
   python3 scripts/isolated-test-runner.py "$program" --skip voice_hw::rtc:: || status=$?
-  python3 scripts/isolated-test-runner.py "$program" voice_hw::rtc:: --test-threads 1 || status=$?
+  python3 scripts/isolated-test-runner.py "$program" voice_hw::rtc:: --test-threads 1 --nocapture > "$kept/voice" || status=$?
+  cat "$kept/voice"
+  grep '^NOT JUDGED' "$kept/voice" >> "$kept/not-judged" || true
 done
+if [ -s "$kept/not-judged" ]; then
+  echo "mac-tests: this Mac could not judge these; the gate on a Mac that keeps time does:"
+  cat "$kept/not-judged"
+fi
 if [ "$status" -ne 0 ]; then
   echo "mac-tests: FAILED (exit $status); the tests' names are under failures: above"
   exit "$status"

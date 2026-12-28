@@ -578,7 +578,8 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
     let mut column_opened = false;
     let refused_note = refused_by_mode(items, s).map(|(at, _)| at);
     // Thread.tsx:296, 584-589 `lastBusy`: only the newest busy note carries the press.
-    let busy_note = s.ledger.as_ref().and_then(|pane| pane.snapshot.busy_note.as_deref())
+    // BesideConversation.tsx does not supply the main thread's busy action.
+    let busy_note = middle.then_some(s.ledger.as_ref()).flatten().and_then(|pane| pane.snapshot.busy_note.as_deref())
         .and_then(|said| items.iter().rposition(|item| matches!(item, ledger::Item::Note { text, .. } if text == said)));
     // A stitched turn already places its divider at the point the handoff happened.
     let stitched_handoffs: std::collections::HashSet<&str> = items.iter().filter_map(|item| match item {
@@ -1848,7 +1849,7 @@ fn send_again_row(s: &State, words: String, tools_reported_when_done: bool, p: &
                     return;
                 }
                 // The same words again; what is in the box stays.
-                send_beside_the_box(s, tx, words.clone());
+                send_from_its_row(s, tx, words.clone());
             }),
     ).key("send-again")
 }
@@ -1884,7 +1885,7 @@ fn run_with_edits_row(why: &str, action: &'static str, prompt: String, refused: 
     let button = crate::rerun_note::press(&l, Some(&crate::look::icons::DIFF), action, false).key("run-with-edits-button")
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.composer_mode = Some("accept-edits".to_owned());
-            send_beside_the_box(s, tx, prompt.clone());
+            send_from_its_row(s, tx, prompt.clone());
         });
     let mut note = crate::rerun_note::ruled(&l, col().key("run-with-edits"))
         .child(row().w_full().gap(l.t.px("space-5")).center_y().child(crate::rerun_note::said(&l, why)).child(button));
@@ -2208,7 +2209,7 @@ fn failed_turn_rows(mut messages: El, items: &[ledger::Item], s: &State, p: &Pal
                     .key("run-again-button")
                     .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                         // The same words again, as Electron's startMission(liveRun.prompt); what is in the box stays.
-                        send_beside_the_box(s, tx, prompt.clone());
+                        send_from_its_row(s, tx, prompt.clone());
                     });
                 messages = messages.child(crate::rerun_note::view(&l, Some(tv::RUN_AGAIN_NOTHING_STARTED.to_owned()), press).key("run-again"));
             }
@@ -3110,6 +3111,23 @@ mod tests {
     }
 
     #[test]
+    fn job253_a_current_project_without_a_brief_cannot_own_the_old_note() {
+        let mut rt=job253_group_history_window();
+        rt.state.org.groups.iter_mut().find(|g|g.group_id=="grp_new").unwrap().instructions.clear();
+        rt.frame(0.0);
+        let (x,y)=rt.find("group-join-toggle-0").expect("the old brief is still drawn");
+        rt.pointer_down(x,y);rt.pointer_up(x,y);
+        rt.frame(0.05);rt.settle_all();rt.frame(0.05);
+        assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Old instructions fixture.")));
+        if let Some((x,y))=rt.find("group-join-edit-0") {
+            rt.pointer_down(x,y);rt.pointer_up(x,y);
+            rt.frame(0.05);
+        }
+        assert!(!rt.state.group_settings.open || rt.state.group_settings.group_id=="grp_old",
+            "a current project with no briefing still does not own the old note");
+    }
+
+    #[test]
     fn thread_renders_group_join_expandable_instructions_and_leaving_line() {
         let mut s = State::default();
         let gid = "grp_trading".to_owned();
@@ -3235,6 +3253,51 @@ mod tests {
         let active = thread_text(&four, &mut s);
         assert_eq!(active.matches("Ask before executing.").count(), 2, "both joins are open");
         assert_eq!(active.matches("edit in Project settings").count(), 1, "only the membership of now is edited there");
+    }
+
+    #[inline(never)]
+    fn job253_group_history_window() -> Box<rune::Runtime<State>> {
+        let mut s=composition_state(None,false);
+        let pane=s.ledger.as_mut().unwrap();
+        pane.snapshot.turn_metas[0].created_at="2026-09-16T10:00:00.000Z".into();
+        pane.snapshot.turn_metas.push(ledger::Metadata {mission_id:"m_next".into(),
+            created_at:"2026-09-16T12:00:00.000Z".into(),..Default::default()});
+        pane.snapshot.tip="m_next".into();
+        for (id,name,words) in [("grp_old","Old project","Old instructions fixture."),("grp_new","New project","New instructions fixture.")] {
+            s.org.groups.push(org::Group::new(id.into(),name.into(),
+                "2026-09-16T08:00:00.000Z".into(),words.into(),None));
+        }
+        s.org.left.insert("m_1".into(),vec![org::LeftMembership {
+            group_id:"grp_old".into(),name:"Old project".into(),instructions:"Old instructions fixture.".into(),
+            at:Some("2026-09-16T09:00:00.000Z".into()),until:"2026-09-16T11:00:00.000Z".into(),
+        }]);
+        s.org.members.insert("m_1".into(),org::GroupMembership {
+            group_id:"grp_new".into(),at:Some("2026-09-16T11:00:00.000Z".into()),
+        });
+        Box::new(rune::Runtime::new(s,|s,_|message_column(&[ledger::Item::User("First turn".into()),ledger::Item::User("Next turn".into())],"Codec",&Palette::new(true),s),
+            (800.0,1400.0),rune::Env::new(true,1.0)))
+    }
+
+    #[test]
+    fn job253_a_historical_project_note_does_not_open_the_new_projects_settings() {
+        let mut rt=job253_group_history_window();
+        rt.frame(0.0);
+        let click=|rt:&mut rune::Runtime<State>,key:&str| {
+            let (x,y)=rt.find(key).expect(key);
+            rt.pointer_down(x,y);rt.pointer_up(x,y);
+            rt.frame(0.05);rt.settle_all();rt.frame(0.05);
+        };
+        click(&mut rt,"group-join-toggle-0");
+        assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some("Old instructions fixture.")),
+            "the expanded note is the one about the old project");
+        // Electron's historical note has only a static instruction here.
+        // An actual shortcut is also fine if it opens THAT old project's
+        // settings, not whichever unrelated project currently owns us.
+        if rt.find("group-join-edit-0").is_some() {
+            click(&mut rt,"group-join-edit-0");
+        }
+        assert!(!rt.state.group_settings.open || rt.state.group_settings.group_id=="grp_old",
+            "the old project's note opened settings for {}",rt.state.group_settings.group_id);
     }
 }
 

@@ -758,3 +758,31 @@ fn a_link_opens_only_where_the_program_is_not_reading_the_mouse() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// The same, where the press has to move the open tab: the third tab is open, the first closes, and a press on the
+/// middle one opens the middle one. Gone by its number, it would stay on the third (F3208).
+#[test]
+fn a_press_moves_to_the_tab_it_was_on_after_one_before_it_closed() {
+    let mut dirs = vec![];
+    let mut rt = panel(1600.0, true, |s| {
+        for _ in 0..3 {
+            let (t, dir) = shell("sleep 30");
+            s.terminal.tabs.push(t.into());
+            dirs.push(dir);
+        }
+        s.terminal.active = 2;
+    });
+    let middle = rt.state.terminal.tabs[1].screen.clone();
+    let (x, y) = rt.find("terminal-tab-1").expect("the middle tab");
+    rt.state.terminal.tabs.remove(0);
+    rt.state.terminal.active = 1;
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let open = &rt.state.terminal.tabs[rt.state.terminal.active];
+    assert!(std::sync::Arc::ptr_eq(&open.screen, &middle), "the press opened the tab it was on");
+    rt.state.terminal.tabs.clear();
+    for dir in dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

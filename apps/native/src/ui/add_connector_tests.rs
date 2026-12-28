@@ -403,3 +403,22 @@ fn job247_connector_add_during_held_health_read_refreshes_once_and_undo_reaches_
     assert!(fresh.find("connector-older-name").is_some());
     assert!(fresh.find("connector-fixture-name").is_none());
 }
+
+/// Only opening the page looks for the agents. The reading of the connectors after an Add does not ask again (F3913).
+#[test]
+fn an_add_does_not_look_for_the_agents_again() {
+    let (_fake, mut rt) = drawn(&["claude"]);
+    click(&mut rt, "add-connector-start");
+    rt.update(|s, _| s.connectors.add.name = TextEdit::new("rea"));
+    rt.state.connectors.add.value = TextEdit::new("npx -y rea-agents@6.3.0 mcp");
+    click(&mut rt, "add-connector-add");
+    answered(&mut rt);
+    assert_eq!(label_of(&rt, "add-connector-result-claude").as_deref(), Some("Added"));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.connectors.add.installed_job.is_pending() {
+        assert!(std::time::Instant::now() < until, "a look for the agents never ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rt.update(|s, _| { poll(s); });
+    assert_eq!(rt.state.connectors.add.installed, Some(vec!["claude".to_owned()]), "the agents were looked for again");
+}

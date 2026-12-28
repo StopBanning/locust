@@ -356,6 +356,7 @@ fn apply_code_font(font: &str, tx: &mut Tx) {
 fn forget_forms(s: &mut State) {
     s.agent_accounts.forget_forms();
     own_agents_section::leave(s);
+    crate::own_models_card::leave(s);
     chat_apps_lifecycle::forget_forms(s);
     crate::your_account_section::reset_confirmations(s);
 }
@@ -1397,6 +1398,9 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
         return;
     }
     let before = s.settings_panel.landed.0;
+    if now.0 != Some(SettingsPageId::Models) {
+        crate::own_models_card::leave(s);
+    }
     if before == Some(SettingsPageId::Runtimes) && now.0 != before {
         s.agent_accounts.forget_forms();
         own_agents_section::leave(s);

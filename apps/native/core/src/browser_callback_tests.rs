@@ -313,3 +313,183 @@ fn a_closed_window_offers_no_tools_and_the_in_process_host_still_answers() {
         json!({"action":"list"}), &cancel).unwrap();
     assert_eq!(tabs[0]["id"], "tab_1");
 }
+
+#[test]
+fn a_held_approval_does_not_use_the_registered_calls_work_budget() {
+    // Each mode advances only the named clock while the person's actual
+    // approval card is pending, never a real five-minute sleep.
+    for mode in ["local", "split-engine", "split-window"] {
+        let root = std::env::temp_dir().join(format!("browser-approval-time-{}", crate::native::uuid_v4().unwrap()));
+        fs::create_dir_all(root.join("native")).unwrap();
+        let store = store(&root);
+        store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[]})).unwrap();
+        let host: Shared = Arc::new(Mutex::new(Host::default()));
+        host.lock().unwrap().add(Profile(None)).unwrap();
+        let engine_seconds = std::sync::atomic::AtomicU64::new(0);
+        let window_seconds = std::sync::atomic::AtomicU64::new(0);
+        let epoch = Instant::now();
+        let engine_now = || epoch + Duration::from_secs(engine_seconds.load(Ordering::Acquire));
+        let window_now = || epoch + Duration::from_secs(window_seconds.load(Ordering::Acquire));
+        let stop = AtomicBool::new(false);
+        let pulses = std::sync::atomic::AtomicUsize::new(0);
+        let channel = Channel::new();
+        std::thread::scope(|scope| {
+            let _cancel_on_panic = CancelOnPanic(&stop);
+            let (target, window) = if mode == "local" {
+                (Target::Here(host.clone(), Profile(None)), None)
+            } else {
+                let (caller, owner) = UnixStream::pair().unwrap();
+                let store_ref = &store;
+                let host_ref = &host;
+                let stopping = &stop;
+                let clock = &window_now;
+                let window = scope.spawn(move || serve_with_clock(Wire::new(owner), store_ref, host_ref, stopping, clock));
+                (Target::Window(Arc::new(Remote::register(Wire::new(caller), "m_long_ask", "tm_fixture", &root).unwrap())), Some(window))
+            };
+            let calling = target.clone();
+            let folder = &root;
+            let approvals = &channel;
+            let stopping = &stop;
+            let now = &engine_now;
+            let pulses = &pulses;
+            let task = scope.spawn(move || {
+                let clock = super::super::CallBudget::new(now);
+                super::super::call_registered_budget(&calling, "m_long_ask", "tm_fixture", folder, approvals,
+                    &json!({"name":"browser_open","arguments":{"tab_id":"tab_1","url":"https://example.invalid/"}}),
+                    &|| stopping.load(Ordering::Acquire), &clock, Some(&|| {
+                        pulses.fetch_add(1, Ordering::Release);
+                        Ok(())
+                    }))
+            });
+            let card = eventually(|| channel.waiting_for_mission("m_long_ask").into_iter().next());
+            assert_eq!(card.runtime, "browser");
+            assert!(card.always_key.is_none() && card.always_covers.is_none());
+            if mode == "split-window" { window_seconds.store(301, Ordering::Release); }
+            else {
+                engine_seconds.store(301, Ordering::Release);
+                eventually(|| {
+                    assert!(!task.is_finished(), "{mode}: the call ended while the approval was pending");
+                    (pulses.load(Ordering::Acquire) >= 2).then_some(())
+                });
+            }
+            assert!(pulses.load(Ordering::Acquire) >= 1, "{mode}: no initial approval progress");
+            let decision = channel.decide(Answer::Decision {
+                approval_id: card.approval_id, decision: Decision::ApproveOnce, reason: None,
+            });
+            let result = task.join().unwrap();
+            assert!(decision.is_ok(), "{mode}: the pending approval was lost");
+            assert_eq!(result.unwrap()["opened"], "https://example.invalid/", "{mode}");
+            let tabs = call(&target, "m_long_ask", "tm_fixture", &root, &channel, "browser_tabs",
+                json!({"action":"list"}), &stop).unwrap();
+            assert_eq!(tabs[0]["id"], "tab_1", "{mode}: the next call no longer works");
+            assert!(channel.waiting().is_empty());
+            drop(target);
+            if let Some(window) = window { window.join().unwrap(); }
+        });
+        let h = host.lock().unwrap();
+        assert_eq!(h.tabs[0].commands.iter().filter(|c| matches!(c, Command::Load(_))).count(), 1, "{mode}");
+        drop(h);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn the_helper_keeps_its_bounded_read_but_skips_only_the_approval_progress_frame() {
+    let (caller, mut owner) = UnixStream::pair().unwrap();
+    let check = caller.try_clone().unwrap();
+    let present = json!({"content":[{"type":"text","text":"done"}]});
+    let sent = present.clone();
+    let worker = std::thread::spawn(move || {
+        writeln!(owner, "{}", json!({"approvalPending":true})).unwrap();
+        writeln!(owner, "{}", sent).unwrap();
+    });
+    assert_eq!(super::super::read_helper_reply(caller).unwrap(), present);
+    assert_eq!(check.read_timeout().unwrap(), Some(Duration::from_secs(305)));
+    worker.join().unwrap();
+    let (caller, owner) = UnixStream::pair().unwrap();
+    drop(owner);
+    assert!(super::super::read_helper_reply(caller).is_err());
+}
+
+#[test]
+fn an_expired_ordinary_browser_call_is_still_refused_before_a_command() {
+    let host: Shared = Arc::new(Mutex::new(Host::default()));
+    host.lock().unwrap().add(Profile(None)).unwrap();
+    let target = Target::Here(host.clone(), Profile(None));
+    let channel = Channel::new();
+    let epoch = Instant::now();
+    let elapsed = std::cell::Cell::new(0);
+    let now = || epoch + Duration::from_secs(elapsed.get());
+    let budget = super::super::CallBudget::new(&now);
+    elapsed.set(301);
+    let result = super::super::call_registered_budget(&target, "m_fixture", "tm_fixture", Path::new("/tmp"), &channel,
+        &json!({"name":"browser_tabs","arguments":{"action":"new"}}), &|| false, &budget,
+        Some(&|| panic!("an ordinary call cannot emit approval progress")));
+    assert!(result.is_err());
+    assert_eq!(host.lock().unwrap().tabs.len(), 1);
+    assert!(channel.waiting().is_empty());
+}
+
+#[test]
+fn the_registered_helper_only_emits_progress_for_the_new_envelope() {
+    const NAME: &str = "browser_tools::callback::tests::the_registered_helper_only_emits_progress_for_the_new_envelope";
+    if std::env::var_os(SIDE).as_deref() != Some(std::ffi::OsStr::new("helper-progress")) {
+        let root = std::env::temp_dir().join(format!("browser-progress-{}", crate::native::uuid_v4().unwrap()));
+        fs::create_dir_all(root.join("native")).unwrap();
+        let out = child(NAME, "helper-progress", &root).output().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+    let _hooks = crate::native::hooks::install(store(&root), None);
+    let host: Shared = Arc::new(Mutex::new(Host::default()));
+    host.lock().unwrap().add(Profile(None)).unwrap();
+    super::super::install(host.clone());
+    let channel = Channel::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut command = Process::new("unused");
+    let _registration = super::super::Registration::prepare(
+        &mut command, "claude", "m_progress", "tm_fixture", &root, channel.clone(), stop.clone(),
+    ).unwrap().unwrap();
+    let cfg = super::super::config("m_progress").unwrap();
+    let socket = cfg["args"][1].as_str().unwrap();
+    for (modern, url) in [(true, "https://example.invalid/"), (false, "https://another.invalid/")] {
+        let mut stream = UnixStream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let params = json!({"name":"browser_open","arguments":{"tab_id":"tab_1","url":url}});
+        let request = if modern { json!({"browserBridge":1,"request":params}) } else { params };
+        writeln!(stream, "{}", request).unwrap();
+        if modern {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"approvalPending":true}));
+        }
+        let pending = eventually(|| channel.waiting_for_mission("m_progress").into_iter().next());
+        assert!(pending.always_key.is_none());
+        channel.decide(Answer::Decision {
+            approval_id: pending.approval_id, decision: Decision::ApproveOnce, reason: None,
+        }).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let result: Value = serde_json::from_str(&line).unwrap();
+        // Legacy gets a real final result as its first frame, no progress
+        // frame that an older helper could mistake for the tool answer.
+        assert!(result["content"].is_array());
+        assert_ne!(result["isError"], true);
+    }
+    // Closing the modern helper while its exact card is pending must revoke
+    // the question. No second attempt and no page command for that call.
+    let mut stream = UnixStream::connect(socket).unwrap();
+    writeln!(stream, "{}", json!({"browserBridge":1,"request":{
+        "name":"browser_open","arguments":{"tab_id":"tab_1","url":"https://third.invalid/"}
+    }})).unwrap();
+    let pending = eventually(|| channel.waiting_for_mission("m_progress").into_iter().next());
+    drop(stream);
+    eventually(|| channel.waiting().is_empty().then_some(()));
+    assert!(channel.decide(Answer::Decision {
+        approval_id: pending.approval_id, decision: Decision::ApproveOnce, reason: None,
+    }).is_err());
+    let host = host.lock().unwrap();
+    assert_eq!(host.tabs[0].commands.iter().filter(|cmd| matches!(cmd, Command::Load(_))).count(), 2);
+}

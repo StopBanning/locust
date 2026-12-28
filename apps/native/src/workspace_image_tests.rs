@@ -155,3 +155,20 @@ fn job251_the_decoded_drive_url_reads_only_the_checked_picture_under_the_chosen_
     let request=locust_core::reply_pictures::local_image_path(url.as_str()).unwrap();
     assert_eq!(reply_picture(&request,&root,|_|false),Err("Outside the workspace."));
 }
+
+/// The conversation's own folder can be the link: it is inside a known folder by name, and leads out of all of them.
+#[cfg(unix)]
+#[test]
+fn a_conversation_whose_folder_is_a_link_out_of_every_known_folder_draws_nothing_from_there() {
+    let f = folders();
+    let known = f.root.join("known");
+    std::fs::create_dir_all(&known).unwrap();
+    std::os::unix::fs::symlink(&f.folder, known.join("away")).unwrap();
+    let roots = std::slice::from_ref(&known);
+    assert_eq!(workspace_image("chart.png", &known.join("away"), roots), Err("Outside the workspace."));
+    // A link to another place inside the known folder is still a folder a conversation may work in.
+    std::fs::create_dir_all(known.join("project")).unwrap();
+    std::fs::write(known.join("project/chart.png"), "its own").unwrap();
+    std::os::unix::fs::symlink(known.join("project"), known.join("alias")).unwrap();
+    assert_eq!(workspace_image("chart.png", &known.join("alias"), roots), Ok(known.join("project/chart.png")));
+}

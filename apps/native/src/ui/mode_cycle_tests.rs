@@ -45,3 +45,23 @@ fn a_mode_command_sets_the_mode_a_turn_runs_in() {
     run_slash_command(&mut s, &plan);
     assert_eq!(s.composer_mode.as_deref(), Some("plan"));
 }
+
+/// A Claude teammate's conversation that last ran on Cursor goes on with Cursor: Shift+Tab moves over the modes of the
+/// agent the chip names, and never lands on Approve each, which Cursor cannot do (F4103).
+#[test]
+fn shift_tab_moves_over_the_modes_of_the_agent_the_chip_names() {
+    let mut s = with("claude", false);
+    let header = s.teammates[0].clone();
+    let mut snapshot = ledger::Snapshot::default();
+    snapshot.turn_metas = vec![ledger::Metadata { mission_id: "mission_0".into(), runtime: "cursor".into(), ..Default::default() }];
+    snapshot.tip = "mission_0".into();
+    let conversation = || Conversation { conversation_id: Some("mission_0".into()), turns: Vec::new() };
+    s.conversations.insert("tm_wren".into(), conversation());
+    s.ledger = Some(LedgerPane {
+        cold_tip: None, header, conversation: conversation(), items: Vec::new(), dir: std::path::PathBuf::new(), worker: None, snapshot,
+        due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    });
+    assert_eq!(crate::thread_view::route_on_the_chip(&s, &composer_target(&s).unwrap()).0, "cursor");
+    let modes = cycle(&mut s, 4);
+    assert!(!modes.iter().any(|mode| mode == "approve-each"), "{modes:?}");
+}

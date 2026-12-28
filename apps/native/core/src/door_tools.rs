@@ -929,8 +929,18 @@ impl<L: Locust> Tools<L> {
         Ok(matches.into_iter().next().map(|(t, _)| t).expect("one match"))
     }
 
+    /// A caller owns the lifetime of its read; this entry has the same
+    /// tool path as the ordinary door.
+    pub fn call_cancellable(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> ToolResult {
+        self.call_inner(name, arguments, keep_waiting)
+    }
+
     /// One tool call. Never panics on what an app sends; an unknown tool is said plainly.
     pub fn call(&self, name: &str, arguments: &Value) -> ToolResult {
+        self.call_inner(name, arguments, &|| true)
+    }
+
+    fn call_inner(&self, name: &str, arguments: &Value, keep_waiting: &dyn Fn() -> bool) -> ToolResult {
         let empty = json!({});
         let args = if arguments.is_object() { arguments } else { &empty };
         if let Some(voice) = &self.voice {
@@ -1123,7 +1133,7 @@ impl<L: Locust> Tools<L> {
                     ToolResult::refused("Locust could not stop it from here. The person can stop it in Locust.")
                 }
             }
-            "send_message" | "read_reply" => self.send_or_read(name, args),
+            "send_message" | "read_reply" => self.send_or_read(name, args, keep_waiting),
             "answer_question" => self.answer_question(args),
             _ => ToolResult::refused("That tool is not offered by Locust."),
         }
@@ -1788,7 +1798,7 @@ impl<L: Locust> Tools<L> {
             .unwrap_or_else(|| crate::native::nobody(turn.runtime.clone(), turn.model.clone())))
     }
 
-    fn send_or_read(&self, name: &str, args: &Value) -> ToolResult {
+    fn send_or_read(&self, name: &str, args: &Value, keep_waiting: &dyn Fn() -> bool) -> ToolResult {
         let Some(id) = text_arg(&args["conversation_id"], 200) else {
             return ToolResult::refused("Give a conversation id returned by start_conversation.");
         };
@@ -1807,7 +1817,7 @@ impl<L: Locust> Tools<L> {
                 starting.insert(id.to_owned());
             }
         }
-        let result = self.send_or_read_claimed(id, sending, args);
+        let result = self.send_or_read_claimed(id, sending, args, keep_waiting);
         if sending {
             let missed = crate::invariants::lock(&self.starting).release(id);
             let behind = std::mem::take(&mut *crate::invariants::lock(&self.drain_after));
@@ -2043,7 +2053,7 @@ impl<L: Locust> Tools<L> {
         }
     }
 
-    fn send_or_read_claimed(&self, id: &str, sending: bool, args: &Value) -> ToolResult {
+    fn send_or_read_claimed(&self, id: &str, sending: bool, args: &Value, keep_waiting: &dyn Fn() -> bool) -> ToolResult {
         if is_cloud(id) {
             return self.cloud_send_or_read(id, sending, args);
         }
@@ -2055,9 +2065,12 @@ impl<L: Locust> Tools<L> {
         if !sending && let Some(wait) = args["wait_seconds"].as_f64().filter(|w| w.is_finite()) {
             let looking = turn.mission_id.clone();
             let mut left = (wait.floor().max(0.0) as u64).min(WAIT_LIMIT_S) * 2;
-            while left > 0 && self.locust.live(&looking) && !self.locust.waiting(&looking) {
+            while left > 0 && keep_waiting() && self.locust.live(&looking) && !self.locust.waiting(&looking) {
                 self.locust.pause(500);
                 left -= 1;
+            }
+            if !keep_waiting() {
+                return ToolResult::refused("Locust stopped waiting because the connection closed. The turn was not stopped.");
             }
             match self.lookup(id) {
                 Some(t) => turn = t,

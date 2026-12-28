@@ -275,7 +275,8 @@ fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
 const REFUSED_SEND_CASE_PROGRAM: &str = "Electron main c29efbfd1, a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts";
 const REFUSED_FILES: &[&str] = &["notes.md"];
 
-fn refusal_fixture() -> Runtime<State> {
+#[inline(never)]
+fn refusal_fixture_state() -> State {
     let mut s = State::default();
     ledger_transcript_scene(&mut s);
     seed_picture_agents(&mut s);
@@ -284,7 +285,18 @@ fn refusal_fixture() -> Runtime<State> {
     pages::show(&mut s, pages::Page::Conversation);
     sync_draft_key(&mut s);
     assert_eq!(conversation_draft_key(&s).as_deref(), Some(ORIGINAL), "{REFUSED_SEND_CASE_PROGRAM}");
-    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    s
+}
+
+fn refusal_fixture() -> Runtime<State> {
+    let mut rt = Runtime::new(refusal_fixture_state(), view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+#[inline(never)]
+fn boxed_refusal_fixture() -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::new(refusal_fixture_state(), view, (1215.0, 800.0), Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
 }
@@ -2422,4 +2434,122 @@ fn job250_history_walks_real_attempted_messages_and_editing_leaves_the_walk() {
     assert_eq!(rt.state.draft.text,edited,"the real Up must move the caret, not discard a recalled edit");
     assert!(rt.elements().iter().any(|e|!e.exiting && e.key.as_deref()==Some("composer") && e.focused));
     assert!(seen.try_recv().is_err(),"walking or editing history never dispatches a message");
+}
+
+// Job253: a note on a diff is itself a message (Composer.tsx:1239).
+#[test]
+fn job253_a_notes_only_message_is_sent_by_the_real_button() {
+    let mut rt = boxed_refusal_fixture();
+    rt.state.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "Keep this note".into()
+    }];
+    rt.state.selected_ready = true;
+    rt.state.route_can_run = true;
+    rt.state.draft.clear();
+    let (sent, seen) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    rt.state.test_send = Some(Arc::new(move |_, prompt| {
+        sent.send(prompt).unwrap();
+        held.lock().unwrap().recv_timeout(HOLD).unwrap();
+        Err(REFUSAL.into())
+    }));
+    rt.frame(0.05);
+    assert!(rt.find("diff-notes-tile").is_some());
+    assert!(can_send(&rt.state));
+    press(&mut rt, "send");
+    assert!(rt.state.flight.is_some(), "the enabled Send must actually start the notes-only packet");
+    assert!(seen.recv_timeout(ARRIVES).unwrap().contains("Keep this note"));
+    release.send(()).unwrap();
+}
+
+// A note-only follow-up is neither an accidental Stop nor a blank queued row.
+// It must leave the actual box only after the queue accepts the full note.
+#[test]
+fn job254_notes_only_follow_up_waits_on_its_starting_row() {
+    let TwoStarts { mut rt, first, second, landed, fresh: _ } = two_new_conversations_starting();
+    let _folder = with_a_queue_file(&mut rt);
+    let key = composer_wiring::queue_key_now(&rt.state).unwrap();
+    rt.state.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "A note for the next turn".into()
+    }];
+    rt.state.draft.clear();
+    rt.frame(0.05);
+    assert!(can_queue(&rt.state));
+    press(&mut rt, "send");
+    let row = composer_wiring::queue_front(&rt.state).expect("the notes-only packet is queued");
+    assert_eq!(row.key, key);
+    assert!(row.text.contains("A note for the next turn"));
+    assert!(rt.state.diff_notes.waiting.is_empty(), "the saved row, not the next draft, owns those notes");
+    assert!(rt.state.stop_when_named.is_none(), "queueing notes never presses Stop");
+    answer(&mut rt, &second, &landed, started("second-start"));
+    answer(&mut rt, &first, &landed, started("first-start"));
+}
+
+// Job253: the complete unsent packet, not just its typed words, comes back from a definite refusal.
+#[test]
+fn job253_refused_send_keeps_the_point_and_diff_note() {
+    let mut rt = boxed_refusal_fixture();
+    let point = locust_core::browser_point::read_browser_point(&serde_json::json!({
+        "selector": "button#save", "html": "<button id=\"save\">Save</button>", "htmlLength": 31,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600},
+        "styles": {}
+    }), "http://127.0.0.1:9786/").expect("made-up picker answer").point;
+    rt.update(move |s, _| page_points_ui::take_answer(s, locust_core::browser_point::PointAnswer::Picked { point, png: None }));
+    rt.frame(0.05);
+    press(&mut rt, "point-1/note");
+    rt.paste("Explain this button");
+    rt.frame(0.05);
+    assert_eq!(rt.state.page_points.notes["point-1"].text, "Explain this button", "the actual point editor holds the typed note");
+    rt.state.diff_notes.waiting = vec![locust_core::diff_notes::DiffNote {
+        key: "src/example.rs:1".into(), path: "src/example.rs".into(), line: Some(1),
+        kind: '+', code: "fn example() {}".into(), text: "Keep this note".into()
+    }];
+    rt.state.draft.replace_text(WORDS);
+    rt.state.selected_ready = true;
+    rt.state.route_can_run = true;
+    let (sent, seen) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    rt.state.test_send = Some(Arc::new(move |_, prompt| {
+        sent.send(prompt).unwrap();
+        held.lock().unwrap().recv_timeout(HOLD).unwrap();
+        Err(REFUSAL.into())
+    }));
+    let (land, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
+    rt.frame(0.05);
+    press(&mut rt, "send");
+    let prompt = seen.recv_timeout(ARRIVES).unwrap();
+    assert!(prompt.contains("Explain this button") && prompt.contains("Keep this note"), "{prompt}");
+    release.send(()).unwrap();
+    landed.recv_timeout(ARRIVES).unwrap();
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.frame(0.05);
+    assert_eq!(rt.state.draft.text, WORDS);
+    assert_eq!(
+        (rt.state.page_points.notes.get("point-1").map(|p| p.text.as_str()), rt.state.diff_notes.waiting.first().map(|n|n.text.as_str())),
+        (Some("Explain this button"), Some("Keep this note")),
+        "a definite refusal must return the whole message, including the page point and diff note");
+}
+
+/// A button's own message goes beside the box: a Scout card that waits on the box's words is not answered by it, and
+/// still waits for them.
+#[test]
+fn a_buttons_own_message_does_not_take_the_scout_card_that_waits_on_the_box() {
+    let mut rt = refusal_fixture();
+    rt.state.test_send = Some(Arc::new(|_, _| Err("The fixture starts nothing.".into())));
+    rt.update(|s, tx| {
+        s.selected_ready = true;
+        s.route_can_run = true;
+        s.scout.pending_send_card_id = Some("ask-fixture".into());
+        s.draft.replace_text(WORDS);
+        crate::composer_wiring::send_beside_the_box(s, tx, "Option 1".into());
+        assert!(s.flight.is_some(), "the button's message went");
+        assert!(s.scout.in_flight_comment_card.is_none(), "not as the card's answer");
+        assert_eq!(s.scout.pending_send_card_id.as_deref(), Some("ask-fixture"), "the card still waits on the box");
+        assert_eq!(s.draft.text, WORDS);
+    });
 }

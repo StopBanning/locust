@@ -235,6 +235,7 @@ pub(super) fn poll(s: &mut State) -> bool {
 /// The other version of each turn on screen an edit touched, worked out from the recent list when it or the thread moves.
 fn refresh_versions(s: &mut State) -> bool {
     let Some(pane) = s.ledger.as_ref() else {
+        s.edit.versions_key = None;
         return !std::mem::take(&mut s.edit.versions).is_empty();
     };
     let key = (

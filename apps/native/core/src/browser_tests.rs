@@ -111,6 +111,25 @@ fn workspace_paths_and_symlinks_cannot_escape() {
     }
 }
 #[test]
+fn navigation_loads_the_requested_local_page_section() {
+    let t = Temp::new();
+    fs::write(t.0.join("index.html"), "<h1 id='part'>Section</h1>").unwrap();
+    let mut h = Host { places: Some(Default::default()), workspace: Some(t.0.clone()), ..Default::default() };
+    let id = h.add(Profile(None)).unwrap();
+    for person in [true, false] {
+        h.navigate(id, "./index.html?q=one%20two#part", person).unwrap();
+        let Some(Command::Load(address)) = h.tabs[0].commands.pop_front() else { panic!("no load") };
+        let url = url::Url::parse(&address).unwrap();
+        assert_eq!(url.scheme(), "locust-page");
+        assert_eq!(url.query(), Some("q=one%20two"));
+        assert_eq!(url.fragment(), Some("part"));
+        assert!(h.load_matches(id, &address));
+        let mount = h.preview_mount(id).unwrap();
+        assert_eq!(h.read_preview(id, mount, &address).status, 200);
+    }
+}
+
+#[test]
 fn tabs_close_select_and_keep_page_on_refusal() {
     let mut h = Host::default();
     let a = h.add(Profile(None)).unwrap();
@@ -982,4 +1001,46 @@ fn what_is_inside_a_button_asks_as_the_button_does() {
     let (said, _) = on_a_page(page, json!({"action": "click", "ref": "@e1"}));
     assert_eq!((&said["meta"]["tag"], &said["meta"]["submit"], &said["meta"]["name"]), (&json!("button"), &json!(true), &json!("Continue")));
     assert!(crate::browser::actions::gate("click", &said["meta"], "", "https://a.example/", &Default::default()).is_some());
+}
+
+#[test]
+fn a_running_teammates_local_page_uses_its_own_folder_with_another_project_shown() {
+    let t = Temp::new();
+    let run = t.0.join("running-project");
+    let shown = t.0.join("shown-project");
+    fs::create_dir(&run).unwrap();
+    fs::create_dir(&shown).unwrap();
+    fs::write(run.join("index.html"), b"the running project").unwrap();
+    fs::write(shown.join("index.html"), b"the shown project").unwrap();
+    let host = host();
+    let profile = Profile(Some("codec".into()));
+    let id = {
+        let mut h = crate::invariants::lock(&host);
+        h.workspace = Some(shown.clone());
+        h.add(profile.clone()).unwrap()
+    };
+    let result = execute_for_run(&host, &profile, "codec", "browser_open",
+        &json!({"url":"index.html","tab_id":format!("tab_{id}")}), Some(&run),
+        &|_, _| panic!("the already authorized local project needs no web approval"), &|| false).unwrap();
+    assert_eq!(url::Url::parse(result["opened"].as_str().unwrap()).unwrap().to_file_path().unwrap()
+        .canonicalize().unwrap(), run.join("index.html").canonicalize().unwrap());
+    let mut h = crate::invariants::lock(&host);
+    let Some(Command::Load(mount)) = h.tabs[0].commands.pop_front() else { panic!("missing local mount") };
+    assert_eq!(h.read_preview(id, &mount, &mount).body, b"the running project");
+    assert!(h.preview_belongs_to(id, &mount, &run));
+    assert!(!h.preview_belongs_to(id, &mount, &shown));
+    assert_eq!(h.workspace.as_deref(), Some(shown.as_path()));
+    let other = crate::child_paths::ordinary(&shown.join("index.html").canonicalize().unwrap()).unwrap();
+    let other = url::Url::from_file_path(other).unwrap().to_string();
+    drop(h);
+    assert!(execute_for_run(&host, &profile, "codec", "browser_open",
+        &json!({"url":other,"tab_id":format!("tab_{id}")}), Some(&run),
+        &|_, _| panic!("a different local project cannot ask its way into the mount"), &|| false).is_err());
+    let mut h = crate::invariants::lock(&host);
+    assert!(h.tabs[0].commands.is_empty());
+    assert_eq!(h.read_preview(id, &mount, &mount).body, b"the running project");
+    h.navigate(id, "index.html", true).unwrap();
+    let Some(Command::Load(person_mount)) = h.tabs[0].commands.pop_front() else { panic!("missing chooser mount") };
+    assert_eq!(h.read_preview(id, &person_mount, &person_mount).body, b"the shown project");
+    assert!(!h.preview_belongs_to(id, &person_mount, &run));
 }
