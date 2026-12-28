@@ -1640,3 +1640,53 @@ fn a_turns_record_tells_the_chat_what_it_goes_on_from_and_how_it_ended() {
     assert!(!is_mission_live(&cut_short), "a crash ended it");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An alert that waited to be merged says nothing of a card answered meanwhile, on the phone as in chat.
+#[test]
+fn the_phone_is_not_buzzed_for_a_card_already_answered() {
+    use crate::phone_alert_owner::{AlertInputs, Recipient};
+    use crate::phone_alerts::{AskKind, MERGE_MS};
+    let root = guard_temp_dir("answered-alert");
+    std::fs::create_dir_all(&root).unwrap();
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let inputs = Arc::new(AlertInputs::new(root.clone()));
+    let receipt = Recipient::acquire(&root).unwrap();
+    assert!(inputs.read_phone(receipt.token(), true).is_empty());
+    let open = Arc::new(Mutex::new(Vec::new()));
+    let alerts = chat_alerts_owned(
+        Vec::new(),
+        {
+            let open = open.clone();
+            Arc::new(move || open.lock().unwrap().clone())
+        },
+        Arc::new(|| true),
+        {
+            let clock = clock.clone();
+            Arc::new(move || clock.now_ms())
+        },
+        clock.clone(),
+        inputs.clone(),
+    );
+    let raise = |id: &str| {
+        open.lock().unwrap().push(sample_card(id, "mission_1", "Run the tests", "2026-01-01T00:00:01Z"));
+        alerts.approval(Some("Wren"), AskKind::Approval, Some(id));
+    };
+    raise("ap_1");
+    assert_eq!(inputs.read_phone(receipt.token(), true).len(), 1, "one that waits for the person buzzes");
+    // So soon after that one, these wait to be said together.
+    raise("ap_2");
+    raise("ap_3");
+    open.lock().unwrap().retain(|card| card.approval_id == "ap_3");
+    clock.advance_ms(MERGE_MS as u64);
+    let told = inputs.read_phone(receipt.token(), true);
+    assert_eq!(told.len(), 1);
+    assert!(!told[0].body.contains("more thing"), "the answered one is not counted: {told:?}");
+    raise("ap_4");
+    raise("ap_5");
+    open.lock().unwrap().clear();
+    clock.advance_ms(MERGE_MS as u64);
+    assert!(inputs.read_phone(receipt.token(), true).is_empty(), "nothing is left to say");
+    alerts.dispose();
+    drop(receipt);
+    let _ = std::fs::remove_dir_all(root);
+}

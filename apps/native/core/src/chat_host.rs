@@ -549,12 +549,19 @@ fn chat_alerts_owned(
     let quiet=inputs.clone();
     let night=inputs.clone();
     PhoneAlerts::new(PhoneAlertsOptions {
-        send: Arc::new(move |merged: &PhoneAlert, parts: &[PhoneAlert]| {
-            if phone.queue(merged) && OWNER_EPOCH.get().is_some() {
+        send: Arc::new(move |_: &PhoneAlert, parts: &[PhoneAlert]| {
+            // An alert may have waited to be merged: a card answered meanwhile buzzes nobody.
+            let open = waiting();
+            let still: Vec<PhoneAlert> = parts
+                .iter()
+                .filter(|part| part.approval_id.as_deref().is_none_or(|id| open.iter().any(|card| card.approval_id == id)))
+                .cloned()
+                .collect();
+            if !still.is_empty() && phone.queue(&crate::phone_alerts::merged_alert(&still)) && OWNER_EPOCH.get().is_some() {
                 CHANGES.fetch_add(1, Ordering::Relaxed);
                 crate::engine_api::changed();
             }
-            if let Some(said) = chat_alert_of(parts, &waiting()) {
+            if let Some(said) = chat_alert_of(&still, &open) {
                 for link in &links {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         link.alert(said.clone());
