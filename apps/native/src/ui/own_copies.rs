@@ -100,8 +100,12 @@ fn poll_list(s: &mut State) -> bool {
     if s.home.folder_path.as_deref() != Some(read.folder.as_str()) { return false; }
     match answer.list {
         Ok(list) => {
+            // A question about a copy's changes can have landed while git was listing: it stays under its row.
+            let mut answers = s.settings_panel.own_copies.take()
+                .filter(|old| old.folder == read.folder).map(|old| old.answers).unwrap_or_default();
+            answers.retain(|id, _| list.iter().any(|tree| tree.teammate_id == *id));
             s.settings_panel.own_copies = Some(OwnCopies {
-                reason: answer.reason, list, folder: read.folder, ..Default::default()
+                reason: answer.reason, list, answers, folder: read.folder, ..Default::default()
             });
             true
         }

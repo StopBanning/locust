@@ -325,6 +325,25 @@ fn job216_a_list_read_before_remove_cannot_revive_the_removed_copy() {
     assert!(rt.find(&format!("own-copy-{CODEC}")).is_none());
 }
 
+// Remove found uncommitted work and asked about it, then the list asked for before that landed.
+#[test]
+fn a_question_about_a_copys_changes_outlives_the_list_that_lands_after_it() {
+    let mut f = Fixture::new();
+    let gate = HeldCopyList::new();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    open_settings(&mut rt);
+    gate.started();
+    rt.update(|s, _| {
+        s.settings_panel.own_copies.as_mut().unwrap().answers.insert(CODEC.into(), Answer {
+            message: "It has changes.".into(), changes: Some(vec!["draft.txt".into()]),
+        });
+    });
+    gate.release();
+    gate.finish(&mut rt);
+    let answers = &rt.state.settings_panel.own_copies.as_ref().unwrap().answers;
+    assert_eq!(answers.get(CODEC).map(|answer| answer.message.as_str()), Some("It has changes."));
+}
+
 // The explicit Settings refresh is not lost even if a previous Remove has
 // not answered yet; its list can only be obtained after that mutation lands.
 #[test]
