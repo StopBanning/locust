@@ -185,7 +185,7 @@ fn read_copy(path: &Path) -> io::Result<(Vec<u8>,fs::Metadata,fs::Metadata)> {
     let after=file.metadata()?;
     Ok((out,before,after))
 }
-fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> io::Result<()> {
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>, unseen: &mut Vec<String>) -> io::Result<()> {
     if depth > 32 {
         return Err(io::Error::other(
             "This folder is nested more than 32 folders deep, too deep to keep a copy of before each turn.",
@@ -196,13 +196,9 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> io::Res
         let kind = entry.file_type()?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if kind.is_dir() {
-            if !name.starts_with('.')
-                && !matches!(
-                    name.as_str(),
-                    "node_modules" | "__pycache__" | "venv" | "site-packages"
-                )
-            {
-                walk(root, &entry.path(), depth + 1, out)?
+            if !not_walked(&name) {
+                walk(root, &entry.path(), depth + 1, out, unseen)?;
+                continue;
             }
         } else if kind.is_file()
             && !name.starts_with("~$")
@@ -218,11 +214,13 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> io::Res
                     .map_err(io::Error::other)?
                     .to_string_lossy()
                     .into_owned(),
-            )
+            );
+            if out.len() > MAX_FILES {
+                return Err(io::Error::other(TOO_MANY_FILES));
+            }
+            continue;
         }
-        if out.len() > MAX_FILES {
-            return Err(io::Error::other(TOO_MANY_FILES));
-        }
+        unseen.push(entry.path().strip_prefix(root).map_err(io::Error::other)?.to_string_lossy().into_owned());
     }
     Ok(())
 }
@@ -230,9 +228,20 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> io::Res
 pub struct Snapshot {
     pub files: Files,
     pub not_kept: Vec<String>,
+    /// What is in the folder and not in `files`: what git ignores, a repository inside this one, a link, a folder the
+    /// listing does not go into. A folder stands for everything in it. Without this a file that only came into the
+    /// listing during the turn looked like one the turn had made, and Undo deleted it.
+    unseen: std::collections::BTreeSet<String>,
+    /// The permissions of a file that has others than most.
+    modes: BTreeMap<String, u32>,
     // A direct public capture has no Turn hold or final record. Keep its
     // shared lease alive for as long as the returned snapshots are used.
     _lease: Option<Arc<crate::shared_write::Locked>>,
+}
+impl Snapshot {
+    fn had_unseen(&self, path: &str) -> bool {
+        Path::new(path).ancestors().filter_map(Path::to_str).any(|at| !at.is_empty() && self.unseen.contains(at))
+    }
 }
 pub fn take(store:&Store,workspace:&Path)->io::Result<Snapshot>{
     let dir=base(store,workspace)?;
@@ -305,6 +314,7 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
         ));
     }
     let mut listed = vec![];
+    let mut unseen = vec![];
     // A private bare index lists every file the project's ignore rules allow, even tracked ignored files,
     // exactly as Electron's checkpoint store does. No project filters are executed.
     if git_here {
@@ -312,25 +322,15 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
         let git_arg=crate::child_paths::text(&git_dir)?;
         let work_arg=crate::child_paths::text(workspace)?;
         stat_cache::ensure_listing(store,workspace,&git_dir)?;
-        let output = stat_cache::git(
-            workspace,
-            &[
-                &format!("--git-dir={git_arg}"),
-                &format!("--work-tree={work_arg}"),
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "-z",
-            ],
-        )
-        .map_err(io::Error::other)?;
-        listed.extend(
-            output
-                .split('\0')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-        );
-    } else if let Err(e) = walk(workspace, workspace, 0, &mut listed) {
+        let list = |which: &[&str]| -> io::Result<Vec<String>> {
+            let (git_dir, work_tree) = (format!("--git-dir={git_arg}"), format!("--work-tree={work_arg}"));
+            let args = [&[git_dir.as_str(), work_tree.as_str(), "ls-files", "--others", "--exclude-standard", "-z"], which].concat();
+            let output = stat_cache::git(workspace, &args).map_err(io::Error::other)?;
+            Ok(output.split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect())
+        };
+        listed = list(&[])?;
+        unseen = list(&["--ignored", "--directory"])?;
+    } else if let Err(e) = walk(workspace, workspace, 0, &mut listed, &mut unseen) {
         let why = e.to_string();
         return Err(if why.contains("too many to keep") { too_big(&dir, why, now) } else { e });
     }
@@ -340,11 +340,15 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
     // Check the entire budget before reading or writing any blobs (checkpoints.ts).
     let mut kept = Vec::new();
     let mut not_kept = vec![];
+    let mut modes = BTreeMap::new();
     let mut total = 0u64;
     for p in listed {
         let full = match safe(workspace, &p) {
             Ok(p) => p,
-            Err(_) => continue,
+            Err(_) => {
+                unseen.push(p);
+                continue;
+            }
         };
         // One unreadable path must not kill the whole snapshot (Electron skips with lstat/read catch).
         let info = match fs::symlink_metadata(&full) {
@@ -359,6 +363,7 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
             }
         };
         if !info.is_file() {
+            unseen.push(p);
             continue;
         }
         if info.len() > MAX_FILE {
@@ -368,6 +373,14 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
         total += info.len();
         if total > MAX_BYTES {
             return Err(too_big(&dir, TOO_MANY_BYTES.into(), now));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = info.permissions().mode() & 0o7777;
+            if mode != 0o644 {
+                modes.insert(p.clone(), mode);
+            }
         }
         kept.push(p);
     }
@@ -400,7 +413,8 @@ fn take_copy(store: &Store, workspace: &Path, git_here: bool, now: std::time::In
         files.insert(p,hash);
     }
     cache.persist(store,&dir);
-    Ok(Snapshot { files, not_kept, _lease:None })
+    let unseen = unseen.into_iter().map(|p| p.trim_end_matches('/').to_owned()).collect();
+    Ok(Snapshot { files, not_kept, unseen, modes, _lease:None })
 }
 pub struct Turn {
     workspace: PathBuf,
@@ -408,6 +422,27 @@ pub struct Turn {
     shared: Arc<AtomicBool>,
     hold: Option<retention::CaptureHold>,
 }
+/// Whether what a turn changes in one of these folders shows in the other's copies: they are the same, or one is inside
+/// the other and its copies go in there. A teammate's own copy under `.locust` and a repository of its own do not.
+fn one_sees_the_other(a: &Path, b: &Path) -> bool {
+    let (outer, within) = match (a.strip_prefix(b), b.strip_prefix(a)) {
+        (Ok(within), _) => (b, within),
+        (_, Ok(within)) => (a, within),
+        _ => return false,
+    };
+    let git = stat_cache::git_here(outer);
+    let mut at = outer.to_owned();
+    within.components().all(|part| {
+        at.push(part);
+        let name = part.as_os_str().to_string_lossy();
+        name != ".locust" && if git { !at.join(".git").exists() } else { !not_walked(&name) }
+    })
+}
+/// A folder a listing without git does not go into.
+fn not_walked(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "node_modules" | "__pycache__" | "venv" | "site-packages")
+}
+
 impl Turn {
     pub fn begin(store: &Store, workspace: &Path) -> Self {
         Self::begin_with(store, workspace, take_held)
@@ -424,14 +459,13 @@ impl Turn {
             .unwrap_or_else(|_| workspace.into());
         let shared = Arc::new(AtomicBool::new(false));
         if let Ok(mut active) = ACTIVE.get_or_init(Mutex::default).lock() {
-            let entries = active.entry(workspace.clone()).or_default();
-            if !entries.is_empty() {
+            for (_, entries) in active.iter().filter(|(folder, entries)| !entries.is_empty() && one_sees_the_other(folder, &workspace)) {
                 shared.store(true, Ordering::SeqCst);
                 for e in entries.iter() {
                     e.store(true, Ordering::SeqCst)
                 }
             }
-            entries.push(shared.clone())
+            active.entry(workspace.clone()).or_default().push(shared.clone())
         } else {
             shared.store(true, Ordering::SeqCst)
         }
@@ -521,10 +555,15 @@ impl Turn {
         hold.after(store,&after)?;
         let edited = before.files != after.files;
         let mut not = before.not_kept.clone();
-        not.extend(after.not_kept);
+        not.extend(after.not_kept.iter().cloned());
         not.sort();
         not.dedup();
-        let value = json!({"workspace":self.workspace,"before":before.files,"after":after.files,"notKept":not,"shared":self.shared.load(Ordering::SeqCst),"holdId":hold.token()});
+        // Only in one of the two listings, and in the folder all along: the turn neither made nor removed them.
+        let unseen: Vec<&String> = after.files.keys().filter(|p| !before.files.contains_key(*p) && before.had_unseen(p))
+            .chain(before.files.iter().filter(|(p, was)| !after.files.contains_key(*p) && still_there(&self.workspace, p, was, &after)).map(|(p, _)| p))
+            .collect();
+        let modes: BTreeMap<_, _> = before.modes.iter().filter(|(p, _)| !after.files.contains_key(*p)).collect();
+        let value = json!({"workspace":self.workspace,"before":before.files,"after":after.files,"notKept":not,"unseen":unseen,"modes":modes,"shared":self.shared.load(Ordering::SeqCst),"holdId":hold.token()});
         #[cfg(test)] retention::pause_at("before-record");
         retention::durable_save(
             store,
@@ -545,6 +584,11 @@ impl Drop for Turn {
     fn drop(&mut self) {
         self.leave_active();
     }
+}
+/// A file that left the listing and not the folder. One found under a new spelling of its name is not that.
+fn still_there(workspace: &Path, path: &str, was: &str, after: &Snapshot) -> bool {
+    safe(workspace, path).and_then(|full| bytes(&full)).is_ok_and(|now| hash(&now) == was)
+        && !after.files.keys().any(|p| p.to_lowercase() == path.to_lowercase())
 }
 fn valid_id(id: &str) -> io::Result<&str> {
     if id.is_empty()
@@ -940,9 +984,9 @@ pub fn changed(v: &Value) -> Vec<String> {
         .chain(after.keys())
         .filter(|p| {
             before.get(*p) != after.get(*p)
-                && !v["notKept"]
+                && !["notKept", "unseen"].iter().any(|key| v[key]
                     .as_array()
-                    .is_some_and(|a| a.iter().any(|n| n.as_str() == Some(p.as_str())))
+                    .is_some_and(|a| a.iter().any(|n| n.as_str() == Some(p.as_str()))))
         })
         .cloned()
         .collect();
@@ -981,7 +1025,8 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
         .get_or_init(Mutex::default)
         .lock()
         .map_err(|_| io::Error::other("Undo unavailable"))?
-        .contains_key(workspace)
+        .keys()
+        .any(|busy| one_sees_the_other(busy, workspace))
     {
         return Err(io::Error::other("A turn is still running in this folder."));
     }
@@ -1026,7 +1071,9 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
     retention::claim(store,&dir,id)?;
     let mut restored = vec![];
     let mut left = vec![];
-    for p in changed(&value) {
+    let paths = changed(&value);
+    let respelled = respelled(workspace, &paths, &before, &after);
+    for p in paths {
         #[cfg(windows)]
         if pending.is_some(){
             if let Some(why)=journal.outcome(&p)?{
@@ -1038,7 +1085,15 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
                 continue;
             }
         }
+        #[cfg(not(windows))]
+        if respelled.values().any(|old| *old == p) {
+            continue; // with its new spelling
+        }
         let result = (|| -> io::Result<()> {
+            #[cfg(windows)]
+            if respelled.iter().any(|(new, old)| *new == p || *old == p) {
+                return Err(io::Error::other("only the capitals in its name changed"));
+            }
             #[cfg(not(windows))]
             {
             let full = safe(workspace, &p)?;
@@ -1056,8 +1111,12 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
                 }));
             }
             }
+            #[cfg(not(windows))]
+            let old_spelling = respelled.get(&p);
+            #[cfg(windows)]
+            let old_spelling: Option<&String> = None;
             let content = before
-                .get(&p)
+                .get(old_spelling.unwrap_or(&p))
                 .map(|was| {
                     #[cfg(windows)]
                     let content=undo_windows::blob(store,&dir,was)?;
@@ -1080,13 +1139,20 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
                 })?;
             }
             #[cfg(not(windows))]
-            restore(workspace, &p, after.get(&p), content.as_deref())?;
+            {
+                restore(workspace, &p, after.get(&p), content.as_deref(), value["modes"][&p].as_u64())?;
+                if let Some(old) = old_spelling {
+                    respell(workspace, &p, old)?;
+                }
+            }
             Ok(())
         })();
         match result {
             Ok(()) => {
                 #[cfg(windows)]
                 journal.finish(&p,None)?;
+                #[cfg(not(windows))]
+                restored.extend(respelled.get(&p).cloned());
                 restored.push(p);
                 #[cfg(all(windows,test))]
                 retention::pause_at("job250-undo-file-written");
@@ -1124,6 +1190,46 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
     Ok(raw)
 }
 
+/// The new spelling of each name that a turn wrote in other capitals only, with the old one, on a drive that takes the two
+/// for one name. As two changes, the old name is "changed since" and the new one a file the turn made: Undo deleted it.
+fn respelled(workspace: &Path, paths: &[String], before: &Files, after: &Files) -> BTreeMap<String, String> {
+    let gone: BTreeMap<String, &String> = paths.iter().filter(|p| before.contains_key(*p) && !after.contains_key(*p)).map(|p| (p.to_lowercase(), p)).collect();
+    if gone.is_empty() {
+        return BTreeMap::new();
+    }
+    let one_file = |a: &str, b: &str| {
+        let (Ok(a), Ok(b)) = (fs::symlink_metadata(workspace.join(a)), fs::symlink_metadata(workspace.join(b))) else { return false };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (a.dev(), a.ino()) == (b.dev(), b.ino())
+        }
+        #[cfg(not(unix))]
+        {
+            a.len() == b.len()
+        }
+    };
+    paths
+        .iter()
+        .filter(|p| !before.contains_key(*p))
+        .filter_map(|new| gone.get(&new.to_lowercase()).filter(|old| one_file(new, old)).map(|old| (new.clone(), (*old).clone())))
+        .collect()
+}
+/// Gives the first part of the name that differs its old capitals: the file, or the folder it is in.
+#[cfg(not(windows))]
+fn respell(workspace: &Path, new: &str, old: &str) -> io::Result<()> {
+    let (mut from, mut to) = (workspace.to_owned(), workspace.to_owned());
+    for (n, o) in Path::new(new).components().zip(Path::new(old).components()) {
+        from.push(n);
+        to.push(o);
+        if n != o {
+            fs::rename(&from, &to)?;
+            from.clone_from(&to);
+        }
+    }
+    Ok(())
+}
+
 /// What putting back the files some turns changed would do (Electron 0.502 `reverseChanges`, 0.512 all or none): the
 /// files that can go back exactly as they were before the first of those turns, and each that cannot, with why.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1146,6 +1252,8 @@ struct PutBackStep {
     target: Option<Vec<u8>>,
     /// The bytes it has now, to write back if a later file in the set cannot be written.
     now: Option<Vec<u8>>,
+    /// The permissions a file that is gone comes back with.
+    mode: Option<u64>,
 }
 
 fn read_utf8_up_to(bytes: &[u8], max: usize) -> Option<String> {
@@ -1193,6 +1301,7 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
     let mut chains: BTreeMap<String, Vec<(String, Option<String>, Option<String>)>> = BTreeMap::new();
     let mut plan = PutBackPlan::default();
     let mut undone = Vec::new();
+    let mut modes = BTreeMap::new();
     for id in turns {
         if valid_id(id).is_err() {
             plan.cannot.push((id.clone(), "it is not a reply of this folder".into()));
@@ -1203,10 +1312,9 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
             Err(why)=>{plan.cannot.push((format!("a reply ({id})"),why.to_string()));continue;}
         };
         if let Some(receipt)=state.receipt{
-            // A Windows partial Undo is a real receipt but is not a
+            // A partial Undo is a real receipt but is not a
             // proof that all of this turn's changes are back. Never let
             // an all-or-none put-back skip the remaining files as done.
-            #[cfg(windows)]
             if let Some(left)=receipt["leftAlone"].as_array().filter(|rows|!rows.is_empty()){
                 plan.cannot.extend(left.iter().map(|row|(
                     row["path"].as_str().unwrap_or(id).to_owned(),
@@ -1214,8 +1322,6 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
                 )));
                 continue;
             }
-            #[cfg(not(windows))]
-            let _=receipt;
             undone.push(id);continue;
         }
         if state.claimed{plan.cannot.push((format!("a reply ({id})"),retention::CLAIMED.into()));continue;}
@@ -1234,6 +1340,7 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
         let before: Files = serde_json::from_value(value["before"].clone()).unwrap_or_default();
         let after: Files = serde_json::from_value(value["after"].clone()).unwrap_or_default();
         for p in paths {
+            modes.insert(p.clone(), value["modes"][&p].as_u64());
             chains.entry(p.clone()).or_default().push((id.clone(), before.get(&p).cloned(), after.get(&p).cloned()));
         }
     }
@@ -1270,7 +1377,7 @@ fn plan_put_back_unleased(store:&Store,workspace:&Path,dir:&Path,turns:&[String]
             let target=oldest.as_ref().map(|h|undo_windows::blob(store,dir,h)).transpose()?;
             #[cfg(not(windows))]
             let target = oldest.as_ref().map(|h| blob(&dir, h)).transpose()?;
-            Ok(Some(PutBackStep { path: path.clone(), expected: current, target_hash: oldest.clone(), target, now }))
+            Ok(Some(PutBackStep { path: path.clone(), expected: current, target_hash: oldest.clone(), target, now, mode: modes.get(&path).copied().flatten() }))
         })();
         match checked {
             Ok(Some(step)) => plan.steps.push(step),
@@ -1315,7 +1422,7 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
     #[cfg(not(windows))]
     let workspace = canonical.as_path();
     let _lock = UNDO.lock().map_err(|_| io::Error::other("Undo unavailable"))?;
-    if ACTIVE.get_or_init(Mutex::default).lock().map_err(|_| io::Error::other("Undo unavailable"))?.contains_key(workspace) {
+    if ACTIVE.get_or_init(Mutex::default).lock().map_err(|_| io::Error::other("Undo unavailable"))?.keys().any(|busy| one_sees_the_other(busy, workspace)) {
         return Err(io::Error::other("A turn is still running in this folder."));
     }
     let dir=base(store,workspace)?;
@@ -1349,7 +1456,7 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
                 step.target_hash.as_deref().ok_or_else(||io::Error::other(retention::CLAIMED))?)
         }).and_then(|()|journal.clear_pending(&step.path).map_err(|_|io::Error::other(crate::store_windows::WorkspaceUndoUncertain)));
         #[cfg(not(windows))]
-        let result=restore(workspace, &step.path, step.expected.as_ref(), step.target.as_deref());
+        let result=restore(workspace, &step.path, step.expected.as_ref(), step.target.as_deref(), step.mode);
         if let Err(error)=result {
             #[cfg(windows)]
             if error.get_ref().is_some_and(|source|source.is::<crate::store_windows::WorkspaceUndoUncertain>()) || journal.pending()?.is_some(){
@@ -1367,7 +1474,7 @@ pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -
                     if answer.is_err(){restored=false;break;}
                 }
                 #[cfg(not(windows))]
-                {restored&=restore(workspace,&undo.path,undo.target_hash.as_ref(),undo.now.as_deref()).is_ok();}
+                {restored&=restore(workspace,&undo.path,undo.target_hash.as_ref(),undo.now.as_deref(), None).is_ok();}
             }
             // The failed step may itself have an uncertain result. Only
             // a full proof of unchanged original bytes releases claims.
@@ -1447,6 +1554,173 @@ mod tests {
         fs::write(ws.join("notes"), b"one\r\nTWO\r\n").unwrap();
         fs::remove_file(ws.join("gone")).unwrap();
         fs::write(ws.join("made"), b"new\n").unwrap();
+    }
+    fn is_git(w: &Path) {
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(w).status().unwrap().success());
+    }
+    fn undo_turn(s: &Store, w: &Path, id: &str, work: impl FnOnce()) -> Value {
+        let turn = Turn::begin(s, w);
+        assert!(turn.before.is_ok(), "{:?}", turn.before);
+        work();
+        turn.finish(s, id).unwrap();
+        undo(s, w, id).unwrap()
+    }
+    /// Files that were in the folder all along and only came into the listing: Undo has no copy of them, and leaves them.
+    #[test]
+    fn undo_never_deletes_what_git_did_not_list_before_the_turn() {
+        let (_t, s, w) = setup();
+        is_git(&w);
+        fs::write(w.join(".gitignore"), "private.env\ndata/\n").unwrap();
+        fs::write(w.join("private.env"), "key").unwrap();
+        fs::create_dir_all(w.join("data/deep")).unwrap();
+        fs::write(w.join("data/deep/rows.csv"), "1,2").unwrap();
+        fs::create_dir_all(w.join("app/src")).unwrap();
+        is_git(&w.join("app"));
+        fs::write(w.join("app/src/main.rs"), "fn main() {}").unwrap();
+        let receipt = undo_turn(&s, &w, "run_unignored", || {
+            fs::write(w.join(".gitignore"), "").unwrap();
+            fs::remove_dir_all(w.join("app/.git")).unwrap();
+            fs::write(w.join("made"), "new").unwrap();
+        });
+        assert_eq!(receipt["restored"], json!([".gitignore", "made"]), "{receipt}");
+        for (kept, words) in [("private.env", "key"), ("data/deep/rows.csv", "1,2"), ("app/src/main.rs", "fn main() {}")] {
+            assert_eq!(fs::read_to_string(w.join(kept)).unwrap(), words);
+        }
+        assert!(!w.join("made").exists());
+    }
+    #[test]
+    fn undo_never_deletes_what_the_plain_listing_leaves_out_when_the_turn_makes_a_repository() {
+        let (_t, s, w) = setup();
+        fs::create_dir_all(w.join(".config")).unwrap();
+        fs::write(w.join(".config/mine.toml"), "a = 1").unwrap();
+        fs::create_dir_all(w.join("node_modules/pkg")).unwrap();
+        fs::write(w.join("node_modules/pkg/index.js"), "1").unwrap();
+        undo_turn(&s, &w, "run_init", || is_git(&w));
+        assert_eq!(fs::read_to_string(w.join(".config/mine.toml")).unwrap(), "a = 1");
+        assert_eq!(fs::read_to_string(w.join("node_modules/pkg/index.js")).unwrap(), "1");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_a_turn_replaced_with_a_file_is_not_taken_away_by_undo() {
+        let (_t, s, w) = setup();
+        std::os::unix::fs::symlink("notes", w.join("linked.md")).unwrap();
+        undo_turn(&s, &w, "run_link", || {
+            fs::remove_file(w.join("linked.md")).unwrap();
+            fs::write(w.join("linked.md"), "written through").unwrap();
+        });
+        assert_eq!(fs::read_to_string(w.join("linked.md")).unwrap(), "written through");
+    }
+    /// A file the turn told git to ignore is still in the folder: not deleted, so nothing about it is undone.
+    #[test]
+    fn a_file_the_turn_only_hid_from_git_is_not_called_deleted() {
+        let (_t, s, w) = setup();
+        is_git(&w);
+        fs::write(w.join("local.cfg"), "mine").unwrap();
+        let turn = Turn::begin(&s, &w);
+        fs::write(w.join(".gitignore"), "local.cfg\n").unwrap();
+        let (_, seen) = turn.finish_reporting_changes(&s, "run_hid").unwrap();
+        assert_eq!(seen, Some(vec![".gitignore".to_owned()]));
+    }
+    #[test]
+    fn undo_gives_a_name_its_old_capitals_and_keeps_the_file() {
+        let (_t, s, w) = setup();
+        fs::write(w.join("README.md"), "words").unwrap();
+        fs::create_dir(w.join("Docs")).unwrap();
+        fs::write(w.join("Docs/one.md"), "one").unwrap();
+        fs::write(w.join("Docs/two.md"), "two").unwrap();
+        let receipt = undo_turn(&s, &w, "run_capitals", || {
+            fs::rename(w.join("README.md"), w.join("readme.md")).unwrap();
+            fs::rename(w.join("Docs"), w.join("docs")).unwrap();
+            fs::write(w.join("docs/two.md"), "two, changed").unwrap();
+        });
+        let names = |dir: &Path| {
+            let mut names: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        #[cfg(not(windows))]
+        {
+            assert_eq!(receipt["leftAlone"], json!([]), "{receipt}");
+            assert!(names(&w).contains(&"README.md".to_owned()) && names(&w).contains(&"Docs".to_owned()), "{:?}", names(&w));
+            assert_eq!(fs::read_to_string(w.join("Docs/two.md")).unwrap(), "two");
+        }
+        let _ = (&receipt, &names);
+        assert_eq!(fs::read_to_string(w.join("README.md")).or_else(|_| fs::read_to_string(w.join("readme.md"))).unwrap(), "words");
+        assert_eq!(fs::read_to_string(w.join("Docs/one.md")).or_else(|_| fs::read_to_string(w.join("docs/one.md"))).unwrap(), "one");
+    }
+    #[test]
+    fn a_turn_in_a_folder_inside_this_one_is_a_turn_in_this_one() {
+        let (_t, s, w) = setup();
+        let inner = w.join("packages/app");
+        fs::create_dir_all(&inner).unwrap();
+        let (outer_turn, inner_turn) = (Turn::begin(&s, &w), Turn::begin(&s, &inner));
+        assert!(outer_turn.is_shared() && inner_turn.is_shared());
+        fs::write(inner.join("theirs"), "theirs").unwrap();
+        outer_turn.finish(&s, "run_outer").unwrap();
+        assert!(undo(&s, &w, "run_outer").is_err());
+        inner_turn.finish(&s, "run_inner").unwrap();
+        // One that still runs in there holds an Undo out here back.
+        undo_turn(&s, &w, "run_alone", || fs::write(w.join("a"), "a").unwrap());
+        let turn = Turn::begin(&s, &w);
+        fs::write(w.join("b"), "b").unwrap();
+        turn.finish(&s, "run_before").unwrap();
+        let running = Turn::begin(&s, &inner);
+        assert!(undo(&s, &w, "run_before").unwrap_err().to_string().contains("still running"));
+        drop(running);
+        undo(&s, &w, "run_before").unwrap();
+    }
+    #[test]
+    fn a_teammates_own_copy_and_a_repository_inside_this_one_are_folders_of_their_own() {
+        let (_t, s, w) = setup();
+        is_git(&w);
+        for inside in [".locust/worktrees/tm_a", "vendor/lib"] {
+            fs::create_dir_all(w.join(inside)).unwrap();
+        }
+        is_git(&w.join("vendor/lib"));
+        for inside in [".locust/worktrees/tm_a", "vendor/lib"] {
+            let (outer, inner) = (Turn::begin(&s, &w), Turn::begin(&s, &w.join(inside)));
+            assert!(!outer.is_shared() && !inner.is_shared(), "{inside}");
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_deleted_file_comes_back_with_the_permissions_it_had() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, s, w) = setup();
+        for (name, mode) in [("run.sh", 0o755), ("private.key", 0o600), ("plain", 0o644)] {
+            fs::write(w.join(name), name).unwrap();
+            fs::set_permissions(w.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        undo_turn(&s, &w, "run_deleted", || for name in ["run.sh", "private.key", "plain"] { fs::remove_file(w.join(name)).unwrap() });
+        for (name, mode) in [("run.sh", 0o755), ("private.key", 0o600), ("plain", 0o644)] {
+            assert_eq!(fs::metadata(w.join(name)).unwrap().permissions().mode() & 0o777, mode, "{name}");
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_that_could_not_write_leaves_nothing_of_its_own_in_the_folder() {
+        let (_t, s, w) = setup();
+        let turn = Turn::begin(&s, &w);
+        fs::write(w.join("notes"), "changed").unwrap();
+        turn.finish(&s, "run_full").unwrap();
+        FAIL_ONE_RESTORE.set(true);
+        let receipt = undo(&s, &w, "run_full").unwrap();
+        assert!(receipt["leftAlone"].to_string().contains("disk is full"), "{receipt}");
+        assert_eq!(fs::read_to_string(w.join("notes")).unwrap(), "changed");
+        assert!(!fs::read_dir(&w).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".locust-undo")));
+    }
+    /// A file an earlier Undo had to leave holds the whole put-back, and is named.
+    #[test]
+    fn an_edit_does_not_say_all_is_back_when_an_undo_left_a_file() {
+        let (_t, s, w) = setup();
+        let turn = Turn::begin(&s, &w);
+        fs::write(w.join("a"), "a").unwrap();
+        fs::write(w.join("b"), "b").unwrap();
+        turn.finish(&s, "run_partly").unwrap();
+        fs::write(w.join("b"), "b, and the person's").unwrap();
+        undo(&s, &w, "run_partly").unwrap();
+        let plan = plan_put_back(&s, &w, &["run_partly".to_owned()]).unwrap();
+        assert_eq!(plan.cannot.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["b"]);
     }
     /// An Undo that was started for a turn whose record is gone is not "nothing to undo".
     #[test]
@@ -1755,6 +2029,9 @@ mod tests {
     }
 }
 
+#[cfg(all(test, unix))]
+thread_local! { static FAIL_ONE_RESTORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
 /// Hold each parent directory open without following links, including during the final write/removal.
 #[cfg(unix)]
 fn restore(
@@ -1762,6 +2039,7 @@ fn restore(
     relative: &str,
     expected: Option<&String>,
     content: Option<&[u8]>,
+    was_mode: Option<u64>,
 ) -> io::Result<()> {
     use std::{
         ffi::CString,
@@ -1824,7 +2102,7 @@ fn restore(
         )
     };
     // Keep the existing mode across replace-by-rename (Electron truncates in place and preserves it).
-    let mut mode: libc::mode_t = 0o644;
+    let mut mode = was_mode.map_or(0o644, |was| was as libc::mode_t & 0o7777);
     let current = if raw < 0 {
         if io::Error::last_os_error().kind() != io::ErrorKind::NotFound {
             return Err(io::Error::last_os_error());
@@ -1850,8 +2128,9 @@ fn restore(
     if let Some(content) = content {
         // Replace the directory entry so a hard link cannot change another file.
         let temp = CString::new(format!(
-            ".locust-undo-{}",
-            crate::checkpoints::hash(relative.as_bytes())
+            ".locust-undo-{}-{}",
+            &crate::checkpoints::hash(relative.as_bytes())[..16],
+            crate::invariants::unique_nanos()
         ))
         .map_err(io::Error::other)?;
         let raw = unsafe {
@@ -1859,15 +2138,21 @@ fn restore(
                 parent.as_raw_fd(),
                 temp.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
-                0o644,
+                0o600,
             )
         };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
         let mut f = unsafe { fs::File::from_raw_fd(raw) };
-        f.write_all(content)?;
-        f.sync_all()?;
+        #[cfg(test)]
+        let content = if FAIL_ONE_RESTORE.take() { Err(io::Error::other("the disk is full")) } else { Ok(content) };
+        #[cfg(not(test))]
+        let content = Ok::<_, io::Error>(content);
+        if let Err(err) = content.and_then(|content| f.write_all(content)).and_then(|()| f.sync_all()) {
+            let _ = unsafe { libc::unlinkat(parent.as_raw_fd(), temp.as_ptr(), 0) };
+            return Err(err);
+        }
         if unsafe { libc::fchmod(f.as_raw_fd(), mode) } < 0 {
             let err = io::Error::last_os_error();
             let _ = unsafe { libc::unlinkat(parent.as_raw_fd(), temp.as_ptr(), 0) };
@@ -1897,6 +2182,7 @@ fn restore(
     _relative: &str,
     _expected: Option<&String>,
     _content: Option<&[u8]>,
+    _was_mode: Option<u64>,
 ) -> io::Result<()> {
     Err(io::Error::other(
         "Safe Undo is unavailable on this platform.",

@@ -145,19 +145,19 @@ fn before_text_for_test(s:&Store,w:&Path,id:&str,rel:&str)->Option<String>{
 fn job227_git_listing_initializes_once_and_notices_removed_store(){
     let (_t,s,w)=fixture();fs::write(w.join("file"),b"first").unwrap();
     assert!(stat_cache::git_here(&w),"local Git fixture");
-    metrics::take();drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2); // init+ls
-    drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,1); // ls
+    metrics::take();drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,3); // init + what git lists + what it ignores
+    drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2); // the two listings
     let dir=base(&s,&w).unwrap().join("listing.git");
     for file in ["HEAD","config","locust-owner"]{
         fs::remove_file(dir.join(file)).unwrap();
-        drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2,"missing {file} reinitializes the private listing");
+        drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,3,"missing {file} reinitializes the private listing");
     }
     for folder in ["objects","refs"]{
         fs::remove_dir_all(dir.join(folder)).unwrap();
-        drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2,"missing {folder} reinitializes the private listing");
+        drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,3,"missing {folder} reinitializes the private listing");
     }
     fs::remove_dir_all(dir).unwrap();
-    drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2);
+    drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,3);
 }
 
 /// Measurement-only copy of the old flat-file capture road, on a fixture with
