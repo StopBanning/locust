@@ -254,6 +254,16 @@ fn the_built_in_formats_are_the_ones_electron_names() {
     assert_eq!(a_number_in_format("0.125", 11), "0.125");
 }
 
+#[test]
+fn a_time_of_day_is_shown_as_one() {
+    for code in ["h:mm", "hh:mm:ss", "mm:ss"] {
+        assert_eq!(a_number_styled("0.395833333333333", 164, code), "09:30", "{code}");
+    }
+    assert_eq!(a_number_in_format("0.5", 20), "12:00");
+    assert_eq!(a_number_in_format("0", 20), "00:00");
+    assert_eq!(a_number_styled("46291.5", 164, "h:mm"), "2026-09-26 12:00");
+}
+
 // Electron draws a number with `toLocaleString('en-US', { minimumFractionDigits, maximumFractionDigits })`: ICU takes the
 // shortest decimal that reads back as the number and rounds a tie up. The values below are what Node 24 writes.
 #[test]
