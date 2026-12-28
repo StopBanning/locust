@@ -1659,7 +1659,16 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(w.join("secret"), fs::Permissions::from_mode(0o000)).unwrap();
         }
+        #[cfg(windows)]
+        let denied = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held=fs::OpenOptions::new().read(true).share_mode(0).open(w.join("secret")).unwrap();
+            assert!(fs::read(w.join("secret")).is_err(), "the fixture really refuses a read");
+            held
+        };
         let snap = take_with_git(&s, &w, false).unwrap();
+        #[cfg(windows)]
+        drop(denied);
         assert!(snap.files.contains_key("ok"));
         assert!(!snap.files.contains_key("secret"));
         #[cfg(unix)]
@@ -1686,6 +1695,20 @@ mod tests {
             let receipt = undo(&s, &w, "run_unreadable").unwrap();
             assert_eq!(fs::read(w.join("data.csv")).unwrap(), b"keep", "Undo deleted a file that was there before the turn");
             assert!(!receipt["restored"].as_array().unwrap().iter().any(|p| p == "data.csv"), "{receipt}");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let (_t,s,w)=setup();
+            fs::write(w.join("data.csv"),b"keep").unwrap();
+            let held=fs::OpenOptions::new().read(true).share_mode(0).open(w.join("data.csv")).unwrap();
+            assert!(fs::read(w.join("data.csv")).is_err(), "the fixture really refuses a read");
+            let turn=Turn::begin(&s,&w);
+            drop(held);
+            turn.finish(&s,"run_unreadable").unwrap();
+            let receipt=undo(&s,&w,"run_unreadable").unwrap();
+            assert_eq!(fs::read(w.join("data.csv")).unwrap(),b"keep","Undo deleted a file that was there before the turn");
+            assert!(!receipt["restored"].as_array().unwrap().iter().any(|p|p=="data.csv"),"{receipt}");
         }
     }
     /// A folder that lists its names and lets nothing in it be looked at (read, no search): the same rule.
