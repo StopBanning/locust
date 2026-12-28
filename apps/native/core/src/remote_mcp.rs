@@ -823,6 +823,10 @@ impl RemoteMcp {
                     return rpc_error(id, -32602, "Unknown Locust tool.");
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                // The list offers no cloud from here, and a cloud chat is work on the person's own account.
+                if tool["name"] == "start_conversation" && !arguments["cloud"].is_null() && arguments["cloud"] != false {
+                    return self.rpc(id, mcp_text("Starting a Claude cloud chat is not offered from here. Nothing was started.", true));
+                }
                 let result = match self.options.tools.call(tool["name"].as_str().unwrap_or(""), &arguments) {
                     Ok(result) => result.to_json(),
                     Err(_) => mcp_text(NOT_COMPLETED, true),
