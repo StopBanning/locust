@@ -238,6 +238,19 @@ fn the_reader_runs_context_with_the_launch_the_turn_was_remembered_with() {
     assert_eq!(saved["mission_a"]["permission"], json!("plan"));
 }
 
+#[test]
+fn a_damaged_file_of_launches_is_begun_again() {
+    for damaged in [&b"{"[..], &b"\xff\xfe"[..]] {
+        let s = setup(false, None);
+        let file = &s.reader.options.file;
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, damaged).unwrap();
+        s.reader.remember("mission_a", launch()).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(saved["mission_a"]["args"], json!(["--print"]));
+    }
+}
+
 // The /context run is built by Runtime's `claude::context_command`, from the launch with its host paths made again.
 
 fn resources_counting<'a>(
