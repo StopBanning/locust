@@ -669,24 +669,23 @@ fn job250_windows_undo_receipt_names_only_the_files_actually_restored() {
     fs::write(work.join("changed"),b"changed later").unwrap();
     let held=OpenOptions::new().read(true).share_mode(0).open(work.join("busy")).unwrap();
     let receipt=checkpoints::undo_here(&store,&work,"fixture_undo").unwrap();
-    assert_eq!(receipt["restored"],json!(["gone","made"]));
+    assert_eq!(receipt["restored"],json!(["edited","gone","made"]));
     let left=receipt["leftAlone"].as_array().unwrap();
-    assert_eq!(left.iter().map(|row|row["path"].as_str().unwrap()).collect::<Vec<_>>(),vec!["busy","changed","edited"]);
+    assert_eq!(left.iter().map(|row|row["path"].as_str().unwrap()).collect::<Vec<_>>(),vec!["busy","changed"]);
     assert_eq!(left[1]["why"],"changed since the turn");
-    assert_eq!(left[2]["why"],"Safe Undo cannot replace an existing file on Windows.");
     drop(held);
     assert_eq!(fs::read(work.join("gone")).unwrap(),b"before fixture");
     assert!(!work.join("made").exists());
-    assert_eq!(fs::read(work.join("edited")).unwrap(),b"after edit");
+    assert_eq!(fs::read(work.join("edited")).unwrap(),b"before edit");
     assert_eq!(fs::read(work.join("changed")).unwrap(),b"changed later");
     assert_eq!(fs::read(work.join("busy")).unwrap(),b"made by turn");
     assert_eq!(checkpoints::undo_here(&store,&work,"fixture_undo").unwrap(),receipt);
     assert_eq!(fs::read(work.join("busy")).unwrap(),b"made by turn","a second call only reads the receipt");
     let remaining=checkpoints::plan_put_back(&store,&work,&["fixture_undo".into()]).unwrap();
-    assert_eq!(remaining.cannot.iter().map(|(path,_)|path.as_str()).collect::<Vec<_>>(),vec!["busy","changed","edited"]);
+    assert_eq!(remaining.cannot.iter().map(|(path,_)|path.as_str()).collect::<Vec<_>>(),vec!["busy","changed"]);
     let refused=checkpoints::put_back_here(&store,&work,&["fixture_undo".into()]).unwrap();
     assert_eq!(refused["putBack"],json!([]));
-    assert_eq!(refused["leftAlone"].as_array().unwrap().len(),3,"partial Undo never counts as all files put back");
+    assert_eq!(refused["leftAlone"].as_array().unwrap().len(),2,"partial Undo never counts as all files put back");
     f.protected_unchanged();
 }
 
@@ -784,7 +783,7 @@ fn job250_windows_undo_keeps_claim_when_the_successful_move_cannot_be_confirmed(
 }
 
 #[test]
-fn job250_windows_put_back_refuses_at_preview_and_never_claims_or_writes(){
+fn job250_windows_put_back_previews_then_restores_the_exact_created_file(){
     use crate::checkpoints::{self,Turn,UndoState};
     let f=Fixture::new();
     let store=f.store();
@@ -796,11 +795,13 @@ fn job250_windows_put_back_refuses_at_preview_and_never_claims_or_writes(){
     let ids=vec!["fixture_edit".into()];
     let preview=checkpoints::plan_put_back(&store,&work,&ids).unwrap();
     assert_eq!(preview.files,vec!["made"]);
-    assert_eq!(preview.cannot,vec![("made".into(),"Safe Undo cannot put back all these files on Windows.".into())]);
+    assert!(preview.cannot.is_empty());
+    assert_eq!(fs::read(work.join("made")).unwrap(),b"fixture made","the preview alone changes nothing");
     let result=checkpoints::put_back_here(&store,&work,&ids).unwrap();
-    assert_eq!(result["putBack"],json!([]));
-    assert_eq!(result["heldBack"],json!(["made"]));
-    assert_eq!(fs::read(work.join("made")).unwrap(),b"fixture made");
-    assert!(matches!(checkpoints::undo_state(&store,&work,"fixture_edit"),UndoState::Ready{..}),"put-back did not claim this turn");
+    assert_eq!(result["putBack"],json!(["made"]));
+    assert_eq!(result["heldBack"],json!([]));
+    assert_eq!(result["leftAlone"],json!([]));
+    assert!(!work.join("made").exists());
+    assert!(matches!(checkpoints::undo_state(&store,&work,"fixture_edit"),UndoState::Undone{restored,left_alone} if restored==vec!["made"] && left_alone.is_empty()),"put-back saved its real receipt");
     f.protected_unchanged();
 }
