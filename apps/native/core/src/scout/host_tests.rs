@@ -276,11 +276,16 @@ fn run_check_and_has_check_support_run_configured_check_command_and_clip_tail() 
     let ws_id = workspace_id_for(&t.work);
     let mut cmds = BTreeMap::new();
     // Emit 30 lines including one 350-char line, then fail.
-    cmds.insert(
-        ws_id,
-        "python3 -c \"print('x'*350); [print(f'line-{i}') for i in range(30)]; import sys; sys.exit(1)\""
-            .to_owned(),
-    );
+    #[cfg(windows)]
+    let command={
+        // The Windows runner installs python.exe, not the Unix python3 alias.
+        // A file also avoids CMD reinterpreting the quoted expression.
+        fs::write(t.work.join("check-fixture.py"),"print('x'*350); [print(f'line-{i}') for i in range(30)]; import sys; sys.exit(1)\n").unwrap();
+        "python check-fixture.py".to_owned()
+    };
+    #[cfg(not(windows))]
+    let command="python3 -c \"print('x'*350); [print(f'line-{i}') for i in range(30)]; import sys; sys.exit(1)\"".to_owned();
+    cmds.insert(ws_id,command);
     let mut settings = workspace_settings::load(&t.store).unwrap();
     settings.check_commands = cmds;
     workspace_settings::save(&t.store, &settings).unwrap();
@@ -775,6 +780,7 @@ fn a_scout_look_is_admitted_in_ask_even_when_the_model_changes() {
 // Job 197: keep Scout in a real window-side process, and run the sealed fake Codex turn in
 // another process answering the actual Server/Client Unix protocol. Both children use a
 // private Store; the production API's once-only installation never affects other tests.
+#[cfg(unix)] // The separate engine is a Unix-only process; Windows has one local owner.
 fn scout_socket_processes(late: bool, reopen: bool, test_name: &str) {
     use crate::engine_api::{self, EngineApi};
     use crate::engine_process::{Client, Server};
@@ -923,16 +929,19 @@ fn scout_socket_processes(late: bool, reopen: bool, test_name: &str) {
     }
 }
 
+#[cfg(unix)] // Uses the separate process and its actual Unix socket; the loopback feed witnesses below remain.
 #[test]
 fn scout_window_hears_its_named_end_from_the_shared_engine() {
     scout_socket_processes(false, false, "scout::host_tests::scout_window_hears_its_named_end_from_the_shared_engine");
 }
 
+#[cfg(unix)] // Uses the separate process and its actual Unix socket; the loopback feed witnesses below remain.
 #[test]
 fn scout_window_hears_the_end_before_its_first_running_snapshot() {
     scout_socket_processes(true, false, "scout::host_tests::scout_window_hears_the_end_before_its_first_running_snapshot");
 }
 
+#[cfg(unix)] // Uses the separate process and its actual Unix socket; the loopback feed witnesses below remain.
 #[test]
 fn scout_window_reopens_after_the_named_end_and_uses_the_saved_answer() {
     scout_socket_processes(true, true, "scout::host_tests::scout_window_reopens_after_the_named_end_and_uses_the_saved_answer");
