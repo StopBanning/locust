@@ -990,3 +990,31 @@ fn a_relay_that_keeps_the_line_open_and_says_nothing_ends_the_wait() {
     let answer = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the wait on a silent relay never ended");
     assert!(answer.is_err());
 }
+
+#[test]
+// case: takes nothing of a deleted conversation away until the list without it is up
+fn takes_nothing_of_a_deleted_conversation_away_until_the_list_without_it_is_up() {
+    let profile = a_profile("remove-after");
+    let relay = MemorySyncRelay::new(7);
+    let keys = sync_keys(&new_profile_key(), 7).unwrap();
+    sync(&profile.0, &relay, "pc", &keys, "2026-10-31T18:00:00Z");
+    let before = relay.held.lock().unwrap().len();
+    fs::remove_file(profile.0.join("mission-ledger/mission_b.jsonl")).unwrap();
+    // The relay takes no more this hour: the new list does not go up.
+    *relay.left.lock().unwrap() = Some(0);
+    let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T19:00:00Z");
+    assert_eq!(res, SyncPushed::Err { reason: "too fast".into() });
+    assert_eq!(relay.held.lock().unwrap().len(), before, "nothing removed until the list is up");
+    assert!(relay.removes.lock().unwrap().is_empty());
+    // The copy there still opens whole, the deleted conversation in it.
+    let dest = TempDir::new("reads-after");
+    let SyncPulled::Ok { folder, .. } = pull_profile(&keys, &relay.remote_for("another"), "pc", &dest.0.join("copy")) else {
+        panic!("the standing copy no longer opens")
+    };
+    assert!(folder.join("profile/mission-ledger/mission_b.jsonl").is_file());
+
+    *relay.left.lock().unwrap() = None;
+    let res = sync(&profile.0, &relay, "pc", &keys, "2026-10-31T20:00:00Z");
+    assert!(matches!(res, SyncPushed::Ok { removed: 1, .. }), "{res:?}");
+    assert!(mission_a(&relay, "pc", &keys).unwrap().contains("first turn"));
+}
