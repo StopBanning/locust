@@ -13,9 +13,16 @@ fn workflow_case(case: &str) {
     let _cleanup = Remove(root.clone());
     let script = root.join("scout-away.mjs");
     std::fs::write(&script, super::PACKAGED_AWAY_SCRIPT).unwrap();
-    let mut child = Command::new(node)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+    let mut command=Command::new(node);
+    command.env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    // Node's Windows CSPRNG and system DLL loader require SystemRoot.
+    // Keep the fixture's deliberately cleared environment: no tokens,
+    // provider configuration or user files are passed through.
+    #[cfg(windows)]
+    for key in ["SystemRoot","WINDIR"] {
+        if let Some(value)=std::env::var_os(key){command.env(key,value);}
+    }
+    let mut child = command
         .env("SCOUT_TEST_CASE", case)
         .env("SCOUT_TEST_SCRIPT", &script)
         .env("GH_REPO", "acme/app")
