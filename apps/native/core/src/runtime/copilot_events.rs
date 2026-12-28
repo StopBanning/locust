@@ -170,6 +170,7 @@ pub struct CopilotNormalizer {
     delivered_length: HashMap<String, usize>,
     host_session: Option<String>,
     stderr: String,
+    output_limit_exceeded: bool,
 }
 
 impl CopilotNormalizer {
@@ -177,6 +178,10 @@ impl CopilotNormalizer {
         self.host_session = session.clone();
         self.thread = session;
         self
+    }
+    /// Locust stopped the run because it sent more than Locust takes in (a line past 8 MiB, or a full queue).
+    pub fn note_output_limit_exceeded(&mut self) {
+        self.output_limit_exceeded = true;
     }
     pub fn set_stderr(&mut self, stderr: &str) {
         self.stderr = stderr.to_owned();
@@ -193,7 +198,7 @@ impl CopilotNormalizer {
         json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
             "signal": null, "stderr": text(&self.stderr, 16384), "stderrTruncated": false,
-            "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": false,
+            "recordCount": self.records, "inputDeliveryFailed": false, "outputLimitExceeded": self.output_limit_exceeded,
             "oversizedRecordsDropped": 0, "forcedTerminationAttempted": cancelled,
             // The owned driver supplies observed whole-tree termination evidence.
             "terminationUnconfirmed": self.termination_unconfirmed,
@@ -256,7 +261,9 @@ impl CopilotNormalizer {
             return self.event("run.failed", p);
         }
         if !self.saw_result || exit_code != Some(0) {
-            let message = if self.saw_result {
+            let message = if self.output_limit_exceeded {
+                "Copilot sent more than Locust could record, so the run was stopped rather than leave a gap in its record.".into()
+            } else if self.saw_result {
                 format!(
                     "Copilot CLI exited with code {}.",
                     exit_code

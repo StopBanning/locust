@@ -16,6 +16,10 @@ use std::{
 };
 
 const MAX_LINE: u64 = 8 * 1024 * 1024;
+/// The reader's words when a line or the queue is more than Locust takes in: the run was stopped by Locust, which the
+/// run's end says.
+const LINE_TOO_LONG: &str = "Copilot stream-json line exceeds 8 MiB";
+const OVERFLOW: &str = "Copilot notification queue overflow (2048 records); terminating run";
 pub const EXCLUDED_TOOLS: &str = "--excluded-tools=session_store_sql";
 
 pub struct PrintCopilot {
@@ -215,7 +219,7 @@ impl PrintCopilot {
                 match result {
                     Ok(0) => break,
                     Ok(_) if line.len() as u64 > MAX_LINE => {
-                        let _ = tx.try_send(Err(err("Copilot stream-json line exceeds 8 MiB")));
+                        let _ = tx.try_send(Err(err(LINE_TOO_LONG)));
                         break;
                     }
                     Ok(_) => {
@@ -236,7 +240,7 @@ impl PrintCopilot {
                         match tx.try_send(Ok(String::from_utf8_lossy(trimmed).into_owned())) {
                             Ok(()) => {}
                             Err(mpsc::TrySendError::Full(_)) => {
-                                reader_control.fail("Copilot notification queue overflow (2048 records); terminating run");
+                                reader_control.fail(OVERFLOW);
                                 break;
                             }
                             Err(mpsc::TrySendError::Disconnected(_)) => break,
@@ -285,15 +289,28 @@ impl PrintCopilot {
             Err(_) => Err(err("Copilot transport disconnected")),
         }
     }
-    fn transport_failure(&mut self, message: &str) -> Event {
-        self.queued.clear();
+    /// What it said before the connection failed, then why, then the run's end.
+    fn transport_failure(&mut self, message: &str) -> Option<Event> {
+        while let Ok(Ok(line)) = self.lines.try_recv() {
+            self.queued.extend(self.normal.accept_line(&line));
+        }
         self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
-        let diagnostic = self.normal.diagnostic("error", "native.transport", message);
-        let terminal = self
-            .normal
-            .finish(self.stopping.is_some() || self.cancelled(), self.exit_code);
+        self.keep_stderr();
+        if message == OVERFLOW {
+            self.normal.note_output_limit_exceeded();
+        }
+        let why = self.normal.diagnostic("error", "native.transport", message);
+        self.queued.push_back(why);
+        let cancelled = self.stopping.is_some() || self.cancelled();
+        let terminal = self.normal.finish(cancelled, self.exit_code);
         self.queued.push_back(terminal);
-        diagnostic
+        self.queued.pop_front()
+    }
+    /// Its last words on stderr say why it stopped (a policy, a model it cannot use): read them all first.
+    fn keep_stderr(&mut self) {
+        let _ = self.stderr_read.recv_timeout(Duration::from_millis(500));
+        let stderr = crate::invariants::lock(&self.stderr_buf).clone();
+        self.normal.set_stderr(&stderr);
     }
     fn poll_exit(&mut self) {
         if self.exited {
@@ -346,7 +363,7 @@ impl Runtime for PrintCopilot {
             return Ok(self.queued.pop_front());
         }
         if let Some(message) = self.control.failure() {
-            return Ok(Some(self.transport_failure(&message)));
+            return Ok(self.transport_failure(&message));
         }
         if self
             .stopping
@@ -367,7 +384,11 @@ impl Runtime for PrintCopilot {
                 Ok(self.queued.pop_front())
             }
             Ok(None) => Ok(None),
-            Err(_) => {
+            Err(e) => {
+                let why = e.to_string();
+                if why == LINE_TOO_LONG || why == OVERFLOW {
+                    self.normal.note_output_limit_exceeded();
+                }
                 while let Ok(Ok(line)) = self.lines.try_recv() {
                     self.queued.extend(self.normal.accept_line(&line));
                 }
@@ -375,10 +396,7 @@ impl Runtime for PrintCopilot {
                     return Ok(Some(e));
                 }
                 self.await_exit(Duration::from_millis(500));
-                // Its last words on stderr say why it stopped (a policy, a model it cannot use): read them all first.
-                let _ = self.stderr_read.recv_timeout(Duration::from_millis(500));
-                let stderr = crate::invariants::lock(&self.stderr_buf).clone();
-                self.normal.set_stderr(&stderr);
+                self.keep_stderr();
                 let cancelled = self.stopping.is_some() || self.cancelled();
                 Ok(Some(self.normal.finish(cancelled, self.exit_code)))
             }

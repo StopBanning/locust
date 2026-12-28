@@ -19,6 +19,10 @@ use std::{
 };
 
 const MAX_LINE: u64 = 8 * 1024 * 1024;
+/// The reader's words when a line or the queue is more than Locust takes in: the run was stopped by Locust, which the
+/// run's end says.
+const LINE_TOO_LONG: &str = "Antigravity stream-json line exceeds 8 MiB";
+const OVERFLOW: &str = "Antigravity notification queue overflow";
 
 enum StdinMsg {
     Bytes(Vec<u8>),
@@ -263,7 +267,7 @@ impl Antigravity {
                 match super::process::read_line(&mut reader, &mut line) {
                     Ok(0) => break,
                     Ok(_) if line.len() as u64 > MAX_LINE => {
-                        let _ = tx.try_send(Err(err("Antigravity stream-json line exceeds 8 MiB")));
+                        let _ = tx.try_send(Err(err(LINE_TOO_LONG)));
                         break;
                     }
                     Ok(_) => {
@@ -283,7 +287,7 @@ impl Antigravity {
                         match tx.try_send(Ok(String::from_utf8_lossy(trimmed).into_owned())) {
                             Ok(()) => {}
                             Err(mpsc::TrySendError::Full(_)) => {
-                                reader_control.fail("Antigravity notification queue overflow");
+                                reader_control.fail(OVERFLOW);
                                 break;
                             }
                             Err(mpsc::TrySendError::Disconnected(_)) => break,
@@ -409,15 +413,19 @@ impl Runtime for Antigravity {
             return Ok(self.queued.pop_front());
         }
         if let Some(message) = self.control.failure() {
-            self.queued.clear();
+            // What it said before this is shown first, then why it ended.
+            while let Ok(Ok(raw)) = self.lines.try_recv() {
+                self.queued.extend(self.normal.accept_line(&raw));
+            }
             self.await_exit(super::process::TERMINAL_CONFIRM_BUDGET);
+            if message == OVERFLOW {
+                self.normal.note_output_limit_exceeded();
+            }
+            let why = self.normal.diagnostic("error", "native.transport", &message);
+            self.queued.push_back(why);
             let ending = self.finish(self.stopping.is_some() || self.cancelled());
             self.queued.extend(ending);
-            return Ok(Some(self.normal.diagnostic(
-                "error",
-                "native.transport",
-                &message,
-            )));
+            return Ok(self.queued.pop_front());
         }
         if self
             .stopping
@@ -443,7 +451,11 @@ impl Runtime for Antigravity {
                 Ok(self.queued.pop_front())
             }
             Ok(None) => Ok(None),
-            Err(_) => {
+            Err(e) => {
+                let why = e.to_string();
+                if why == LINE_TOO_LONG || why == OVERFLOW {
+                    self.normal.note_output_limit_exceeded();
+                }
                 while let Ok(Ok(raw)) = self.lines.try_recv() {
                     self.queued.extend(self.normal.accept_line(&raw));
                 }
