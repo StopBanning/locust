@@ -417,7 +417,15 @@ impl Host {
                 self.workspace.as_deref().ok_or("No conversation folder.")?,
             )?)
         } else { None };
-        let address = page.as_ref().map_or_else(|| resolved.to_string(), |page| page.address().to_owned());
+        let address = if let Some(page) = &page {
+            // The mount owns the path and origin; retain only the requested page's location within it.
+            let mut mounted = Url::parse(page.address()).map_err(|_| "Not an address.")?;
+            mounted.set_query(resolved.query());
+            mounted.set_fragment(resolved.fragment());
+            mounted.to_string()
+        } else {
+            resolved.to_string()
+        };
         let tab = &mut self.tabs[index];
         tab.page = page;
         tab.read.clear();

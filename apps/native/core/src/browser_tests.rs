@@ -111,6 +111,25 @@ fn workspace_paths_and_symlinks_cannot_escape() {
     }
 }
 #[test]
+fn navigation_loads_the_requested_local_page_section() {
+    let t = Temp::new();
+    fs::write(t.0.join("index.html"), "<h1 id='part'>Section</h1>").unwrap();
+    let mut h = Host { places: Some(Default::default()), workspace: Some(t.0.clone()), ..Default::default() };
+    let id = h.add(Profile(None)).unwrap();
+    for person in [true, false] {
+        h.navigate(id, "./index.html?q=one%20two#part", person).unwrap();
+        let Some(Command::Load(address)) = h.tabs[0].commands.pop_front() else { panic!("no load") };
+        let url = url::Url::parse(&address).unwrap();
+        assert_eq!(url.scheme(), "locust-page");
+        assert_eq!(url.query(), Some("q=one%20two"));
+        assert_eq!(url.fragment(), Some("part"));
+        assert!(h.load_matches(id, &address));
+        let mount = h.preview_mount(id).unwrap();
+        assert_eq!(h.read_preview(id, mount, &address).status, 200);
+    }
+}
+
+#[test]
 fn tabs_close_select_and_keep_page_on_refusal() {
     let mut h = Host::default();
     let a = h.add(Profile(None)).unwrap();
