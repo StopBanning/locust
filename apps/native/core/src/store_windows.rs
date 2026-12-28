@@ -320,6 +320,34 @@ fn descend(chain:&mut Chain,name:&OsStr,create:bool,private:bool,forbidden:&[Ide
 // never creates, never follows a reparse point, and accepts only a held
 // root or one normal child component. The page layer retains its own
 // capability and verifies its chosen root on every read.
+/// Admission may name an ordinary directory that its owner has yet to
+/// create. Validate every existing component with the same checked
+/// no-reparse authority as preview, and return false ONLY for an actual
+/// missing child open below a verified parent. The remaining components
+/// were validated by parse; no lookup or mkdir beneath a missing one.
+pub(crate) fn preview_directory_prefix(path:&Path)->io::Result<bool>{
+    let (drive,names)=parse(path)?;
+    let mut expected=PathBuf::from(format!("{}:\\",drive as char));
+    let mut chain=walk(&expected,false,&[],&[])?;
+    if !preview_path_matches(&expected,&final_name(chain.top())?){return Err(refused());}
+    for name in names{
+        chain.verify()?;
+        let file=match open_relative(Some(chain.top()),&name,READ_ATTR|TRAVERSE,
+            SHARE_READ|SHARE_WRITE,FILE_OPEN,OPEN_REPARSE,false){
+            Ok(file)=>file,
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(false),
+            Err(e)=>return Err(e),
+        };
+        let id=checked_kind(&file,true)?;
+        if id.volume!=chain.held[0].1.volume{return Err(refused());}
+        expected.push(name);
+        if !preview_path_matches(&expected,&final_name(&file)?){return Err(refused());}
+        chain.held.push((file,id));
+    }
+    chain.verify()?;
+    Ok(true)
+}
+
 pub(crate) fn open_preview_root(path: &Path) -> io::Result<File> {
     let held = walk(path, false, &[], &[])?;
     held.top().try_clone()

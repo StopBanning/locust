@@ -241,7 +241,14 @@ fn open_windows_plan_root(plans: &Path) -> io::Result<(PathBuf, std::fs::File)> 
 
 #[cfg(windows)]
 fn checked_windows_plan_root(plans: &Path) -> bool {
-    open_windows_plan_root(plans).is_ok()
+    match crate::store_windows::preview_directory_prefix(plans){
+        Ok(true)=>true,
+        // Only the derived Claude config's plans name may not exist yet.
+        // Claude creates it, not the permission host. The actual Write
+        // still opens the complete ordinary root (windows_plan_target).
+        Ok(false)=>plans.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("plans")),
+        Err(_)=>false,
+    }
 }
 
 #[cfg(all(windows,test))]
