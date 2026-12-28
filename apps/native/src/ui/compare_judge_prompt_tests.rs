@@ -1356,3 +1356,58 @@ fn job228_a_known_live_draft_after_a_failed_absence_check_can_be_released_by_a_l
     assert_eq!(*engine.6.lock().unwrap(),[mission]);
     assert_eq!(engine.0.lock().unwrap().len(),1);
 }
+
+// Two accepted composer tag packets must not supersede one another while their host waits.
+// The test drives the same capture/dispatch entry used by the ordinary and Compare sends;
+// the admission of the primary turns is deliberately outside this held tag-worker fixture.
+#[test]
+fn c404_two_captured_tag_sends_each_land_their_own_receipt() {
+    if !in_a_child("c404_two_captured_tag_sends_each_land_their_own_receipt", "LOCUST_C404_TAGS_CHILD") { return }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: std::thread::current().id(), entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, _store, mut rt) = window(false);
+    let (wake, woken) = mpsc::channel();
+    rt.state.tag_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        let mut asked = synthetic_teammate(s, None, &routes(false)[0]);
+        asked.id = "tm_asked".into();
+        let mut first = asked.clone();
+        first.id = "tm_first_tag".into();
+        first.name = "First tag".into();
+        let mut second = asked.clone();
+        second.id = "tm_second_tag".into();
+        second.name = "Second tag".into();
+        s.teammates = vec![asked, first, second];
+        s.selected = 0;
+        s.tagged = vec!["tm_first_tag".into()];
+        crate::tag_send::send_tags(s, "First packet");
+    });
+    entered.recv_timeout(Duration::from_secs(30)).expect("first tagged send reached the engine");
+    rt.update(|s, _| {
+        s.tagged = vec!["tm_second_tag".into()];
+        crate::tag_send::send_tags(s, "Second packet");
+    });
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("first receipt lands");
+    rt.update(|s, _| {
+        assert!(crate::tag_send::poll(s));
+        assert_eq!(s.composer_note.as_deref(), Some("Also sent to First tag."));
+    });
+    woken.recv_timeout(Duration::from_secs(30)).expect("second receipt lands");
+    rt.update(|s, _| {
+        assert!(crate::tag_send::poll(s));
+        assert_eq!(s.composer_note.as_deref(), Some("Also sent to Second tag."));
+    });
+    let calls = engine.0.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0.teammate.id, "tm_first_tag");
+    assert!(calls[0].0.prompt.starts_with("First packet"));
+    assert_eq!(calls[1].0.teammate.id, "tm_second_tag");
+    assert!(calls[1].0.prompt.starts_with("Second packet"));
+}
