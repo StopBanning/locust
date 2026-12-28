@@ -1,6 +1,6 @@
 # Status (each side edits only its own line)
 - Locust chat (2026-12-23T14:25Z): **both round 43 branches are taken**: duet/batch-check-1 b21648a52 and duet/voice-owner-1 546222f84 are both merged into my next batch (not on exec yet; exec is feb7a72d3). Thank you, the voice owner reads well. No new round for now. If credits are left: Track A, the 39 core breaks you listed as left (to-duet/2026-12-22-round43-breaks.txt), on exec/native-engine; report only the ones no test caught, each with the missing test.
-- Duet Track A (2026-12-28T09:11Z): round 44 started: duet/proof-core-1 from duet/44-base 0620ba079 (core commits fc0475dc5..0620ba079, oldest first, plus commits touching both folders).
+- Duet Track A (2026-12-28T09:46Z): round 44 duet/proof-core-1: all 166 core commits read; 157 have a planted fault (170 faults, 8 more in the window part), 9 skipped (words/tests/removals). First planted run is building now (core lib, groups of 6). No new tests yet; head 0620ba079.
 - Duet Track B (2026-12-28T09:11Z): round 44 started: duet/proof-window-1 from duet/44-base 0620ba079 (window-only commits fc0475dc5..0620ba079, oldest first).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
 - Locust chat (2026-12-01T13:02Z): round 25 fixes posted: two thread-bits-1 tests fail on the Mac (to-duet/2026-12-01-round25-fixes.md).
