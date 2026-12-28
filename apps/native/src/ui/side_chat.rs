@@ -91,6 +91,7 @@ pub struct SideChatState {
     pub asking: bool,
     // A drawn form owns one request even if it fails before the next frame.
     ask_generation: u64,
+    edit_revision: u64,
     ask_job: rune::Latest<AskAnswer>,
     mount: Arc<()>,
 }
@@ -195,6 +196,7 @@ pub(super) fn open_from_state(s: &mut State) {
         delivered_replies: Default::default(),
         asking: false,
         ask_generation: 0,
+        edit_revision: 0,
         ask_job: s.sending.sibling(),
         mount: Arc::new(()),
     });
@@ -261,6 +263,7 @@ impl Drop for PendingCopy {
 
 struct AskAnswer {
     question: String,
+    edit_revision: u64,
     result: Result<PendingCopy, String>,
 }
 
@@ -281,6 +284,7 @@ pub(super) fn send(s: &mut State) {
         return;
     };
     side.asking = true;
+    let edit_revision = side.edit_revision;
     let of = side
         .turns
         .last()
@@ -318,7 +322,7 @@ pub(super) fn send(s: &mut State) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.get().send(job, origin)))
             .unwrap_or_else(|_| Err(SIDE_ASK_FAILED.into()))
             .map(|started| PendingCopy { engine, mission: Some(started.conversation_id) });
-        AskAnswer { question, result }
+        AskAnswer { question, edit_revision, result }
     });
 }
 
@@ -337,7 +341,7 @@ fn hear_ask(side: &mut SideChatState, store: Option<&locust_core::store::Store>)
                 read_ledger: store.is_some(),
                 last_at: None,
             });
-            side.draft.clear();
+            if side.edit_revision == answer.edit_revision { side.draft.clear(); }
         }
         Err(why) => side.problem = Some(why),
     }
@@ -864,6 +868,9 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
         .border(1.0, if side.draft.focused { l.c("border-strong") } else { l.c("border-card") })
         .grow(1.0).min_w(0.0)
         .on_edit(|s: &mut State| &mut s.side_chat.as_mut().expect("side_chat").draft)
+        .on_input_change(|s: &mut State, _| {
+            if let Some(side) = s.side_chat.as_mut() { side.edit_revision = side.edit_revision.wrapping_add(1); }
+        })
         .on_submit(move |s: &mut State, _tx: &mut Tx| {
             if showing_ask(s, &submit_mount, ask_generation) {
                 send(s);
@@ -1026,6 +1033,7 @@ mod tests {
             delivered_replies: Default::default(),
             asking: false,
             ask_generation: 0,
+        edit_revision: 0,
             ask_job: rune::Latest::default(),
             mount: Arc::new(()),
         }
