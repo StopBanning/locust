@@ -93,7 +93,8 @@ fn memory_page(rt:&mut Runtime<State>,keyboard:bool){
         click_into_view(rt,"open-memory-from-settings");
     }
     assert!(crate::pages::is(&rt.state,crate::pages::Page::Team)&&rt.state.people_panel.memory_tab);
-    pump(rt,"memory profile is loaded",|s|s.people_panel.memories["memories"].is_array());
+    // An earlier read of the page is an array too, an empty one: wait for the read that has the memory.
+    pump(rt,"the memory is on its page",|s|s.people_panel.memories["memories"].as_array().is_some_and(|rows|rows.len()==1));
     settle(rt);
 }
 fn memory_row(store:&Store)->Value{

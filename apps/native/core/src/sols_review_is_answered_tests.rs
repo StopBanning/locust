@@ -272,7 +272,8 @@ fn job250_literal_magic_and_newline_file_names_are_reviewed_and_committed(){
     assert!(sh(&["status","--porcelain"],root).is_empty());
 }
 
-#[cfg(unix)]
+// A Mac refuses to make such a name at all (EILSEQ), so only other systems can have the file.
+#[cfg(all(unix,not(target_os="macos")))]
 #[test]
 fn job250_invalid_utf8_name_cannot_select_a_different_utf8_file(){
     use std::os::unix::ffi::OsStringExt;
