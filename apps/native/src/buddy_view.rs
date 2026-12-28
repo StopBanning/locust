@@ -105,6 +105,7 @@ pub(crate) const FLOAT_CURVE: &[[f32; 2]] = &[
 fn pet(s: &State, light_theme: bool) -> El {
     let buddy = match &s.sheet {
         PetSheet::Buddy(poses) => s.buddy_stance_now().map(|stance| crate::buddy_pixel::draw(poses, &stance)),
+        PetSheet::Ascii(id) => s.buddy_stance_now().and_then(|stance| crate::buddy_ascii::draw(id, &stance)),
         _ => None,
     };
     let drawing = buddy.unwrap_or_else(|| match (s.pet_image(), s.ghost_activity()) {

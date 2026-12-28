@@ -88,6 +88,7 @@ fn settings_come_back_as_they_were_saved() {
         corner: Corner::TopLeft,
         spot: Some(crate::buddy::spot::Spot { x: 2100.5, y: -80.0 }),
         pet: Some(("codex".into(), "dewey".into())),
+        ascii: true,
         speak: true,
         volume: Volume::Quiet,
         quiet: Some(Quiet { from_min: 23 * 60 + 30, to_min: 6 * 60 + 15 }),
