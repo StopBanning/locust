@@ -738,7 +738,7 @@ mod tests {
     }
 
     #[inline(never)]
-    fn late_commit_message(reopen: bool) {
+    fn late_commit_message(reopen: bool, same_teammate: bool) {
         use std::sync::{mpsc,Arc,Mutex};
         use std::time::Duration;
         let (_temp,store) = crate::org::tests::temp_store();
@@ -778,6 +778,17 @@ mod tests {
             // Reopen the SAME conversation: this is a different panel opening,
             // even though the folder, teammate and turn all remain the same.
             press(&mut rt,"commit-header");
+        } else if same_teammate {
+            // A new record with the same teammate and project changes
+            // the addressed turn even when the panel itself stays open.
+            rt.update(|s,_| {
+                s.conversations.get_mut("codec").unwrap().conversation_id = Some("commit_message_same_teammate".into());
+                crate::composer_wiring::sync_draft_key(s);
+            });
+            rt.frame(0.016);
+            let (mate, conversation) = selected_conversation(&rt.state).unwrap();
+            assert_eq!(mate.id, "codec");
+            assert_eq!(conversation.conversation_id.as_deref(),Some("commit_message_same_teammate"));
         } else {
             // The panel can stay open across two conversations of the same folder.
             rt.update(|s,tx| crate::select_teammate(s,"argon",tx));
@@ -797,12 +808,18 @@ mod tests {
 
     #[test]
     fn job254_c605_late_message_is_not_for_reopened_commit_form_even_in_same_conversation() {
-        late_commit_message(true);
+        late_commit_message(true, false);
     }
     #[test]
     fn job254_c605_late_message_is_not_for_other_conversation_in_same_folder() {
-        late_commit_message(false);
+        late_commit_message(false, false);
     }
+
+    #[test]
+    fn job254_c605_late_message_is_not_for_another_record_of_the_same_teammate() {
+        late_commit_message(false, true);
+    }
+
 
     // CommitChanges.tsx:71–78: returning to a quiet window reads Git again.
     // A real local repository gains a change while the window is unfocused.
