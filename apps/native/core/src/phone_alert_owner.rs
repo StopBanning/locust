@@ -19,10 +19,29 @@ const SEEN: usize = 512;
 pub struct Recipient {
     _lock: crate::shared_write::Locked,
     token: String,
+    #[cfg(windows)]
+    root: PathBuf,
+}
+
+// Windows locks are mandatory byte-range locks. A second file handle cannot
+// read the token while the recipient keeps the lease. Unlike Unix, Windows
+// has no separate engine: the owner and recipient are in this process.
+// Keep the live proof with the OS-held lease, never use old file bytes.
+#[cfg(windows)]
+static LOCAL_RECIPIENTS: Mutex<Vec<(PathBuf,String)>> = Mutex::new(Vec::new());
+
+#[cfg(windows)]
+impl Drop for Recipient {
+    fn drop(&mut self) {
+        // The proof goes away before dropping the actual OS lock.
+        crate::invariants::lock(&LOCAL_RECIPIENTS).retain(|(root,token)|root!=&self.root || token!=&self.token);
+    }
 }
 
 impl Recipient {
     pub fn acquire(root: &Path) -> Result<Self, String> {
+        #[cfg(windows)]
+        let canonical = root.canonicalize().map_err(|_|"Could not open the phone alerts lease.")?;
         let mut options=std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -32,6 +51,12 @@ impl Recipient {
         let mut file=crate::shared_write::Locked::new(file);
         let token=format!("{:032x}",crate::invariants::unique_nanos());
         file.set_len(0).and_then(|_|file.write_all(token.as_bytes())).map_err(|_|"Could not write the phone alerts receipt.")?;
+        #[cfg(windows)]
+        {
+            crate::invariants::lock(&LOCAL_RECIPIENTS).push((canonical.clone(),token.clone()));
+            return Ok(Self{_lock:file,token,root:canonical});
+        }
+        #[cfg(not(windows))]
         Ok(Self{_lock:file,token})
     }
     pub fn token(&self) -> &str { &self.token }
@@ -119,7 +144,18 @@ impl AlertInputs {
     pub(crate) fn read_phone(&self,token:&str,night:bool)->Vec<Delivery> {
         if token.len()!=32 || !token.bytes().all(|b|b.is_ascii_hexdigit()) { return vec![]; }
         let mut state=crate::invariants::lock(&self.state);
+        #[cfg(not(windows))]
         if std::fs::read_to_string(self.root.join(PHONE_ALERT_RECIPIENT_FILE)).ok().as_deref()!=Some(token) {return vec![];}
+        #[cfg(windows)]
+        let _live_proof = {
+            let Ok(root)=self.root.canonicalize() else {return vec![];};
+            let held=crate::invariants::lock(&LOCAL_RECIPIENTS);
+            if !held.iter().any(|(owner,proof)|crate::store_windows::preview_path_matches(owner,&root)&&proof==token) {
+                return vec![];
+            }
+            // Keep the matching lease proof held until the receipt is consumed.
+            held
+        };
         if state.recipient.as_deref()!=Some(token) {
             state.recipient=Some(token.to_owned());
             state.waiting.clear();
@@ -190,6 +226,39 @@ mod tests {
         assert!(!io.night());
         assert!(io.read_phone(second.token(),false).is_empty(),"retirement consumed no later phone alerts");
         drop(second);
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job251_windows_phone_receipts_use_the_live_owner_not_locked_or_stale_file_bytes() {
+        static NEXT: std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+        let root=std::env::temp_dir().join(format!("locust-phone-proof-{}-{}",std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
+        let other=root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let io=AlertInputs::new(root.clone());
+        let first=Recipient::acquire(&root).unwrap();
+        let other_owner=Recipient::acquire(&other).unwrap();
+        // A second handle cannot read the mandatory locked bytes. This is
+        // the fault that used to discard every Windows phone receipt.
+        assert!(std::fs::read_to_string(root.join(PHONE_ALERT_RECIPIENT_FILE)).is_err());
+        assert!(io.read_phone(other_owner.token(),false).is_empty());
+        assert!(io.read_phone(first.token(),true).is_empty());
+        assert!(io.queue(&approval_alert(None,AskKind::Approval,None)));
+        assert!(io.read_phone(other_owner.token(),true).is_empty());
+        assert_eq!(io.read_phone(first.token(),true).len(),1);
+        assert!(io.read_phone(first.token(),true).is_empty());
+        let old=first.token().to_owned();
+        assert!(io.queue(&approval_alert(None,AskKind::Question,None)));
+        drop(first);
+        // The old token remains on disk but is not an owner.
+        assert_eq!(std::fs::read_to_string(root.join(PHONE_ALERT_RECIPIENT_FILE)).unwrap(),old);
+        assert!(io.read_phone(&old,true).is_empty());
+        let new=Recipient::acquire(&root).unwrap();
+        assert!(io.read_phone(new.token(),false).is_empty(), "a new lease must not receive the old buzz");
+        assert!(io.queue(&approval_alert(None,AskKind::Question,None)));
+        assert_eq!(io.read_phone(new.token(),false).len(),1);
+        drop((new,other_owner));
         let _=std::fs::remove_dir_all(root);
     }
 
