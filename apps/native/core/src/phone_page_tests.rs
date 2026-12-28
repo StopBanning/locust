@@ -388,3 +388,23 @@ fn job255_f2306_late_send_receipt_never_clears_other_or_newer_draft_words() {
 fn job255_f2306_new_pairing_never_inherits_an_old_draft_or_receipt() {
     phone_ui_case("newPairingCannotInheritDrafts");
 }
+
+#[test]
+fn job255_f2307_a_confirmed_held_note_cannot_offer_send_again_when_cleanup_is_unknown() {
+    phone_ui_case("confirmedHeldNoteDoesNotOfferAnotherSend");
+}
+
+#[test]
+fn job255_f2307_an_unconfirmed_held_note_stays_held_in_the_mounted_page() {
+    phone_ui_case("uncertainHeldNoteStaysHeldHere");
+}
+
+#[test]
+fn job255_f2307_old_pairing_note_receipt_cannot_remove_the_new_pairing_note() {
+    phone_ui_case("oldHeldNoteReceiptCannotRemoveNewPairing");
+}
+
+#[test]
+fn job255_f2307_a_definite_held_note_refusal_still_offers_the_normal_action() {
+    phone_ui_case("definiteHeldNoteRefusalCanBeOfferedAgain");
+}

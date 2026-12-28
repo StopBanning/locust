@@ -68,10 +68,18 @@ function phoneFixture(source) {
   const conversations = ['a', 'b'].map(id => ({ missionId: id, title: id, agent: 'Made-up teammate', phase: 'completed' }));
   const turns = Object.fromEntries(conversations.map(c => [c.missionId, [{ ...c, asked: 'Local question', answer: 'Local answer' }]]));
   const reads = [];
-  let answerSend = null, changed;
+  let answerSend = null, refuseSend = null, changed;
   const transport = {
     paired: () => true, problem: () => '',
     off: false, offline() { return this.off; },
+    heldNotes: [], removed: [], removalFails: false,
+    notes() { return this.heldNotes.slice(); },
+    takeBack(entry) {
+      this.removed.push(entry.note);
+      if (this.removalFails) return Promise.reject(new Error('Local removal receipt unavailable'));
+      this.heldNotes = this.heldNotes.filter(one => one.note !== entry.note);
+      return Promise.resolve('taken');
+    },
     start(onChange) { changed = onChange; },
     api(path, body) {
       reads.push({ path, body });
@@ -80,7 +88,7 @@ function phoneFixture(source) {
         if (this.off) return Promise.reject(new Error('Local read unavailable'));
         return Promise.resolve({ turns: turns[decodeURIComponent(path.split('=')[1])].slice() });
       }
-      if (path === '/api/send') return new Promise(resolve => { assert.equal(answerSend, null); answerSend = resolve; });
+      if (path === '/api/send') return new Promise((resolve,reject) => { assert.equal(answerSend, null); answerSend = resolve; refuseSend = reject; });
       throw Error('Unexpected local fixture request');
     }
   };
@@ -99,7 +107,9 @@ function phoneFixture(source) {
   };
   const back = async () => { root.querySelector('.back').fire('click'); await flush(); };
   return { document, root, transport, page, turns, conversations, reads, box, send, submit, input, open, back, flush,
-    reset: () => changed(true), resolveSend: answer => { assert(answerSend); const resolve = answerSend; answerSend = null; resolve(answer); } };
+    reset: () => changed(true),
+    resolveSend: answer => { assert(answerSend); const resolve = answerSend; answerSend = refuseSend = null; resolve(answer); },
+    rejectSend: error => { assert(refuseSend); const reject = refuseSend; answerSend = refuseSend = null; reject(error); } };
 }
 
 async function typingSurvivesRefresh(source) {
@@ -204,4 +214,72 @@ async function newPairingCannotInheritDrafts(source) {
   f.input('New pairing draft');
   f.resolveSend({ ok: true }); await f.flush();
   assert.equal(f.box().value, 'New pairing draft');
+}
+
+async function confirmedHeldNoteDoesNotOfferAnotherSend(source) {
+  const f = phoneFixture(source);
+  f.transport.heldNotes.push({ note: 'note-fixture', missionId: 'a', title: 'a', text: 'One local note', t: Date.now(), held: 'old' });
+  f.transport.removalFails = true;
+  f.page.refresh(); await f.flush();
+  const sendNow = () => f.root.querySelectorAll('button').find(button => button.textContent === 'Send now');
+  const original = sendNow();
+  assert(original && !original.disabled, 'the ordinary held note can be sent');
+  original.fire('click');
+  f.resolveSend({ ok: true }); await f.flush();
+  // The acknowledged send is complete; only removal may still need attention.
+  // Do not press a second send, even against the local fake.
+  f.page.refresh(); await f.flush();
+  const offered = sendNow();
+  assert(!offered || offered.disabled, 'an acknowledged send is never available again after its cleanup receipt is lost');
+  assert.deepEqual(f.transport.removed, ['note-fixture']);
+  const remove = f.root.querySelectorAll('button').find(button => button.textContent === 'Remove sent note');
+  assert(remove && !remove.disabled, 'the exact removal may be retried without sending');
+  f.transport.removalFails = false;
+  remove.fire('click'); await f.flush();
+  assert.deepEqual(f.transport.removed, ['note-fixture', 'note-fixture']);
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 1);
+}
+
+async function uncertainHeldNoteStaysHeldHere(source) {
+  const f = phoneFixture(source);
+  f.transport.heldNotes.push({ note: 'note-fixture', missionId: 'a', title: 'a', text: 'One local note', t: Date.now(), held: 'old' });
+  f.page.refresh(); await f.flush();
+  const now = () => f.root.querySelectorAll('button').find(button => button.textContent === 'Send now');
+  now().fire('click');
+  f.page.refresh(); await f.flush();
+  assert(!now() || now().disabled, 'a pending receipt is not a second Send now');
+  f.rejectSend(new Error('Local answer unavailable')); await f.flush();
+  f.page.refresh(); await f.flush();
+  assert(!now() || now().disabled, 'uncertain receipt is still held on this page');
+  assert.deepEqual(f.transport.removed, []);
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 1);
+}
+
+async function oldHeldNoteReceiptCannotRemoveNewPairing(source) {
+  const f = phoneFixture(source);
+  const one = { note: 'note-fixture', missionId: 'a', title: 'a', text: 'Old local note', t: Date.now(), held: 'old' };
+  f.transport.heldNotes.push(one);
+  f.page.refresh(); await f.flush();
+  const now = () => f.root.querySelectorAll('button').find(button => button.textContent === 'Send now');
+  now().fire('click');
+  // A different pairing can use the same opaque local fixture note id.
+  f.transport.heldNotes = [{ ...one, text: 'New local note' }];
+  f.reset(); await f.flush();
+  assert(now() && !now().disabled, 'the new pairing has no prior note receipt');
+  f.resolveSend({ ok: true }); await f.flush();
+  assert.deepEqual(f.transport.removed, [], 'the old acknowledgement cannot remove the new pairing note');
+  assert(now() && !now().disabled);
+}
+
+async function definiteHeldNoteRefusalCanBeOfferedAgain(source) {
+  const f = phoneFixture(source);
+  f.transport.heldNotes.push({ note: 'note-fixture', missionId: 'a', title: 'a', text: 'One local note', t: Date.now(), held: 'old' });
+  f.page.refresh(); await f.flush();
+  const now = () => f.root.querySelectorAll('button').find(button => button.textContent === 'Send now');
+  now().fire('click');
+  f.resolveSend({ ok: false, message: 'Local definite refusal' }); await f.flush();
+  f.page.refresh(); await f.flush();
+  assert(now() && !now().disabled, 'a definite refusal was not an admitted send');
+  assert.deepEqual(f.transport.removed, []);
+  assert.equal(f.reads.filter(read => read.path === '/api/send').length, 1);
 }

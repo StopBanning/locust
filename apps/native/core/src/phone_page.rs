@@ -780,6 +780,9 @@ const UI: &str = r####"
   var visit = 0;
   var pairingVisit = 0;
   var composer = null;
+  // A held note's dispatch receipt survives all redraws in this pairing.
+  // A confirmed send may only remove this exact note afterwards.
+  var noteSendReceipts = new Map();
   function draftFor(id) {
     if (!drafts.has(id)) drafts.set(id, { words: '', edited: 0, pending: false });
     return drafts.get(id);
@@ -962,11 +965,15 @@ const UI: &str = r####"
    * it: Take back while it waits; and once the computer has held one, the person decides here.
    */
   function noteCard(one, inThread) {
+    var receipt = noteSendReceipts.get(one.note);
     var card = el('div', { class: 'card', 'data-note': one.held || 'waiting' }, [
       el('div', { class: 'who', text: 'You · ' + when(new Date(one.t).toISOString()) + (inThread || !one.title ? '' : ' · ' + one.title) }),
       el('div', { class: 'what', text: inThread ? one.text : (one.text.length > 300 ? one.text.slice(0, 300) + '…' : one.text) })
     ]);
-    var words = one.held === 'old' ? 'Your computer was off for a long time, so Locust did not send this by itself. Send it now, or discard it.'
+    var words = receipt && receipt.phase === 'sent' ? 'Sent. Remove this waiting note without sending it again.'
+      : receipt && receipt.phase === 'unknown' ? 'Locust could not confirm whether this note was sent. It will not send it again here.'
+      : receipt && receipt.phase === 'sending' ? 'Sending…'
+      : one.held === 'old' ? 'Your computer was off for a long time, so Locust did not send this by itself. Send it now, or discard it.'
       : one.held === 'gone' ? 'Locust could not send this: that conversation is not in Locust any more.'
       : one.held === 'failed' ? 'Locust could not send this. Send it again, or discard it.'
       : 'Waiting for your computer. Locust sends it when your computer is back.';
@@ -977,13 +984,45 @@ const UI: &str = r####"
       busy(true);
       transport.takeBack(one).then(function (how) { toast(how === 'gone' ? 'Your computer already took that one.' : said); }, function (e) { busy(false); toast(e.message); });
     };
-    if (one.held === 'old' || one.held === 'failed') {
+    function removeSent(sent) {
+      if (sent.removing || sent.pairing !== pairingVisit) return;
+      sent.removing = true;
+      render();
+      transport.takeBack(one).then(function () {
+        sent.removing = false;
+        if (sent.pairing === pairingVisit) { toast('Sent.'); refresh(); }
+      }, function (e) {
+        sent.removing = false;
+        if (sent.pairing !== pairingVisit) return;
+        render();
+        if (e.message !== 'unpaired') toast('Sent. Could not remove the waiting note.');
+      });
+    }
+    if (receipt && receipt.phase === 'sent') {
+      row.append(el('button', { class: 'act no', type: 'button', text: 'Remove sent note', on: { click: function () { removeSent(receipt); } } }));
+      if (receipt.removing) busy(true);
+      card.append(row);
+      return card;
+    }
+    if (!receipt && (one.held === 'old' || one.held === 'failed')) {
       row.append(el('button', { class: 'act yes', type: 'button', text: 'Send now', on: { click: function () {
+        if (noteSendReceipts.has(one.note)) return;
+        var sent = { phase: 'sending', removing: false, pairing: pairingVisit };
+        noteSendReceipts.set(one.note, sent);
         busy(true);
         transport.api('/api/send', { missionId: one.missionId, text: one.text }).then(function (r) {
-          if (!r.ok) { busy(false); toast(r.message || 'Locust could not send that.'); return; }
-          return transport.takeBack(one).then(function () { toast('Sent.'); refresh(); });
-        }).catch(function (e) { busy(false); if (e.message !== 'unpaired') toast(e.message); });
+          if (sent.pairing !== pairingVisit) return;
+          if (!r.ok) { noteSendReceipts.delete(one.note); render(); toast(r.message || 'Locust could not send that.'); return; }
+          sent.phase = 'sent';
+          removeSent(sent);
+        }, function (e) {
+          if (sent.pairing !== pairingVisit) return;
+          // This page has no confirmation, so do not offer the same send
+          // again. A durable recovery across reload needs the receiver.
+          sent.phase = 'unknown';
+          render();
+          if (e.message !== 'unpaired') toast(e.message);
+        });
       } } }));
     }
     if (one.held === 'gone' && navigator.clipboard) {
@@ -992,6 +1031,7 @@ const UI: &str = r####"
       } } }));
     }
     row.append(el('button', { class: 'act no', type: 'button', text: one.held ? 'Discard' : 'Take back', on: { click: function () { discard(one.held ? 'Discarded.' : 'Taken back. Nothing was sent.'); } } }));
+    if (receipt && receipt.phase === 'sending') busy(true);
     card.append(row);
     return card;
   }
@@ -1215,7 +1255,7 @@ const UI: &str = r####"
     if (reset) {
       visit += 1; pairingVisit += 1;
       open = null; turns = null; state = null; draft = null; composer = null;
-      drafts.clear();
+      drafts.clear(); noteSendReceipts.clear();
     }
     render(); refresh();
   });
