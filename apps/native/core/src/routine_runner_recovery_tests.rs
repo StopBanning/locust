@@ -578,3 +578,35 @@ fn a_copy_run_may_change_as_many_files_as_a_copy_may_hold() {
     assert!(progress::valid_staged(&left(20_000)));
     assert!(!progress::valid_staged(&left(20_001)));
 }
+
+#[test]
+fn one_routine_whose_end_cannot_be_written_does_not_keep_another_from_being_recorded() {
+    let f = fixture();
+    f.steps(json!(["Only step."]));
+    // A second teammate, so that both routines can run at once.
+    let mut team = crate::people::team(&f.store).unwrap();
+    let mut two = team["teammates"][0].clone();
+    two["teammateId"] = json!("tm_two");
+    two["name"] = json!("Two");
+    team["teammates"].as_array_mut().unwrap().push(two);
+    f.store.save_json("teammates.json", &team).unwrap();
+    let other = crate::routines::save_with_receipt(
+        &f.store,
+        json!({"name": "Other", "teammateId": "tm_two", "steps": ["Look."], "schedule": {"kind": "every", "hours": 1}}),
+    )
+    .unwrap()["routineId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let runner = f.restart();
+    ok(runner.run(&f.id, None));
+    ok(runner.run(&other, None));
+    f.complete("mission_1");
+    f.complete("mission_2");
+    let (flaky, runner) = f.flaky();
+    flaky.fail_record_once.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(runner.reconcile().unwrap_err(), "disk full");
+    let runs = |id: &str| progress::get(&f.store, id).unwrap().unwrap()["runs"].clone();
+    let recorded = [runs(&f.id), runs(&other)];
+    assert!(recorded.contains(&json!(1)) && recorded.contains(&json!(0)), "{recorded:?}");
+}
