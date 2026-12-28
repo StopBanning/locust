@@ -36,9 +36,9 @@ const LEDGER_FIRST: Duration = Duration::from_millis(400);
 // A missing ledger file this soon after the follow began is "starting", not an error.
 const LEDGER_STARTING: Duration = Duration::from_secs(3);
 // The ledger has no event we can read as "an approval or question is pending", so a turn
-// that has not ended but wrote nothing for this long is shown as waiting for the person.
+// that has not ended but wrote nothing for this long is shown as quiet.
 const QUIET_WAITING: Duration = Duration::from_secs(60);
-// Re-ask pace while waiting for the person (3 s shown, 15 s hidden), for both follow modes.
+// Re-ask pace while quiet or waiting for the person (3 s shown, 15 s hidden), for both follow modes.
 const WAITING_VISIBLE: Duration = Duration::from_secs(3);
 const WAITING_HIDDEN: Duration = Duration::from_secs(15);
 // After a failed ledger read, retry at this pace whether shown or hidden.
@@ -51,6 +51,9 @@ const LEDGER_GRACE: Duration = Duration::from_secs(10);
 enum Activity {
     Working,
     WaitingForYou,
+    // The turn has not ended and has said nothing for QUIET_WAITING: a long command, or a card waiting in Locust. The
+    // ledger does not say which.
+    Quiet,
 }
 
 // How the answer of a flight is being followed.
@@ -133,6 +136,8 @@ pub struct State {
     teammates: Vec<Teammate>,
     selected: usize,
     draft: TextEdit,
+    // The field holds the words of a send that failed: showing the window again keeps them.
+    restored: bool,
     question: String,
     answer: Option<String>,
     answer_name: String,
@@ -143,6 +148,8 @@ pub struct State {
     notice: Option<String>,
     next_serial: u64,
     retry: Option<Retry>,
+    // Reads of the reply in a row that could not reach Locust.
+    reply_misses: u8,
     activity: Activity,
     flight: Option<Flight>,
     team: Latest<Result<(Engine, bool, Vec<Teammate>), String>>,
@@ -175,6 +182,7 @@ impl Default for State {
             teammates: Vec::new(),
             selected: 0,
             draft: TextEdit::new(""),
+            restored: false,
             question: String::new(),
             answer: None,
             answer_name: String::new(),
@@ -183,6 +191,7 @@ impl Default for State {
             notice: None,
             next_serial: 0,
             retry: None,
+            reply_misses: 0,
             activity: Activity::Working,
             flight: None,
             team: Latest::default(),
@@ -213,7 +222,7 @@ fn begin_show(s: &mut State) {
 
 fn begin_show_at(s: &mut State, now: Instant) {
     s.visible = true;
-    s.draft.clear();
+    if !s.restored { s.draft.clear(); }
     s.draft.focused = true;
     expire(s, now);
     if !s.demo && !s.font_job.is_pending() {
@@ -492,6 +501,8 @@ fn start_flight(
         follow: Follow::Starting,
     });
     s.draft.clear();
+    s.restored = false;
+    s.reply_misses = 0;
     serial
 }
 
@@ -503,6 +514,7 @@ fn restore_failed_draft(s: &mut State, message: String) {
         format!("{message}\n\n{}", s.draft.text)
     };
     s.draft.replace_text(draft);
+    s.restored = true;
 }
 
 fn land_started(s: &mut State, tag: u64, result: Result<Started, String>, now: Instant) {
@@ -620,7 +632,7 @@ fn ledger_due(s: &State) -> Option<Instant> {
             last + if f.erred {
                 LEDGER_ERROR_RETRY
             } else {
-                ledger_interval(s.visible, s.activity == Activity::WaitingForYou)
+                ledger_interval(s.visible, matches!(s.activity, Activity::WaitingForYou | Activity::Quiet))
             }
         }
     })
@@ -745,11 +757,11 @@ fn finish_stream(s: &mut State, snapshot: &ledger::Snapshot, tx: &mut Tx) {
     tx.scroll_to_bottom("quick-messages");
 }
 
-// True when a turn that has not ended has been silent long enough to be waiting on the
-// person. ledger.rs reads no event for a pending approval or question (its types are
-// message.delta, tool/step.*, plan.updated, adapter.diagnostic, route.limit_detected and
-// run.*), so quiet-for-QUIET_WAITING stands in for it.
-fn waiting_after(quiet: Option<Duration>) -> bool {
+// True when a turn that has not ended has been silent for QUIET_WAITING. It may be a long
+// command or a card waiting for the person: ledger.rs reads no event for a pending approval
+// or question (its types are message.delta, tool/step.*, plan.updated, adapter.diagnostic,
+// route.limit_detected and run.*), so the window claims neither.
+fn quiet_after(quiet: Option<Duration>) -> bool {
     quiet.is_some_and(|quiet| quiet >= QUIET_WAITING)
 }
 
@@ -787,8 +799,8 @@ fn land_stream(s: &mut State, result: StreamAnswer, tx: &mut Tx, now: Instant) -
         return true;
     }
 
-    let activity = if waiting_after(session.tip_quiet(SystemTime::now())) {
-        Activity::WaitingForYou
+    let activity = if quiet_after(session.tip_quiet(SystemTime::now())) {
+        Activity::Quiet
     } else {
         Activity::Working
     };
@@ -855,6 +867,7 @@ fn land_reply(s: &mut State, tag: &str, result: Result<Reply, String>, tx: &mut 
     }
     match result {
         Ok(Reply::Working(_)) => {
+            s.reply_misses = 0;
             s.activity = Activity::Working;
             s.retry = Some(Retry {
                 since: now,
@@ -862,6 +875,7 @@ fn land_reply(s: &mut State, tag: &str, result: Result<Reply, String>, tx: &mut 
             });
         }
         Ok(Reply::WaitingForYou(_)) => {
+            s.reply_misses = 0;
             s.activity = Activity::WaitingForYou;
             s.retry = Some(Retry {
                 since: now,
@@ -886,6 +900,14 @@ fn land_reply(s: &mut State, tag: &str, result: Result<Reply, String>, tx: &mut 
             stop_watching(s);
             s.notice = None;
             s.error = Some(words);
+        }
+        // One read that did not reach Locust does not end the wait: the turn runs on. A refusal is shown at once.
+        Err(words) if s.reply_misses < 3 && error_words(words.clone()) == UNAVAILABLE => {
+            s.reply_misses += 1;
+            s.retry = Some(Retry {
+                since: now,
+                kind: RetryKind::Working,
+            });
         }
         Err(words) => show_failure(s, words),
     }
@@ -1146,6 +1168,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             Activity::WaitingForYou => {
                 output = output.child(
                     text(format!("{} is waiting for you in Locust", flight.name))
+                        .font(type_::LABEL)
+                        .color(p.muted)
+                        .w_full()
+                        .wrap(),
+                );
+            }
+            Activity::Quiet => {
+                output = output.child(
+                    text(format!("Nothing new from {} for a minute. If there is a question for you, it is in Locust.", flight.name))
                         .font(type_::LABEL)
                         .color(p.muted)
                         .w_full()
@@ -1570,6 +1601,47 @@ mod tests {
     }
 
     #[test]
+    fn words_given_back_by_a_failed_send_are_there_when_shown_again() {
+        let now = Instant::now();
+        let mut s = working(now);
+        if let Some(flight) = s.flight.as_mut() {
+            flight.unsent = Some("unsent question".into());
+            flight.follow = Follow::Starting;
+        }
+        s.draft.clear();
+        land_started(&mut s, 0, Err("Nothing was started.".into()), now);
+        hide(&mut s);
+        begin_show(&mut s);
+        assert_eq!(s.draft.text, "unsent question");
+
+        // Once sent, the field starts empty again.
+        start_flight(&mut s, "t".into(), "Codec".into(), "unsent question".into(), now);
+        s.draft.replace_text("half a thought");
+        hide(&mut s);
+        begin_show(&mut s);
+        assert!(s.draft.text.is_empty());
+    }
+
+    #[test]
+    fn one_missed_read_of_the_reply_does_not_end_the_wait() {
+        let now = Instant::now();
+        let mut s = working(now);
+        let mut tx = Tx::default();
+        land_reply(&mut s, "sample", Err(engine::NOT_ON.into()), &mut tx, now);
+        assert!(s.flight.is_some() && s.error.is_none() && s.retry.is_some());
+        land_reply(&mut s, "sample", Ok(Reply::Answer("done".into())), &mut tx, now);
+        assert_eq!(s.answer.as_deref(), Some("done"));
+
+        // A Locust that has gone is still said, after three more tries.
+        let mut s = working(now);
+        for _ in 0..4 {
+            land_reply(&mut s, "sample", Err(engine::NOT_ON.into()), &mut tx, now);
+        }
+        assert!(s.flight.is_none());
+        assert_eq!(s.error.as_deref(), Some(UNAVAILABLE));
+    }
+
+    #[test]
     fn hidden_approval_waits_fifteen_seconds_and_hidden_answers_survive_show() {
         let now = Instant::now();
         let mut s = working(now);
@@ -1921,10 +1993,11 @@ mod tests {
         assert!(s.sending.take().is_none() && s.waiting.take().is_none());
     }
 
-    // A quiet turn is not finished at 15 minutes, shows "waiting for you",
-    // re-asks at 3 s / 15 s, and is stopped only by the 30-minute watchdog.
+    // A quiet turn is not finished at 15 minutes, is said to be quiet and not to be waiting for
+    // the person (a long command is quiet too), re-asks at 3 s / 15 s, and is stopped only by the
+    // 30-minute watchdog.
     #[test]
-    fn a_quiet_unfinished_turn_waits_until_the_watchdog_and_shows_waiting() {
+    fn a_quiet_unfinished_turn_waits_until_the_watchdog_and_says_it_is_quiet() {
         let temp = TempDir::new();
         let t0 = Instant::now();
         append(
@@ -1941,7 +2014,7 @@ mod tests {
         pump(&mut s, t1);
         assert!(s.flight.is_some() && s.error.is_none());
         assert_eq!(s.answer.as_deref(), Some("Partial"));
-        assert!(s.activity == Activity::WaitingForYou);
+        assert!(s.activity == Activity::Quiet);
         assert_eq!(ledger_due(&s), Some(t1 + WAITING_VISIBLE));
         hide(&mut s);
         assert_eq!(ledger_due(&s), Some(t1 + WAITING_HIDDEN));
