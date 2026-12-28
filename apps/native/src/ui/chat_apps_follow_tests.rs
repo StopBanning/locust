@@ -83,6 +83,19 @@ fn a_running_pairing_is_waited_for_and_an_ended_one_replaced() {
     assert_eq!(PAIRS.with(Cell::get), 1);
 }
 
+#[test]
+fn a_code_that_cannot_be_renewed_is_asked_for_every_half_minute_not_every_poll() {
+    let mut s = State::default();
+    counting(&mut s);
+    s.chat_apps.discord = bot(Some(GONE), false);
+    follow(&mut s, 0, NOW);
+    let (changed, wait) = follow(&mut s, 0, NOW + 1_000);
+    assert_eq!((changed, wait), (false, Some(std::time::Duration::from_secs(29))));
+    assert_eq!(PAIRS.with(Cell::get), 1);
+    follow(&mut s, 0, NOW + 31_000);
+    assert_eq!(PAIRS.with(Cell::get), 2);
+}
+
 // case: ChatAppRow.tsx:32-33 a paired app, or one with no bot, asks for nothing
 #[test]
 fn a_paired_app_or_one_with_no_bot_asks_for_nothing() {

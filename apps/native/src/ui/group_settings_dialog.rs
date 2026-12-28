@@ -86,7 +86,8 @@ pub(super) fn seed_route_from_group(s: &mut State, route: &GroupRoute) {
             model: route.model.clone(),
             effort: route.effort.clone(),
             runtime: Some(route.runtime.clone()),
-            account: route.account.clone().map(Some),
+            // A route with no account is this computer's own sign-in, not a route with nothing picked.
+            account: Some(route.account.clone()),
         },
     );
     pick_composer_mode(s, route.mode.clone());
@@ -125,11 +126,23 @@ pub(super) fn save(s: &mut State) -> bool {
             return false;
         }
     };
-    if live.is_none_or(|live| {
-        (inst_changed && live.instructions.trim() != s.group_settings.saved_instructions.trim())
-            || (route_changed && live.route != s.group_settings.saved_route)
-    }) {
-        s.group_settings.error = Some("Project settings changed. Reopen this dialog and try again.".into());
+    let Some(live) = live else {
+        s.group_settings.error = Some("This project was removed, so nothing was saved. Your words are still here to copy.".into());
+        return false;
+    };
+    if (inst_changed && live.instructions.trim() != s.group_settings.saved_instructions.trim())
+        || (route_changed && live.route != s.group_settings.saved_route)
+    {
+        // What was not edited here follows the newer settings, so saving again cannot put the old ones back.
+        if !inst_changed {
+            s.group_settings.draft.replace_text(&live.instructions);
+        }
+        if !route_changed {
+            s.group_settings.route = live.route.clone();
+        }
+        s.group_settings.saved_instructions = live.instructions;
+        s.group_settings.saved_route = live.route;
+        s.group_settings.error = Some("Project settings changed somewhere else. What you changed is still here: save again to put it in place of the newer settings.".into());
         return false;
     }
     if inst_changed {
@@ -523,6 +536,33 @@ mod tests {
         assert_eq!(pick.effort.as_deref(), Some("high"));
         assert_eq!(pick.account, Some(Some("acct_work".into())));
         assert_eq!(s.composer_mode.as_deref(), Some("plan"));
+    }
+
+    // App.tsx:1622-1636: the project's route replaces the composer's whole route, its account included.
+    #[test]
+    fn a_project_on_this_computers_sign_in_does_not_run_on_the_teammates_account() {
+        let (_dir, mut s) = test_state();
+        s.teammates[0].account = Some("acct_work".into());
+        let route = GroupRoute { runtime: "codex".into(), model: "gpt-5".into(), mode: "ask".into(), account: None, effort: None };
+        seed_route_from_group(&mut s, &route);
+        assert_eq!(s.picks.get("tm_codec").unwrap().account, Some(None));
+        assert_eq!(current_composer_route(&s).unwrap().account, None);
+    }
+
+    #[test]
+    fn a_save_over_newer_settings_keeps_the_words_and_goes_through_when_pressed_again() {
+        let (_dir, mut s, gid) = trading();
+        let store = s.data.clone().unwrap();
+        s.group_settings.draft.replace_text("Typed here.");
+        locust_core::groups::set_group_instructions(&store, &gid, "Written elsewhere.").unwrap();
+        locust_core::groups::set_group_route(&store, &gid, Some(current())).unwrap();
+        assert!(!save(&mut s));
+        assert!(s.group_settings.open && s.group_settings.error.is_some());
+        assert_eq!(s.group_settings.draft.text, "Typed here.");
+        assert!(save(&mut s), "{:?}", s.group_settings.error);
+        let saved = org::load_org(&store).groups.into_iter().find(|group| group.group_id == gid).unwrap();
+        assert_eq!(saved.instructions, "Typed here.");
+        assert_eq!(saved.route, Some(current()), "the route set elsewhere stands");
     }
 
     // group-settings-dialog.test.tsx, by Electron's case names: a group "Trading" and a composer on Codex's own

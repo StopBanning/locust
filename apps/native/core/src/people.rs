@@ -463,6 +463,46 @@ pub fn save_teammate_id(store: &Store, entry: Value) -> Result<String, String> {
     save_teammate_id_locked(store, entry)
 }
 
+/// The teammate form's save: only what was changed since `opened`, the record the form opened on, is written onto the
+/// record as it is saved now. The rest may have been changed meanwhile, and is not put back.
+pub fn save_teammate_edit(store: &Store, opened: &Value, entry: &Value) -> Result<String, String> {
+    // An empty box and a field the record never had say the same.
+    fn plain(value: &Value) -> Value {
+        match value {
+            Value::String(words) if words.is_empty() => Value::Null,
+            Value::Object(fields) => Value::Object(
+                fields.iter().map(|(key, value)| (key.clone(), plain(value))).filter(|(_, value)| !value.is_null()).collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let _lock = hold_writes_for(store)?;
+    let file = team_locked(store)?;
+    let mut now = file["teammates"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["teammateId"] == entry["teammateId"]))
+        .cloned()
+        .ok_or("Unknown teammate")?;
+    let keys: std::collections::BTreeSet<String> =
+        [opened, entry].into_iter().filter_map(Value::as_object).flat_map(|fields| fields.keys().cloned()).collect();
+    for key in keys {
+        if plain(&opened[key.as_str()]) == plain(&entry[key.as_str()]) {
+            continue;
+        }
+        match entry.get(key.as_str()) {
+            Some(value) => now[key.as_str()] = value.clone(),
+            // A voice left out is carried from the record; only a null says it was taken away.
+            None if key == "voice" => now["voice"] = Value::Null,
+            None => {
+                if let Some(fields) = now.as_object_mut() {
+                    fields.remove(key.as_str());
+                }
+            }
+        }
+    }
+    save_teammate_id_locked(store, now)
+}
+
 fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, String> {
     let mut file = team_locked(store)?;
     let name = entry["name"].as_str().unwrap_or("").trim().to_owned();
@@ -1592,6 +1632,31 @@ pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> R
     if let Some(list) = suggestions {
         let list = crate::about_you::suggestions(&json!(list));
         put("aboutYouSuggestions", (!list.is_empty()).then(|| json!(list)));
+    }
+    store.save_json("teammates.json", &file)
+}
+/// One suggested line for About you answered: judged on what is saved now, not on what a window last read. The line goes
+/// to the end of the saved note when it is taken; every other line still waits. One already answered changes nothing.
+pub fn answer_about_you(store: &Store, id: &str, add: bool) -> Result<(), String> {
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
+    let mut waiting = crate::about_you::suggestions(&file["settings"]["aboutYouSuggestions"]);
+    let Some(at) = waiting.iter().position(|row| row["id"] == id) else {
+        return Ok(());
+    };
+    let answered = waiting.remove(at);
+    if add {
+        let saved = file["settings"]["aboutYou"].as_str().unwrap_or("");
+        let note = crate::about_you::with_suggestion(saved, answered["text"].as_str().unwrap_or(""));
+        if let Some(kind) = secret_kind(&note) {
+            return Err(about_you_secret_refusal(kind));
+        }
+        file["settings"]["aboutYou"] = json!(note);
+    }
+    if !waiting.is_empty() {
+        file["settings"]["aboutYouSuggestions"] = json!(waiting);
+    } else if let Some(settings) = file["settings"].as_object_mut() {
+        settings.remove("aboutYouSuggestions");
     }
     store.save_json("teammates.json", &file)
 }

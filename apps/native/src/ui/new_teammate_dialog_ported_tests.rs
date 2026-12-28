@@ -1579,3 +1579,80 @@ fn job232_new_teammate_names_the_runtime_not_the_account_default_sentinel() {
     assert_eq!(info(&rt,"team-model-name").text.as_deref(),Some("Codex"));
     assert!(!texts(&rt).iter().any(|t|t.contains("account-default")));
 }
+
+fn saved_wren(store: &Store) -> Value {
+    people::team(store).unwrap()["teammates"][0].clone()
+}
+
+// The form is a picture of the record from when it was opened. Electron's update carries the route for the same reason.
+#[test]
+fn saving_the_form_keeps_what_was_changed_elsewhere_while_it_was_open() {
+    let (_root, store) = store_with(&wren());
+    let mut s = state(Some(wren()));
+    s.data = Some(store.clone());
+    let route = json!({"runtime":"claude","model":"sonnet","mode":"ask"});
+    let mut elsewhere = people::team(&store).unwrap();
+    elsewhere["teammates"][0]["route"] = route.clone();
+    elsewhere["teammates"][0]["instructions"] = json!("Answer briefly.");
+    store.save_json("teammates.json", &elsewhere).unwrap();
+    s.people_panel.fields[0] = field("Wren the Second");
+    save(&mut s);
+    assert_eq!(s.people_panel.error, "");
+    let saved = saved_wren(&store);
+    assert_eq!(saved["name"], "Wren the Second");
+    assert_eq!(saved["route"], route, "the model picked elsewhere stays");
+    assert_eq!(saved["instructions"], "Answer briefly.");
+
+    // What the form did change is written, a model picked in it included.
+    edit(&mut s, Some("tm_wren"));
+    pick_model(&mut s, TurnPick { model: "opus".into(), effort: None, runtime: Some("claude".into()), account: None });
+    s.people_panel.fields[2] = field("");
+    save(&mut s);
+    assert_eq!(s.people_panel.error, "");
+    let saved = saved_wren(&store);
+    assert_eq!(saved["route"]["model"], "opus");
+    assert_eq!(saved["instructions"].as_str().unwrap_or(""), "", "emptied in the form");
+}
+
+// NewTeammateDialog.tsx:398: Talk's own voice drops the teammate's.
+#[test]
+fn going_back_to_talks_own_voice_is_saved() {
+    let mut mate = wren();
+    mate["voice"] = json!("maple");
+    let (_root, store) = store_with(&mate);
+    let mut s = state(Some(mate));
+    s.data = Some(store.clone());
+    choose_voice(&mut s, 0);
+    save(&mut s);
+    assert_eq!(s.people_panel.error, "");
+    assert!(saved_wren(&store).get("voice").is_none());
+}
+
+// NewTeammateDialog.tsx:1008: the keys field is there for a teammate that exists, and gone with the form.
+#[test]
+fn opening_a_teammate_to_edit_draws_its_keys() {
+    let mut rt = draw(state(Some(wren())));
+    assert!(has(&rt, "team-keys"));
+    rt.update(|s, _| close_form(s));
+    assert_eq!(rt.state.people_panel.editing, None);
+    assert!(!has(&draw(state(None)), "team-keys"), "a new teammate has no id to keep keys under yet");
+}
+
+#[test]
+fn a_form_opens_without_the_last_ones_refusal() {
+    let (_root, store) = store_with(&wren());
+    let mut s = state(Some(wren()));
+    s.data = Some(store);
+    s.people_panel.error = "Another teammate is already called Wren. Pick another name.".into();
+    open_edit(&mut s, "tm_wren");
+    assert_eq!(s.people_panel.error, "");
+}
+
+#[test]
+fn a_refused_interview_leaves_the_message_box_as_it_was() {
+    let mut s = state(None);
+    crate::composer_wiring::restore_failed_draft(&mut s, locust_core::interview::interview_prompt("Wren", "Code & Migrations"));
+    assert_eq!(s.draft.text, "", "the interview's opening is not the person's words");
+    crate::composer_wiring::restore_failed_draft(&mut s, "Read the folder".into());
+    assert_eq!(s.draft.text, "Read the folder");
+}

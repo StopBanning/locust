@@ -158,9 +158,14 @@ fn sign_in(s: &mut State) {
     s.github.copied = false;
     s.github.said = None;
     let account = account(s);
-    s.github_job.request((account, code_inbox, stop), |(account, code_inbox, stop)| {
+    // The code comes long before the answer, so it wakes the window itself.
+    let wake = s.send_waker.clone();
+    s.github_job.request((account, code_inbox, stop, wake), |(account, code_inbox, stop, wake)| {
         github_action("The sign-in could not be started. Nothing was signed in or changed.", || {
-            Answer::SignedIn(account.sign_in_unless(&stop, |code| *code_inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(code)))
+            Answer::SignedIn(account.sign_in_unless(&stop, |code| {
+                *code_inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+                if let Some(wake) = &wake { wake(); }
+            }))
         })
     });
 }
@@ -288,6 +293,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             if !s.github_job.is_pending() && may_ask(s) {
                 s.github.account = None;
                 s.github.versions = None;
+                s.github.said = None;
                 request(s)
             }
         }));
@@ -870,10 +876,12 @@ mod parity_geometry {
     fn a_failed_github_check_again_says_github_could_not_be_asked() {
         let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
         let mut rt = draw(Card { account: Some(GithubAccount::SignedOut),
+            said: Some("The sign-in could not be started. Nothing was signed in or changed.".into()),
             test_account: Some(Arc::new(Account::new(Arc::new(BrokenHost)))), ..Card::default() }, true, 590.0);
         let (send, wake) = std::sync::mpsc::channel();
         rt.state.github_job.set_waker(Arc::new(move || { let _ = send.send(()); }));
         press(&mut rt, "github-check-again");
+        assert!(rt.state.github.said.is_none(), "what an earlier sign-in said goes");
         assert_eq!(node(&rt, "github-line").text.as_deref(), Some("Asking the GitHub CLI."));
         wake.recv_timeout(std::time::Duration::from_secs(60))
             .expect("Check again did not wake the GitHub card with a read answer");
@@ -881,6 +889,46 @@ mod parity_geometry {
         rt.frame(0.0);
         assert_eq!(node(&rt, "github-line").text.as_deref(),
             Some("The GitHub CLI could not be asked. Nothing was changed; Check again asks it once more."));
+    }
+
+    /// A gh that prints its code and then waits for GitHub until it is stopped.
+    struct WaitingHost;
+    struct WaitingLogin { said: bool, stopped: bool }
+    impl locust_core::github_account::Login for WaitingLogin {
+        fn next(&mut self, wait: std::time::Duration) -> locust_core::github_account::LoginEvent {
+            use locust_core::github_account::{Exit, LoginEvent};
+            if self.stopped { return LoginEvent::Ended(Exit::Code(1)); }
+            if !self.said {
+                self.said = true;
+                return LoginEvent::Text("! One-time code (AB12-CD34) copied to clipboard\nOpen this URL to continue in your web browser: https://github.com/login/device\n".into());
+            }
+            std::thread::sleep(wait.min(std::time::Duration::from_millis(10)));
+            LoginEvent::Nothing
+        }
+        fn stop(&mut self) { self.stopped = true; }
+    }
+    impl locust_core::github_account::Gh for WaitingHost {
+        fn run_gh(&self, _: &[&str]) -> locust_core::github_account::GhAnswer { locust_core::github_account::GhAnswer::code(0, r#"{"hosts":{}}"#) }
+        fn start_login(&self, _: &[&str]) -> Box<dyn locust_core::github_account::Login> { Box::new(WaitingLogin { said: false, stopped: false }) }
+        fn run_installer(&self, _: &str, _: &[&str]) -> locust_core::github_account::GhAnswer { panic!("no installer runs in this test") }
+        fn exists(&self, _: &str) -> bool { true }
+        fn platform(&self) -> &'static str { "darwin" }
+    }
+
+    #[test]
+    fn the_sign_in_code_wakes_the_window_while_the_sign_in_waits() {
+        let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
+        let mut rt = draw(Card { account: Some(GithubAccount::SignedOut),
+            test_account: Some(Arc::new(Account::new(Arc::new(WaitingHost)))), ..Card::default() }, true, 590.0);
+        let (send, wake) = std::sync::mpsc::channel();
+        rt.state.send_waker = Some(Arc::new(move || { let _ = send.send(()); }));
+        press(&mut rt, "github-sign-in");
+        wake.recv_timeout(std::time::Duration::from_secs(60)).expect("the code did not wake the window");
+        rt.update(|s, _| assert!(poll(s)));
+        rt.frame(0.0);
+        assert_eq!(node(&rt, "github-code").text.as_deref(), Some("AB12-CD34"));
+        assert!(rt.state.github.signing_in, "GitHub has not said yes");
+        press(&mut rt, "github-stop");
     }
 
     // case: GitHubAccount.tsx:113–120,207–209 — the visible receipt for a browser that could not open.

@@ -158,8 +158,8 @@ fn acp_add_press_checks_the_agent_before_it_can_be_kept() {
 }
 
 #[test]
-fn an_acp_remove_write_refusal_leaves_the_list_and_status_unchanged() {
-    // AcpAgentsSettings.tsx:57–61 reloads only after the host wrote the removal successfully.
+fn an_acp_remove_write_refusal_leaves_the_list_unchanged_and_says_why() {
+    // AcpAgentsSettings.tsx:57–61 reloads only after the host wrote the removal successfully, and says nothing.
     let (_dirs, data, mut rt) = window_with(Some(goose()));
     let key = "acp-agent-remove-acp_goose";
     click(&mut rt, key);
@@ -173,7 +173,7 @@ fn an_acp_remove_write_refusal_leaves_the_list_and_status_unchanged() {
     });
     click(&mut rt, key);
     assert!(rt.state.own_agents.armed.is_none());
-    assert!(rt.state.own_agents.said.is_none());
+    assert!(rt.state.own_agents.said.as_ref().is_some_and(|(why, good)| !why.is_empty() && !good));
     assert!(rt.find("acp-agent-acp_goose").is_some());
     assert!(file.is_dir());
 }

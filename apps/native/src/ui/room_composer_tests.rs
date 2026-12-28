@@ -19,7 +19,7 @@ fn wait(done: &Receiver<()>) {
 
 /// The box empties as the post is sent, so whatever the person writes next is theirs (RoomScreen.tsx:564). It used to
 /// be emptied when the post's answer came back, taking those words with it. A post that never landed gives its words
-/// back, unless something else is in the box by then (RoomScreen.tsx:573).
+/// back above anything written since, as a conversation's box does: Electron drops them there (RoomScreen.tsx:573).
 #[test]
 fn words_typed_while_a_post_goes_out_are_kept() {
     let (_temp, store) = crate::org::tests::temp_store();
@@ -57,7 +57,7 @@ fn words_typed_while_a_post_goes_out_are_kept() {
 
     // A post that never landed: the room was deleted elsewhere.
     room_store::remove(&store, &room.room_id).unwrap();
-    for (typed_since, left) in [("", "Third thought."), ("Something else.", "Something else.")] {
+    for (typed_since, left) in [("", "Third thought."), ("Something else.", "Third thought.\n\nSomething else.")] {
         rt.update(|s, _| {
             s.rooms.draft.replace_text("Third thought.");
             submit_post(s);
@@ -72,12 +72,11 @@ fn words_typed_while_a_post_goes_out_are_kept() {
     }
 }
 
-/// A teammate named for another room is not asked here, and with nobody left named the post asks everyone
-/// (RoomScreen.tsx:565-568). The names carry from room to room, and the post used to be refused instead.
+/// The box says "Ask ..." for somebody who is no longer in the room: the press must not turn into a post to everyone.
+/// That is said, the words stay, and the next press asks everyone as the button then says.
 #[test]
-fn a_name_from_another_room_is_not_asked_and_the_post_asks_everyone() {
+fn a_post_for_someone_no_longer_in_the_room_asks_everyone_only_when_pressed_again() {
     let (_temp, store) = crate::org::tests::temp_store();
-    room_store::create(&store, "Elsewhere", &["tm_wren".into()]).unwrap();
     let here = room_store::create(&store, "The Library", &["tm_pip".into(), "tm_quill".into()]).unwrap();
     let mut rt = room_window(store.clone(), &here.room_id);
     let (send, done) = channel();
@@ -88,6 +87,10 @@ fn a_name_from_another_room_is_not_asked_and_the_post_asks_everyone() {
         s.rooms.rooms = room_store::list(&store).unwrap();
         s.rooms.ask_to = vec!["tm_wren".into()];
         s.rooms.draft.replace_text("Anyone free?");
+        submit_post(s);
+        assert!(!s.rooms.action_job.is_pending(), "nothing went out");
+        assert_eq!((s.rooms.error.as_deref(), s.rooms.draft.text.as_str()), (Some(NOBODY_NAMED_LEFT), "Anyone free?"));
+        assert!(s.rooms.ask_to.is_empty(), "and the button now says the room");
         submit_post(s);
     });
     wait(&done);
@@ -200,4 +203,155 @@ fn a_room_can_be_changed_while_a_post_goes_out() {
         open_room(s, "room_other".into());
     });
     assert_eq!(rt.state.rooms.notice, None);
+}
+
+/// Two rooms and a window on the first; its post and change jobs say when they are done.
+fn two_rooms() -> (crate::org::tests::Temp, Store, [String; 2], Runtime<State>, Receiver<()>, Receiver<()>) {
+    let (temp, store) = crate::org::tests::temp_store();
+    let a = room_store::create(&store, "The Library", &["tm_wren".into(), "tm_pip".into()]).unwrap().room_id;
+    let b = room_store::create(&store, "The Annex", &["tm_pip".into(), "tm_quill".into()]).unwrap().room_id;
+    let mut rt = room_window(store.clone(), &a);
+    let (post, posted) = channel();
+    let (change, changed) = channel();
+    rt.update(|s, _| {
+        s.rooms.action_job.set_waker(Arc::new(move || {
+            let _ = post.send(());
+        }));
+        s.rooms.change_job.set_waker(Arc::new(move || {
+            let _ = change.send(());
+        }));
+        s.rooms.rooms = room_store::list(&store).unwrap();
+    });
+    (temp, store, [a, b], rt, posted, changed)
+}
+
+/// Names picked in one room used to stay when another opened, where they matched nobody and the post asked everyone.
+#[test]
+fn each_room_keeps_its_own_words_names_and_half_written_task() {
+    let (_temp, _store, [a, b], mut rt, _posted, _changed) = two_rooms();
+    rt.update(|s, _| {
+        s.rooms.ask_to = vec!["tm_wren".into()];
+        s.rooms.draft.replace_text("For the library.");
+        s.rooms.adding_task = true;
+        s.rooms.new_task_draft.replace_text("Sort the shelves");
+        open_room(s, b.clone());
+        assert!(s.rooms.ask_to.is_empty() && !s.rooms.adding_task);
+        assert_eq!((s.rooms.draft.text.as_str(), s.rooms.new_task_draft.text.as_str()), ("", ""));
+        s.rooms.draft.replace_text("For the annex.");
+        // Through the list, which has no box of its own.
+        s.rooms.active = RoomView::List;
+        open_list(s);
+        open_room(s, a.clone());
+        assert_eq!(s.rooms.ask_to, ["tm_wren"]);
+        assert_eq!((s.rooms.draft.text.as_str(), s.rooms.new_task_draft.text.as_str()), ("For the library.", "Sort the shelves"));
+        assert!(s.rooms.adding_task);
+        open_room(s, b.clone());
+        assert_eq!(s.rooms.draft.text, "For the annex.");
+    });
+}
+
+/// A refused post's words went into whichever room was open by then, one Return from the wrong people.
+#[test]
+fn a_refused_post_goes_back_to_the_room_it_was_written_in() {
+    let (_temp, store, [a, b], mut rt, posted, _changed) = two_rooms();
+    // The first room is removed elsewhere, so its post is refused; the window still lists it.
+    room_store::remove(&store, &a).unwrap();
+    rt.update(|s, _| {
+        s.rooms.ask_to = vec!["tm_wren".into()];
+        s.rooms.draft.replace_text("Only for Wren.");
+        submit_post(s);
+        assert!(s.rooms.ask_to.is_empty(), "the name went with the post");
+        open_room(s, b.clone());
+        // The reads of the rooms are not what is tried here.
+        s.rooms.load_job.cancel();
+    });
+    wait(&posted);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+        assert_eq!(s.rooms.draft.text, "", "not in the room that is open now");
+        assert!(s.rooms.ask_to.is_empty());
+        assert!(s.rooms.error.as_deref().is_some_and(|said| said.starts_with("In The Library: ")), "{:?}", s.rooms.error);
+        open_room(s, a.clone());
+        assert_eq!((s.rooms.draft.text.as_str(), s.rooms.ask_to.as_slice()), ("Only for Wren.", &["tm_wren".to_owned()][..]));
+    });
+}
+
+/// The names were emptied when the post landed, so one picked for the next post was lost and that post asked everyone.
+#[test]
+fn a_name_picked_while_a_post_goes_out_is_for_the_next_one() {
+    let (_temp, _store, _rooms, mut rt, posted, _changed) = two_rooms();
+    rt.update(|s, _| {
+        s.rooms.draft.replace_text("First.");
+        submit_post(s);
+        s.rooms.ask_to = vec!["tm_pip".into()];
+    });
+    wait(&posted);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+        assert_eq!(s.rooms.error, None);
+        assert_eq!(s.rooms.ask_to, ["tm_pip"]);
+    });
+}
+
+/// A task ticked while another is being written: the field closed over the words. And one ticked while a change is
+/// still being saved is done after it, not dropped.
+#[test]
+fn a_task_change_leaves_a_half_written_task_and_two_in_a_row_both_land() {
+    let (_temp, store, [a, _b], mut rt, _posted, changed) = two_rooms();
+    let add = |text: &str| RoomTaskRequest::Add { room_id: a.clone(), text: text.into(), owner_id: None };
+    for text in ["One", "Two"] { room_store::update_task(&store, add(text)).unwrap(); }
+    let ids: Vec<String> = room_store::get(&store, &a).unwrap().unwrap().tasks.into_iter().map(|task| task.task_id).collect();
+    rt.update(|s, _| {
+        s.rooms.adding_task = true;
+        s.rooms.new_task_draft.replace_text("Book the hall");
+        for task_id in &ids { submit_task(s, RoomTaskRequest::Done { room_id: a.clone(), task_id: task_id.clone() }); }
+    });
+    for _ in &ids {
+        wait(&changed);
+        rt.update(|s, tx| {
+            poll_at(s, tx, 0);
+        });
+    }
+    let tasks = room_store::get(&store, &a).unwrap().unwrap().tasks;
+    assert!(tasks.iter().all(|task| task.state == "done"), "{tasks:?}");
+    assert!(rt.state.rooms.adding_task);
+    assert_eq!(rt.state.rooms.new_task_draft.text, "Book the hall");
+    // Its own adding does empty it, even from another room.
+    rt.update(|s, _| {
+        submit_task(s, add("Book the hall"));
+        open_room(s, "room_elsewhere".into());
+    });
+    wait(&changed);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+        open_room(s, a.clone());
+        assert!(!s.rooms.adding_task);
+        assert_eq!(s.rooms.new_task_draft.text, "");
+    });
+}
+
+/// A room made, or removed, after the person moved on does not take the screen from the room they opened.
+#[test]
+fn a_finished_create_or_remove_leaves_the_room_opened_since() {
+    let (_temp, store, [a, b], mut rt, _posted, changed) = two_rooms();
+    rt.update(|s, _| {
+        open_new(s);
+        s.rooms.create_name.replace_text("The Attic");
+        s.rooms.create_picks = vec!["tm_pip".into()];
+        submit_create(s);
+        open_room(s, b.clone());
+    });
+    wait(&changed);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+        assert_eq!(s.rooms.active, RoomView::Room(b.clone()));
+        assert_eq!(room_store::list(&store).unwrap().len(), 3, "and it was made");
+        submit_remove(s, a.clone());
+    });
+    wait(&changed);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+        assert_eq!(s.rooms.active, RoomView::Room(b.clone()));
+        assert!(crate::pages::is(s, crate::pages::Page::Rooms));
+    });
 }

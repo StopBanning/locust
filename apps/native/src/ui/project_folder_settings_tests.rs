@@ -194,6 +194,34 @@ fn the_check_defaults_to_show_me_and_only_saves_when_changed() {
     assert!(!t.path().join("electron/teammates.json").exists());
 }
 
+#[test]
+fn a_typed_check_is_kept_when_another_window_changed_the_saved_one() {
+    let (_t, mut rt) = as_project(Some(OPEN.into()));
+    let ws = check(&mut rt.state, "npm test", None);
+    rt.update(|s, _| s.settings_panel.check_command.replace_text("cargo test"));
+    rt.frame(0.016);
+    let store = rt.state.data.clone().unwrap();
+    write_check_entry(&store, "checkCommands", &ws, Some(serde_json::json!("make check")), |_| true).unwrap();
+    press(&mut rt, "settings-check-save");
+    assert_eq!(rt.state.settings_panel.check_command.text, "cargo test", "the typed command stays");
+    assert!(rt.state.settings_panel.error.contains("changed somewhere else"));
+    assert_eq!(workspace_settings::load(&store).unwrap().check_commands[&ws], "make check");
+    press(&mut rt, "settings-check-save");
+    assert_eq!(workspace_settings::load(&store).unwrap().check_commands[&ws], "cargo test");
+    assert!(rt.state.settings_panel.error.is_empty());
+}
+
+#[test]
+fn a_check_that_cannot_be_saved_says_so() {
+    let (_t, mut rt) = as_project(Some(OPEN.into()));
+    let ws = check(&mut rt.state, "npm test", None);
+    rt.update(|s, _| s.settings_panel.check_command.replace_text("npm test\nnpm run lint"));
+    rt.frame(0.016);
+    press(&mut rt, "settings-check-save");
+    assert!(rt.state.settings_panel.error.starts_with("A check is one line"));
+    assert_eq!(workspace_settings::load(rt.state.data.as_ref().unwrap()).unwrap().check_commands[&ws], "npm test");
+}
+
 // While another writer (the engine, or a second Locust) holds the team file, a folder's check is not saved over it: it
 // says so, and what is on disk stays.
 #[test]

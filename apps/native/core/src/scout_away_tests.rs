@@ -371,6 +371,8 @@ struct DeskState {
     pr_state: String,
     trees: Vec<Vec<(String, String)>>,
     titles: Vec<String>,
+    /// GitHub refuses a new pull request.
+    refuse_pr: bool,
 }
 
 struct FakeGh(Arc<Mutex<DeskState>>);
@@ -432,6 +434,7 @@ impl ScoutAwayGh for FakeGh {
             return Ok("{}".into());
         }
         if line.contains(&format!("repos/{REPO}/pulls --input")) {
+            if st.refuse_pr { return Err("HTTP 422".into()); }
             let parsed: Value = serde_json::from_str(input.unwrap()).unwrap();
             st.titles.push(parsed["title"].as_str().unwrap().to_owned());
             let num = 11 + st.titles.len() as u64;
@@ -475,6 +478,7 @@ fn make_desk() -> (PathBuf, Arc<Mutex<DeskState>>, impl Fn() -> ScoutAway) {
         pr_state: "open".into(),
         trees: Vec::new(),
         titles: Vec::new(),
+        refuse_pr: false,
     }));
     let dir_c = dir.clone();
     let st_c = state.clone();
@@ -540,6 +544,29 @@ fn is_offered_the_newer_one_by_a_pull_request_and_is_on_it_once_that_is_merged()
     assert!(matches!(
         after,
         ScoutAwayStatus::On { ref repo, outdated: false, update: None, .. } if repo == REPO
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_update_that_cannot_be_opened_says_so_and_is_still_offered() {
+    let (dir, state, make) = make_desk();
+    make().set(ScoutAwaySet::On);
+    {
+        let mut st = state.lock().unwrap();
+        st.on_main = Some((away_workflow(1), st.script.clone()));
+    }
+    make().status(true);
+    {
+        let mut st = state.lock().unwrap();
+        st.script = "// the newer away look, that passes on /locust asks\n".into();
+        st.refuse_pr = true;
+    }
+    let status = make().set(ScoutAwaySet::Update);
+    assert!(matches!(
+        status,
+        ScoutAwayStatus::On { outdated: true, update: None, message: Some(ref m), .. }
+            if m == "The update could not be opened. Try again in a minute."
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }

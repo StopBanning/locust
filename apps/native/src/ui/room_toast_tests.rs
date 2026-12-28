@@ -17,6 +17,7 @@ fn a_room_change_is_said_on_the_screen_at_once_and_to_the_desk_after_two_minutes
     let start = Instant::now();
     let mut s = State::default();
     s.window_focused = false;
+    s.rooms.active = RoomView::Room("room_r".into());
     heard_room_notices(&mut s, vec![notice("room_r", "Release", "Wren finished \"Write the notes\"."), notice("room_r", "Release", "  ")], start);
     assert_eq!(s.rooms.notice.as_deref(), Some("Wren finished \"Write the notes\"."));
     assert!(room_toasts_due(&mut s, start, true).is_empty(), "not before the window");
@@ -36,6 +37,7 @@ fn says_nothing_while_the_window_has_attention_the_room_screen_already_does() {
     let start = Instant::now();
     let mut s = State::default();
     s.window_focused = true;
+    s.rooms.active = RoomView::Room("room_r".into());
     heard_room_notices(&mut s, vec![notice("room_r", "Release", "Wren finished \"Write the notes\".")], start);
     assert_eq!(s.rooms.notice.as_deref(), Some("Wren finished \"Write the notes\"."));
     assert!(room_toasts_due(&mut s, later(start), true).is_empty());
@@ -45,4 +47,16 @@ fn says_nothing_while_the_window_has_attention_the_room_screen_already_does() {
     heard_room_notices(&mut s, vec![notice("room_r", "Release", "x")], start);
     assert!(room_toasts_due(&mut s, later(start), false).is_empty());
     assert!(s.room_toasts.pending().is_empty());
+}
+
+/// What one room said is not said on another room's screen; the desk still hears of it by name.
+#[test]
+fn a_notice_from_another_room_is_left_to_the_desk() {
+    let start = Instant::now();
+    let mut s = State::default();
+    s.window_focused = false;
+    s.rooms.active = RoomView::Room("room_other".into());
+    heard_room_notices(&mut s, vec![notice("room_r", "Release", "Wren finished \"Write the notes\".")], start);
+    assert_eq!(s.rooms.notice, None);
+    assert_eq!(room_toasts_due(&mut s, later(start), true).len(), 1);
 }

@@ -48,6 +48,10 @@ pub(super) fn restore_failed_draft(s: &mut State, message: String) {
         return;
     }
     s.queue_originals.clear();
+    // The interview's opening is Locust's own words, not something the person wrote.
+    if locust_core::interview::is_interview(Some(&message)) {
+        return;
+    }
     // Fix: restore only failed sends; never overwrite text typed after dispatch.
     let text = if s.draft.text.is_empty() {
         message

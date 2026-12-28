@@ -66,7 +66,7 @@ fn a_named_row_is_claimed_for_the_teammate_the_post_names() {
         }).collect(),
     };
     let roster: Vec<_> = MEMBERS.iter().map(|member| RoomMemberInfo {
-        teammate_id: member.teammate_id.into(), name: member.name.into(),
+        teammate_id: member.teammate_id.into(), name: member.name.into(), role: String::new(),
     }).collect();
     let mut requests = Vec::new();
     try_claim_row_at_start(NAMED, &room, &roster, "wren", |request| {

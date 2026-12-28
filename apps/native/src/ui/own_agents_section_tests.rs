@@ -255,6 +255,58 @@ fn add_agent_starts_nothing_while_a_test_or_an_add_is_under_way() {
     assert!(data.root().join(locust_core::acp_agents::ACP_AGENTS_FILE).exists(), "the agent that answered is kept");
 }
 
+/// A Test or an Add whose answer the test gives itself.
+fn hold_answer(rt: &mut Runtime<State>) -> std::sync::mpsc::Sender<Done> {
+    let (send, held) = std::sync::mpsc::channel();
+    rt.update(move |s, _| run(s, ADD_FAILED, move |_| held.recv_timeout(Duration::from_secs(60)).unwrap()));
+    send
+}
+
+#[test]
+fn an_agent_typed_while_another_is_added_stays_in_the_form() {
+    let (_dirs, _data, mut rt) = window(None);
+    type_into(&mut rt, "acp-agent-name", "Stub");
+    type_into(&mut rt, "acp-agent-command", "stub acp");
+    let answer = hold_answer(&mut rt);
+    rt.update(|s, _| s.own_agents.name.replace_text("The next one"));
+    answer.send(Done::Added { name: "Stub".into(), command_line: "stub acp".into(), saved: Ok(Vec::new()) }).unwrap();
+    pump(&mut rt, settled);
+    assert!(said(&rt).starts_with("Stub is in every teammate's model list"));
+    assert_eq!(rt.state.own_agents.name.text, "The next one");
+}
+
+#[test]
+fn an_answer_that_comes_on_another_page_is_there_on_return() {
+    let (_dirs, _data, mut rt) = window(None);
+    type_into(&mut rt, "acp-agent-name", "Stub");
+    type_into(&mut rt, "acp-agent-command", "stub acp");
+    let answer = hold_answer(&mut rt);
+    let page = |rt: &mut Runtime<State>, name: &str| {
+        let name = crate::settings_pages::SettingsPageId::from_str(name);
+        rt.update(move |s, _| s.settings_panel.page = name);
+        pump(rt, |_| true);
+    };
+    page(&mut rt, "models");
+    answer.send(Done::Added { name: "Stub".into(), command_line: "stub acp".into(), saved: Err("It did not answer.".into()) }).unwrap();
+    pump(&mut rt, settled);
+    page(&mut rt, "runtimes");
+    assert_eq!(said(&rt), "It did not answer.");
+    assert_eq!(rt.state.own_agents.name.text, "Stub");
+    // Once seen, leaving forgets it as before.
+    page(&mut rt, "models");
+    page(&mut rt, "runtimes");
+    assert!(rt.state.own_agents.said.is_none() && rt.state.own_agents.name.text.is_empty());
+}
+
+#[test]
+fn one_model_is_one_model() {
+    let mut list = goose();
+    list["agents"][0]["answer"]["modelOption"]["models"].as_array_mut().unwrap().truncate(1);
+    let (_dirs, _data, rt) = window(Some(list));
+    let goose = text_in(&rt, "acp-agent-acp_goose");
+    assert!(goose.contains("\u{b7} 1 model") && !goose.contains("1 models"), "{goose}");
+}
+
 #[path = "own_agents_geometry_tests.rs"]
 mod geometry;
 

@@ -241,6 +241,7 @@ fn start_room_member_with(engine:&dyn EngineApi,store:&Store,room:&PublicRoom,
         .map(|(t, _, _)| RoomMemberInfo {
             teammate_id: t.id.clone(),
             name: t.name.clone(),
+            role: t.role.clone(),
         })
         .collect();
     let Some((teammate, effort, _)) = roster_full
@@ -474,6 +475,7 @@ fn post_and_start(
                             .map(|(t, _, _)| RoomMemberInfo {
                                 teammate_id: t.id,
                                 name: t.name,
+                                role: t.role,
                             })
                             .collect();
                         if let Ok(Some(latest_room)) = room_store::get(store, room_id) {
@@ -612,6 +614,7 @@ impl RoomTasksHost for NativeRoomHost<'_> {
             .map(|(t, _, _)| RoomMemberInfo {
                 teammate_id: t.id,
                 name: t.name,
+                role: t.role,
             })
             .collect())
     }

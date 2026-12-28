@@ -27,6 +27,8 @@ pub(crate) struct Screen {
     pub(crate) picked: BTreeSet<String>,
     /// Delete was pressed once and now asks "… for good?".
     pub(crate) armed: bool,
+    /// When it was: the second click of a double-click is not a second decision.
+    pub(crate) armed_at: Option<std::time::Instant>,
     /// The turns the engine is running, read on opening and with each fresh list (never every frame).
     pub(crate) running: HashSet<String>,
 }
@@ -413,9 +415,15 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
         let delete = if s.conversation_delete_waiting {
             delete.disabled(true).cursor(rune::Cursor::Default).hit()
         } else {
-            let press = |s: &mut State, _: &mut Tx| {
+            let press = |s: &mut State, tx: &mut Tx| {
                 if s.conversation_delete_waiting { return; }
-                if s.missions.armed { delete_picked(s); } else { s.missions.armed = true; }
+                let now = tx.input_time().unwrap_or_else(std::time::Instant::now);
+                if !s.missions.armed {
+                    s.missions.armed = true;
+                    s.missions.armed_at = Some(now);
+                } else if s.missions.armed_at.is_none_or(|at| now.saturating_duration_since(at) >= std::time::Duration::from_millis(400)) {
+                    delete_picked(s);
+                }
             };
             delete.hover(l.c("red-tint")).on_press_tx(press)
                 .on_key(crate::sidebar::enter_on_conversation_button(press))
