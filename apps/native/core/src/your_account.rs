@@ -7,15 +7,15 @@
 use crate::own_models::SecretBox;
 use crate::profile_sync::{
     AskKeys, HttpSyncRemote, LastSync, ListedCopy, PROFILE_KEY_BYTES, PushOptions,
-    SYNC_QUIET_MS, SyncAccountRemote, SyncPulled, SyncPushed, SyncRefused, SyncSchedule,
-    SyncUsage, UreqSyncHttpFetch, ask_id, forget_sync, grant_id_of, last_sync, manifest_id,
-    match_of, new_ask_keys, new_profile_key, open_grant, profile_key_from_code, pull_profile,
+    SYNC_QUIET_MS, SyncAccountRemote, SyncKeys, SyncPulled, SyncPushed, SyncRefused, SyncSchedule,
+    SyncUsage, UreqSyncHttpFetch, ask_id, forget_sync, grant_id_of, granted_match_of, last_sync, manifest_id,
+    match_of, new_ask_keys, new_profile_key, open_file, open_grant, profile_key_from_code, pull_profile,
     push_profile, recovery_code, seal_grant, sync_keys,
 };
 use crate::relay_crypto::{from_base64url, to_base64url};
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -74,6 +74,17 @@ pub struct AccountAsk {
 pub struct AccountAsking {
     pub match_code: String,
     pub since: String,
+    /// The second code of each approval that has come. None is acted on until the person says that one is what the
+    /// computer they approved on shows: anything else signed in to the account can leave an approval too, with a key and
+    /// a copy of its own.
+    pub approvals: Vec<String>,
+}
+
+/// An ask this computer approved and which is still waiting there, with the code the person looks for on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountApproved {
+    pub name: String,
+    pub code: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -86,6 +97,7 @@ pub struct YourAccountStatus {
     pub storage: Option<SyncUsage>,
     pub elsewhere: Option<ElsewhereCopies>,
     pub asks: Vec<AccountAsk>,
+    pub approved: Vec<AccountApproved>,
     pub asking: Option<AccountAsking>,
     pub message: Option<String>,
     pub good: Option<bool>,
@@ -187,6 +199,14 @@ struct ActiveAsk {
     since_ms: u64,
     room: String,
     account: u64,
+    /// Every key an approval of this ask handed over, waiting for the person to say which is theirs.
+    granted: Vec<[u8; PROFILE_KEY_BYTES]>,
+}
+
+struct Granted {
+    name: String,
+    match_code: String,
+    code: String,
 }
 
 struct Inner {
@@ -195,7 +215,8 @@ struct Inner {
     syncing: bool,
     elsewhere: Option<ElsewhereCache>,
     ignored: HashSet<String>,
-    granted_to: HashSet<String>,
+    /// By room. A later ask from the same computer has another key, so another code, and is shown again.
+    granted_to: HashMap<String, Granted>,
     asking: Option<ActiveAsk>,
 }
 
@@ -282,7 +303,7 @@ impl YourAccount {
                     &link.relay,
                     &link.room,
                     &link.token,
-                    Arc::new(UreqSyncHttpFetch),
+                    Arc::new(UreqSyncHttpFetch::new()),
                 )) as Arc<dyn SyncAccountRemote>
             })
         });
@@ -308,7 +329,7 @@ impl YourAccount {
                 syncing: false,
                 elsewhere: None,
                 ignored: HashSet::new(),
-                granted_to: HashSet::new(),
+                granted_to: HashMap::new(),
                 asking: None,
             }),
         }
@@ -335,9 +356,10 @@ impl YourAccount {
     }
 
     fn write_saved(&self, saved: &Saved) -> Result<(), String> {
-        fs::write(
-            self.profile.join(ACCOUNT_SYNC_FILE),
-            format!("{}\n", saved.to_json()),
+        // The only copy of this computer's key: never half of it.
+        crate::profile_backup::write_whole(
+            &self.profile.join(ACCOUNT_SYNC_FILE),
+            format!("{}\n", saved.to_json()).as_bytes(),
         )
         .map_err(|e| e.to_string())
     }
@@ -416,8 +438,20 @@ impl YourAccount {
             link.filter(|l| a.room == l.room).map(|_| AccountAsking {
                 match_code: a.match_code.clone(),
                 since: iso_from_ms(a.since_ms),
+                approvals: a.granted.iter().map(|key| granted_match_of(key, &a.keys.public_key)).collect(),
             })
         });
+        let mut approved: Vec<AccountApproved> = if ours {
+            st.granted_to
+                .iter()
+                // Asked again since: that row shows the new ask, and this code is no longer on that screen.
+                .filter(|(room, _)| !asks.iter().any(|a| &a.room == *room))
+                .map(|(_, g)| AccountApproved { name: g.name.clone(), code: g.code.clone() })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        approved.sort_by(|a, b| (&a.name, &a.code).cmp(&(&b.name, &b.code)));
         let sync = if ours && saved.is_some_and(|s| s.on) {
             AccountSyncState::On
         } else {
@@ -434,6 +468,7 @@ impl YourAccount {
             storage: if ours { st.storage } else { None },
             elsewhere,
             asks,
+            approved,
             asking,
             message: st.message.as_ref().map(|(m, _)| m.clone()),
             good: st.message.as_ref().map(|(_, g)| *g),
@@ -514,13 +549,15 @@ impl YourAccount {
             .filter(|c| c.room != link.room)
             .cloned()
             .collect();
-        let mine = listed.iter().find(|c| c.room == link.room).cloned();
         let saved = self.read_saved();
         let (ignored, granted_snapshot) = {
             let st = self.inner.lock().unwrap();
             (
                 st.ignored.clone(),
-                st.granted_to.iter().cloned().collect::<Vec<_>>(),
+                st.granted_to
+                    .iter()
+                    .map(|(room, g)| (room.clone(), g.match_code.clone()))
+                    .collect::<HashMap<String, String>>(),
             )
         };
         let aid = ask_id();
@@ -528,16 +565,17 @@ impl YourAccount {
         if saved.as_ref().is_some_and(|s| s.account == link.user) {
             for copy in &others {
                 let has_ask = copy.ids.iter().any(|id| id == &aid);
-                let already_granted = mine
-                    .as_ref()
-                    .is_some_and(|m| m.ids.iter().any(|id| id == &grant_id_of(&copy.room)));
-                if !has_ask || ignored.contains(&copy.room) || already_granted {
+                if !has_ask || ignored.contains(&copy.room) {
                     continue;
                 }
                 if let Ok(bytes) = remote.get(&copy.room, &aid)
                     && let Some((name, key)) = ask_of(bytes.as_deref())
                 {
                     let match_code = match_of(&key);
+                    // Approved already, unless that computer has asked again since.
+                    if granted_snapshot.get(&copy.room) == Some(&match_code) {
+                        continue;
+                    }
                     asks.push(InternalAsk {
                         room: copy.room.clone(),
                         name,
@@ -548,7 +586,7 @@ impl YourAccount {
         }
         // A grant whose ask is gone was taken, or given up on: remove it from the relay.
         let mut removed_grants = Vec::new();
-        for room in granted_snapshot {
+        for room in granted_snapshot.into_keys() {
             let still_asking = others
                 .iter()
                 .any(|c| c.room == room && c.ids.iter().any(|id| id == &aid));
@@ -558,6 +596,7 @@ impl YourAccount {
         }
         let changed = {
             let mut st = self.inner.lock().unwrap();
+            let taken = !removed_grants.is_empty();
             for room in removed_grants {
                 st.granted_to.remove(&room);
             }
@@ -587,7 +626,7 @@ impl YourAccount {
                 .iter()
                 .map(|a| (a.room.as_str(), a.match_code.as_str()))
                 .collect();
-            let diff = prev_rooms != next_rooms || prev_asks != next_asks;
+            let diff = taken || prev_rooms != next_rooms || prev_asks != next_asks;
             st.elsewhere = Some(ElsewhereCache {
                 account: link.user,
                 room: link.room.clone(),
@@ -845,24 +884,58 @@ impl YourAccount {
             }
         };
         copies.sort_by(|a, b| b.at.cmp(&a.at));
-        let Some(newest) = copies.first() else {
+        if copies.is_empty() {
             return BringHereResult::Err {
                 reason: format!(
                     "No other computer keeps a copy for {} yet. Turn on Keep a copy there first.",
                     link.login
                 ),
             };
-        };
+        }
         let keys = match sync_keys(key, link.user) {
             Ok(k) => k,
             Err(reason) => return BringHereResult::Err { reason },
+        };
+        // The newest copy this key opens. Another computer that turned sync on with a code of its own keeps one too, and
+        // it may be the newer.
+        let mut ours = None;
+        for copy in &copies {
+            match remote.get(&copy.room, &mid) {
+                Ok(Some(list)) if open_file(&keys, &mid, &list).is_ok() => {
+                    ours = Some(copy);
+                    break;
+                }
+                Ok(_) => {}
+                Err(err) => return BringHereResult::Err { reason: refusal_text(&err) },
+            }
+        }
+        let Some(copy) = ours else {
+            return BringHereResult::Err {
+                reason: "That copy did not open with this key. Check the recovery code, or approve this computer from one that has your Locust.".into(),
+            };
         };
         let stamp = (self.now)()
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             .replace([':', '.'], "-");
         let folder = self.profile.join(ACCOUNT_COPIES_FOLDER).join(stamp);
-        let pulled = pull_profile(&keys, remote.as_ref(), &newest.room, &folder);
-        let computer = match pulled {
+        let brought = self.bring_copy(link, key, &keys, remote.as_ref(), &copy.room, &folder);
+        if matches!(brought, BringHereResult::Err { .. }) {
+            // A whole profile, opened: not left lying here when nothing will use it.
+            let _ = fs::remove_dir_all(&folder);
+        }
+        brought
+    }
+
+    fn bring_copy(
+        &self,
+        link: &AccountLink,
+        key: &[u8; PROFILE_KEY_BYTES],
+        keys: &SyncKeys,
+        remote: &dyn SyncAccountRemote,
+        room: &str,
+        folder: &Path,
+    ) -> BringHereResult {
+        let computer = match pull_profile(keys, remote, room, folder) {
             SyncPulled::Ok { computer, .. } => computer,
             SyncPulled::Err { reason } => return BringHereResult::Err { reason },
         };
@@ -878,7 +951,7 @@ impl YourAccount {
             return BringHereResult::Err { reason };
         }
         if let Some(restore) = &self.restore
-            && let Err(reason) = restore(&folder)
+            && let Err(reason) = restore(folder)
         {
             return BringHereResult::Err { reason };
         }
@@ -965,18 +1038,20 @@ impl YourAccount {
                 since_ms: now_ms,
                 room: link.room.clone(),
                 account: link.user,
+                granted: Vec::new(),
             });
             st.message = None;
         }
         self.status()
     }
 
+    /// Looks for approvals of this computer's ask and notes each one. It brings nothing here: see `bring_approved`.
     pub fn check_ask(&self) -> YourAccountStatus {
         let Some(link) = (self.link)() else {
             self.inner.lock().unwrap().asking = None;
             return self.build_status(None);
         };
-        let (ask_keys, since_ms, same_session) = {
+        let (ask_keys, since_ms, same_session, waiting) = {
             let st = self.inner.lock().unwrap();
             let Some(ref active) = st.asking else {
                 return self.build_status(Some(&link));
@@ -985,6 +1060,7 @@ impl YourAccount {
                 active.keys.clone(),
                 active.since_ms,
                 active.room == link.room && active.account == link.user,
+                !active.granted.is_empty(),
             )
         };
         if !same_session {
@@ -994,7 +1070,7 @@ impl YourAccount {
             return s;
         }
         let remote = (self.remote)(&link);
-        if self.now_ms().saturating_sub(since_ms) > self.ask_for_ms {
+        if !waiting && self.now_ms().saturating_sub(since_ms) > self.ask_for_ms {
             self.inner.lock().unwrap().asking = None;
             let _ = remote.remove(&ask_id());
             self.inner.lock().unwrap().message = Some((
@@ -1007,6 +1083,7 @@ impl YourAccount {
             return s;
         }
         let gid = grant_id_of(&link.room);
+        let mut found = false;
         let Ok(copies) = remote.copies() else {
             return self.build_status(Some(&link));
         };
@@ -1020,24 +1097,51 @@ impl YourAccount {
             let Some(opened) = open_grant(&grant, &ask_keys, &link.room) else {
                 continue;
             };
-            self.inner.lock().unwrap().asking = None;
-            let _ = remote.remove(&ask_id());
-            self.inner.lock().unwrap().message =
-                Some(("Approved. Bringing your Locust here\u{2026}".into(), true));
-            self.tell(self.build_status(Some(&link)));
-            let brought = self.bring_with_key(&link, &opened.profile_key);
-            self.inner.lock().unwrap().message = match brought {
-                BringHereResult::Ok { computer } => Some((
-                    format!("Your Locust from {computer} is ready. Restarting to bring it in\u{2026}"),
-                    true,
-                )),
-                BringHereResult::Err { reason } => Some((reason, false)),
-            };
-            let s = self.build_status(Some(&link));
-            self.tell(s.clone());
-            return s;
+            let mut st = self.inner.lock().unwrap();
+            // Every one that opens, so an approval nobody here gave cannot stand in the way of the one somebody did.
+            if let Some(active) = st.asking.as_mut()
+                && active.keys == ask_keys
+                && !active.granted.contains(&opened.profile_key)
+            {
+                active.granted.push(opened.profile_key);
+                found = true;
+            }
         }
-        self.build_status(Some(&link))
+        let s = self.build_status(Some(&link));
+        if found {
+            self.tell(s.clone());
+        }
+        s
+    }
+
+    /// The person says the computer they approved on shows this code too: the copy its key opens is brought here.
+    pub fn bring_approved(&self, code: &str) -> BringHereResult {
+        let Some(link) = (self.link)() else {
+            return BringHereResult::Err {
+                reason: "Sign in with GitHub first, under Use from anywhere.".into(),
+            };
+        };
+        let key = self
+            .inner
+            .lock()
+            .unwrap()
+            .asking
+            .as_ref()
+            .filter(|a| a.room == link.room && a.account == link.user)
+            .and_then(|a| {
+                a.granted.iter().find(|key| granted_match_of(&key[..], &a.keys.public_key) == code).copied()
+            });
+        let Some(key) = key else {
+            return BringHereResult::Err {
+                reason: "That approval is not waiting any more. Ask again.".into(),
+            };
+        };
+        let brought = self.bring_with_key(&link, &key);
+        if matches!(brought, BringHereResult::Ok { .. }) {
+            self.inner.lock().unwrap().asking = None;
+            let _ = (self.remote)(&link).remove(&ask_id());
+        }
+        brought
     }
 
     pub fn stop_asking(&self) -> YourAccountStatus {
@@ -1106,12 +1210,16 @@ impl YourAccount {
         }
         {
             let mut st = self.inner.lock().unwrap();
-            st.granted_to.insert(room.to_owned());
+            st.granted_to.insert(room.to_owned(), Granted {
+                name: name.clone(),
+                match_code: match_code.to_owned(),
+                code: granted_match_of(&key, &ask_key),
+            });
             if let Some(ref mut e) = st.elsewhere {
                 e.asks.retain(|a| a.room != room);
             }
             st.message = Some((
-                format!("Approved. {name} brings your Locust in and restarts."),
+                format!("Approved. {name} now asks you to compare one more code there."),
                 true,
             ));
         }

@@ -358,13 +358,19 @@ names the preview it came from (a random name, not your folder's).
   sealed on this computer first (AES-256-GCM) with a profile key made here and
   locked by the operating system; file names are replaced by keyed hashes. The
   relay and its storage see sizes and times, never names or contents, and only
-  pieces that changed are sent again. The key is shown once as a recovery
+  pieces that changed are sent again. The native app first asks the relay
+  what it holds for this computer, and may read its own pieces back, so the
+  last copy still opens until the new one is whole. The key is shown once as a recovery
   code; Locust cannot open the copy without it. Delete my copy removes every
   piece of the account from the relay. Approving a new computer from one that
   has your Locust leaves two small files at the relay for a few minutes: the
   new computer's name and a fresh public key (readable by the relay), then the
   profile key sealed to that key. Both screens show a code cut from that key,
   and you approve only if they match, so the relay cannot slip in its own.
+  In the native app an approval brings nothing in by itself: both screens then
+  show a second code, cut from the key that was handed over, and the new
+  computer brings the copy in only when you say they match, so nothing else
+  signed in to the account can slip in a copy of its own.
 - **Use from anywhere** (Settings > General > Let your other AI apps use
   Locust) lets an app that takes a remote MCP server -- Claude on the web,
   Claude Duet -- use the team here at one address on Locust's relay,

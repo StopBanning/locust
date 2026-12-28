@@ -154,7 +154,7 @@ pub fn skill_description(text: &str) -> Option<String> {
     let line = re(r"(?m)^description:[ \t]*(.+)$").captures(&front[1])?[1].trim().to_owned();
     let value = re(r#"^(["'])(.*)["']$"#).captures(&line).filter(|c| line.starts_with(&c[1]) && line.ends_with(&c[1])).map_or(line.clone(), |c| c[2].to_owned());
     let value = value.trim();
-    if value.is_empty() || value == "|" || value == ">" {
+    if value.is_empty() || matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
         return None;
     }
     Some(if value.chars().count() > 300 { format!("{}…", value.chars().take(299).collect::<String>()) } else { value.to_owned() })

@@ -213,22 +213,27 @@ fn readable_pdf_inner(folder: &Path, pdf: &str, name: &str, max_pictures: usize,
     }
     let bytes = fs::read(folder.join(pdf)).map_err(|_| could_not())?;
     let digest = hex_sha(&bytes);
-    let dir = crate::attachments::ATTACHMENT_DIR;
-    let text_rel = format!("{dir}/{name}.txt");
-    let pictures_rel = format!("{dir}/{name}-pages");
-    let kept_path = folder.join(&pictures_rel).join("locust-reading.json");
+    let naming = crate::invariants::lock(&NAMING);
+    let places = places_for(folder, pdf, name, &digest);
+    let (text_rel, pictures_rel) = (&places.text, &places.pictures);
+    let kept_path = folder.join(pictures_rel).join("locust-reading.json");
     // The project can hold a record of its own making: only the files Locust itself would have written count.
     let ours = |text: &Option<String>, pictures: &[String]| {
-        text.as_ref().is_none_or(|path| *path == text_rel)
+        text.as_ref().is_none_or(|path| path == text_rel)
             && pictures.iter().enumerate().all(|(i, path)| *path == format!("{pictures_rel}/{}", picture_name(i + 1)))
-            && no_link_on_the_way(folder, &pictures_rel)
+            && no_link_on_the_way(folder, pictures_rel)
             && text.iter().chain(pictures).all(|path| fs::symlink_metadata(folder.join(path)).is_ok_and(|m| m.is_file()))
     };
     if let Some((text, pictures, pages)) = kept(&kept_path, &digest) && ours(&text, &pictures) {
+        drop(naming);
         let reading = if snapshot { Some(read(&bytes)?) } else { None };
         return Ok((ReadablePdf { pdf: pdf.to_owned(), text, pictures, pages }, reading));
     }
+    drop(naming);
     let reading = read(&bytes)?;
+    // Named again: another PDF of this name may have been read meanwhile. Held until this one's record is written.
+    let _naming = crate::invariants::lock(&NAMING);
+    let Places { name, text: text_rel, pictures: pictures_rel } = places_for(folder, pdf, name, &digest);
     let has_text = reading.text.iter().any(|t| !t.trim().is_empty());
     // Never through a link: a project can carry one where these files go, and it can lead anywhere.
     if !no_link_on_the_way(folder, &pictures_rel) {
@@ -243,16 +248,47 @@ fn readable_pdf_inner(folder: &Path, pdf: &str, name: &str, max_pictures: usize,
         pictures.push(rel);
     }
     let text = if has_text {
-        keep(&text_rel, reading_text(name, &reading).as_bytes())?;
+        keep(&text_rel, reading_text(&name, &reading).as_bytes())?;
         Some(text_rel)
     } else {
         let _ = fs::remove_file(folder.join(&text_rel));
         None
     };
-    let record = serde_json::json!({ "digest": digest, "readable": { "pages": reading.pages, "pictures": pictures, "text": text } });
+    let record = serde_json::json!({ "digest": digest, "pdf": pdf, "readable": { "pages": reading.pages, "pictures": pictures, "text": text } });
     keep(&format!("{pictures_rel}/locust-reading.json"), serde_json::to_string_pretty(&record).unwrap_or_default().as_bytes())?;
     let readable = ReadablePdf { pdf: pdf.to_owned(), text, pictures, pages: reading.pages };
     Ok((readable, snapshot.then_some(reading)))
+}
+
+/// Held while a PDF's place among the readings is chosen and written, so two of one name never take the same one.
+static NAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Where one PDF's reading is kept, and the name it is kept under.
+struct Places {
+    name: String,
+    text: String,
+    pictures: String,
+}
+
+/// The PDF's own name, or the first `-2`, `-3` whose reading is not another PDF's: written over, that one's text would
+/// be this one's words for a teammate who was told of it before.
+fn places_for(folder: &Path, pdf: &str, name: &str, digest: &str) -> Places {
+    let dir = crate::attachments::ATTACHMENT_DIR;
+    let mut taken = std::collections::HashSet::new();
+    loop {
+        let name = crate::attachments_for_run::distinct_name(name, &taken);
+        let pictures = format!("{dir}/{name}-pages");
+        if !held_by_another(&folder.join(&pictures).join("locust-reading.json"), pdf, digest) {
+            return Places { text: format!("{dir}/{name}.txt"), pictures, name };
+        }
+        taken.insert(name);
+    }
+}
+
+/// Whether the reading there is of other bytes, from another PDF. The same PDF, changed since, is read over its own.
+fn held_by_another(record: &Path, pdf: &str, digest: &str) -> bool {
+    let Some(record) = fs::read_to_string(record).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else { return false };
+    record["digest"].as_str().is_some_and(|held| held != digest) && record["pdf"].as_str().is_some_and(|held| held != pdf)
 }
 
 /// The PDF held (an advisory lock on the file, which every process sees) until what this returns is dropped. A file

@@ -229,7 +229,7 @@ fn preview(deleted: usize, continuity: usize, running: usize) -> PruneResult {
 fn states_the_count_that_would_go_and_names_everything_held_back() {
     assert_eq!(
         prune_preview_summary(&preview(3, 2, 1)),
-        "Delete 3 turns for good, with 2 turns kept as part of a conversation you are keeping and 1 turn kept because they are running."
+        "Move 3 turns to the Trash, with 2 turns kept as part of a conversation you are keeping and 1 turn kept because they are running."
     );
 }
 
@@ -241,7 +241,7 @@ fn says_why_nothing_would_go_rather_than_just_saying_nothing() {
 
 #[test]
 fn counts_one_mission_as_one() {
-    assert_eq!(prune_preview_summary(&preview(1, 0, 0)), "Delete 1 turn for good.");
+    assert_eq!(prune_preview_summary(&preview(1, 0, 0)), "Move 1 turn to the Trash.");
 }
 
 // ---- a read-only mode, where it is real; which modes a route can actually run ----

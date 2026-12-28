@@ -11,7 +11,7 @@ fn account() -> Runtime<State> {
     s.settings_panel.account.status = YourAccountStatus {
         signed_in: Some(SignedInAccount { login: "example".into() }),
         elsewhere: Some(ElsewhereCopies { computers: 1, at: "2026-12-07T10:00:00Z".into() }),
-        asking: Some(AccountAsking { match_code: SAMPLE_ASKING.into(), since: "2026-12-07T10:00:00Z".into() }),
+        asking: Some(AccountAsking { match_code: SAMPLE_ASKING.into(), since: "2026-12-07T10:00:00Z".into(), approvals: Vec::new() }),
         asks: vec![AccountAsk { name: "Another computer".into(), room: "example-room".into(), match_code: SAMPLE_APPROVAL.into() }],
         ..Default::default()
     };

@@ -327,39 +327,65 @@ pub fn run_git_with(program: &str, args: &[&str], cwd: &Path, limit: Duration) -
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = spawn_when_free(&mut command).map_err(|e| fail(format!("git {first}: {e}")))?;
-    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel();
-    // Side by side. A commit hook that says more than a pipe holds waits for a reader, and nobody read what it said until
-    // everything else was over: the landing stood still for the whole limit and was then stopped half-way.
-    let said = std::thread::spawn(move || {
-        let mut e = Vec::new();
-        let _ = (&mut err).take(1024 * 1024).read_to_end(&mut e);
-        let _ = std::io::copy(&mut err, &mut std::io::sink());
-        e
-    });
-    std::thread::spawn(move || {
-        let mut o = Vec::new();
-        let _ = (&mut out).take(64 * 1024 * 1024).read_to_end(&mut o);
-        let _ = tx.send((o, said.join().unwrap_or_default()));
-    });
-    match rx.recv_timeout(limit) {
-        Ok((o, e)) => {
-            let status = child.wait().map_err(|e| fail(format!("git {first}: {e}")))?;
-            let stdout = String::from_utf8_lossy(&o).into_owned();
-            if status.success() {
-                Ok(stdout)
-            } else {
-                let stderr = String::from_utf8_lossy(&e).trim().to_string();
-                let said = stderr.chars().take(300).collect::<String>();
-                Err(GitError { message: format!("git {first}: {said}"), stdout, stderr, exit: status.code() })
+    // Both read side by side. A commit hook that says more than a pipe holds waits for a reader, and nobody read what it
+    // said until everything else was over: the landing stood still for the whole limit and was then stopped half-way.
+    fn keep(mut from: impl Read + Send + 'static, most: usize, closed: std::sync::mpsc::Sender<()>) -> std::sync::Arc<std::sync::Mutex<Vec<u8>>> {
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let into = kept.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 64 * 1024];
+            loop {
+                match from.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut into = into.lock().unwrap_or_else(|e| e.into_inner());
+                        let room = most.saturating_sub(into.len());
+                        into.extend_from_slice(&chunk[..n.min(room)]);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
             }
+            let _ = closed.send(());
+        });
+        kept
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = keep(child.stdout.take().unwrap(), 64 * 1024 * 1024, tx.clone());
+    let err = keep(child.stderr.take().unwrap(), 1024 * 1024, tx);
+    let until = std::time::Instant::now() + limit;
+    let mut closed = 0;
+    let status = loop {
+        if rx.recv_timeout(Duration::from_millis(50)).is_ok() {
+            closed += 1;
         }
-        Err(_) => {
+        if closed == 2 {
+            break child.wait().map_err(|e| fail(format!("git {first}: {e}")))?;
+        }
+        // Git has ended, and something a hook left running still holds its output: git itself has nothing more to say.
+        if let Some(status) = child.try_wait().map_err(|e| fail(format!("git {first}: {e}")))? {
+            let late = std::time::Instant::now() + Duration::from_secs(2);
+            while closed < 2 && rx.recv_timeout(late.saturating_duration_since(std::time::Instant::now())).is_ok() {
+                closed += 1;
+            }
+            break status;
+        }
+        if std::time::Instant::now() >= until {
             let _ = child.kill();
             let _ = child.wait();
-            Err(fail(format!("git {first}: took longer than {} s and was stopped.", limit.as_secs())))
+            return Err(fail(format!("git {first}: took longer than {} s and was stopped.", limit.as_secs())));
         }
+    };
+    fn said(kept: &std::sync::Mutex<Vec<u8>>) -> String {
+        String::from_utf8_lossy(&kept.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
     }
+    let stdout = said(&out);
+    if status.success() {
+        return Ok(stdout);
+    }
+    let stderr = said(&err).trim().to_string();
+    let start = stderr.chars().take(300).collect::<String>();
+    Err(GitError { message: format!("git {first}: {start}"), stdout, stderr, exit: status.code() })
 }
 
 /// The lock of one teammate's tree, held while it is made.
@@ -862,7 +888,10 @@ impl Manager {
             put_back();
             return Ok(LandResult::Refused(format!("git could not stage the landing: {}", e.message)));
         }
-        if let Err(e) = run_git(&["commit", "-q", "-m", &text], &self.root, CHECKOUT_TIMEOUT) {
+        if let Err(e) = run_git(&["commit", "-q", "-m", &text], &self.root, CHECKOUT_TIMEOUT)
+            // The commit there, on top of what was read, is the landing: whatever failed came after it.
+            && !self.git(&["rev-parse", "-q", "--verify", "HEAD^"], &self.root).is_ok_and(|parent| parent.trim() == preview.read_at.1)
+        {
             put_back();
             let said = e.message.clone();
             let lower = said.to_lowercase();

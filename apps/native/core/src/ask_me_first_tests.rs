@@ -191,6 +191,20 @@ fn forget_it_removes_the_kept_memory_and_the_proposal() {
     assert_eq!(rows(&s.store), Vec::<Value>::new());
 }
 
+#[test]
+fn an_old_forget_never_takes_a_memory_the_person_has_corrected_since() {
+    let s = shop("ask");
+    let k = kept(&s, "The API is on port 3000.", None);
+    record_reply_for(&s.store, "tm_yurt", &s.folder, &forget_reply("The API is on port 3000"), None, None).unwrap();
+    let proposal = proposals(&s.store)[0]["memoryId"].as_str().unwrap().to_owned();
+    change_memory(&s.store, k["memoryId"].as_str().unwrap(), "edit", Some("The API is on port 3001.")).unwrap();
+    let refused = change_memory(&s.store, &proposal, "keep", None).unwrap_err();
+    assert!(refused.contains("has changed since it was made"), "{refused}");
+    let left = rows(&s.store);
+    assert_eq!(left.len(), 1, "the old suggestion is gone and the memory is not");
+    assert_eq!(left[0]["text"], "The API is on port 3001.");
+}
+
 // case: a forget in ask mode > Keep it drops only the proposal
 #[test]
 fn keep_it_drops_only_the_forget_proposal() {

@@ -119,9 +119,10 @@ pub struct QueueDispatchLease {
 }
 
 /// The most of a data file that is read. The references file keeps two short lines for every turn there ever was, and
-/// a send that cannot read it is refused: at the other files' limit that came after some eleven thousand turns.
-fn most_bytes(name: &str) -> u64 {
-    if name == "conversation-references.json" { 64 << 20 } else { 2 << 20 }
+/// a send that cannot read it is refused: at the other files' limit that came after some eleven thousand turns. The
+/// teammates file keeps one line for every turn, whose it was, and every send reads it too.
+pub(crate) fn most_bytes(name: &str) -> u64 {
+    if matches!(name, "conversation-references.json" | "teammates.json") { 64 << 20 } else { 2 << 20 }
 }
 
 impl Store {

@@ -197,7 +197,8 @@ fn remove_from(file: &mut Value, id: &str, by: &Value) -> Result<(), String> {
     let rows = file["memories"].as_array_mut().ok_or(MEMORY_UNREADABLE)?;
     let at = rows.iter().position(|m| m["memoryId"] == id).ok_or("That memory no longer exists.")?;
     let gone = rows.remove(at);
-    rows.retain(|m| m["replaces"] != id && m["forgets"] != id);
+    // Every suggestion about it goes with it, a merge that named it among others too.
+    rows.retain(|m| m["replaces"] != id && m["forgets"] != id && !m["merges"].as_array().is_some_and(|all| all.iter().any(|one| one == id)));
     hold(file, vec![gone], by);
     Ok(())
 }
@@ -290,7 +291,8 @@ pub fn taken_name<'a>(name: &str, taken: &'a [&str]) -> Option<&'a str> {
 
 pub const MAX_TEAMMATES: usize = 64;
 pub const MAX_CONNECTORS: usize = 16;
-pub const MAX_MISSION_OWNERS: usize = 5_000;
+/// Every turn there ever was has one, so this is far past what a person reaches (teammate-store.ts stops at 5,000).
+pub const MAX_MISSION_OWNERS: usize = 200_000;
 const CHATGPT_VOICES: [&str; 9] = [
     "juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor", "sol", "cove",
 ];
@@ -1284,7 +1286,7 @@ fn kept_json(path: &Path) -> Option<std::sync::Arc<Value>> {
     kept_json_if(path, || true)
 }
 
-const MAX_KEPT_JSON: u64 = 2 * 1024 * 1024;
+const MAX_KEPT_JSON: u64 = 64 << 20;
 
 #[derive(PartialEq, Eq)]
 struct OwnerStamp {
@@ -1459,8 +1461,9 @@ pub fn presentation_owners(store: &Store) -> Result<(HashMap<String, String>, Ha
             Err(_) => return Err(UNREADABLE.into()),
         };
         let mut bytes = Vec::new();
-        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
-        if bytes.len() > 2 * 1024 * 1024 { return Err(UNREADABLE.into()); }
+        let most = crate::store::most_bytes("teammates.json");
+        file.take(most + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
+        if bytes.len() as u64 > most { return Err(UNREADABLE.into()); }
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
         if value["schemaVersion"] != 1 || !value["teammates"].is_array()
             || value.get("missionOwners").is_some_and(|m| !m.is_object())
@@ -2880,7 +2883,8 @@ fn workspace_sections(
         // The brief names the file only when it is there and says what the store says (write_brief_memory_file).
         let named_file = (!cloud && crate::memory_file::memory_file_is(stands_in.unwrap_or(folder), &file_text))
             .then_some(crate::memory_file::MEMORY_FILE_IN_FOLDER);
-        let workspace_name = (!cloud).then(|| folder.file_name().and_then(|n| n.to_str()).map(str::to_owned)).flatten();
+        // A copy of its own is not the folder it was made from, so that folder is not named to it (index.ts:2344).
+        let workspace_name = (!cloud && !stands_apart).then(|| folder.file_name().and_then(|n| n.to_str()).map(str::to_owned)).flatten();
         let ask_first = file["settings"]["memoryMode"] == "ask";
         let similarity = recalled.and_then(|r| r.for_rows(&applicable));
         sections.push(memory_section_by(
@@ -3187,6 +3191,8 @@ pub fn record_reply_changes(
                     proposal["memoryId"] = json!(id("mem")?);
                     proposal["status"] = json!("proposed");
                     proposal["forgets"] = target["memoryId"].clone();
+                    // What it would forget, as it was: a memory corrected since is not forgotten by an old suggestion.
+                    proposal["basis"] = json!(fingerprint(std::slice::from_ref(&target)));
                     proposal["by"] = by.clone();
                     proposal["createdAt"] = json!(now());
                     match mission {
@@ -4091,6 +4097,20 @@ mod tests {
         assert!(live.contains(about_you_section(note).as_str()));
         assert!(live.contains("- applies (this folder, by the person,"));
         assert!(live.ends_with("\n\nrun"));
+    }
+    #[test]
+    fn a_run_in_its_own_copy_is_not_told_the_project_folders_name() {
+        let (dir, store) = fixture();
+        let (folder, copy) = (dir.0.join("shop-of-mine"), dir.0.join("copy"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        save_teammate(&store, person("Codec")).unwrap();
+        let who = team(&store).unwrap()["teammates"][0]["teammateId"].as_str().unwrap().to_owned();
+        let told = |stands_in: Option<&Path>| workspace_sections(&store, &who, &folder, None, None, None, None, stands_in, None, false).unwrap().join("\n\n");
+        assert!(told(None).contains("What is remembered for the folder \"shop-of-mine\""));
+        let apart = told(Some(&copy));
+        assert!(apart.contains("What is remembered for this project and everywhere:"), "{apart}");
+        assert!(!apart.contains("shop-of-mine"), "{apart}");
     }
     #[cfg(windows)]
     #[test]

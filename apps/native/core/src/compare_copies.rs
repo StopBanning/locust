@@ -82,7 +82,7 @@ pub fn make_compare_copy(
         .canonicalize()
         .map_err(|_| "The folder to copy could not be read.".to_string())?;
     let limits = limits.unwrap_or(LIMITS);
-    if !measure(&source, limits).unwrap_or(false) {
+    if !measure(&source, limits).map_err(|e| crate::routine_copy::could_not_measure(&e))? {
         return Err(format!(
             "It answers in a copy of the folder, and this folder is too big to copy ({}).",
             too_big(limits)
@@ -145,8 +145,19 @@ pub fn bring_in_copy(
     if touched.is_empty() {
         return Ok(BringIn::Nothing);
     }
-    let place = |path: &str| in_folder(folder, path);
-    let yours = crate::routine_copy::changed_by_the_person(&before, &changes, &place)?;
+    // Reading a column's changes names the same files, and may: only the writing stops at a link.
+    let place = |path: &str| -> Result<PathBuf, String> {
+        let full = in_folder(folder, path)?;
+        let mut at = folder.to_path_buf();
+        for part in path.split('/') {
+            at.push(part);
+            if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(crate::routine_copy::through_a_link(path));
+            }
+        }
+        Ok(full)
+    };
+    let yours = crate::routine_copy::changed_by_the_person(&before, &changes, &target, &place)?;
     if !yours.is_empty() {
         return Ok(BringIn::YourChanges(yours));
     }
@@ -169,7 +180,9 @@ pub fn remove_compare_copies(compare_id: &str, root: &Path) -> Result<(), String
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else { continue };
-        if name_str.starts_with(&prefix) {
+        // What a Keep that could not finish set aside can be the only copy of the person's files.
+        let set_aside = name_str.ends_with(".before") || name_str.contains(".before-");
+        if name_str.starts_with(&prefix) && !set_aside {
             let path = entry.path();
             if path.is_dir() {
                 let _ = fs::remove_dir_all(path);
@@ -731,6 +744,36 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_column_is_never_brought_in_through_a_link() {
+        let (folder, root, away) = (temp_dir("link-src"), temp_dir("link-root"), temp_dir("link-away"));
+        std::os::unix::fs::symlink(&away, folder.join("notes")).unwrap();
+        let copy = make_compare_copy(&folder, "cmp_link1", CompareSlotId::A, &root, None).unwrap();
+        let _ = fs::remove_file(copy.join("notes"));
+        fs::create_dir_all(copy.join("notes")).unwrap();
+        fs::write(copy.join("notes/a.txt"), "planted\n").unwrap();
+        let refused = bring_in_copy(&folder, "cmp_link1", CompareSlotId::A, &root).unwrap_err();
+        assert!(refused.starts_with("notes/a.txt goes through a link in your folder"), "{refused}");
+        assert_eq!(fs::read_dir(&away).unwrap().count(), 0);
+        for dir in [&folder, &root, &away] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn closing_a_comparison_leaves_what_an_unfinished_keep_set_aside() {
+        let root = temp_dir("aside-root");
+        for name in ["cmp_aside1-a", "cmp_aside1-a.before", "cmp_aside1-b.before-12"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("0"), "words\n").unwrap();
+        }
+        remove_compare_copies("cmp_aside1", &root).unwrap();
+        assert!(!root.join("cmp_aside1-a").exists());
+        assert!(root.join("cmp_aside1-a.before/0").is_file() && root.join("cmp_aside1-b.before-12/0").is_file());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

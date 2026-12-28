@@ -341,6 +341,15 @@ fn job225_scout_reopened_claim_is_unknown_and_never_a_new_fallback_or_stop(){
 }
 
 #[test]
+fn an_unconfirmed_answer_is_not_said_once_its_cards_are_gone(){
+    let(_tmp,store,_da,a,_db,_b)=fixture();
+    seed_pending(&store,true);
+    assert!(a.state_checked().unwrap().model_said.unwrap().contains("not been confirmed"));
+    a.dismiss_checked("look-fixture",None).unwrap();
+    assert_eq!(a.state_checked().unwrap().model_said,None);
+}
+
+#[test]
 fn job225_closing_a_second_scout_owner_does_not_stop_the_others_saved_look(){
     let(_tmp,store,_da,a,db,b)=fixture();
     seed_pending(&store,false);

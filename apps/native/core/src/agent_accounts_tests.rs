@@ -604,7 +604,7 @@ fn keeps_account_homes_out_of_backups_and_refuses_removal_while_that_account_is_
     let parent = s.0.join("backups");
     std::fs::create_dir_all(&parent).unwrap();
     let written = crate::profile_backup::write_backup(&s.0, &parent, "0.0.0", chrono::Local::now()).unwrap();
-    let copied = crate::profile_backup::files_under(&written.folder.join("profile"), "");
+    let copied = crate::profile_backup::files_under(&written.folder.join("profile"), "").unwrap();
     assert!(copied.iter().any(|f| f.contains("mission-ledger")), "{copied:?}");
     assert!(!copied.iter().any(|f| f.contains(FOLDER)), "{copied:?}");
     let manifest: Value = serde_json::from_str(&std::fs::read_to_string(written.folder.join(crate::profile_backup::BACKUP_MANIFEST)).unwrap()).unwrap();

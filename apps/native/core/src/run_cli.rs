@@ -72,6 +72,8 @@ pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
     let store = Store::local()?;
     check_spend(&policy, &store)?;
     let id=crate::process_identity::new_mission_id();
+    // What the turn leaves behind (its Undo record) is filed under the mission it is, not under a stand-in's name.
+    turn.mission_id = id.clone();
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed))?;
     match runtime_name {
         "codex" => {

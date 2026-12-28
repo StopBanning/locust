@@ -1410,6 +1410,47 @@ pub fn held_session_ids(store: &Store) -> HashSet<String> {
     held
 }
 
+/// The terminal's own conversations that the Trash holds something of, read before it is emptied. None when nothing was
+/// ever brought in, so most people's Trash is not read for it.
+pub(crate) fn sessions_in_trash(store: &Store) -> HashSet<String> {
+    let mut found = HashSet::new();
+    if !recorded_import_ids(store).is_empty()
+        && let Ok(dir) = store.ledger_dir()
+    {
+        collect_thread_ids(&dir.join(crate::trash::TRASH_DIR), &mut found);
+    }
+    found
+}
+
+/// A conversation deleted for good may be brought in again: its line goes, unless a turn of it is still in Locust, in
+/// the Trash or in Electron's record, or its import has yet to finish.
+pub(crate) fn forget_deleted_for_good(store: &Store, sessions: &HashSet<String>) -> Result<(), String> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let _shared = crate::shared_write::lock(store, transaction::INDEX)?;
+    let mut imports = transaction::read_locked(store)?;
+    let mut gone: Vec<&String> = sessions.iter().filter(|id| imports.get(id.as_str()).is_some_and(|line| line.get("pending").is_none())).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let mut held = HashSet::new();
+    for ledger in [store.ledger_dir().map_err(|e| e.to_string())?, store.electron().join("mission-ledger")] {
+        collect_thread_ids(&ledger, &mut held);
+        collect_thread_ids(&ledger.join(crate::trash::TRASH_DIR), &mut held);
+    }
+    gone.retain(|id| !held.contains(*id));
+    if gone.is_empty() {
+        return Ok(());
+    }
+    if let Some(lines) = imports.as_object_mut() {
+        for id in gone {
+            lines.remove(id);
+        }
+    }
+    store.save_json(transaction::INDEX, &imports)
+}
+
 // Test instrumentation counts actual underlying file reads, not just decoded
 // lines. It is thread-local so parallel list tests cannot change a measurement.
 #[cfg(test)]

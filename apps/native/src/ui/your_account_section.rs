@@ -36,7 +36,7 @@ const RESTART_DELAY: f64 = 0.6; // index.ts:10888–10890
 // No Debug derives on anything carrying a recovery code or the sealed-copy
 // host. The room authentication token is supplied only inside its worker.
 enum AccountAction {
-    TurnOn, TurnOff, Sync, Delete, Bring(String), Ask, StopAsk,
+    TurnOn, TurnOff, Sync, Delete, Bring(String), BringApproved(String), Ask, StopAsk,
     Approve { room: String, match_code: String }, Ignore(String),
 }
 enum Work {
@@ -213,8 +213,21 @@ fn owner(s: &State, profile: PathBuf) -> AccountOwner {
 
 pub(crate) fn read(s: &mut State) {
     reset_confirmations(s);
+    // What an earlier visit was refused says nothing about this one.
+    s.settings_panel.account.failure = None;
     s.settings_panel.account.refresh = true;
     s.settings_panel.account.visible_failure = true;
+}
+
+/// Electron keeps the drawn status, clears the typed code and draws the receipt's computer on success.
+fn brought(answer: BringHereResult, bringing: &mut Option<String>) -> Result<(Option<YourAccountStatus>, Option<String>), String> {
+    match answer {
+        BringHereResult::Ok { computer } => {
+            *bringing = Some(computer);
+            Ok((None, None))
+        }
+        BringHereResult::Err { reason } => Err(reason),
+    }
 }
 
 fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work) {
@@ -268,15 +281,8 @@ fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work)
                     AccountAction::Approve { room, match_code } => Ok((Some(host.approve(&room, &match_code)), None)),
                     AccountAction::Ignore(room) => Ok((Some(host.ignore(&room)), None)),
                     AccountAction::Ask => Ok((Some(host.ask()), None)),
-                    AccountAction::Bring(code) => match host.bring_here(&code) {
-                        BringHereResult::Ok { computer } => {
-                            // Electron keeps the drawn status, clears the typed
-                            // code and draws the receipt's computer on success.
-                            bringing = Some(computer);
-                            Ok((None, None))
-                        }
-                        BringHereResult::Err { reason } => Err(reason),
-                    },
+                    AccountAction::Bring(code) => brought(host.bring_here(&code), &mut bringing),
+                    AccountAction::BringApproved(code) => brought(host.bring_approved(&code), &mut bringing),
                 }
             }
         })).unwrap_or_else(|_| {
@@ -298,7 +304,7 @@ fn start_action(s: &mut State, action: AccountAction) {
     }
     // The painted route is not authority to restore a changed account or
     // start another ask from a stale frame.
-    if matches!(action, AccountAction::Bring(_) | AccountAction::Ask)
+    if matches!(action, AccountAction::Bring(_) | AccountAction::BringApproved(_) | AccountAction::Ask)
         && (acct.status.sync == AccountSyncState::On || acct.status.elsewhere.is_none() || acct.bringing.is_some()) {
         return;
     }
@@ -313,6 +319,17 @@ fn start_action(s: &mut State, action: AccountAction) {
         acct.queued = Some((scope, action));
     } else {
         start_work(acct, scope, Work::Action(action));
+    }
+}
+
+fn land(acct: &mut AccountPanelState, signed_out: bool, status: Option<YourAccountStatus>, code: Option<String>) {
+    // Shown once and made once: kept whatever the status beside it says.
+    if let Some(code) = code { acct.code = Some(code); }
+    // A worker can lose its scoped phone link before the phone's own receipt reaches the window. Only that receipt can
+    // establish a definite new signed-out scope.
+    if let Some(status) = status && (signed_out || status.signed_in.is_some()) {
+        acct.status = status;
+        if acct.failure.as_deref() == Some(READ_FAILED) { acct.failure = None; }
     }
 }
 
@@ -384,15 +401,7 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
                 match answer.result {
                     Ok((status, code)) => {
-                        // A worker can lose its scoped phone link before the
-                        // phone's own receipt reaches the window. Only that
-                        // receipt can establish a definite new signed-out scope.
-                        if let Some(status) = status
-                            && (answer.scope.is_none() || status.signed_in.is_some()) {
-                            acct.status = status;
-                            if let Some(code) = code { acct.code = Some(code); }
-                            if acct.failure.as_deref() == Some(READ_FAILED) { acct.failure = None; }
-                        }
+                        land(acct, answer.scope.is_none(), status, code);
                     }
                     Err(why) => {
                         if answer.staged_restore {
@@ -541,7 +550,8 @@ pub(crate) fn ago_of(at: &str, now_ms: i64) -> String {
     } else if seconds < 86_400 {
         format!("{} h ago", ((seconds as f64) / 3600.0).round() as u64)
     } else {
-        parsed.format("%b %-d").to_string()
+        // The person's own day, not Greenwich's.
+        parsed.with_timezone(&chrono::Local).format("%b %-d").to_string()
     }
 }
 
@@ -564,6 +574,7 @@ fn bring_here(s: &mut State) {
     }
     if typed.trim().encode_utf16().count() >= 10 { start_action(s, AccountAction::Bring(typed)); }
 }
+fn bring_approved(s: &mut State, code: String) { start_action(s, AccountAction::BringApproved(code)); }
 fn ask_computer(s: &mut State) { start_action(s, AccountAction::Ask); }
 fn stop_asking(s: &mut State) { start_action(s, AccountAction::StopAsk); }
 fn approve_ask(s: &mut State, room: String, match_code: String) {
@@ -786,8 +797,13 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
                                 code_text(&asking.match_code, "account-asking-match", &l),
                             )
                             .child(
-                                note(&l, "If the codes differ, choose Not mine there. Locust restarts here once it is approved."),
-                            ),
+                                note(&l, if asking.approvals.is_empty() {
+                                    "If the codes differ, choose Not mine there. Once it is approved, that computer shows one more code to compare here."
+                                } else {
+                                    "Approved. Bring your Locust in only if your other computer shows this second code too. If it shows none, its Locust is older: use your recovery code instead."
+                                }),
+                            )
+                            .children(asking.approvals.iter().map(|code| approval_row(s, &l, code))),
                     )
                     .child(
                         crate::phone_section::phone_boxed(&l, "Stop asking", busy)
@@ -838,6 +854,16 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
         acts = acts.child(armed::button(s, &l, armed::Action::Delete, "account-delete-copy",
             "Delete my copy", "Delete my copy on Locust’s relay".to_owned(), "Delete it", delete_copy));
         root = root.child(acts);
+    }
+
+    for one in &status.approved {
+        root = root.child(
+            col().key(format!("account-approved-{}", one.code)).w_full().gap(1.0)
+                .mt(l.t.px("space-3")).pt(l.t.px("space-3"))
+                .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"))
+                .child(note(&l, format!("{} is approved. On it, choose Bring it in only beside this code:", one.name)))
+                .child(code_text(&one.code, format!("account-approved-code-{}", one.code), &l)),
+        );
     }
 
     for ask in &status.asks {
@@ -893,6 +919,16 @@ pub(crate) fn section_at(s: &State, p: &Palette, now_ms: i64) -> El {
     settings_box(&l, "your-account-settings-box", append_footer(root, acct, &l))
 }
 
+/// One approval that has come, with its code and its own Bring it in.
+fn approval_row(s: &State, l: &crate::look::controls::Look, code: &str) -> El {
+    let chosen = code.to_owned();
+    row().key(format!("account-approval-{code}")).w_full().gap(24.0).min_h(24.0).center_y().flex_wrap()
+        .child(code_text(code, format!("account-approval-code-{code}"), l))
+        .child(armed::button(s, l, armed::Action::BringApproved { code: code.to_owned() },
+            format!("account-bring-approved-{code}"), "Bring it in", format!("Bring in the Locust approved with code {code}"),
+            "Restart and bring it", move |s: &mut State| bring_approved(s, chosen.clone())))
+}
+
 fn append_footer(mut root: El, acct: &AccountPanelState, l: &crate::look::controls::Look) -> El {
     let text_out = acct
         .failure
@@ -918,7 +954,7 @@ mod tests {
     use chrono::Duration;
     use locust_core::profile_sync::{LastSync, SyncUsage};
     use locust_core::your_account::{
-        AccountAsk, AccountAsking, ElsewhereCopies, SignedInAccount,
+        AccountApproved, AccountAsk, AccountAsking, ElsewhereCopies, SignedInAccount,
     };
     use rune::{ElementInfo, Env, Runtime};
 
@@ -1161,7 +1197,8 @@ mod tests {
                 }),
                 asking: Some(AccountAsking {
                     match_code: "ERDZ-QGKN".into(),
-                    since: at,
+                    since: at.clone(),
+                    approvals: Vec::new(),
                 }),
                 ..Default::default()
             },
@@ -1172,6 +1209,66 @@ mod tests {
         assert!(waiting_text.contains("ERDZ-QGKN"));
         assert!(waiting_text.contains("Stop asking"));
         assert!(!waiting_text.contains("Ask that computer"));
+        assert!(waiting_text.contains("that computer shows one more code to compare here"));
+        assert!(!waiting_text.contains("Bring it in"));
+
+        // An approval has come: it is brought in only when the person presses beside its own code.
+        let approved = render(
+            YourAccountStatus {
+                signed_in: Some(SignedInAccount { login: "colin".into() }),
+                elsewhere: Some(ElsewhereCopies { computers: 1, at: at.clone() }),
+                asking: Some(AccountAsking {
+                    match_code: "ERDZ-QGKN".into(),
+                    since: at,
+                    approvals: vec!["7QKM-20ZB".into()],
+                }),
+                ..Default::default()
+            },
+            None,
+        );
+        let approved_text = all_text(&approved);
+        assert!(approved_text.contains("only if your other computer shows this second code too"));
+        assert!(approved_text.contains("7QKM-20ZB"));
+        assert!(approved.iter().any(|e| e.key.as_deref() == Some("account-bring-approved-7QKM-20ZB") && e.focusable));
+    }
+
+    #[test]
+    fn a_computer_that_approved_shows_the_second_code_until_it_is_used() {
+        let els = render(
+            YourAccountStatus {
+                signed_in: Some(SignedInAccount { login: "colin".into() }),
+                sync: AccountSyncState::On,
+                has_key: true,
+                approved: vec![AccountApproved { name: "Colin's Mac".into(), code: "7QKM-20ZB".into() }],
+                ..Default::default()
+            },
+            None,
+        );
+        let said = all_text(&els);
+        assert!(said.contains("Colin's Mac is approved. On it, choose Bring it in only beside this code:"), "{said}");
+        assert!(said.contains("7QKM-20ZB"));
+    }
+
+    #[test]
+    fn the_one_time_code_is_kept_when_the_phone_link_drops_as_it_is_made() {
+        let mut acct = AccountPanelState::default();
+        acct.status.signed_in = Some(SignedInAccount { login: "colin".into() });
+        super::land(&mut acct, false, Some(YourAccountStatus::default()), Some("ABCDE-FGHJK".into()));
+        assert_eq!(acct.code.as_deref(), Some("ABCDE-FGHJK"));
+        assert!(acct.status.signed_in.is_some(), "a lost link is not yet a sign-out");
+        super::land(&mut acct, false, None, None);
+        assert_eq!(acct.code.as_deref(), Some("ABCDE-FGHJK"));
+    }
+
+    #[test]
+    fn an_old_sync_is_dated_by_the_persons_own_day() {
+        use chrono::TimeZone;
+        // Half past midnight and half past eleven at night: one of them is another day in UTC, west or east of it.
+        let now = chrono::Local.with_ymd_and_hms(2026, 10, 20, 12, 0, 0).unwrap().timestamp_millis();
+        for (hour, minute) in [(0, 30), (23, 30)] {
+            let at = chrono::Local.with_ymd_and_hms(2026, 10, 12, hour, minute, 0).unwrap();
+            assert_eq!(ago_of(&at.with_timezone(&Utc).to_rfc3339(), now), "Oct 12");
+        }
     }
 
     #[test]

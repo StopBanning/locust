@@ -453,6 +453,16 @@ fn merge_them_the_first_takes_the_words_the_rest_go_to_recently_forgotten_by_who
 }
 
 #[test]
+fn a_merge_goes_when_one_of_its_memories_is_forgotten() {
+    let (_t, store, _) = fixture();
+    let ids = seeded(&store, "ws_shop");
+    merge_proposal(&store, &ids, "One.");
+    change_memory(&store, &ids[1], "remove", None).unwrap();
+    assert!(waiting(&store).is_empty());
+    assert!(rows(&store).iter().any(|m| m["memoryId"] == ids[0].as_str()));
+}
+
+#[test]
 fn keep_them_apart_only_the_suggestion_goes() {
     let (_t, store, _) = fixture();
     let ids = seeded(&store, "ws_shop");

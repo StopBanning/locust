@@ -57,6 +57,11 @@ pub(crate) fn too_big(limits: Limits) -> String {
     format!("more than {grouped} files or {} MB", (limits.bytes as f64 / (1024.0 * 1024.0)).round() as u64)
 }
 
+/// A folder that could not be read is not one that is too big.
+pub(crate) fn could_not_measure(error: &std::io::Error) -> String {
+    format!("It answers in a copy of the folder, and part of this folder could not be read: {error}.")
+}
+
 /// `nameFor`: `rt_` and letters or digits, so a copy can never climb out of its root.
 fn name_for(routine_id: &str) -> Result<&str, String> {
     let ok = routine_id.strip_prefix("rt_").is_some_and(|rest| (1..=40).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric()));
@@ -95,8 +100,13 @@ pub(crate) fn measure(folder: &Path, limits: Limits) -> std::io::Result<bool> {
 }
 
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    copy_tree_in(&from.canonicalize()?, Path::new(""), to)
+}
+
+/// The folder `inside` of `root`, copied to `to`.
+fn copy_tree_in(root: &Path, inside: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
+    for entry in fs::read_dir(root.join(inside))? {
         let entry = entry?;
         let name = entry.file_name();
         if LEFT_OUT.iter().any(|l| name == *l) {
@@ -105,18 +115,41 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         let (source, target) = (entry.path(), to.join(&name));
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_tree(&source, &target)?;
+            copy_tree_in(root, &inside.join(&name), &target)?;
         } else if kind.is_file() {
             if entry.metadata()?.len() <= MAX_COPIED_FILE_BYTES {
                 fs::copy(&source, &target)?;
             }
         } else if kind.is_symlink() {
-            // Copied as the link it is, as Node's `cp` does.
+            // Copied as the link it is, as Node's `cp` does, when it leads to a place the copy has too. Any other would
+            // lead a run in the copy to the person's real files, and is left out.
             #[cfg(unix)]
-            std::os::unix::fs::symlink(fs::read_link(&source)?, &target)?;
+            {
+                let aim = fs::read_link(&source)?;
+                if stays_inside(inside, &aim) && source.canonicalize().is_ok_and(|real| real.starts_with(root)) {
+                    std::os::unix::fs::symlink(aim, &target)?;
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Whether a link in the folder `inside` of a tree, read step by step, never leaves the tree. One that climbs out and
+/// comes back by the project's own name (`../project/a.md`) leads somewhere else from a copy.
+#[cfg(unix)]
+fn stays_inside(inside: &Path, aim: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = inside.components().count();
+    for part in aim.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return false,
+        }
+    }
+    true
 }
 
 pub(crate) fn hash_of(path: &Path) -> std::io::Result<String> {
@@ -161,6 +194,11 @@ pub(crate) fn hash_tree_opts(tree: &Path, name_large_files: bool) -> std::io::Re
 /// A path inside a tree, from its name with forward slashes.
 fn at(tree: &Path, path: &str) -> PathBuf {
     path.split('/').fold(tree.to_path_buf(), |at, part| at.join(part))
+}
+
+/// Why a copy's file is not brought in: its place in the person's folder is a link, or behind one, and can be anywhere.
+pub(crate) fn through_a_link(path: &str) -> String {
+    format!("{path} goes through a link in your folder, and Locust does not write through links. Nothing was changed.")
 }
 
 /// The left-out folders a program's own files can be moved into. The others hold what a tool downloads.
@@ -217,10 +255,17 @@ fn moved_out_of_sight(copy: &Path, dir: &Path, inside: bool, gone: &std::collect
 }
 
 /// Which of a copy's changes the person has since made differently in the folder.
-pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: &CopyChanges, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<Vec<String>, String> {
+pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: &CopyChanges, copy: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<Vec<String>, String> {
     let mut yours = Vec::new();
     for path in changes.changed.iter().chain(&changes.deleted) {
-        if hash_of(&place(path)?).ok().as_ref() == before.get(path) {
+        let mine = place(path)?;
+        let holds = hash_of(&mine).ok();
+        if holds.as_ref() == before.get(path) {
+            continue;
+        }
+        // Already as the copy has it: an earlier Keep wrote it, and could not record that it had.
+        let theirs = at(copy, path);
+        if holds == hash_of(&theirs).ok() && mine.exists() == theirs.exists() {
             continue;
         }
         // A new spelling of a file that goes finds that file, on a drive that reads capitals and small letters alike.
@@ -236,7 +281,11 @@ pub(crate) fn changed_by_the_person(before: &BTreeMap<String, String>, changes: 
 /// Puts a copy's changes into the folder, all of them or none: what they replace is set aside in `aside` first, and put
 /// back when a step fails. What goes is removed before what comes is written, so a file can become a folder.
 pub(crate) fn put_in(copy: &Path, changes: &CopyChanges, aside: &Path, place: &dyn Fn(&str) -> Result<PathBuf, String>) -> Result<(), String> {
-    let _ = fs::remove_dir_all(aside);
+    // Only a Keep that could not finish leaves this folder, and it can hold the only copy of the person's files.
+    if fs::symlink_metadata(aside).is_ok() {
+        let held = aside.with_extension(format!("before-{}", crate::invariants::unique_nanos()));
+        fs::rename(aside, &held).map_err(|e| format!("Files from an earlier Keep are in {} and could not be set aside: {e}", aside.display()))?;
+    }
     let (mut kept, mut made) = (Vec::new(), Vec::new());
     let mut put = || -> Result<(), String> {
         for path in changes.deleted.iter().chain(&changes.changed) {
@@ -370,7 +419,7 @@ impl RoutineCopies {
         let target = self.path(routine_id)?;
         self.remove_named(routine_id)?;
         let source = folder.canonicalize().map_err(|_| "The folder to copy could not be read.".to_string())?;
-        if !measure(&source, self.limits).unwrap_or(false) {
+        if !measure(&source, self.limits).map_err(|e| could_not_measure(&e))? {
             return Err(format!("It answers in a copy of the folder, and this folder is too big to copy ({}).", too_big(self.limits)));
         }
         fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
@@ -446,17 +495,17 @@ impl RoutineCopies {
             let mut joined=folder.clone();
             for part in parts{
                 joined.push(part);
-                if checked&&std::fs::symlink_metadata(&joined).is_ok_and(|m|m.file_type().is_symlink()){
-                    return Err("The fix named a link outside the checked folder. Nothing was changed.".into());
+                if std::fs::symlink_metadata(&joined).is_ok_and(|m|m.file_type().is_symlink()){
+                    return Err(if checked{"The fix named a link outside the checked folder. Nothing was changed.".into()}else{through_a_link(path)});
                 }
             }
             Ok(joined)
         };
-        let yours = changed_by_the_person(&before, &changes, &in_folder)?;
+        let copy = self.path(routine_id)?;
+        let yours = changed_by_the_person(&before, &changes, &copy, &in_folder)?;
         if !yours.is_empty() {
             return Ok(BringIn::YourChanges(yours));
         }
-        let copy = self.path(routine_id)?;
         put_in(&copy, &changes, &copy.with_extension("before"), &in_folder)?;
         touched.sort();
         Ok(BringIn::Brought(touched))
@@ -590,6 +639,51 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(folder.0.join("notes.md")).unwrap(), "mine\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_holds_no_link_that_leads_out_of_it() {
+        use std::os::unix::fs::symlink;
+        let (folder, root, away) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"), temp("locust-rtcopy-away-"));
+        fs::write(away.0.join("real.md"), "mine\n").unwrap();
+        fs::create_dir_all(folder.0.join("notes")).unwrap();
+        fs::write(folder.0.join("a.md"), "a\n").unwrap();
+        symlink(&away.0, folder.0.join("docs")).unwrap();
+        symlink(folder.0.join("a.md"), folder.0.join("full.md")).unwrap();
+        let own_name = Path::new("..").join(folder.0.file_name().unwrap()).join("a.md");
+        symlink(own_name, folder.0.join("around.md")).unwrap();
+        symlink("a.md", folder.0.join("b.md")).unwrap();
+        symlink("../a.md", folder.0.join("notes/up.md")).unwrap();
+        let copy = RoutineCopies::new(&root.0).make("rt_abc", &folder.0).unwrap();
+        for out in ["docs", "full.md", "around.md"] {
+            assert!(fs::symlink_metadata(copy.join(out)).is_err(), "{out}");
+        }
+        // What leads to the copy's own files stays a link, and changing it changes the copy only.
+        assert_eq!(fs::read_link(copy.join("b.md")).unwrap(), Path::new("a.md"));
+        fs::write(copy.join("notes/up.md"), "changed\n").unwrap();
+        assert_eq!(fs::read_to_string(copy.join("a.md")).unwrap(), "changed\n");
+        assert_eq!(fs::read_to_string(folder.0.join("a.md")).unwrap(), "a\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keep_never_writes_through_a_link_the_folder_holds() {
+        let (folder, root, away) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"), temp("locust-rtcopy-away-"));
+        // One names a file that is not there yet, the other a folder outside.
+        std::os::unix::fs::symlink(away.0.join("new-file"), folder.0.join("config")).unwrap();
+        std::os::unix::fs::symlink(&away.0, folder.0.join("notes")).unwrap();
+        let copies = RoutineCopies::new(&root.0);
+        for (link, file) in [("config", "config"), ("notes", "notes/a.txt")] {
+            let copy = copies.make("rt_abc", &folder.0).unwrap();
+            // The run puts a file of its own where the link was.
+            let _ = fs::remove_file(copy.join(link));
+            fs::create_dir_all(copy.join(file).parent().unwrap()).unwrap();
+            fs::write(copy.join(file), "planted\n").unwrap();
+            let refused = copies.keep("rt_abc").unwrap_err();
+            assert!(refused.starts_with(&format!("{file} goes through a link in your folder")), "{refused}");
+        }
+        assert_eq!(fs::read_dir(&away.0).unwrap().count(), 0);
+    }
+
     #[test]
     fn a_file_that_became_a_folder_and_a_folder_that_became_a_file_are_both_kept() {
         let (folder, _root, copies, copy) = one_file("guide", "one page\n");
@@ -620,6 +714,49 @@ pub(crate) mod tests {
         assert_eq!(copies.keep("rt_abc").unwrap(), BringIn::Brought(vec!["a.md".into(), "made/b.md".into()]));
         assert_eq!(fs::read_to_string(folder.0.join("made/b.md")).unwrap(), "b, new\n");
         assert!(!copy.with_extension("before").exists());
+    }
+
+    #[test]
+    fn a_keep_that_wrote_everything_and_could_not_be_recorded_can_be_pressed_again() {
+        let (folder, _root, copies, copy) = one_file("a.md", "a, mine\n");
+        fs::write(folder.0.join("gone.md"), "old\n").unwrap();
+        let copy_again = copies.make("rt_abc", &folder.0).unwrap();
+        assert_eq!(copy, copy_again);
+        fs::write(copy.join("a.md"), "a, new\n").unwrap();
+        fs::remove_file(copy.join("gone.md")).unwrap();
+        fs::write(copy.join("b.md"), "b, new\n").unwrap();
+        let all = BringIn::Brought(vec!["a.md".into(), "b.md".into(), "gone.md".into()]);
+        assert_eq!(copies.keep("rt_abc").unwrap(), all);
+        assert_eq!(copies.keep("rt_abc").unwrap(), all);
+        // An edit of the person's own after that is still theirs.
+        fs::write(folder.0.join("b.md"), "b, and a word of mine\n").unwrap();
+        assert_eq!(copies.keep("rt_abc").unwrap(), BringIn::YourChanges(vec!["b.md".into()]));
+        assert_eq!(fs::read_to_string(folder.0.join("b.md")).unwrap(), "b, and a word of mine\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_called_too_big() {
+        use std::os::unix::fs::PermissionsExt;
+        let (folder, root) = (temp("locust-rtcopy-folder-"), temp("locust-rtcopy-root-"));
+        let shut = folder.0.join("shut");
+        fs::create_dir_all(&shut).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = RoutineCopies::new(&root.0).make("rt_abc", &folder.0);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("could not be read") && !refused.contains("too big"), "{refused}");
+    }
+
+    #[test]
+    fn files_left_by_a_keep_that_could_not_finish_outlive_the_next_keep() {
+        let (_folder, root, copies, copy) = one_file("a.md", "a\n");
+        let aside = copy.with_extension("before");
+        fs::create_dir_all(&aside).unwrap();
+        fs::write(aside.join("0"), "the only copy\n").unwrap();
+        fs::write(copy.join("a.md"), "b\n").unwrap();
+        assert!(matches!(copies.keep("rt_abc").unwrap(), BringIn::Brought(_)));
+        assert!(fs::read_dir(&root.0).unwrap().flatten().any(|e| fs::read_to_string(e.path().join("0")).is_ok_and(|t| t == "the only copy\n")));
     }
 
     #[test]

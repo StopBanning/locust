@@ -307,6 +307,26 @@ fn leaves_no_temporary_files_behind() {
 // ---- how many missions the roster will hold ----
 
 #[test]
+fn a_long_history_of_turns_still_reads_and_takes_the_next_one() {
+    let t = Temp::new();
+    let wren = create_basic(&t.store, "Wren", "lime", "Code & Migrations");
+    let tid = wren["teammateId"].as_str().unwrap().to_owned();
+    let mut owners = serde_json::Map::new();
+    for i in 0..30_000 {
+        owners.insert(format!("mission_{i:060}"), json!(tid));
+    }
+    fs::write(t.team_path(), json!({"schemaVersion": 1, "teammates": [wren], "missionOwners": owners}).to_string()).unwrap();
+    assert!(fs::metadata(t.team_path()).unwrap().len() > 2 << 20);
+    crate::people::record_owner(&t.store, "mission_next", &tid).unwrap();
+    assert!(crate::people::team(&t.store).is_ok());
+    assert_eq!(mission_owners(&t.store).unwrap().len(), 30_001);
+    let (ids, _) = crate::people::presentation_owners(&t.store).unwrap();
+    assert_eq!(ids.get("mission_next"), Some(&tid));
+    let shown = crate::desk_reads::profile_json(&t.store, "teammates.json").unwrap().unwrap();
+    assert_eq!(shown["missionOwners"].as_object().unwrap().len(), 30_001);
+}
+
+#[test]
 // case: refuses a new assignment past its cap, instead of growing until the file empties itself
 fn refuses_a_new_assignment_past_its_cap_instead_of_growing_until_the_file_empties_itself() {
     let t = Temp::new();

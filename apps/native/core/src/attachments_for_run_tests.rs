@@ -112,6 +112,23 @@ fn copies_a_project_file_a_folder_of_its_own_lacks_and_names_the_copy() {
     assert_eq!(read(&p.own.join(".git/info/exclude")), "# mine\n.locust/\n");
 }
 
+/// A pasted file and a project file of one name go to a folder that has neither: each keeps its own words.
+#[test]
+fn a_pasted_file_and_a_project_file_of_one_name_are_two_files() {
+    for listed in [[".locust/attachments/report.txt", "docs/report.txt"], ["docs/report.txt", ".locust/attachments/report.txt"]] {
+        let p = project();
+        write(&p.root.join(".locust/attachments/report.txt"), "pasted");
+        write(&p.root.join("docs/report.txt"), "from the project");
+        let sent = attachments_for_run_with(&with_attachments("Compare.", &files(&listed)), &p.root, &p.own, |_, _, _| None);
+        let named = split_attachments(&sent).1;
+        let words = |at: &str| if at.starts_with("docs/") { "from the project" } else { "pasted" };
+        assert_eq!(named.len(), 2);
+        for (path, listed) in named.iter().zip(listed) {
+            assert_eq!(read(&p.own.join(path)), words(listed), "{listed}");
+        }
+    }
+}
+
 // case: never reads outside the project for a path that climbs out of it
 #[test]
 fn never_reads_outside_the_project_for_a_path_that_climbs_out_of_it() {

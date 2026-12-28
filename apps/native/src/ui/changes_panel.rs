@@ -1072,7 +1072,7 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
                         undo_turn(s, run.clone());
                     }
                 });
-            undo=undo.child(text(format!("Put back the {} this turn changed, as they were before it? A file changed since is left as it is.{}",if count==1{"1 file".into()}else{format!("{count} files")},if not.is_empty(){String::new()}else{format!(" Too large to have been kept: {not}.")})).color(p.text).wrap())
+            undo=undo.child(text(format!("Put back the {} this turn changed, as they were before it? A file changed since is left as it is.{}{}",if count==1{"1 file".into()}else{format!("{count} files")},if not.is_empty(){String::new()}else{format!(" Too large to have been kept: {not}.")},locust_core::checkpoints::not_covered_by(record))).color(p.text).wrap())
             .child(row().w_full().gap(6.0).child(undo_button).child(button("Keep them",p).key("changes-undo-keep").on_press(|s:&mut State|s.changes.asking=None)));
         } else {
             undo = undo.child(

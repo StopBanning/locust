@@ -2,12 +2,18 @@
 //! (Electron `main/profile-sync-crypto.ts` + `main/profile-sync.ts`).
 //!
 //! Seals the profile's backup set (`profile_backup::carried_files`) in `CHUNK_BYTES` pieces with
-//! AES-256-GCM (keys from HKDF-SHA256, chunk IDs from HMAC-SHA256), sends only changed pieces,
-//! writes the manifest last, removes obsolete pieces after, and pulls another computer's copy
-//! into a backup folder readable by `profile_backup::read_backup`.
+//! AES-256-GCM (keys from HKDF-SHA256, chunk IDs from HMAC-SHA256), sends only what the relay does
+//! not hold, and pulls another computer's copy into a backup folder readable by
+//! `profile_backup::read_backup`.
+//!
+//! The copy at the relay opens at every moment of a sync, however it ends. A piece's own place is named by path and
+//! number, which is what an older Locust and Electron read, so a changed piece may not go there while the standing
+//! manifest still names the old one. It waits beside it under `waiting_id_of`; then the manifest goes up; then each
+//! waiting piece moves to its own place. Between those last two a reader here finds the piece where it waits, and an
+//! older one says "was syncing" as it always has.
 
 use crate::profile_backup::{
-    BACKUP_MANIFEST, BACKUP_SCHEMA, BackupCounts, LEFT_OUT, carried_files, carries, count_profile,
+    BACKUP_MANIFEST, BACKUP_SCHEMA, BackupCounts, LEFT_OUT, carried_files, carries, count_profile, leads_out,
 };
 use crate::relay_crypto::{
     aes_gcm_decrypt, aes_gcm_encrypt, fill_random, from_base64url, hkdf_sha256, hmac_sha256,
@@ -16,7 +22,7 @@ use crate::relay_crypto::{
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -66,6 +72,11 @@ pub fn file_id_of(keys: &SyncKeys, name: &str) -> String {
 
 pub fn chunk_id_of(keys: &SyncKeys, path: &str, index: usize) -> String {
     file_id_of(keys, &format!("file|{path}|{index}"))
+}
+
+/// Where a changed piece waits until the manifest that names it is up. Named by what it holds, so it never covers another.
+pub fn waiting_id_of(keys: &SyncKeys, path: &str, index: usize, sha256: &str) -> String {
+    file_id_of(keys, &format!("piece|{path}|{index}|{sha256}"))
 }
 
 fn aad_of(keys: &SyncKeys, id: &str) -> Vec<u8> {
@@ -219,7 +230,18 @@ pub fn new_ask_keys() -> AskKeys {
 
 /// The code both screens show for one ask's key: `XXXX-XXXX` in Crockford base32 (40 bits).
 pub fn match_of(public_key: &str) -> String {
-    let digest = Sha256::digest(format!("{VERSION}|match|{public_key}").as_bytes());
+    code_of(&Sha256::digest(format!("{VERSION}|match|{public_key}").as_bytes()))
+}
+
+/// The code both screens show for the KEY an approval hands over, cut from it and from the ask it answers. The first code
+/// tells the old computer which ask is its owner's; this one tells the new computer which approval is.
+pub fn granted_match_of(profile_key: &[u8], ask_public_key: &str) -> String {
+    let mut said = format!("{VERSION}|granted|{ask_public_key}|").into_bytes();
+    said.extend_from_slice(profile_key);
+    code_of(&Sha256::digest(&said))
+}
+
+fn code_of(digest: &[u8]) -> String {
     let mut bits: u64 = 0;
     for &byte in &digest[..5] {
         bits = (bits << 8) | u64::from(byte);
@@ -422,6 +444,9 @@ struct SyncState {
     room: String,
     pushed_at: String,
     files: Vec<SyncedFile>,
+    /// `createdAt` of the manifest whose every piece this version saw in its own place. An older Locust does not write
+    /// it, and overwrote pieces in place, so without it each piece is read back once.
+    settled: Option<String>,
 }
 
 impl SyncState {
@@ -431,6 +456,7 @@ impl SyncState {
             "account": self.account,
             "room": self.room,
             "pushedAt": self.pushed_at,
+            "settled": self.settled,
             "files": self.files.iter().map(SyncedFile::to_json).collect::<Vec<_>>(),
         })
     }
@@ -453,6 +479,7 @@ impl SyncState {
             room,
             pushed_at,
             files,
+            settled: obj.get("settled").and_then(Value::as_str).map(str::to_owned),
         })
     }
 }
@@ -560,7 +587,7 @@ pub fn syncable(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or("");
     carries(path)
         && !LEFT_OUT.iter().any(|(k, _)| *k == first)
-        && !path.split('/').any(|p| p == ".." || p.is_empty())
+        && !leads_out(path, cfg!(windows))
 }
 
 fn read_state(profile: &Path, account: u64, room: &str) -> Option<SyncState> {
@@ -576,61 +603,157 @@ fn read_state(profile: &Path, account: u64, room: &str) -> Option<SyncState> {
 
 pub struct PushOptions<'a> {
     pub keys: &'a SyncKeys,
-    pub remote: &'a dyn SyncRemote,
+    pub remote: &'a dyn SyncAccountRemote,
     pub room: &'a str,
     pub computer: &'a str,
     pub app_version: &'a str,
     pub now: DateTime<Utc>,
 }
 
+/// A piece still to be looked at or moved: which it is, and what it must hold.
+struct PieceWork {
+    path: String,
+    index: usize,
+    sha256: String,
+    slot: String,
+}
+
+fn on_disk(profile: &Path, rel: &str) -> PathBuf {
+    let mut full = profile.to_path_buf();
+    for part in rel.split('/') {
+        full.push(part);
+    }
+    full
+}
+
+/// The piece as it is here now, if it is still the one that was counted.
+fn piece_here(profile: &Path, work: &PieceWork) -> Option<Vec<u8>> {
+    let content = fs::read(on_disk(profile, &work.path)).ok()?;
+    let (start, end) = chunks_of(content.len()).get(work.index).copied()?;
+    let slice = &content[start..end];
+    (sha256_hex(slice) == work.sha256).then(|| slice.to_vec())
+}
+
+/// What the relay holds under `id`, opened, if it is the piece `sha256` names.
+fn piece_at(
+    keys: &SyncKeys,
+    remote: &dyn SyncRemote,
+    room: &str,
+    id: &str,
+    sha256: &str,
+) -> Result<Option<Vec<u8>>, SyncRefused> {
+    let Some(boxed) = remote.get(room, id)? else {
+        return Ok(None);
+    };
+    Ok(open_file(keys, id, &boxed).ok().filter(|plain| sha256_hex(plain) == sha256))
+}
+
+fn put_piece(keys: &SyncKeys, remote: &dyn SyncRemote, id: &str, bytes: &[u8]) -> Result<(), String> {
+    let sealed = seal_file(keys, id, bytes)?;
+    remote.put(id, &sealed).map_err(|err| err.message)
+}
+
+const CHANGED_MEANWHILE: &str = "Something here changed while it synced. The next sync carries on.";
+
 pub fn push_profile(profile: &Path, opts: &PushOptions<'_>) -> SyncPushed {
-    let before = read_state(profile, opts.keys.account, opts.room);
-    let sent_before: HashMap<&str, &SyncedFile> = before
-        .as_ref()
-        .map(|s| s.files.iter().map(|f| (f.path.as_str(), f)).collect())
-        .unwrap_or_default();
+    push(profile, opts).unwrap_or_else(|reason| SyncPushed::Err { reason })
+}
+
+fn push(profile: &Path, opts: &PushOptions<'_>) -> Result<SyncPushed, String> {
+    let keys = opts.keys;
+    let mid = manifest_id();
+    // What to send is decided from what the relay holds, never from this computer's own note of what it sent: another
+    // computer may have deleted every copy since, and a new key gives every piece a new name.
+    let listed = opts.remote.copies().map_err(|err| err.message)?;
+    let held: HashSet<String> = listed
+        .iter()
+        .filter(|copy| copy.room == opts.room)
+        .flat_map(|copy| copy.ids.iter().cloned())
+        .collect();
+    let standing = if held.contains(&mid) {
+        opts.remote
+            .get(opts.room, &mid)
+            .map_err(|err| err.message)?
+            .and_then(|boxed| open_file(keys, &mid, &boxed).ok())
+            .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok())
+            .and_then(|value| SyncManifest::from_json(&value))
+    } else {
+        None
+    };
+    let settled = standing.as_ref().is_some_and(|standing| {
+        read_state(profile, keys.account, opts.room)
+            .and_then(|state| state.settled)
+            .is_some_and(|at| at == standing.created_at)
+    });
+    let mut named: HashMap<(&str, usize), &str> = HashMap::new();
+    for file in standing.iter().flat_map(|standing| &standing.files) {
+        for (index, piece) in file.pieces.iter().enumerate() {
+            named.insert((file.path.as_str(), index), piece.sha256.as_str());
+        }
+    }
 
     let mut files: Vec<SyncedFile> = Vec::new();
+    let mut wanted: HashSet<String> = HashSet::new();
+    // Held in its own place, but not known to be right; and waiting beside its place for the manifest.
+    let mut doubtful: Vec<PieceWork> = Vec::new();
+    let mut waiting: Vec<PieceWork> = Vec::new();
     let mut sent = 0usize;
     let mut bytes = 0usize;
 
-    for rel in carried_files(profile).into_iter().filter(|p| syncable(p)) {
-        let mut full = profile.to_path_buf();
-        for part in rel.split('/') {
-            full.push(part);
-        }
-        let content = match fs::read(&full) {
+    // Left out, every conversation in a folder that will not open would go from the synced copy.
+    let carried = carried_files(profile)
+        .map_err(|error| format!("Your Locust could not be read, so nothing was synced: {error}"))?;
+    for rel in carried.into_iter().filter(|p| syncable(p)) {
+        let content = match fs::read(on_disk(profile, &rel)) {
             Ok(content) => content,
             // Gone since the list was made: it is gone from the synced copy too.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             // There, but not readable now: leaving it out would take it out of the synced copy.
-            Err(error) => return SyncPushed::Err { reason: format!("{rel} could not be read, so nothing was synced: {error}") },
+            Err(error) => return Err(format!("{rel} could not be read, so nothing was synced: {error}")),
         };
         let mut pieces = Vec::new();
-        let old = sent_before.get(rel.as_str()).copied();
         for (index, (start, end)) in chunks_of(content.len()).into_iter().enumerate() {
             let slice = &content[start..end];
-            let entry = SyncPiece {
-                bytes: slice.len(),
+            let work = PieceWork {
+                path: rel.clone(),
+                index,
                 sha256: sha256_hex(slice),
+                slot: chunk_id_of(keys, &rel, index),
             };
-            let unchanged = old
-                .and_then(|o| o.pieces.get(index))
-                .is_some_and(|w| w.sha256 == entry.sha256 && w.bytes == entry.bytes);
-            pieces.push(entry);
-            if unchanged {
-                continue;
-            }
-            let id = chunk_id_of(opts.keys, &rel, index);
-            let sealed = match seal_file(opts.keys, &id, slice) {
-                Ok(b) => b,
-                Err(e) => return SyncPushed::Err { reason: e },
+            pieces.push(SyncPiece {
+                bytes: slice.len(),
+                sha256: work.sha256.clone(),
+            });
+            wanted.insert(work.slot.clone());
+            let beside = waiting_id_of(keys, &rel, index, &work.sha256);
+            let waits = held.contains(&beside);
+            let to = if !held.contains(&work.slot) {
+                Some(work.slot.clone())
+            } else {
+                match named.get(&(rel.as_str(), index)).copied() {
+                    // The standing copy needs what is in this place until the new manifest is up.
+                    Some(old) if old != work.sha256 => {
+                        waiting.push(work);
+                        (!waits).then_some(beside)
+                    }
+                    // Named already, by a sync that was stopped before it moved the piece.
+                    Some(_) if waits => {
+                        waiting.push(work);
+                        None
+                    }
+                    Some(_) if settled => None,
+                    // Put by a sync that never finished, or by an older Locust.
+                    _ => {
+                        doubtful.push(work);
+                        None
+                    }
+                }
             };
-            if let Err(err) = opts.remote.put(&id, &sealed) {
-                return SyncPushed::Err { reason: err.message };
+            if let Some(id) = to {
+                put_piece(keys, opts.remote, &id, slice)?;
+                sent += 1;
+                bytes += slice.len();
             }
-            sent += 1;
-            bytes += slice.len();
         }
         files.push(SyncedFile {
             path: rel,
@@ -638,6 +761,21 @@ pub fn push_profile(profile: &Path, opts: &PushOptions<'_>) -> SyncPushed {
             sha256: sha256_hex(&content),
             pieces,
         });
+    }
+
+    // Read back only once everything missing is up, so a first sync that the relay's hourly limit stops many times
+    // reads them once and not each time.
+    for work in &doubtful {
+        if piece_at(keys, opts.remote, opts.room, &work.slot, &work.sha256)
+            .map_err(|err| err.message)?
+            .is_some()
+        {
+            continue;
+        }
+        let content = piece_here(profile, work).ok_or(CHANGED_MEANWHILE)?;
+        put_piece(keys, opts.remote, &work.slot, &content)?;
+        sent += 1;
+        bytes += content.len();
     }
 
     let at = opts
@@ -652,52 +790,48 @@ pub fn push_profile(profile: &Path, opts: &PushOptions<'_>) -> SyncPushed {
         counts: count_profile(profile),
         files: files.clone(),
     };
-    let mid = manifest_id();
-    let manifest_bytes = match serde_json::to_vec(&manifest.to_json()) {
-        Ok(b) => b,
-        Err(e) => return SyncPushed::Err { reason: e.to_string() },
-    };
-    let sealed_manifest = match seal_file(opts.keys, &mid, &manifest_bytes) {
-        Ok(b) => b,
-        Err(e) => return SyncPushed::Err { reason: e },
-    };
-    if let Err(err) = opts.remote.put(&mid, &sealed_manifest) {
-        return SyncPushed::Err { reason: err.message };
-    }
+    let manifest_bytes = serde_json::to_vec(&manifest.to_json()).map_err(|e| e.to_string())?;
+    put_piece(keys, opts.remote, &mid, &manifest_bytes)?;
 
+    let mut kept: HashSet<String> = listed.iter().map(|copy| grant_id_of(&copy.room)).collect();
+    kept.insert(ask_id());
+    kept.insert(mid);
+    for work in &waiting {
+        let beside = waiting_id_of(keys, &work.path, work.index, &work.sha256);
+        let content = match piece_here(profile, work) {
+            Some(content) => content,
+            None => piece_at(keys, opts.remote, opts.room, &beside, &work.sha256)
+                .map_err(|err| err.message)?
+                .ok_or(CHANGED_MEANWHILE)?,
+        };
+        put_piece(keys, opts.remote, &work.slot, &content)?;
+        // Left there it is only space, and the next sync takes it away.
+        let _ = opts.remote.remove(&beside);
+        kept.insert(beside);
+    }
     let mut removed = 0usize;
-    let kept: HashMap<&str, usize> = files.iter().map(|f| (f.path.as_str(), f.pieces.len())).collect();
-    if let Some(prev) = &before {
-        for file in &prev.files {
-            let start_idx = kept.get(file.path.as_str()).copied().unwrap_or(0);
-            for idx in start_idx..file.pieces.len() {
-                let id = chunk_id_of(opts.keys, &file.path, idx);
-                if let Err(err) = opts.remote.remove(&id) {
-                    return SyncPushed::Err { reason: err.message };
-                }
-                removed += 1;
-            }
+    for id in held.iter().filter(|id| !wanted.contains(*id) && !kept.contains(*id)) {
+        if opts.remote.remove(id).is_ok() {
+            removed += 1;
         }
     }
 
     let state = SyncState {
         schema: SYNC_SCHEMA,
-        account: opts.keys.account,
+        account: keys.account,
         room: opts.room.to_owned(),
         pushed_at: at.clone(),
         files: files.clone(),
+        settled: Some(at.clone()),
     };
-    let state_body = format!("{}\n", state.to_json());
-    if let Err(e) = fs::write(profile.join(PROFILE_SYNC_FILE), state_body) {
-        return SyncPushed::Err { reason: e.to_string() };
-    }
-    SyncPushed::Ok {
+    fs::write(profile.join(PROFILE_SYNC_FILE), format!("{}\n", state.to_json())).map_err(|e| e.to_string())?;
+    Ok(SyncPushed::Ok {
         sent,
         bytes,
         removed,
         files: files.len(),
         at,
-    }
+    })
 }
 
 pub fn pull_profile(
@@ -763,22 +897,22 @@ pub fn pull_profile(
         }
         let mut content = Vec::with_capacity(file.bytes);
         for (index, piece) in file.pieces.iter().enumerate() {
-            let id = chunk_id_of(keys, &file.path, index);
-            let held = match remote.get(from, &id) {
-                Ok(h) => h,
-                Err(err) => return SyncPulled::Err { reason: err.message },
-            };
-            let opened = held.as_deref().and_then(|b| open_file(keys, &id, b).ok());
+            let mut opened = None;
+            for id in [chunk_id_of(keys, &file.path, index), waiting_id_of(keys, &file.path, index, &piece.sha256)] {
+                match piece_at(keys, remote, from, &id, &piece.sha256) {
+                    Ok(Some(plain)) => {
+                        opened = Some(plain);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(err) => return SyncPulled::Err { reason: err.message },
+                }
+            }
             let Some(opened) = opened else {
                 return SyncPulled::Err {
                     reason: format!("{} was syncing while this was read. Try again in a minute.", manifest.computer),
                 };
             };
-            if opened.len() != piece.bytes || sha256_hex(&opened) != piece.sha256 {
-                return SyncPulled::Err {
-                    reason: format!("{} was syncing while this was read. Try again in a minute.", manifest.computer),
-                };
-            }
             content.extend_from_slice(&opened);
         }
         if content.len() != file.bytes || sha256_hex(&content) != file.sha256 {
@@ -1021,8 +1155,33 @@ impl SyncAccountRemote for HttpSyncRemote {
     }
 }
 
-/// Real HTTP transport for `HttpSyncRemote` using `ureq`.
-pub struct UreqSyncHttpFetch;
+/// Real HTTP transport for `HttpSyncRemote` using `ureq`. A relay that goes silent ends the call: a sync that waits for
+/// ever holds the next one, and the person sees only "syncing".
+pub struct UreqSyncHttpFetch {
+    agent: ureq::Agent,
+}
+
+impl UreqSyncHttpFetch {
+    pub fn new() -> Self {
+        Self::quiet_for(std::time::Duration::from_secs(60))
+    }
+
+    /// `silence` is the longest wait for the next bytes either way, not for the whole piece: a slow line may take its time.
+    pub(crate) fn quiet_for(silence: std::time::Duration) -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(30))
+            .timeout_read(silence)
+            .timeout_write(silence)
+            .build();
+        Self { agent }
+    }
+}
+
+impl Default for UreqSyncHttpFetch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl SyncHttpFetch for UreqSyncHttpFetch {
     fn send(
@@ -1033,7 +1192,7 @@ impl SyncHttpFetch for UreqSyncHttpFetch {
         body: Option<&[u8]>,
     ) -> Result<SyncHttpReply, String> {
         use std::io::Read;
-        let req = ureq::request(method, url).set("authorization", auth);
+        let req = self.agent.request(method, url).set("authorization", auth);
         let resp = match body {
             Some(bytes) => req
                 .set("content-type", "application/octet-stream")
@@ -1046,7 +1205,8 @@ impl SyncHttpFetch for UreqSyncHttpFetch {
             Err(ureq::Error::Transport(t)) => return Err(t.to_string()),
         };
         let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
+        // Half a piece is no piece: passed on, it reads as a copy somebody damaged.
+        reader.read_to_end(&mut buf).map_err(|e| e.to_string())?;
         Ok(SyncHttpReply { status, body: buf })
     }
 }

@@ -2371,7 +2371,7 @@ fn privacy_page_previews_and_confirms_retention_keeping_running_and_electron() {
     settle(&mut rt);
 
     let plan_text = text_in(&rt, "retention-plan").join(" ");
-    assert!(plan_text.contains("Delete 1 turn for good"), "{plan_text}");
+    assert!(plan_text.contains("Move 1 turn to the Trash"), "{plan_text}");
     assert!(plan_text.contains("1 turn kept because they are running"), "{plan_text}");
 
     click(&mut rt, "retention-confirm");

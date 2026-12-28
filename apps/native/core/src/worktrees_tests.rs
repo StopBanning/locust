@@ -899,6 +899,19 @@ fn a_commit_hook_that_says_a_great_deal_does_not_stand_the_landing_still() {
     assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
 }
 
+// Spawns a #!/bin/sh git hook made executable with POSIX mode 0755.
+#[cfg(unix)]
+#[test]
+fn a_commit_hook_that_leaves_a_program_running_does_not_hold_the_landing_or_call_it_refused() {
+    let (root, _tree, manager) = two_turns();
+    let hook = root.0.join(".git/hooks/post-commit");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 30 &\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    assert!(matches!(manager.land("tm_wren", "Wren", "").unwrap(), LandResult::Landed { .. }));
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+}
+
 #[test]
 fn two_turns_that_start_together_make_the_teammates_copy_once() {
     let root = repository();

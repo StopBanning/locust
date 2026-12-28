@@ -33,6 +33,8 @@ pub const BACKUP_MANIFEST: &str = "locust-backup.json";
 pub const PENDING_RESTORE_FILE: &str = "pending-restore.json";
 /// What the last restore did, kept until the window has said so once.
 pub const LAST_RESTORE_FILE: &str = "last-restore.json";
+/// Where a restore that is being applied writes how far it is, so one that is cut off can be undone at the next start.
+const RESTORING_FILE: &str = "restoring.json";
 /// Where each conversation with a Kilo teammate keeps Kilo's own data.
 pub const KILO_CONVERSATIONS_FOLDER: &str = "kilo-conversations";
 
@@ -139,6 +141,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("scout-away.json", "Scout's looks while this computer is off: its key belongs to this computer's room on the relay, so turn it on again"),
     (PENDING_RESTORE_FILE, "a restore's own note of what to restore when Locust next starts"),
     (LAST_RESTORE_FILE, "a restore's own note of how it went, read once"),
+    (RESTORING_FILE, "a restore's own note of how far it is, gone when it has finished"),
     ("account-copies", "a copy brought from another computer, opened here before the restore applies it: brought again if needed"),
     ("account-sync.json", "whether this computer syncs, and the key its copy is sealed with, locked by this computer: sign in and turn sync on again after a restore"),
     ("profile-sync.json", "what this computer last sent to its sealed copy on Locust's relay: the next sync works it out again"),
@@ -331,18 +334,21 @@ pub fn count_profile(root: &Path) -> BackupCounts {
     }
 }
 
-/// Every file under `folder/base`, relative to `folder`, with forward slashes; the never-copied left out.
-pub fn files_under(folder: &Path, base: &str) -> Vec<String> {
+/// Every file under `folder/base`, relative to `folder`, with forward slashes; the never-copied left out. A folder that
+/// is not there holds nothing; one that is there and cannot be read is an error, never an empty one.
+pub fn files_under(folder: &Path, base: &str) -> io::Result<Vec<String>> {
     let dir = if base.is_empty() {
         folder.to_path_buf()
     } else {
         folder.join(base)
     };
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io::Error::new(e.kind(), format!("{base}: {e}"))),
     };
     let mut found = Vec::new();
-    let mut sorted: Vec<_> = entries.filter_map(Result::ok).collect();
+    let mut sorted = entries.collect::<io::Result<Vec<_>>>()?;
     sorted.sort_by_key(|e| e.file_name());
     for entry in sorted {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -359,20 +365,23 @@ pub fn files_under(folder: &Path, base: &str) -> Vec<String> {
         if rel == OLD_UNDO_COPIES {
             continue;
         }
-        let Ok(ft) = entry.file_type() else {
-            continue;
+        let ft = match entry.file_type() {
+            Ok(ft) => ft,
+            // Gone since the folder was read.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
         };
         if ft.is_dir() {
-            found.extend(files_under(folder, &rel));
+            found.extend(files_under(folder, &rel)?);
         } else if ft.is_file() {
             found.push(rel);
         }
     }
-    found
+    Ok(found)
 }
 
 /// The profile files a backup carries, relative to the profile, that exist.
-pub fn carried_files(profile: &Path) -> Vec<String> {
+pub fn carried_files(profile: &Path) -> io::Result<Vec<String>> {
     let mut files = Vec::new();
     for name in BACKED_UP_FILES {
         if profile.join(name).is_file() {
@@ -380,9 +389,9 @@ pub fn carried_files(profile: &Path) -> Vec<String> {
         }
     }
     for name in BACKED_UP_FOLDERS {
-        files.extend(files_under(profile, name));
+        files.extend(files_under(profile, name)?);
     }
-    files
+    Ok(files)
 }
 
 /// `Locust backup 2026-10-04 2015`, the person's own clock: a folder name they will read.
@@ -398,6 +407,16 @@ pub fn write_backup(
     app_version: &str,
     now: DateTime<Local>,
 ) -> Result<BackupWritten, String> {
+    write_backup_with_copy(profile, parent, app_version, now, |from, to| fs::copy(from, to).map(|_| ()))
+}
+
+fn write_backup_with_copy(
+    profile: &Path,
+    parent: &Path,
+    app_version: &str,
+    now: DateTime<Local>,
+    mut copy: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<BackupWritten, String> {
     if !parent.exists() {
         return Err("That folder could not be found.".into());
     }
@@ -412,7 +431,7 @@ pub fn write_backup(
     let result: io::Result<BackupWritten> = (|| {
         let mut entries = Vec::new();
         let mut bytes = 0u64;
-        for rel in carried_files(profile) {
+        for rel in carried_files(profile)? {
             let mut from = profile.to_path_buf();
             let mut to = folder.join("profile");
             for part in rel.split('/') {
@@ -422,7 +441,12 @@ pub fn write_backup(
             if let Some(dir) = to.parent() {
                 fs::create_dir_all(dir)?;
             }
-            fs::copy(&from, &to)?;
+            match copy(&from, &to) {
+                Ok(()) => {}
+                // A conversation deleted since the list was made is not in this backup, as it is not in a sync.
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !from.exists() => continue,
+                Err(e) => return Err(e),
+            }
             // Read back from the COPY: the manifest vouches for what is in the backup, not what was meant to be.
             let size = fs::metadata(&to)?.len();
             let digest = sha256_file(&to)?;
@@ -460,7 +484,11 @@ pub fn write_backup(
         })
     })();
 
-    result.map_err(|e| format!("The backup could not be written: {e}"))
+    result.map_err(|e| {
+        // Ours alone: it was not there when this backup began. Left behind, it would refuse the next try by its name.
+        let _ = fs::remove_dir_all(&folder);
+        format!("The backup could not be written: {e}")
+    })
 }
 
 /// Compare two `major.minor.patch` versions; a part that is not a number counts as 0.
@@ -485,6 +513,12 @@ pub fn compare_versions(left: &str, right: &str) -> Ordering {
         }
     }
     Ordering::Equal
+}
+
+/// Whether a path in a manifest leads out of the folder it is read into. On Windows `\` and `:` inside a name lead to
+/// another place too; elsewhere they are letters in a file's own name.
+pub(crate) fn leads_out(path: &str, windows: bool) -> bool {
+    path.split('/').any(|part| part == ".." || part.is_empty() || (windows && part.contains(['\\', ':'])))
 }
 
 /// Whether a path in a manifest is one a backup carries: a named file, or under a named folder.
@@ -532,7 +566,7 @@ pub fn read_backup(folder: &Path, app_version: &str) -> Result<BackupReading, St
             let shown = item.get("path").map(ToString::to_string).unwrap_or_else(|| "undefined".into());
             return Err(format!("The backup names a file it should not carry: {shown}."));
         };
-        if named.split('/').any(|p| p == ".." || p.is_empty()) || !carries(named) {
+        if leads_out(named, cfg!(windows)) || !carries(named) {
             return Err(format!("The backup names a file it should not carry: {named}."));
         }
         let mut path = folder.join("profile");
@@ -653,6 +687,69 @@ fn write_last_restore(profile: &Path, outcome: &RestoreOutcome) {
     );
 }
 
+/// Written beside the file first, then put in its place: a power cut leaves the old one whole, never half of the new.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let beside = path.with_extension("json.tmp");
+    let mut file = fs::File::create(&beside)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&beside, path)
+}
+
+fn note_restoring(profile: &Path, aside: &Path, copying: bool) -> io::Result<()> {
+    let name = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    write_whole(&profile.join(RESTORING_FILE), json!({"aside": name, "copying": copying}).to_string().as_bytes())
+}
+
+/// A restore that was cut off, by a crash or a force quit: everything goes back to how it was, and the person is told.
+/// `None` when there is none, or when not all of it could go back; then the note stays and the next start tries again.
+fn undo_cut_off_restore(profile: &Path, now: DateTime<Local>) -> Option<RestoreOutcome> {
+    let note = profile.join(RESTORING_FILE);
+    let Ok(val) = serde_json::from_str::<Value>(&fs::read_to_string(&note).ok()?) else {
+        // Not one this wrote: it says nothing, and must not hold up the next restore.
+        let _ = fs::remove_file(&note);
+        return None;
+    };
+    let name = val["aside"].as_str().filter(|n| n.starts_with("before-restore-") && !n.contains(['/', '\\']))?;
+    let aside = profile.join(name);
+    if !aside.is_dir() {
+        // Nothing to put back from, so nothing here may be taken for the unfinished copy's.
+        let _ = fs::remove_file(&note);
+        return None;
+    }
+    let names = || BACKED_UP_FILES.iter().chain(BACKED_UP_FOLDERS.iter()).copied();
+    if val["copying"] == true {
+        // Not set aside, so it was not here before the restore: the unfinished copy brought it.
+        for name in names().filter(|name| !aside.join(name).exists()) {
+            remove_any(&profile.join(name));
+        }
+        // From here on a file put back is no longer set aside. A second cut-off must not take it for the copy's.
+        note_restoring(profile, &aside, false).ok()?;
+    }
+    let mut left = false;
+    for name in names().filter(|name| aside.join(name).exists()) {
+        remove_any(&profile.join(name));
+        left |= fs::rename(aside.join(name), profile.join(name)).is_err();
+    }
+    if left {
+        return None;
+    }
+    let _ = fs::remove_dir(&aside);
+    let _ = fs::remove_file(&note);
+    let outcome = RestoreOutcome {
+        ok: false,
+        folder: String::new(),
+        at: now.with_timezone(&Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        aside: None,
+        counts: None,
+        reason: Some("Locust closed before the restore finished. Restore it again.".into()),
+    };
+    write_last_restore(profile, &outcome);
+    Some(outcome)
+}
+
 fn remove_any(path: &Path) {
     if path.is_dir() {
         let _ = fs::remove_dir_all(path);
@@ -675,7 +772,7 @@ pub fn apply_pending_restore_alone(
     now: DateTime<Local>,
     wait: std::time::Duration,
 ) -> Option<RestoreOutcome> {
-    if !profile.join(PENDING_RESTORE_FILE).is_file() {
+    if !profile.join(PENDING_RESTORE_FILE).is_file() && !profile.join(RESTORING_FILE).is_file() {
         return None;
     }
     let lock = fs::OpenOptions::new()
@@ -707,9 +804,15 @@ pub fn apply_pending_restore(
     app_version: &str,
     now: DateTime<Local>,
 ) -> Option<RestoreOutcome> {
-    apply_pending_restore_with_copy(profile, app_version, now, |from, to| {
+    let outcome = apply_pending_restore_with_copy(profile, app_version, now, |from, to| {
         fs::copy(from, to).map(|_| ())
-    })
+    });
+    if outcome.is_some() {
+        // Copies brought from another computer are opened only for a restore, and none is waiting now. Each is a whole
+        // profile, and not a backup the person made.
+        let _ = fs::remove_dir_all(profile.join(crate::your_account::ACCOUNT_COPIES_FOLDER));
+    }
+    outcome
 }
 
 pub fn apply_pending_restore_with_copy<F>(
@@ -722,6 +825,15 @@ where
     F: FnMut(&Path, &Path) -> io::Result<()>,
 {
     let pending_path = profile.join(PENDING_RESTORE_FILE);
+    let undone = undo_cut_off_restore(profile, now);
+    if undone.is_none() && profile.join(RESTORING_FILE).is_file() {
+        // Not all of it could go back. A restore over that would set half a profile aside.
+        return None;
+    }
+    // One asked for since then is still wanted.
+    if undone.is_some() && !pending_path.is_file() {
+        return undone;
+    }
     let raw = fs::read_to_string(&pending_path).ok()?;
     let pending: Value = serde_json::from_str(&raw).ok()?;
     // Taken off first: a restore that fails at every start must not be retried at every start.
@@ -771,6 +883,7 @@ where
     let mut copying = false;
 
     let work: io::Result<()> = (|| {
+        note_restoring(profile, &aside, false)?;
         for &name in BACKED_UP_FILES.iter().chain(BACKED_UP_FOLDERS.iter()) {
             let src = profile.join(name);
             if !src.exists() {
@@ -779,6 +892,7 @@ where
             fs::rename(&src, aside.join(name))?;
             moved.push(name);
         }
+        note_restoring(profile, &aside, true)?;
         copying = true;
         for entry in &reading.manifest.files {
             let mut from = PathBuf::from(&folder_str).join("profile");
@@ -797,6 +911,7 @@ where
 
     match work {
         Ok(()) => {
+            let _ = fs::remove_file(profile.join(RESTORING_FILE));
             let outcome = RestoreOutcome {
                 ok: true,
                 folder: folder_str,
@@ -816,11 +931,19 @@ where
                     }
                 }
             }
+            if copying {
+                // As in `undo_cut_off_restore`: what is put back from here is not the copy's.
+                let _ = note_restoring(profile, &aside, false);
+            }
+            let mut left = false;
             for &name in &moved {
                 remove_any(&profile.join(name));
-                let _ = fs::rename(aside.join(name), profile.join(name));
+                left |= fs::rename(aside.join(name), profile.join(name)).is_err();
             }
             let _ = fs::remove_dir(&aside);
+            if !left {
+                let _ = fs::remove_file(profile.join(RESTORING_FILE));
+            }
             let outcome = RestoreOutcome {
                 ok: false,
                 folder: folder_str,
@@ -1073,6 +1196,56 @@ mod tests {
         assert!(!paths.iter().any(|p| p.starts_with("mission-ledger/checkpoints")), "{paths:?}");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conversations_that_cannot_be_read_stop_a_backup_and_leave_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = make_profile(&["Wren"]);
+        let parent = temp_dir("locust-backup-to");
+        let shut = root.join("mission-ledger");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = write_backup(&root, &parent, "0.614.0", at());
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.unwrap_err().starts_with("The backup could not be written: mission-ledger"));
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+        // The same minute's name is free again.
+        assert_eq!(write_backup(&root, &parent, "0.614.0", at()).unwrap().counts.conversations, 2);
+        for dir in [&root, &parent] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_conversation_deleted_while_a_backup_runs_is_left_out_of_it() {
+        let root = make_profile(&["Wren"]);
+        let parent = temp_dir("locust-backup-to");
+        let gone = root.join("mission-ledger/mission_b.jsonl");
+        let written = write_backup_with_copy(&root, &parent, "0.614.0", at(), |from, to| {
+            let _ = fs::remove_file(&gone);
+            fs::copy(from, to).map(|_| ())
+        })
+        .unwrap();
+        assert_eq!(written.counts.conversations, 1);
+        assert!(read_backup(&written.folder, "0.614.0").unwrap().manifest.files.iter().all(|f| !f.path.contains("mission_b")));
+        // Any other failure is still one, and its half a backup goes.
+        let other = temp_dir("locust-backup-to");
+        assert!(write_backup_with_copy(&root, &other, "0.614.0", at(), |_, _| Err(io::Error::other("the disk is full"))).is_err());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        for dir in [&root, &parent, &other] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_name_that_leads_out_of_the_folder_on_windows_is_refused_there() {
+        for path in ["mission-ledger/..\\..\\x.cmd", "mission-ledger/C:\\x.cmd", "skill-library/a:b"] {
+            assert!(leads_out(path, true), "{path}");
+            assert!(!leads_out(path, false), "{path} is only a name elsewhere");
+        }
+        assert!(leads_out("mission-ledger/../x", false) && leads_out("mission-ledger//x", false));
+        assert!(!leads_out("mission-ledger/mission_a.jsonl", true));
     }
 
     #[test]
@@ -1516,6 +1689,54 @@ mod tests {
         names.sort();
         assert_eq!(names, [".trash", ".writable", "checkpoints", "mission_a.jsonl", "mission_b.jsonl"].map(std::ffi::OsString::from));
         assert!(!fs::read_dir(&here).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("before-restore-")));
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_restore_cut_off_part_way_is_undone_at_the_next_start_and_said() {
+        let fixture = ReaderFixture::new();
+        let here = make_profile(&["Juno"]);
+        fs::remove_file(here.join("routines.json")).unwrap();
+        let read = |name: &str| fs::read(here.join(name)).unwrap();
+        let (before, ledger) = (read("teammates.json"), read("mission-ledger/mission_a.jsonl"));
+        request_restore(&fixture.folder, &here, "0.614.0", 0, at().with_timezone(&Utc)).unwrap();
+        let mut copies = 0;
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            apply_pending_restore_with_copy(&here, "0.614.0", at(), |from, to| {
+                copies += 1;
+                assert!(copies < 3, "Locust is closed here");
+                fs::copy(from, to).map(|_| ())
+            })
+        }));
+        assert!(cut.is_err());
+        assert!(!here.join("mission-ledger").exists() && here.join(RESTORING_FILE).is_file());
+
+        // The window's own way in: there is no pending restore any more, only the note.
+        let outcome = apply_pending_restore_alone(&here, "0.614.0", at(), std::time::Duration::ZERO).unwrap();
+        assert!(!outcome.ok);
+        assert_eq!(restore_notice_line(&outcome), "The restore was not applied, and nothing here changed. Locust closed before the restore finished. Restore it again.");
+        assert_eq!(read("teammates.json"), before);
+        assert_eq!(read("mission-ledger/mission_a.jsonl"), ledger);
+        assert!(!here.join("routines.json").exists(), "what only the copy brought is gone");
+        assert!(!here.join(RESTORING_FILE).exists());
+        assert!(!fs::read_dir(&here).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("before-restore-")));
+        assert_eq!(take_last_restore(&here), Some(outcome));
+        // Said once, and nothing is undone twice.
+        assert!(apply_pending_restore_alone(&here, "0.614.0", at(), std::time::Duration::ZERO).is_none());
+
+        // An undo that was cut off itself: one file is back, the other is still set aside.
+        let aside = here.join("before-restore-20261004-201500");
+        fs::create_dir(&aside).unwrap();
+        fs::rename(here.join("mission-ledger"), aside.join("mission-ledger")).unwrap();
+        note_restoring(&here, &aside, false).unwrap();
+        assert!(!apply_pending_restore(&here, "0.614.0", at()).unwrap().ok);
+        assert_eq!(read("teammates.json"), before);
+        assert_eq!(read("mission-ledger/mission_a.jsonl"), ledger);
+
+        // A note whose folder is gone takes nothing with it.
+        note_restoring(&here, &aside, true).unwrap();
+        assert!(apply_pending_restore(&here, "0.614.0", at()).is_none());
+        assert_eq!(read("teammates.json"), before);
         let _ = fs::remove_dir_all(&here);
     }
 

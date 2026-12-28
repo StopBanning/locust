@@ -19,6 +19,8 @@ pub const MAX_MISSION_TITLES: usize = 1_000;
 pub const MAX_MISSION_TITLE_LENGTH: usize = 120;
 pub const MAX_MISSION_SETTLED: usize = 1_000;
 const MAX_FILE_BYTES: u64 = 1_000_000;
+/// The teammates file names the teammate of every turn there ever was; the store reads as much of it (`most_bytes`).
+const MAX_TEAMMATES_BYTES: u64 = 64 << 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OrgState {
@@ -179,7 +181,7 @@ pub fn load_org(store: &Store) -> OrgState {
     let mut state = OrgState::default();
     let electron = store.electron();
 
-    match read_capped(&electron.join("teammates.json"), MAX_FILE_BYTES) {
+    match read_capped(&electron.join("teammates.json"), MAX_TEAMMATES_BYTES) {
         Ok(Some(text)) => match parse_teammates_org(&text) {
             Ok((titles, pins, settled)) => {
                 state.titles = titles;
@@ -193,7 +195,7 @@ pub fn load_org(store: &Store) -> OrgState {
     }
 
     if let Ok(path) = store.teammates_json_path() {
-        match read_capped(&path, MAX_FILE_BYTES) {
+        match read_capped(&path, MAX_TEAMMATES_BYTES) {
             Ok(None) => {}
             Ok(Some(text)) => match parse_teammates_org(&text) {
                 Ok((titles, pins, settled)) => {
@@ -360,7 +362,7 @@ fn persist_teammates(store: &Store, state: &OrgState) -> Result<(), String> {
         return Err("Teammates could not be read".into());
     }
     let path = store.teammates_json_path().map_err(|e| e.to_string())?;
-    let mut body = source_file(store, &path, "teammates.json", MAX_FILE_BYTES)?;
+    let mut body = source_file(store, &path, "teammates.json", MAX_TEAMMATES_BYTES)?;
     let org: Value = serde_json::from_str(&teammates_body(state)).map_err(|e| e.to_string())?;
     for key in ["missionTitles", "missionPins", "missionSettled"] {
         body[key] = org[key].clone();
@@ -781,6 +783,30 @@ mod review_tests {
     }
 
     #[test]
+    fn a_pin_is_kept_after_a_very_long_history_of_turns() {
+        let (_dir, store) = temp_store();
+        let owners: serde_json::Map<String, Value> = (0..30_000).map(|n| (format!("mission_{n:060}"), json!("tm_wren"))).collect();
+        std::fs::write(store.teammates_json_path().unwrap(), json!({"schemaVersion":1,"teammates":[],"missionOwners":owners}).to_string()).unwrap();
+        let mut state = load_org(&store);
+        assert!(!state.teammates_org_unreadable);
+        change(&store, &mut state, |store, org| pin_mission(store, org, "m_1", true)).unwrap();
+        assert_eq!(load_org(&store).pins, ["m_1"]);
+    }
+
+    #[test]
+    fn a_pin_keeps_the_name_the_engine_gave_since_the_window_last_read() {
+        let (_dir, store) = temp_store();
+        std::fs::write(store.teammates_json_path().unwrap(), r#"{"schemaVersion":1,"teammates":[]}"#).unwrap();
+        let mut state = load_org(&store);
+        locust_core::people::set_mission_title(&store, "m_relay", "Wren's replies").unwrap();
+        change(&store, &mut state, |store, org| pin_mission(store, org, "m_other", true)).unwrap();
+        let kept = load_org(&store);
+        assert_eq!(kept.titles.get("m_relay").map(String::as_str), Some("Wren's replies"));
+        assert_eq!(kept.pins, ["m_other"]);
+        assert_eq!((state.titles, state.pins), (kept.titles, kept.pins));
+    }
+
+    #[test]
     fn unreadable_native_files_refuse_writes_without_mutating_state() {
         let (_dir, store) = temp_store();
         let path = store.teammates_json_path().unwrap();
@@ -847,6 +873,26 @@ mod review_tests {
             locust_core::groups::parse_groups_str(r#"{"schemaVersion":1,"groups":[],"members":{"m":"gone"}}"#).unwrap();
         assert!(listed.members.is_empty());
     }
+}
+
+/// One change to the names, pins and put-away marks, made to what the teammates file says now and with its gate held.
+/// The engine writes the same file (a relayed turn is named there), so what the window last read may be behind it, and
+/// written back it would take the newer names and marks away. A refused change leaves `state` as it was.
+pub fn change(
+    store: &Store,
+    state: &mut OrgState,
+    make: impl FnOnce(&Store, &mut OrgState) -> Result<(), String>,
+) -> Result<(), String> {
+    let _gate = locust_core::people::hold_writes_for(store)?;
+    let now = load_org(store);
+    let mut next = state.clone();
+    next.titles = now.titles;
+    next.pins = now.pins;
+    next.settled = now.settled;
+    next.teammates_org_unreadable = now.teammates_org_unreadable;
+    make(store, &mut next)?;
+    *state = next;
+    Ok(())
 }
 
 /// Toggle once for a conversation, clearing pins saved under older turn identities.

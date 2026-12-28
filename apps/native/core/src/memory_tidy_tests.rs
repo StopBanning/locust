@@ -175,6 +175,16 @@ fn a_memory_block_in_a_code_fence_was_not_acted_on_so_it_stays_in_the_reply_for_
     assert_eq!(strip_memory_blocks("Noted.\n<locust-memory>\nremember :: Deploys go out on Thursdays.\n</locust-memory>"), "Noted.");
 }
 
+/// Two code blocks with only a blank line between them stay two, with a tidy block in the reply or without one.
+#[test]
+fn two_code_blocks_in_a_row_stay_two() {
+    let two = "Run it:\n```bash\nnpm test\n```\n\n```\nPASS\n```";
+    assert_eq!(strip_memory_blocks(two), two);
+    let tidy = "<locust-tidy>\nretire mem_a1 :: stale\n</locust-tidy>";
+    assert_eq!(strip_memory_blocks(&format!("{two}\n\n{tidy}")), two);
+    assert_eq!(strip_memory_blocks(&format!("{two}\n\n```\n{tidy}\n```")), two);
+}
+
 // Native's own: the reply the window draws, and the tidy pass's prompt recognised.
 
 #[test]

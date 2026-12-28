@@ -444,7 +444,8 @@ impl Kept {
             cards: self.cards.clone(),
             look_ids: self.look_ids.clone(),
             last_look_at: self.last_look_at.clone(),
-            model_said: self.pending_looks.values().any(|r|r.retrying)
+            // Only while a card it is about is still there: an answer nobody waits for any more is not said for ever.
+            model_said: self.pending_looks.values().any(|r|r.retrying&&self.cards.iter().any(|c|r.card_ids.contains(&c.card_id)))
                 .then(||"Scout’s next answer has not been confirmed. These cards are in Locust’s words.".into())
                 .or_else(||self.model_said.clone()),
             today: self.today.as_ref().filter(|t| t.day == day).cloned(),
