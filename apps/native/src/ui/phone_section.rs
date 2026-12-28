@@ -1075,7 +1075,7 @@ impl ScoutRelay {
 
 impl ScoutAwayRelay for ScoutRelay {
     fn room(&self) -> Option<(String, String)> { self.live()?.room() }
-    fn connected(&self) -> bool { self.live().is_some_and(|line| line.connected()) }
+    fn connected(&self) -> bool { self.live().is_some_and(|line| line.away_ready()) }
     fn away_open(&self, hash: &str) -> bool { self.live().is_some_and(|line| line.away_open(hash)) }
     fn away_close(&self) -> bool { self.live().is_some_and(|line| line.away_close()) }
     fn keep_away_alerts(&self) -> bool { self.live().is_some_and(|line| line.keep_away_alerts()) }

@@ -59,7 +59,7 @@ fn connected(first_error: &'static str) -> (PhoneAnywhere, Arc<RefusesFirst>) {
         st.connected = true;
         st.saved = Some(Saved {
             relay: "https://relay.invalid".into(), room: "fixture room".into(), token: String::new(),
-            private_key: None, public_key: String::new(), devices: Vec::new(), night_approvals: false,
+            private_key: None, public_key: String::new(), devices: Vec::new(), pending_removals: Vec::new(), night_approvals: false,
             notes_taken: Vec::new(), closing: false, github: None,
         });
     }

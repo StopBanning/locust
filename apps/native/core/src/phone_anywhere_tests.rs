@@ -150,6 +150,7 @@ struct RoomState {
     pairing: Option<(String, i64, usize)>,
     hold_pair_close_ack: Option<mpsc::Sender<(u64, Option<String>)>>,
     hold_allow_ack:Option<mpsc::Sender<(u64,Option<String>)>>,
+    hold_remove_ack: Option<mpsc::Sender<(u64,Option<String>)>>,
     away_hash: Option<String>,
     away_alerts: Vec<StoredAwayAlert>,
     hooks: HashMap<String, StoredHook>,
@@ -176,6 +177,7 @@ impl RoomState {
             pairing: None,
             hold_pair_close_ack: None,
             hold_allow_ack:None,
+            hold_remove_ack: None,
             away_hash: None,
             away_alerts: Vec::new(),
             hooks: HashMap::new(),
@@ -322,7 +324,8 @@ impl RoomState {
                             p.deliver_close();
                         }
                     }
-                    self.send_done(peer_id, "remove", cmd_id);
+                    if let Some(gate) = self.hold_remove_ack.take() { gate.send((peer_id, cmd_id)).unwrap(); }
+                    else { self.send_done(peer_id, "remove", cmd_id); }
                 }
             }
             "pair-open" if matches!(role, PeerRole::Pc) => {
@@ -3796,4 +3799,88 @@ fn job220_desk_single_slow_call_leaves_next_sealed_frame_free() {
     assert_eq!(b.reply("quick")["value"],"\"quick\"");
     gate.release();
     assert_eq!(b.reply("slow")["value"],"\"history\"");
+}
+
+#[test]
+fn job256_f503_removal_while_disconnected_is_kept_until_the_relay_has_confirmed_it() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-pending-removal-256");
+    let open = Arc::new(AtomicBool::new(true));
+    let make = || {
+        let open = open.clone();
+        let fake = relay.clone();
+        PhoneAnywhere::new(PhoneAnywhereOptions {
+            directory: dir.path().clone(), calls: FakeCalls::new(),
+            relay: Arc::new(|| "https://relay.test".to_owned()), refusal: None, changed: None,
+            connect: Arc::new(move |_| if open.load(Ordering::SeqCst) {
+                Ok(fake.connect_line() as Arc<dyn RelaySocket>)
+            } else { Err("offline".into()) }),
+            now: None, protect_file: Some(Arc::new(|_| Ok(()))), retry_ms: Some(Arc::new(|_| 20)),
+            away: None, hooks: None, desk: None, notes: None, github_user: None, computer_name: None, mcp: None,
+        })
+    };
+    let first = make();
+    let on = first.set_enabled(true);
+    relay.wait_for_pairing_offer();
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    until(3_000, || first.settings().devices.len() == 1);
+    open.store(false, Ordering::SeqCst);
+    relay.drop_all();
+    until(3_000, || !first.connected());
+    assert!(first.remove(&phone.device).devices.is_empty());
+    let disk: Value = serde_json::from_slice(&std::fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+    assert_eq!(disk["pendingRemovals"], json!([phone.device]), "the removal must survive process exit before relay confirmation");
+    assert!(relay.room.lock().unwrap().devices.contains_key(&phone.device));
+    first.dispose();
+    let reopened = make();
+    reopened.load();
+    assert!(reopened.settings().devices.is_empty());
+    open.store(true, Ordering::SeqCst);
+    until(3_000, || !relay.room.lock().unwrap().devices.contains_key(&phone.device));
+    until(3_000, || {
+        let disk: Value = serde_json::from_slice(&std::fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+        disk.get("pendingRemovals").is_none()
+    });
+    assert!(reopened.settings().devices.is_empty());
+    reopened.dispose();
+}
+
+#[test]
+fn job256_f503_before_a_removal_receipt_away_alerts_pause_and_a_failed_write_sends_nothing() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-held-removal-256");
+    let failing = Arc::new(AtomicBool::new(false));
+    let fail_write = failing.clone();
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(), calls: FakeCalls::new(),
+        relay: Arc::new(|| "https://relay.test".to_owned()), refusal: None, changed: None,
+        connect: relay.connector(), now: None,
+        protect_file: Some(Arc::new(move |_| if fail_write.load(Ordering::SeqCst) { Err("made-up write failure".into()) } else { Ok(()) })),
+        retry_ms: Some(Arc::new(|_| 20)), away: None, hooks: None, desk: None, notes: None,
+        github_user: None, computer_name: None, mcp: None,
+    });
+    let on = pc.set_enabled(true);
+    relay.wait_for_pairing_offer();
+    let phone = pair_phone(&relay, &on.code.unwrap().url, None).unwrap();
+    until(3_000, || pc.settings().devices.len() == 1);
+    failing.store(true, Ordering::SeqCst);
+    let held = pc.remove(&phone.device);
+    assert!(held.devices.is_empty());
+    assert!(held.message.as_deref().is_some_and(|words| words.contains("could not be saved")));
+    assert!(relay.room.lock().unwrap().devices.contains_key(&phone.device), "no relay removal before the disk write");
+    assert!(!pc.keep_away_alerts(), "while removal is not confirmed no away alert is republished");
+    failing.store(false, Ordering::SeqCst);
+    let (gate, wait) = mpsc::channel();
+    relay.room.lock().unwrap().hold_remove_ack = Some(gate);
+    let pc2 = pc.clone();
+    let id = phone.device.clone();
+    let worker = std::thread::spawn(move || pc2.remove(&id));
+    let (peer, id) = wait.recv_timeout(Duration::from_secs(3)).expect("retry reached the relay");
+    let disk: Value = serde_json::from_slice(&std::fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+    assert_eq!(disk["pendingRemovals"], json!([phone.device]), "an answer not received is not an answer");
+    assert!(!pc.keep_away_alerts());
+    relay.room.lock().unwrap().send_done(peer, "remove", id);
+    assert!(worker.join().unwrap().devices.is_empty());
+    assert!(pc.keep_away_alerts());
+    pc.dispose();
 }
