@@ -359,3 +359,17 @@ fn a_difference_between_two_pages_is_said_by_its_line() {
     assert_eq!(first_difference("a\nb\nc", "a\nB\nc").unwrap(), "line 2\n  Rust's:     \"b\"\n  Electron's: \"B\"");
     assert_eq!(first_difference("a", "a\n").unwrap(), "line 2\n  Rust's:     (the page has ended)\n  Electron's: \"\"");
 }
+
+/// The page's own controls run in a local DOM and transport stand-in.
+/// Both served variants include this exact UI; byte parity is checked separately.
+fn phone_ui_case(name: &str) {
+    let source = format!("{PHONE_ANSWER}{UI}");
+    let fixture = include_str!("phone_page_ui_fixture.js");
+    let script = format!("{fixture}\n{name}({}).catch(why => {{ console.error(why); process.exitCode = 1; }});", serde_json::to_string(&source).unwrap());
+    node(&script);
+}
+
+#[test]
+fn job255_f2304_periodic_reads_do_not_replace_the_focused_message_box() {
+    phone_ui_case("typingSurvivesRefresh");
+}

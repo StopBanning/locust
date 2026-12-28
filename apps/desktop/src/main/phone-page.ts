@@ -792,6 +792,7 @@ const UI = `
   var state = null;
   var timer = null;
   var draft = '';
+  var composer = null;
 
   function el(tag, attrs, children) {
     var node = document.createElement(tag);
@@ -1066,37 +1067,60 @@ const UI = `
     var waiting = notesSection([open].concat((shown || []).map(function (turn) { return turn.missionId; })));
     if (waiting) list.append(waiting);
     main.append(list);
-    var box = el('textarea', { rows: '1', placeholder: off ? 'Leave a message for later' : 'Send the next message', 'aria-label': 'Message' });
-    box.value = draft;
-    box.addEventListener('input', function () { draft = box.value; box.style.height = 'auto'; box.style.height = box.scrollHeight + 'px'; });
-    var send = el('button', { type: 'submit', text: off ? 'Leave' : 'Send' });
     var running = !off && turns !== null && turns.length > 0 && turns[turns.length - 1].phase === 'running';
-    send.disabled = running;
-    if (running) box.placeholder = 'Wait for this turn to finish';
-    var form = el('form', { class: 'compose', on: { submit: function (event) {
+    var head = header(openTitle, function () { open = null; turns = null; render(); refresh(); });
+    // A read updates the conversation around the box, not the box itself.
+    // In particular, moving a focused textarea even briefly interrupts IME.
+    if (composer && root.children[2] === composer.form) {
+      root.replaceChild(head, root.children[0]);
+      root.replaceChild(main, root.children[1]);
+    } else {
+      composer = makeComposer();
+      root.replaceChildren(head, main, composer.form);
+      composer.resize();
+    }
+    composer.off = off;
+    composer.running = running;
+    composer.controls();
+  }
+  function makeComposer() {
+    var box = el('textarea', { rows: '1', 'aria-label': 'Message' });
+    box.value = draft;
+    var send = el('button', { type: 'submit' });
+    var one = { box: box, send: send, form: null, off: false, running: false, pending: false };
+    one.resize = function () { box.style.height = 'auto'; box.style.height = box.scrollHeight + 'px'; };
+    one.controls = function () {
+      box.placeholder = one.running ? 'Wait for this turn to finish' : one.off ? 'Leave a message for later' : 'Send the next message';
+      send.textContent = one.off ? 'Leave' : 'Send';
+      send.disabled = one.running || one.pending;
+    };
+    box.addEventListener('input', function () { draft = box.value; one.resize(); });
+    function finished() { one.pending = false; one.controls(); }
+    function failed(e) { finished(); if (e.message !== 'unpaired') toast(e.message); }
+    function emptied() { draft = ''; box.value = ''; one.resize(); finished(); }
+    one.form = el('form', { class: 'compose', on: { submit: function (event) {
       event.preventDefault();
+      if (one.pending || one.running) return;
       var text = box.value.trim(); if (!text) return;
       // The computer off (0.837): the message waits at the relay, sealed, and Locust sends it when it is back.
-      if (off) {
+      if (one.off) {
         if (text.length > 8000) { toast('That message is too long to wait. Keep it under 8,000 characters.'); return; }
-        send.disabled = true;
-        transport.leave(open, openTitle, text).then(function () { draft = ''; toast('Waiting for your computer.'); render(); }, function (e) { send.disabled = false; if (e.message !== 'unpaired') toast(e.message); });
+        one.pending = true; one.controls();
+        transport.leave(open, openTitle, text).then(function () { emptied(); toast('Waiting for your computer.'); render(); }, failed);
         return;
       }
       if (!turns || turns.length === 0) return;
-      send.disabled = true;
+      one.pending = true; one.controls();
       transport.api('/api/send', { missionId: turns[turns.length - 1].missionId, text: text }).then(function (r) {
-        if (!r.ok) { send.disabled = false; toast(r.message || 'Locust could not send that.'); return; }
-        draft = ''; toast('Sent.'); refresh();
-      }).catch(function (e) { send.disabled = false; if (e.message !== 'unpaired') toast(e.message); });
+        if (!r.ok) { finished(); toast(r.message || 'Locust could not send that.'); return; }
+        emptied(); toast('Sent.'); refresh();
+      }).catch(failed);
     } } }, [box, send]);
-    var focused = document.activeElement && document.activeElement.tagName === 'TEXTAREA';
-    root.replaceChildren(header(openTitle, function () { open = null; turns = null; render(); refresh(); }), main, form);
-    if (focused) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+    return one;
   }
   function render() {
-    if (!transport.paired()) { pairScreen(); return; }
-    if (open) threadScreen(); else listScreen();
+    if (!transport.paired()) { composer = null; pairScreen(); return; }
+    if (open) threadScreen(); else { composer = null; listScreen(); }
   }
   function refresh() {
     clearTimeout(timer);
