@@ -138,6 +138,8 @@ pub struct Normalizer {
     free: bool,
     step: bool,
     saw_stop: bool,
+    /// The last step ended because the model reached the most it may write.
+    hit_length: bool,
     index: usize,
     usage: [f64; 6],
     saw_tokens: bool,
@@ -166,6 +168,7 @@ impl Normalizer {
             }),
             step: false,
             saw_stop: false,
+            hit_length: false,
             index: 0,
             usage: [0.; 6],
             saw_tokens: false,
@@ -262,6 +265,7 @@ impl Normalizer {
                         }
                     }
                 }
+                self.hit_length = p["reason"] == "length";
                 if p["reason"] == "stop" {
                     self.saw_stop = true;
                     if self.overflow == 2 {
@@ -532,6 +536,8 @@ impl Normalizer {
                     "OpenCode exited with code {}.",
                     code.map(|c| c.to_string()).unwrap_or("null".into())
                 )
+            } else if self.hit_length {
+                "The model reached its length limit, so the answer above may be cut short.".into()
             } else {
                 "OpenCode ended without a step that reported it had stopped.".into()
             };
