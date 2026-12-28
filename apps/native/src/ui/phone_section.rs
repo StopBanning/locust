@@ -3709,6 +3709,19 @@ mod tests {
                     "base":{"ref":"main","repo":{"full_name":"acme/app"}}})
             } else if joined == "api repos/acme/app/git/ref/heads/main" {
                 serde_json::json!({"ref":"refs/heads/main","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})
+            } else if joined == "api repos/acme/app/git/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+                serde_json::json!({"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tree":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}})
+            } else if joined == "api repos/acme/app/git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+                serde_json::json!({"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","truncated":false,
+                    "tree":if self.merged.load(Ordering::Acquire){serde_json::json!([{"path":".github","type":"tree","mode":"040000","sha":"cccccccccccccccccccccccccccccccccccccccc"}])}
+                    else{serde_json::json!([])}})
+            } else if joined == "api repos/acme/app/git/trees/cccccccccccccccccccccccccccccccccccccccc" {
+                serde_json::json!({"sha":"cccccccccccccccccccccccccccccccccccccccc","truncated":false,
+                    "tree":[{"path":"workflows","type":"tree","mode":"040000","sha":"dddddddddddddddddddddddddddddddddddddddd"}]})
+            } else if joined == "api repos/acme/app/git/trees/dddddddddddddddddddddddddddddddddddddddd" {
+                serde_json::json!({"sha":"dddddddddddddddddddddddddddddddddddddddd","truncated":false,
+                    "tree":if self.merged.load(Ordering::Acquire){serde_json::json!([{"path":"locust-scout.yml","type":"blob","mode":"100644","sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}])}
+                    else{serde_json::json!([])}})
             } else if joined.contains("/git/ref/heads") {
                 return Ok("commit0".into());
             } else if joined.contains("/git/commits/") {

@@ -416,6 +416,27 @@ impl ScoutAwayGh for FakeGh {
             };
             return Ok(sc.clone());
         }
+        let commit="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let root="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let github="cccccccccccccccccccccccccccccccccccccccc";
+        let workflows="dddddddddddddddddddddddddddddddddddddddd";
+        let blob="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        if line == format!("api repos/{REPO}/git/commits/{commit}") {
+            return Ok(json!({"sha":commit,"tree":{"sha":root}}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{root}") {
+            return Ok(json!({"sha":root,"truncated":false,"tree":if st.on_main.is_some(){
+                json!([{"path":".github","type":"tree","mode":"040000","sha":github}])
+            }else{json!([])}}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{github}") {
+            return Ok(json!({"sha":github,"truncated":false,"tree":[{"path":"workflows","type":"tree","mode":"040000","sha":workflows}]}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{workflows}") {
+            return Ok(json!({"sha":workflows,"truncated":false,"tree":if st.on_main.is_some(){
+                json!([{"path":"locust-scout.yml","type":"blob","mode":"100644","sha":blob}])
+            }else{json!([])}}).to_string());
+        }
         if line == format!("api repos/{REPO}/git/ref/heads/main --jq .object.sha") {
             return Ok("base1\n".into());
         }

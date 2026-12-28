@@ -96,6 +96,22 @@ impl ScoutAwayGh for Gh {
         }
         if line.starts_with("workflow enable") { st.enables += 1; return Err("no confirmed enable".into()); }
         if line.contains("/git/ref/heads/main") { return Ok("base1".into()); }
+        if line == format!("api repos/{REPO}/git/commits/{DEFAULT_COMMIT}") {
+            return Ok(json!({"sha":DEFAULT_COMMIT,"tree":{"sha":ROOT_TREE}}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{ROOT_TREE}") {
+            return Ok(json!({"sha":ROOT_TREE,"truncated":false,"tree":if st.on_default.is_some(){
+                json!([{"path":".github","type":"tree","mode":"040000","sha":GITHUB_TREE}])
+            }else{json!([])}}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{GITHUB_TREE}") {
+            return Ok(json!({"sha":GITHUB_TREE,"truncated":false,"tree":[{"path":"workflows","type":"tree","mode":"040000","sha":WORKFLOWS_TREE}]}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/trees/{WORKFLOWS_TREE}") {
+            return Ok(json!({"sha":WORKFLOWS_TREE,"truncated":false,"tree":if st.on_default.is_some(){
+                json!([{"path":"locust-scout.yml","type":"blob","mode":"100644","sha":WORKFLOW_BLOB}])
+            }else{json!([])}}).to_string());
+        }
         if line.contains("/git/commits/base1") { return Ok(json!({"tree":{"sha":"tree0"}}).to_string()); }
         if line.contains("/git/trees") { return Ok(json!({"sha":"tree1"}).to_string()); }
         if line.contains("/git/commits") { return Ok(json!({"sha":"commit1"}).to_string()); }
@@ -381,4 +397,191 @@ fn f1901_two_files_from_different_default_commits_do_not_confirm_setup() {
     gh.lock().unwrap().bad_default_ref = None;
     assert!(matches!(away.status(true), ScoutAwayStatus::On { .. }));
     assert_eq!(gh.lock().unwrap().enables, 0);
+}
+
+// Fresh setup uses a checked tree, not Actions registrations or secret-name
+// lists. The adapter supplies metadata from an exact fixture commit.
+const ROOT_TREE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const GITHUB_TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const WORKFLOWS_TREE: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const WORKFLOW_BLOB: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+struct FileSetupState {
+    exists: bool,
+    problem: Option<&'static str>,
+    late_receipt: Option<PathBuf>,
+    admin: bool,
+    leftover_secret: bool,
+}
+struct FileSetupProbe {
+    gh: Gh,
+    state: Arc<Mutex<FileSetupState>>,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+impl ScoutAwayGh for FileSetupProbe {
+    fn run(&self, args: &[&str], folder: &str, input: Option<&str>) -> Result<String,String> {
+        let line = args.join(" ");
+        self.calls.lock().unwrap().push(line.clone());
+        let mut s = self.state.lock().unwrap();
+        if line.starts_with("repo view") && !s.admin {
+            return Ok(json!({"nameWithOwner":REPO,"visibility":"PUBLIC",
+                "defaultBranchRef":{"name":"main"},"viewerPermission":"WRITE"}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/ref/heads/main") {
+            if s.problem == Some("ref-refused") { return Err("unreadable ref".into()); }
+            return Ok(json!({"ref":if s.problem == Some("wrong-ref") {"refs/heads/other"} else {"refs/heads/main"},
+                "object":{"type":if s.problem==Some("ref-kind") {"tree"}else{"commit"},
+                    "sha":if s.problem==Some("ref-sha") {"main"}else{DEFAULT_COMMIT}}}).to_string());
+        }
+        if line == format!("api repos/{REPO}/git/commits/{DEFAULT_COMMIT}") {
+            if s.problem == Some("commit-refused") { return Err("unreadable commit".into()); }
+            return Ok(json!({"sha":if s.problem==Some("wrong-commit"){ROOT_TREE}else{DEFAULT_COMMIT},
+                "tree":{"sha":if s.problem==Some("bad-tree-sha") {"not a sha"}else{ROOT_TREE}}}).to_string());
+        }
+        let read_tree = |sha: &str| line == format!("api repos/{REPO}/git/trees/{sha}");
+        if read_tree(ROOT_TREE) || read_tree(GITHUB_TREE) || read_tree(WORKFLOWS_TREE) {
+            let (sha,mut rows) = if read_tree(ROOT_TREE) {
+                (ROOT_TREE, if s.problem==Some("no-github") {vec![]}else{vec![
+                    json!({"path":".github","type":"tree","mode":"040000","sha":GITHUB_TREE})]})
+            } else if read_tree(GITHUB_TREE) {
+                (GITHUB_TREE, if s.problem==Some("no-workflows") {vec![]}else{vec![
+                    json!({"path":"workflows","type":"tree","mode":"040000","sha":WORKFLOWS_TREE})]})
+            } else {
+                if let Some(path)=s.late_receipt.take(){fs::write(path,b"new local owner").unwrap();}
+                (WORKFLOWS_TREE, if s.exists {vec![json!({"path":"locust-scout.yml","type":"blob",
+                    "mode":"100644","sha":WORKFLOW_BLOB})]} else {vec![]})
+            };
+            if s.problem==Some("tree-refused") {return Err("unreadable tree".into());}
+            if s.problem==Some("duplicate") && read_tree(ROOT_TREE) {rows.push(rows.first().cloned().unwrap());}
+            if s.problem==Some("malformed-entry") {rows.push(json!({"path":".github"}));}
+            if s.problem==Some("bad-entry-sha") {rows[0]["sha"]=json!("not a sha");}
+            if s.problem==Some("bad-component-kind") {rows[0]["type"]=json!("blob");rows[0]["mode"]=json!("100644");}
+            if s.problem==Some("nested-path") {rows.push(json!({"path":"bad/path","type":"blob","mode":"100644","sha":WORKFLOW_BLOB}));}
+            let mut answer=json!({"sha":if s.problem==Some("wrong-tree"){WORKFLOW_BLOB}else{sha},
+                "truncated":s.problem==Some("truncated"),"tree":rows});
+            if s.problem==Some("missing-truncated") {answer.as_object_mut().unwrap().remove("truncated");}
+            return Ok(answer.to_string());
+        }
+        if line.starts_with("secret set ") { s.leftover_secret = false; }
+        drop(s);
+        self.gh.run(args,folder,input)
+    }
+}
+struct FileSetupRelay(Arc<Mutex<Vec<&'static str>>>,Arc<Mutex<Vec<String>>>);
+impl ScoutAwayRelay for FileSetupRelay {
+    fn room(&self)->Option<(String,String)>{Some(("https://relay.test".into(),ROOM.into()))}
+    fn connected(&self)->bool{true}
+    fn away_open(&self,_:&str)->bool{self.0.lock().unwrap().push("open");self.1.lock().unwrap().push("relay:open".into());true}
+    fn away_close(&self)->bool{self.0.lock().unwrap().push("close");true}
+    fn keep_away_alerts(&self)->bool{self.0.lock().unwrap().push("keep");true}
+    fn post(&self,_:&str,_:&str)->bool{self.0.lock().unwrap().push("post");true}
+}
+struct FileSetupFixture {
+    dir: Temp,
+    owner: ScoutAway,
+    gh: Arc<Mutex<GhState>>,
+    input: Arc<Mutex<FileSetupState>>,
+    calls: Arc<Mutex<Vec<String>>>,
+    relay: Arc<Mutex<Vec<&'static str>>>,
+}
+impl FileSetupFixture {
+    fn new(exists:bool,problem:Option<&'static str>,admin:bool,leftover_secret:bool)->Self{
+        let dir=Temp::new();
+        let input=Arc::new(Mutex::new(FileSetupState{exists,problem,late_receipt:None,admin,leftover_secret}));
+        let gh=Arc::new(Mutex::new(GhState::default()));
+        let calls=Arc::new(Mutex::new(Vec::new()));
+        let relay=Arc::new(Mutex::new(Vec::new()));
+        let seen=relay.clone();let all=calls.clone();
+        let owner=ScoutAway::new(ScoutAwayDeps{
+            file:dir.0.join(SCOUT_AWAY_FILE),folder:Arc::new(||Some("/fixture".into())),
+            gh:Arc::new(FileSetupProbe{gh:Gh(gh.clone()),state:input.clone(),calls:calls.clone()}),
+            relay:Arc::new(move||Some(Arc::new(FileSetupRelay(seen.clone(),all.clone())) as Arc<dyn ScoutAwayRelay>)),
+            script:Arc::new(||SCRIPT.into()),tz:Arc::new(||"UTC".into()),now:Arc::new(||DateTime::<Utc>::UNIX_EPOCH),
+        });
+        Self{dir,owner,gh,input,calls,relay}
+    }
+    fn assert_reads_only(&self){
+        assert!(self.relay.lock().unwrap().is_empty());
+        assert!(self.calls.lock().unwrap().iter().all(|line|line.starts_with("repo view")
+            || line.starts_with(&format!("api repos/{REPO}/git/")) && !line.contains(" --input ")
+            || line=="api user --jq .login"));
+        assert!(self.owner.for_phone().is_none());
+    }
+    fn assert_untouched(&self){
+        self.assert_reads_only();
+        assert!(!self.dir.0.join(SCOUT_AWAY_FILE).exists());
+    }
+}
+
+#[test]
+fn f1902_unowned_workflow_refuses_until_the_file_is_deleted_then_fresh_setup_finishes() {
+    let f=FileSetupFixture::new(true,None,true,true);
+    assert!(matches!(f.owner.set(ScoutAwaySet::On),ScoutAwayStatus::Off{message:Some(ref m),..}
+        if m=="Scout's away look is already set up in this repository, but not by this Locust. Turn it off in the Locust that set it up, or delete its workflow file on GitHub, then try again."));
+    f.assert_untouched();
+    assert!(f.input.lock().unwrap().leftover_secret,"the existing secret is unchanged by the refusal");
+    // A deliberate external removal of the old file. The old secret is
+    // still present; it is not ownership evidence and may be replaced.
+    f.input.lock().unwrap().exists=false;
+    f.calls.lock().unwrap().clear();
+    assert!(matches!(f.owner.set(ScoutAwaySet::On),ScoutAwayStatus::Waiting{message:None,..}));
+    assert!(!f.input.lock().unwrap().leftover_secret);
+    let calls=f.calls.lock().unwrap().clone();
+    let relay=calls.iter().position(|line|line=="relay:open").unwrap();
+    for sha in [ROOT_TREE,GITHUB_TREE,WORKFLOWS_TREE]{
+        assert!(calls[..relay].iter().any(|line|line==&format!("api repos/{REPO}/git/trees/{sha}")));
+    }
+    assert_eq!(calls.iter().filter(|line|line.starts_with("secret set ")).count(),1);
+    assert!(f.dir.0.join(SCOUT_AWAY_FILE).exists());
+    {
+        let mut gh=f.gh.lock().unwrap();
+        gh.on_default=Some((away_workflow(1),SCRIPT.into()));
+        gh.workflow_state=Some("active".into());
+    }
+    assert!(matches!(f.owner.status(true),ScoutAwayStatus::On{message:None,..}));
+    let calls=f.calls.lock().unwrap().clone();
+    assert!(matches!(f.owner.set(ScoutAwaySet::On),ScoutAwayStatus::On{..}));
+    assert_eq!(*f.calls.lock().unwrap(),calls,"saved owner is not a fresh setup");
+}
+
+#[test]
+fn f1902_unknown_tree_cannot_be_counted_as_no_workflow_file() {
+    for problem in ["ref-refused","wrong-ref","ref-kind","ref-sha","commit-refused","wrong-commit",
+        "bad-tree-sha","tree-refused","wrong-tree","truncated","missing-truncated","duplicate",
+        "malformed-entry","bad-entry-sha","bad-component-kind","nested-path"]{
+        let f=FileSetupFixture::new(false,Some(problem),true,true);
+        assert!(matches!(f.owner.set(ScoutAwaySet::On),ScoutAwayStatus::Off{message:Some(_),..}),"{problem}");
+        f.assert_untouched();
+        assert!(f.input.lock().unwrap().leftover_secret);
+    }
+}
+
+#[test]
+fn f1902_proved_missing_parent_allows_setup_and_non_admin_is_refused() {
+    let f=FileSetupFixture::new(false,None,false,true);
+    assert!(matches!(f.owner.set(ScoutAwaySet::On),ScoutAwayStatus::Off{message:Some(ref m),..} if m.contains("Only an owner or admin")));
+    f.assert_untouched();
+    assert_eq!(f.calls.lock().unwrap().len(),1);
+    for parent in ["no-github","no-workflows"]{
+        let f=FileSetupFixture::new(false,Some(parent),true,true);
+        assert!(matches!(f.owner.set(ScoutAwaySet::On),ScoutAwayStatus::Waiting{..}),"{parent}");
+        assert!(!f.input.lock().unwrap().leftover_secret);
+    }
+}
+
+#[test]
+fn f1902_unreadable_or_late_local_record_does_not_become_fresh_setup() {
+    for late in [false,true]{
+        let f=FileSetupFixture::new(false,None,true,true);
+        let path=f.dir.0.join(SCOUT_AWAY_FILE);
+        if late{
+            f.input.lock().unwrap().late_receipt=Some(path.clone());
+        }else{
+            fs::write(&path,b"new local owner").unwrap();
+        }
+        assert!(matches!(f.owner.set(ScoutAwaySet::On),ScoutAwayStatus::Off{message:Some(_),..}));
+        f.assert_reads_only();
+        if !late { assert!(f.calls.lock().unwrap().is_empty(), "a known unreadable local record is refused before querying GitHub"); }
+        assert_eq!(fs::read(&path).unwrap(),b"new local owner");
+        assert!(f.input.lock().unwrap().leftover_secret);
+    }
 }

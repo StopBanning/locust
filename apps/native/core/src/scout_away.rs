@@ -1495,6 +1495,59 @@ impl ScoutAway {
         None
     }
 
+    /// Fresh setup needs positive absence of the actual workflow file, not
+    /// absence of an Actions registration or a discarded old secret. Resolve
+    /// the default branch once, then inspect complete, non-recursive trees
+    /// of that commit. A missing response is never a missing file.
+    fn fresh_workflow_present(&self, repo: &str, branch: &str, folder: &str) -> Option<bool> {
+        fn sha(value: &Value) -> Option<&str> {
+            value.as_str().filter(|text| text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit()))
+        }
+        let read = |path: &str| -> Option<Value> {
+            let api = format!("repos/{repo}/{path}");
+            serde_json::from_str(&self.deps.gh.run(&["api", &api], folder, None).ok()?).ok()
+        };
+        let reference = read(&format!("git/ref/heads/{branch}"))?;
+        if reference["ref"].as_str()? != format!("refs/heads/{branch}")
+            || reference["object"]["type"] != "commit" { return None; }
+        let commit_sha = sha(&reference["object"]["sha"])?;
+        let commit = read(&format!("git/commits/{commit_sha}"))?;
+        if sha(&commit["sha"])? != commit_sha { return None; }
+        let mut tree_sha = sha(&commit["tree"]["sha"])?.to_owned();
+        let mut components = AWAY_WORKFLOW_PATH.split('/').peekable();
+        while let Some(wanted) = components.next() {
+            let tree = read(&format!("git/trees/{tree_sha}"))?;
+            if sha(&tree["sha"])? != tree_sha || tree["truncated"].as_bool() != Some(false) { return None; }
+            let mut names = std::collections::BTreeSet::new();
+            let mut found = None;
+            for row in tree["tree"].as_array()? {
+                let path = row["path"].as_str().filter(|path| !path.is_empty() && *path != "." && *path != ".."
+                    && !path.contains('/') && !path.contains('\\') && !path.contains('\0'))?;
+                if !names.insert(path) { return None; }
+                let id = sha(&row["sha"])?;
+                let kind = row["type"].as_str()?;
+                let mode = row["mode"].as_str()?;
+                if !matches!((kind,mode),("tree","040000")|("blob","100644"|"100755"|"120000")|("commit","160000")) {
+                    return None;
+                }
+                if path == wanted { found = Some((id,kind)); }
+            }
+            let Some((id,kind)) = found else { return Some(false); };
+            if components.peek().is_none() {
+                // A directory or gitlink at the file's exact name cannot
+                // be replaced on the strength of an ambiguous read.
+                return (kind == "blob").then_some(true);
+            }
+            if kind != "tree" { return None; }
+            tree_sha = id.to_owned();
+        }
+        None
+    }
+
+    fn fresh_record_absent(&self) -> bool {
+        matches!(fs::symlink_metadata(&self.deps.file), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    }
+
     fn open_pr(
         &self,
         repo: &str,
@@ -1748,6 +1801,10 @@ impl ScoutAway {
                 if st.saved.is_some() {
                     return self.status_from(&st);
                 }
+                if !self.fresh_record_absent() {
+                    st.message = Some("Scout’s away record could not be read.".into());
+                    return self.status_from(&st);
+                }
                 let Some(relay) = (self.deps.relay)() else {
                     return self.status_from(&st);
                 };
@@ -1782,7 +1839,27 @@ impl ScoutAway {
                     return self.status_from(&st);
                 }
                 let is_private = repo_json["visibility"].as_str() != Some("PUBLIC");
-                let branch = repo_json["defaultBranchRef"]["name"].as_str().unwrap_or("main").to_owned();
+                let unknown = "GitHub could not confirm whether Scout's away workflow file is already there. Nothing was changed.";
+                let Some(branch) = repo_json["defaultBranchRef"]["name"].as_str().filter(|branch| !branch.is_empty()) else {
+                    st.message = Some(unknown.into());
+                    return self.status_from(&st);
+                };
+                let branch = branch.to_owned();
+                match self.fresh_workflow_present(&repo_name, &branch, &folder) {
+                    Some(false) => {}
+                    Some(true) => {
+                        st.message = Some("Scout's away look is already set up in this repository, but not by this Locust. Turn it off in the Locust that set it up, or delete its workflow file on GitHub, then try again.".into());
+                        return self.status_from(&st);
+                    }
+                    None => {
+                        st.message = Some(unknown.into());
+                        return self.status_from(&st);
+                    }
+                }
+                if !self.fresh_record_absent() {
+                    st.message = Some("Scout’s away record could not be read.".into());
+                    return self.status_from(&st);
+                }
                 let every: u8 = if is_private { 2 } else { 1 };
                 let login = self
                     .deps
