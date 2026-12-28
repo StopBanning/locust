@@ -394,14 +394,47 @@ fn inside(root: &Path, path: &Path) -> bool {
 }
 
 /// `.locust/` out of the run folder's commits, the way the project's copies are kept out: `.git/info/exclude`, never
-/// the owner's `.gitignore`. A worktree's `.git` is a file and its exclude is the project's, which already has the line;
-/// a folder that is not a repository has nothing to do. Not writable: the copy still reaches the run.
+/// the owner's `.gitignore`. A linked worktree shares its project's, and a folder inside a repository has the one above
+/// it; a folder that is in no repository has nothing to do. Not writable: the copy still reaches the run.
 pub(crate) fn keep_out_of_git(folder: &Path) {
-    if !folder.join(".git").is_dir() {
-        return;
+    let Some(root) = folder.ancestors().find(|at| at.join(".git").exists()) else { return };
+    let git = crate::worktrees::common_directory_of(root);
+    if git.is_dir() {
+        let _ = add_to_exclude(&git.join("info").join("exclude"));
     }
-    let exclude = folder.join(".git").join("info").join("exclude");
-    let _ = add_to_exclude(&exclude);
+}
+
+/// Writes a copy Locust keeps in a project's own `.locust/`, through no link: a folder that came from somebody else can
+/// hold one at that very name, leading to a file of the person's. Written whole beside its place, then put there.
+pub(crate) fn write_own_copy(folder: &Path, relative: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let link = || std::io::Error::other("a link stands where Locust keeps its copy");
+    let (within, leaf) = relative.rsplit_once('/').unwrap_or(("", relative));
+    let mut dir = folder.to_path_buf();
+    for part in within.split('/').filter(|part| !part.is_empty()) {
+        dir.push(part);
+        match std::fs::create_dir(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        if !std::fs::symlink_metadata(&dir)?.is_dir() {
+            return Err(link());
+        }
+    }
+    let path = dir.join(leaf);
+    match std::fs::symlink_metadata(&path) {
+        Ok(there) if !there.is_file() => return Err(link()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let temporary = dir.join(format!(".locust-copy-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+        .and_then(|()| std::fs::rename(&temporary, &path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(e);
+    }
+    Ok(path)
 }
 
 /// The `.locust/` line added to a repository's exclude file. Read as bytes and only ever added to: the person's own

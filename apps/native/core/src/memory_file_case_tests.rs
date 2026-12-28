@@ -101,3 +101,50 @@ fn a_stamp_that_is_not_a_date_is_left_off_rather_than_cut_mid_letter() {
     assert!(text.contains("Uses tabs."), "{text}");
     assert!(!text.contains("2026-09-0"), "{text}");
 }
+
+// The person's own rules can be in any alphabet; one that does not read as text once cost them the whole list.
+#[test]
+fn the_persons_own_ignore_rules_are_kept_whatever_alphabet_they_are_in() {
+    let root = folder();
+    std::fs::create_dir_all(root.join(".git/info")).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref\n").unwrap();
+    std::fs::write(root.join(".git/info/exclude"), b"caf\xe9/\nsecret.env").unwrap();
+    write_memory_file(&root, &memory_file_text(&[], now()));
+    assert_eq!(std::fs::read(root.join(".git/info/exclude")).unwrap(), b"caf\xe9/\nsecret.env\n.locust/\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// A folder inside a repository, and a linked worktree, are kept out of the one list git reads there.
+#[test]
+fn a_folder_inside_a_repository_and_a_linked_worktree_are_kept_out_of_git_too() {
+    let root = folder();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q", "main"]);
+    let main = root.join("main");
+    std::fs::create_dir_all(main.join("web")).unwrap();
+    git(&["-C", "main", "commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&["-C", "main", "worktree", "add", "-q", "../beside"]);
+    let empty = memory_file_text(&[], now());
+    for place in [main.join("web"), root.join("beside")] {
+        let exclude = main.join(".git/info/exclude");
+        std::fs::write(&exclude, "").unwrap();
+        write_memory_file(&place, &empty);
+        assert_eq!(std::fs::read_to_string(&exclude).unwrap(), ".locust/\n", "{}", place.display());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_where_the_memory_file_goes_is_never_written_through() {
+    let root = folder();
+    let theirs = root.join("theirs");
+    std::fs::write(&theirs, "the person's own").unwrap();
+    std::fs::create_dir_all(root.join(".locust")).unwrap();
+    std::os::unix::fs::symlink(&theirs, root.join(".locust/memory.md")).unwrap();
+    assert_eq!(write_memory_file(&root, "a list"), None);
+    assert!(!retire_memory_file(&root));
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "the person's own");
+    let _ = std::fs::remove_dir_all(&root);
+}

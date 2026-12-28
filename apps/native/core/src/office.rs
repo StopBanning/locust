@@ -1032,19 +1032,24 @@ pub fn office_words_section(folder: &Path) -> Option<String> {
         }
         let copy = format!("{OFFICE_WORDS_DIR}/{path}.md");
         let copy_path = folder.join(&copy);
-        let refresh = match std::fs::metadata(&copy_path) {
-            Ok(held) => match (meta.modified(), held.modified()) {
-                (Ok(source), Ok(held)) => held < source,
+        // A copy carries its document's own time, so an older version put in its place is read again too. Two seconds: how
+        // coarsely some drives keep one.
+        let refresh = match std::fs::symlink_metadata(&copy_path) {
+            Ok(held) if held.is_file() => match (meta.modified(), held.modified()) {
+                (Ok(source), Ok(held)) => {
+                    source.duration_since(held).unwrap_or_else(|e| e.duration()) > std::time::Duration::from_secs(2)
+                }
                 _ => true,
             },
-            Err(_) => true,
+            _ => true,
         };
         if refresh {
             let written = (|| {
                 let bytes = std::fs::read(&source).ok()?;
                 let document = read_office(&bytes, office_kind(&path)?).ok()?;
-                std::fs::create_dir_all(copy_path.parent()?).ok()?;
-                std::fs::write(&copy_path, document_words(&path, &document)).ok()
+                let copy = crate::attachments_for_run::write_own_copy(folder, &copy, document_words(&path, &document).as_bytes()).ok()?;
+                let at = meta.modified().ok()?;
+                std::fs::File::options().write(true).open(copy).and_then(|file| file.set_modified(at)).ok()
             })();
             if written.is_none() {
                 // Not readable as a document (damaged, or not really one), or the copy would not write: left out.

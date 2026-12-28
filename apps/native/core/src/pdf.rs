@@ -217,31 +217,40 @@ fn readable_pdf_inner(folder: &Path, pdf: &str, name: &str, max_pictures: usize,
     let text_rel = format!("{dir}/{name}.txt");
     let pictures_rel = format!("{dir}/{name}-pages");
     let kept_path = folder.join(&pictures_rel).join("locust-reading.json");
-    if let Some((text, pictures, pages)) = kept(&kept_path, &digest)
-        && text.iter().chain(pictures.iter()).all(|path| folder.join(path).is_file())
-    {
+    // The project can hold a record of its own making: only the files Locust itself would have written count.
+    let ours = |text: &Option<String>, pictures: &[String]| {
+        text.as_ref().is_none_or(|path| *path == text_rel)
+            && pictures.iter().enumerate().all(|(i, path)| *path == format!("{pictures_rel}/{}", picture_name(i + 1)))
+            && no_link_on_the_way(folder, &pictures_rel)
+            && text.iter().chain(pictures).all(|path| fs::symlink_metadata(folder.join(path)).is_ok_and(|m| m.is_file()))
+    };
+    if let Some((text, pictures, pages)) = kept(&kept_path, &digest) && ours(&text, &pictures) {
         let reading = if snapshot { Some(read(&bytes)?) } else { None };
         return Ok((ReadablePdf { pdf: pdf.to_owned(), text, pictures, pages }, reading));
     }
     let reading = read(&bytes)?;
     let has_text = reading.text.iter().any(|t| !t.trim().is_empty());
+    // Never through a link: a project can carry one where these files go, and it can lead anywhere.
+    if !no_link_on_the_way(folder, &pictures_rel) {
+        return Err(could_not());
+    }
+    let keep = |rel: &str, bytes: &[u8]| crate::attachments_for_run::write_own_copy(folder, rel, bytes).map(drop).map_err(|e| e.to_string());
     let _ = fs::remove_dir_all(folder.join(&pictures_rel));
-    fs::create_dir_all(folder.join(&pictures_rel)).map_err(|e| e.to_string())?;
     let mut pictures = Vec::new();
     for (i, png) in reading.pictures.iter().take(max_pictures).enumerate() {
         let rel = format!("{pictures_rel}/{}", picture_name(i + 1));
-        fs::write(folder.join(&rel), png).map_err(|e| e.to_string())?;
+        keep(&rel, png)?;
         pictures.push(rel);
     }
     let text = if has_text {
-        fs::write(folder.join(&text_rel), reading_text(name, &reading)).map_err(|e| e.to_string())?;
+        keep(&text_rel, reading_text(name, &reading).as_bytes())?;
         Some(text_rel)
     } else {
         let _ = fs::remove_file(folder.join(&text_rel));
         None
     };
     let record = serde_json::json!({ "digest": digest, "readable": { "pages": reading.pages, "pictures": pictures, "text": text } });
-    fs::write(&kept_path, serde_json::to_string_pretty(&record).unwrap_or_default()).map_err(|e| e.to_string())?;
+    keep(&format!("{pictures_rel}/locust-reading.json"), serde_json::to_string_pretty(&record).unwrap_or_default().as_bytes())?;
     let readable = ReadablePdf { pdf: pdf.to_owned(), text, pictures, pages: reading.pages };
     Ok((readable, snapshot.then_some(reading)))
 }
@@ -281,6 +290,18 @@ where
             })
         })
         .collect()
+}
+
+/// Whether every part of `relative` that is there is a plain folder, not a link to one somewhere else.
+fn no_link_on_the_way(folder: &Path, relative: &str) -> bool {
+    let mut at = folder.to_path_buf();
+    relative.split('/').filter(|part| !part.is_empty()).all(|part| {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(there) => there.is_dir(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    })
 }
 
 /// What `locust-reading.json` says was written, when it was written for these bytes.

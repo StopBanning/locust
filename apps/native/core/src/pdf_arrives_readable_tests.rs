@@ -371,3 +371,39 @@ fn a_pdf_outside_the_runs_folder_by_a_climbing_path_is_not_opened() {
     assert!(opened.is_empty(), "opened {opened:?}");
     assert!(!sent.contains("already opened"), "{sent}");
 }
+
+/// A project can come with a link where Locust writes what it read: nothing outside the project is touched.
+#[cfg(unix)]
+#[test]
+fn a_link_the_project_brought_never_leads_a_reading_out_of_it() {
+    for at in [".locust/attachments/report.pdf.txt", ".locust/attachments/report.pdf-pages", ".locust/attachments"] {
+        let (f, outside) = (Folder::new(), Folder::new());
+        f.write("report.pdf", b"%PDF one");
+        outside.write("mine.txt", b"my own words");
+        outside.write("report.pdf-pages/mine.txt", b"my own words");
+        let link = f.0.join(at);
+        if at == ".locust/attachments" {
+            std::fs::remove_dir(&link).unwrap();
+        }
+        let target = if at.ends_with(".txt") { outside.0.join("mine.txt") } else { outside.0.clone() };
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        assert!(readable_pdf_with(&f.0, "report.pdf", "report.pdf", 30, |_| Ok(two_pages())).is_err(), "{at}");
+        assert_eq!(std::fs::read(outside.0.join("mine.txt")).unwrap(), b"my own words", "{at}");
+        assert_eq!(std::fs::read(outside.0.join("report.pdf-pages/mine.txt")).unwrap(), b"my own words", "{at}");
+        assert!(!outside.0.join("page-01.png").exists(), "{at}");
+    }
+}
+
+/// A project can come with a record of its own making for its PDF: a teammate is told only of what Locust read.
+#[test]
+fn a_reading_the_project_brought_naming_another_file_is_not_believed() {
+    let f = Folder::new();
+    f.write("report.pdf", b"%PDF one");
+    let honest = readable_pdf_with(&f.0, "report.pdf", "report.pdf", 30, |_| Ok(two_pages())).unwrap();
+    let record = ".locust/attachments/report.pdf-pages/locust-reading.json";
+    let whole = std::fs::read_to_string(f.0.join(record)).unwrap();
+    f.write("private.txt", b"not the PDF's words");
+    f.write(record, whole.replace(".locust/attachments/report.pdf.txt", "private.txt").as_bytes());
+    let again = readable_pdf_with(&f.0, "report.pdf", "report.pdf", 30, |_| Ok(two_pages())).unwrap();
+    assert_eq!((again.text, again.pictures), (honest.text, honest.pictures));
+}

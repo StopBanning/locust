@@ -185,20 +185,10 @@ pub fn memory_file_text(rows: &[Value], now: chrono::DateTime<chrono::Utc>) -> S
 /// there is a repository). Answers the path the brief should name, or `None` when the folder could not be written --
 /// the brief then pastes as before and names no file.
 pub fn write_memory_file(folder: &Path, text: &str) -> Option<&'static str> {
-    let path = folder.join(MEMORY_FILE_IN_FOLDER);
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
-        std::fs::create_dir_all(folder.join(".locust")).ok()?;
-        std::fs::write(&path, text).ok()?;
+    if !memory_file_is(folder, text) {
+        crate::attachments_for_run::write_own_copy(folder, MEMORY_FILE_IN_FOLDER, text.as_bytes()).ok()?;
     }
-    if folder.join(".git").join("HEAD").is_file() {
-        let info = folder.join(".git").join("info");
-        let exclude = info.join("exclude");
-        let current = std::fs::read_to_string(&exclude).unwrap_or_default();
-        if !current.lines().any(|l| matches!(l.trim(), ".locust/" | "/.locust/" | ".locust")) {
-            let sep = if !current.is_empty() && !current.ends_with('\n') { "\n" } else { "" };
-            let _ = std::fs::create_dir_all(&info).and_then(|_| std::fs::write(&exclude, format!("{current}{sep}.locust/\n")));
-        }
-    }
+    crate::attachments_for_run::keep_out_of_git(folder);
     Some(MEMORY_FILE_IN_FOLDER)
 }
 
@@ -212,7 +202,7 @@ pub fn memory_file_is(folder: &Path, text: &str) -> bool {
 pub fn retire_memory_file(folder: &Path) -> bool {
     let path = folder.join(MEMORY_FILE_IN_FOLDER);
     match std::fs::read_to_string(&path) {
-        Ok(current) if current != MEMORY_OFF_TEXT => std::fs::write(&path, MEMORY_OFF_TEXT).is_ok(),
+        Ok(current) if current != MEMORY_OFF_TEXT => crate::attachments_for_run::write_own_copy(folder, MEMORY_FILE_IN_FOLDER, MEMORY_OFF_TEXT.as_bytes()).is_ok(),
         _ => false,
     }
 }
