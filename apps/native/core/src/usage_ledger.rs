@@ -328,6 +328,19 @@ fn readable_file(path: &Path, root: &Path, links: Links) -> Result<fs::File,Stri
     }
     #[cfg(test)]
     BEFORE_USAGE_OPEN.with(|slot| if let Some(hook) = slot.borrow_mut().take() { hook(); });
+    // Windows already has checked NTFS traversal for a selected local
+    // file. Use the returned held descriptor directly, rather than
+    // opening a path then asking the Unix-only opened_here about it.
+    #[cfg(windows)]
+    if links == Links::Refused {
+        let expected = root.join(path.file_name().ok_or(USAGE_READ_FAIL)?);
+        let checked = crate::file_authority::rooted_file(&expected, &[root.to_owned()])
+            .map_err(|_| USAGE_READ_FAIL.to_owned())?;
+        if !checked.file.metadata().map_err(fail)?.is_file() {
+            return Err(USAGE_READ_FAIL.into());
+        }
+        return Ok(checked.file);
+    }
     let file = options.open(path).map_err(fail)?;
     if !file.metadata().map_err(fail)?.is_file() { return Err(USAGE_READ_FAIL.into()); }
     if links == Links::Refused {
