@@ -298,3 +298,26 @@ fn job251_changes_finish_undo_is_a_deliberate_press_for_its_exact_mission(){
     assert_eq!(result["restored"],json!(["notes.md","report.md"]));
     assert!(locust_core::checkpoints::undone(&store,&work,"mission_another").is_none());
 }
+
+// The foot after a check fix holds only the fix's own files. Counted from the person's last words, it folded in the
+// turn before the fix as well (F4203).
+#[test]
+fn the_foot_after_a_check_fix_counts_only_the_files_the_fix_wrote(){
+    let mut all=vec![ledger::Item::User("Write the report".into())];
+    all.extend(items(&["report.md"]));
+    all.push(ledger::Item::CheckFix{command:"npm test".into(),fix:1,of:2,prompt:"Fix the check.".into()});
+    all.extend(items(&["fixed.md"]));
+    let fix_foot=all.len()-1;
+    let mut rt=Box::new(window(Path::new("/nowhere"),"first",all));
+    rt.update(|s,_|{
+        s.ledger.as_mut().unwrap().snapshot.turn_metas=vec![
+            ledger::Metadata{mission_id:"first".into(),..Default::default()},
+            ledger::Metadata{mission_id:"fix".into(),started_by_kind:Some("check-fix".into()),
+                check_fix:Some(locust_core::edit_check::CheckFixStarter{command:"npm test".into(),fix:1,of:2}),..Default::default()},
+        ];
+    });
+    for _ in 0..10{rt.frame(0.05);}
+    let key=format!("fold/first/foot/{fix_foot}/files");
+    let card=rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key.as_str())).unwrap_or_else(||panic!("no files card at {key}"));
+    assert_eq!(card.label.as_deref(),Some("Edited 1 file"),"the fix wrote one file; the report was the turn before");
+}
