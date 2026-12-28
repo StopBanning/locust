@@ -1459,6 +1459,30 @@ fn folder_mark_moves_on_commit_edited_save_with_new_mtime_and_new_file() {
     assert_ne!(committed, clean);
 }
 
+#[test]
+fn folder_mark_moves_for_a_project_in_a_folder_of_the_checkout_and_inside_a_new_folder() {
+    let dir = TempDir::new("folder-mark-sub");
+    let folder = &dir.0;
+    git(folder, &["init", "-q"]);
+    let sub = folder.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("a.txt"), "one\n").unwrap();
+    git(folder, &["add", "-A"]);
+    git(folder, &["commit", "-q", "-m", "first"]);
+
+    fs::write(sub.join("a.txt"), "one and two\n").unwrap();
+    let edited = folder_mark_of(&sub, run_git).unwrap();
+    fs::write(sub.join("a.txt"), "one, two and three\n").unwrap();
+    let edited_again = folder_mark_of(&sub, run_git).unwrap();
+    assert_ne!(edited_again, edited);
+
+    fs::create_dir_all(sub.join("new/deep")).unwrap();
+    fs::write(sub.join("new/deep/b.txt"), "b\n").unwrap();
+    let added = folder_mark_of(&sub, run_git).unwrap();
+    fs::write(sub.join("new/deep/b.txt"), "b, then more\n").unwrap();
+    assert_ne!(folder_mark_of(&sub, run_git).unwrap(), added);
+}
+
 // apps/desktop/src/main/scout-runs-the-check-only-when-the-folder-moved.test.ts:51
 // case: has no mark outside a git checkout, so Scout runs no check there
 #[test]
