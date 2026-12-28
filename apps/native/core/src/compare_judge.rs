@@ -2,6 +2,7 @@
 
 use crate::compare_copies::bounded_copy_diff;
 use crate::compare_score::{criteria_lines, scorecard_request};
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -98,8 +99,10 @@ fn check_text(letter: &str, check: &JudgedCheck) -> String {
     let result = match check.outcome {
         JudgedCheckOutcome::Passed => "passed.".to_owned(),
         JudgedCheckOutcome::Failed => {
-            if check.unchanged || said.is_empty() {
+            if check.unchanged {
                 "failed, the same way as after its turn before.".to_owned()
+            } else if said.is_empty() {
+                "failed and printed nothing.".to_owned()
             } else {
                 format!("failed. The end of what it printed:\n\n{said}")
             }
@@ -275,7 +278,7 @@ pub fn judge_prompt(
 }
 
 /// Build the judge prompt, filing whole answers under `.locust/attachments/judge-<receipt>-<letter>.md`
-/// when the inline prompt exceeds `MAX_PROMPT_LENGTH`.
+/// when the inline prompt exceeds `MAX_PROMPT_LENGTH`, and the question beside them when it is still too long.
 pub fn build_judge_brief(
     workspace: Option<&Path>,
     ask: &str,
@@ -285,40 +288,42 @@ pub fn build_judge_brief(
     check_command: Option<&str>,
     setups: bool,
 ) -> Result<String, String> {
+    // Counted as the engine counts it (`prompt_within`).
+    let fits = |brief: &str| brief.encode_utf16().count() <= MAX_PROMPT_LENGTH;
     let brief = judge_prompt(ask, answers, criteria, changes, check_command, setups);
-    if brief.chars().count() <= MAX_PROMPT_LENGTH {
+    if fits(&brief) {
         return Ok(brief);
     }
-    let ws = workspace.ok_or_else(|| {
-        "The answers are too long to hand a judge, and they could not be written for it to read."
-            .to_string()
-    })?;
-    let att_dir = ws.join(".locust").join("attachments");
-    fs::create_dir_all(&att_dir).map_err(|_| {
-        "The answers are too long to hand a judge, and they could not be written for it to read."
-            .to_string()
-    })?;
+    let unwritten =
+        || "The answers are too long to hand a judge, and they could not be written for it to read.".to_string();
+    let ws = workspace.ok_or_else(unwritten)?;
     let receipt = format!("{:016x}", crate::invariants::unique_nanos());
+    let write = |name: &str, text: &str| -> Result<String, String> {
+        let rel = format!(".locust/attachments/judge-{receipt}-{name}.md");
+        crate::attachments_for_run::write_own_copy(ws, &rel, format!("{text}\n").as_bytes()).map_err(|_| unwritten())?;
+        Ok(rel)
+    };
     let mut filed = Vec::with_capacity(answers.len());
     for answer in answers {
-        let rel = format!(".locust/attachments/judge-{receipt}-{}.md", answer.letter);
-        let full = ws.join(&rel);
-        fs::write(&full, format!("{}\n", judge_answer_text(answer, true))).map_err(|_| {
-            "The answers are too long to hand a judge, and they could not be written for it to read."
-                .to_string()
-        })?;
         let mut copy = answer.clone();
-        copy.file = Some(rel);
+        copy.file = Some(write(&answer.letter, &judge_answer_text(answer, true))?);
         filed.push(copy);
     }
-    Ok(judge_prompt(
-        ask,
-        &filed,
-        criteria,
-        changes,
-        check_command,
-        setups,
-    ))
+    // Whole answers in the person's project: never in their next commit.
+    crate::attachments_for_run::keep_out_of_git(ws);
+    let brief = judge_prompt(ask, &filed, criteria, changes, check_command, setups);
+    if fits(&brief) {
+        return Ok(brief);
+    }
+    // The question alone can fill a message.
+    let question = write("question", ask.trim())?;
+    let there = format!("It is in the file {question}. Read it in full first.");
+    let brief = judge_prompt(&there, &filed, criteria, changes, check_command, setups);
+    if fits(&brief) {
+        Ok(brief)
+    } else {
+        Err("The question, the answers and what a good answer does are too long to hand a judge.".to_string())
+    }
 }
 
 /// `CompareView.tsx` `checkWord`: a check's outcome in a cell of a table, an em dash for none.
