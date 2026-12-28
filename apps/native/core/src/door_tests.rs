@@ -865,3 +865,21 @@ fn switching_the_door_off_refuses_a_request_whose_body_is_still_arriving() {
     door.dispose();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A folder whose name only begins with a known folder's is not inside it.
+#[test]
+fn a_folder_whose_name_begins_like_a_known_one_is_not_known() {
+    let root = temp("folders-prefix");
+    let known = root.join("project");
+    let private = root.join("project-private");
+    for d in [&known, &private] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let none = |_: &Path| -> Option<PathBuf> { None };
+    let known_list = [known.clone()];
+    assert!(check_app_folder(known.to_str().unwrap(), &known_list, &none).is_ok());
+    assert!(
+        check_app_folder(private.to_str().unwrap(), &known_list, &none).unwrap_err().contains("is not a folder Locust knows")
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
