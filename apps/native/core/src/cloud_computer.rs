@@ -726,6 +726,13 @@ impl CloudComputers for CloudComputerHost<'_> {
         // and arbitrary diagnostic sentences are not machine identifiers.
         let name = out.lines().map(str::trim).find(|name| valid_name(name));
         let Some(name) = name.filter(|_| answer.code == 0) else {
+            // GitHub's own "no", or a program that never ran, made nothing: this repository may try again. Anything
+            // else (no answer, a dropped line, GitHub's own trouble) may have made one, and stays marked.
+            if let Some((file, _)) = &durable
+                && (matches!(answer.code, 126 | 127) || (answer.code == 1 && refused_by_github(&answer)))
+            {
+                let _ = file.update_to_publish().and_then(|mut held| held.complete(repo));
+            }
             return Err(refusal(&answer, "GitHub did not make the cloud computer"));
         };
         if let Some((file, _operation)) = durable {
@@ -1157,6 +1164,13 @@ fn safe_state(state: &str) -> &str {
 
 fn generic(what: &str) -> String {
     format!("{what}: It did not say why.")
+}
+
+/// A 4xx answer to the asking itself. The same number said while gh reads a computer it has already made
+/// ("failed to get codespace") is not a no; nor is a time-out (408).
+fn refused_by_github(answer: &CommandAnswer) -> bool {
+    answer.says(|said| crate::static_regex!(r"HTTP 4(?:0[0-7]|09|[1-9][0-9])\b").is_match(said))
+        && !answer.says(|said| said.contains("failed to get codespace"))
 }
 
 fn refusal(answer: &CommandAnswer, what: &str) -> CloudComputerError {
