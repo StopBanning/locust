@@ -584,6 +584,13 @@ pub fn split_chain(command: &str) -> Vec<Part> {
             i += 1;
             continue;
         }
+        // A comment runs nothing, and an apostrophe in one opens no quote. It ends with its line.
+        if ch == '#' && (current.is_empty() || current.ends_with(char::is_whitespace)) {
+            while i < chars.len() && chars[i] != '\n' && chars[i] != '\r' {
+                i += 1;
+            }
+            continue;
+        }
         if ch == '"' || ch == '\'' {
             quote = Some(ch);
             current.push(ch);
@@ -743,8 +750,8 @@ pub fn command_words(words: &[String]) -> Vec<String> {
     while at < words.len() {
         let word = &words[at];
         let name = program_name(word);
-        // A loop's or a branch's body is a command like any other.
-        if matches!(word.as_str(), "do" | "then" | "else" | "elif" | "{" | "!") {
+        // A loop's or a branch's test and body are commands like any other.
+        if matches!(word.as_str(), "if" | "while" | "until" | "do" | "then" | "else" | "elif" | "{" | "!") {
             at += 1;
             continue;
         }
@@ -1293,6 +1300,24 @@ mod tests {
                 "{command:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_comment_or_a_condition_does_not_hide_what_a_command_stops() {
+        for (command, target) in [
+            ("# Free what's on the port\npkill -f vite", "vite"),
+            ("ls # what's here\nkillall node", "node"),
+            ("(ls # what's (here\nkillall node)", "node"),
+            ("if killall node; then ls; fi", "node"),
+            ("while pkill x; do sleep 1; done", "x"),
+            ("until ! pkill x; do sleep 1; done", "x"),
+        ] {
+            assert_eq!(command_reach(Some(command)).map(|reach| reach.target).as_deref(), Some(target), "{command:?}");
+        }
+        // Commented out, it stops nothing; and `#` inside a word or quotes begins no comment.
+        assert_eq!(command_reach(Some("ls # pkill node")), None);
+        assert_eq!(command_reach(Some("echo a#b; pkill node")).map(|reach| reach.target).as_deref(), Some("node"));
+        assert_eq!(command_reach(Some("echo '# b'; pkill node")).map(|reach| reach.target).as_deref(), Some("node"));
     }
 
     #[test]
