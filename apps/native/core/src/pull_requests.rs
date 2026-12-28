@@ -682,6 +682,10 @@ pub fn conversation_pieces(text: &str) -> Vec<ConversationPiece> {
 /// may show a label and derived link status without copying those instead
 /// of the person's original words.
 pub fn conversation_pieces_with_ranges(text: &str) -> Vec<(std::ops::Range<usize>, ConversationPiece)> {
+    // Every link starts with a scheme: most messages have none, and are not searched three times to learn it.
+    if !text.contains("://") {
+        return vec![(0..text.len(), ConversationPiece::Text(text.to_owned()))];
+    }
     static CODE_RE: OnceLock<Regex> = OnceLock::new();
     static MD_LINK_RE: OnceLock<Regex> = OnceLock::new();
     static BARE_GH_RE: OnceLock<Regex> = OnceLock::new();

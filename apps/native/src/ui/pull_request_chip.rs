@@ -62,6 +62,8 @@ pub(super) struct PrState {
     pub next_watch_at: Option<Instant>,
     pub news: Option<PullRequestNews>,
     pub link_watch: LinkWatch<LinkedPullRequest>,
+    /// The links the shown words held when last searched, and which words those were.
+    links_found: Option<(u64, Vec<PullLinkAddress>, Vec<PullLinkAddress>)>,
     pub issue_watch: LinkWatch<LinkedIssue>,
     pub link_pending: HashSet<PullLinkAddress>,
     pub issue_pending: HashSet<PullLinkAddress>,
@@ -134,6 +136,7 @@ impl Default for PrState {
             next_watch_at: None,
             news: None,
             link_watch: LinkWatch::default(),
+            links_found: None,
             issue_watch: LinkWatch::default(),
             link_pending: HashSet::new(),
             issue_pending: HashSet::new(),
@@ -428,11 +431,34 @@ fn toggle_watch(s: &mut State, tx: &mut Tx, folder: &PathBuf, url: &str, shown_w
     tx.wake_after(Duration::from_millis(50));
 }
 
+#[cfg(test)]
+thread_local! {
+    static LINK_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Which words the conversation shows, told by where they lie: a new reading of it is a new copy of them. Cheap enough
+/// for every look the window takes; reading the words themselves is not.
+fn shown_words(s: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut words = std::collections::hash_map::DefaultHasher::new();
+    if let Some(pane) = &s.ledger {
+        pane.conversation.conversation_id.hash(&mut words);
+        for item in &pane.items {
+            if let ledger::Item::User(body) | ledger::Item::Assistant { text: body, .. } = item {
+                (body.as_ptr() as usize, body.len()).hash(&mut words);
+            }
+        }
+    }
+    words.finish()
+}
+
 fn collect_conversation_links(s: &State) -> (Vec<PullLinkAddress>, Vec<PullLinkAddress>) {
     let mut pulls = Vec::new();
     let mut issues = Vec::new();
     let mut seen_pulls = HashSet::new();
     let mut seen_issues = HashSet::new();
+    #[cfg(test)]
+    LINK_SEARCHES.with(|n| n.set(n.get() + 1));
     let Some(pane) = &s.ledger else {
         return (pulls, issues);
     };
@@ -599,13 +625,18 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
 
     // Each link drawn now holds one listener; a link that left the screen lets its listener go.
-    let (pulls, issues) = collect_conversation_links(s);
+    let words = shown_words(s);
+    let (pulls, issues) = match s.pr.links_found.take() {
+        Some((found_in, pulls, issues)) if found_in == words => (pulls, issues),
+        _ => collect_conversation_links(s),
+    };
     for addr in s.pr.link_watch.show(&pulls, now_epoch, is_pull_link_moving) {
         spawn_pull_link_read(s, addr);
     }
     for addr in s.pr.issue_watch.show(&issues, now_epoch, |_| false) {
         spawn_issue_link_read(s, addr);
     }
+    s.pr.links_found = Some((words, pulls, issues));
 
     if focus_regained {
         for addr in s.pr.link_watch.on_focus(now_epoch) {
@@ -1810,3 +1841,7 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "link_search_tests.rs"]
+mod link_search_tests;
