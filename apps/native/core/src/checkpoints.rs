@@ -1563,7 +1563,7 @@ mod tests {
             &s,
             &base(&s, &w).unwrap().join("turns"),
             "plain.json",
-            json!({"before":a.files,"after":b.files,"notKept":[]})
+            json!({"workspace":w.canonicalize().unwrap(),"shared":false,"before":a.files,"after":b.files,"notKept":[]})
                 .to_string()
                 .as_bytes(),
         )
