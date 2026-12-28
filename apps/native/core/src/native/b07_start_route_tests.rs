@@ -219,3 +219,51 @@ fn a_conversations_long_request_is_kept_in_its_own_project() {
     fs::remove_dir(&its_own).unwrap();
     assert_eq!(real(project_it_worked_in(&t.store(), &json!({"workspaceId": recorded}))), real(Some(open)));
 }
+
+/// The box shows the account the conversation is on. Changing only the level or the model there once sent the message
+/// on the teammate's account, or on this computer's own.
+#[test]
+fn a_pick_that_names_no_account_stays_on_the_conversations() {
+    let t = Temp::new();
+    profile(&t, "gpt-5.5", "high");
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), codex_commands_hook(&t));
+    let work = accounts_for(&store).add("codex", "Work").unwrap().id;
+    let first = start_picked(&t, "gpt-5.6-luna", Some("low"), Some(work.clone()));
+    let reply = InProcess.send(
+        Send { model: Some("gpt-5.6-luna".into()), effort: Some("high".into()), ..job(&t, Some(&first), "Continue.") },
+        Origin { runtime: Some("codex".into()), ..from_composer() },
+    ).unwrap();
+    finished(&reply.conversation_id);
+    let tip = real_tip(&first).unwrap();
+    assert_ne!(tip, first);
+    assert_eq!(records(&path_of(&t, &tip))[0]["metadata"]["account"], work);
+    assert_eq!(last_start(&t)["effort"], "high");
+    // Named, this computer's own sign-in is what it says.
+    let own = InProcess.send(
+        Send { model: Some("gpt-5.6-luna".into()), ..job(&t, Some(&first), "And now?") },
+        Origin { runtime: Some("codex".into()), account: Some(None), ..from_composer() },
+    ).unwrap();
+    finished(&own.conversation_id);
+    assert!(records(&path_of(&t, &real_tip(&first).unwrap()))[0]["metadata"].get("account").is_none());
+}
+
+/// App.tsx sends the route its box shows with an edited message too: the replaced turn's, not the teammate's saved one.
+#[test]
+fn an_edited_message_goes_on_the_route_of_the_turn_it_replaces() {
+    let t = Temp::new();
+    profile(&t, "gpt-5.5", "high");
+    let store = t.store();
+    let _hook = hooks::install(store.clone(), codex_commands_hook(&t));
+    let work = accounts_for(&store).add("codex", "Work").unwrap().id;
+    let first = start_picked(&t, "gpt-5.6-luna", Some("low"), Some(work.clone()));
+    let edit = InProcess.send(
+        Send { model: None, ..job(&t, Some(&first), "Do other work.") },
+        Origin { rewind: Some(Rewind { tip: first.clone(), before: None, set_aside: vec![first.clone()] }), ..from_composer() },
+    ).unwrap();
+    finished(&edit.conversation_id);
+    assert_ne!(edit.conversation_id, first);
+    let metadata = records(&path_of(&t, &edit.conversation_id))[0]["metadata"].clone();
+    assert_eq!((&metadata["model"], &metadata["account"]), (&json!("gpt-5.6-luna"), &json!(work)));
+    assert_eq!(last_start(&t)["effort"], "low");
+}

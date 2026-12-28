@@ -3758,11 +3758,31 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     } else {
         None
     };
+    // An edited message goes on with what the box shows, the route of the turn it replaces; and a pick that names no
+    // account (another level, another model of the same agent) leaves the conversation on the account it is on.
+    let shown_route = if conversation_route.is_none() && !cloud && origin.started_by.is_none() && origin.slot.is_none() {
+        match (&origin.rewind, &job.conversation) {
+            (Some(rewind), _) => Some(rewind.tip.clone()),
+            (None, Some(conversation)) => real_tip(conversation).ok(),
+            (None, None) => None,
+        }
+        .and_then(|tip| recorded_turn_route(&turn_records(&tip)?.metadata))
+    } else {
+        None
+    };
+    if explicit
+        && origin.account.is_none()
+        && let Some(route) = &shown_route
+        && job.teammate.runtime.as_deref().unwrap_or("codex") == route.runtime
+    {
+        origin.account = Some(route.account.clone());
+    }
+    let shown_route = conversation_route.as_ref().map(|(_, route)| route.clone()).or(shown_route.filter(|_| !explicit));
     // ROUTE AUTHORITY AT THE MOMENT OF START (route-at-start.ts): the window's copy of a teammate is not their choice.
     // A turn that names its own route (a pick in the box for this conversation, or the conversation's own route on a
     // follow-up) is that route; any other starts on the route the host keeps for the teammate, its effort and account
     // included; a teammate with none keeps what was asked, or the defaults.
-    if let Some((_, route)) = &conversation_route {
+    if let Some(route) = &shown_route {
         job.teammate.runtime = Some(route.runtime.clone());
         job.teammate.model = route.model.clone();
         job.teammate.account = route.account.clone();
@@ -3792,7 +3812,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         }
     }
     // An explicit route's missing effort means the runtime's default, not the teammate's saved level.
-    if !explicit && conversation_route.is_none()
+    if !explicit && shown_route.is_none()
         && let Some(entry) = saved["teammates"]
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["teammateId"] == job.teammate.id))
