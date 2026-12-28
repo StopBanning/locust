@@ -95,6 +95,7 @@ fn answer_request(
     codex.normal.turn = Some("turn_1".into());
     codex.mission_id = MISSION.into();
     codex.run_id = "turn_1".into();
+    codex.folder = "/work/project".into();
     codex.mode = mode;
     codex.approvals = approvals;
     codex.notification(json!({"jsonrpc":"2.0","id":900,"method":method,"params":params(method)})).unwrap();
@@ -274,4 +275,19 @@ fn unknown_request_gets_method_not_found_and_no_card() {
     assert_eq!(answer["error"]["code"], -32601);
     assert!(answer.get("result").is_none());
     assert!(channel.waiting().is_empty());
+}
+
+/// Codex names a folder with a command and none with a file change: the card is asked, and the person's rules read, for
+/// the folder the turn works in. One it does name is kept.
+#[test]
+fn a_file_change_is_asked_about_in_the_folder_the_turn_works_in() {
+    for (method, folder) in [(PATCH, "/work/project"), (COMMAND, "/work")] {
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let kept = seen.clone();
+        with_card(method, move |channel, _| {
+            *kept.lock().unwrap() = channel.waiting().first().and_then(|card| card.cwd.clone());
+            channel.release(MISSION);
+        });
+        assert_eq!(seen.lock().unwrap().as_deref(), Some(folder), "{method}");
+    }
 }

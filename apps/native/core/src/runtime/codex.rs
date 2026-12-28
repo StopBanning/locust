@@ -648,6 +648,13 @@ impl Codex {
             ));
             return Ok(crate::approval::codex_refusal());
         }
+        // Codex names no folder with a file change. Without the turn's own, a rule about a folder ("never change
+        // package.json here") reads as about somewhere else and is passed over.
+        let mut placed = params.clone();
+        if placed.is_object() && placed["cwd"].is_null() && !self.folder.is_empty() {
+            placed["cwd"] = json!(self.folder);
+        }
+        let params = &placed;
         let channel = self
             .approvals
             .clone()
