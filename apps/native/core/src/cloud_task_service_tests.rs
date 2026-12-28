@@ -657,3 +657,38 @@ fn cloud_task_browser_link_uses_only_a_checked_thread_id() {
         },
     );
 }
+
+/// After a change that failed, the look at what it left in the folder runs no program the folder's settings name.
+#[test]
+fn the_look_after_a_failed_change_runs_no_program_the_folder_names() {
+    let dir = TempDir::new("locust-cloud-look");
+    let codex = |args: &[&str], _: &Path| -> Result<Ran, String> {
+        Ok(match args.get(1).copied() {
+            Some("exec") => ran("https://chatgpt.com/codex/tasks/task_e_new\n", 0, ""),
+            Some("apply") => ran("", 1, "conflict in greet.js"),
+            _ => ran("", 0, ""),
+        })
+    };
+    let diffs = RefCell::new(Vec::new());
+    let git = |args: &[&str], _: &Path| -> Result<Ran, String> {
+        Ok(match args[0] {
+            "remote" => ran("https://github.com/acme/widgets.git\n", 0, ""),
+            "rev-parse" => ran("main\n", 0, ""),
+            "rev-list" => ran("0\n", 0, ""),
+            "diff" => {
+                diffs.borrow_mut().push(args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+                ran("", 0, "")
+            }
+            _ => ran("", 0, ""),
+        })
+    };
+    let service = CloudTaskService::new(dir.path.join("cloud-tasks.json"), &codex, &git);
+    let started = service.start(CloudStartInput { folder: "/w".into(), prompt: "x".into(), teammate_id: None });
+    assert!(matches!(started, CloudStartResult::Ok { .. }), "{started:?}");
+    assert!(matches!(service.apply("task_e_new"), CloudApplyResult::Err { .. }));
+    let diffs = diffs.borrow();
+    assert!(!diffs.is_empty());
+    for args in diffs.iter() {
+        assert!(args.iter().any(|a| a == "--no-ext-diff") && args.iter().any(|a| a == "--no-textconv"), "{args:?}");
+    }
+}
