@@ -203,10 +203,11 @@ fn job226_checkpoint_child(){
             let _=checkpoints::undo_here(&store,&work,"resume_undo").unwrap();
         }
         #[cfg(windows)]
-        "job250-undo-file-held"=>{
+        "job250-undo-file-held"|"job251-resume-file-held"=>{
             use std::os::windows::fs::OpenOptionsExt;
-            let locked=OpenOptions::new().read(true).share_mode(0).open(work.join("busy")).unwrap();
-            pause_at("job250-undo-file-held");
+            let file=if point=="job251-resume-file-held"{"note"}else{"busy"};
+            let locked=OpenOptions::new().read(true).share_mode(0).open(work.join(file)).unwrap();
+            pause_at(&point);
             drop(locked);
         }
         "put-back-written"=>{let _=checkpoints::put_back_here(&store,&work,&["old_before".into()]).unwrap();}
@@ -750,4 +751,42 @@ fn job251_windows_undo_writes_then_cuts_the_exact_held_file_to_saved_length(){
     assert_eq!(answer["restored"],json!(["note"]));
     assert_eq!(answer["leftAlone"],json!([]));
     assert_eq!(fs::read(file).unwrap(),b"tiny");
+}
+
+#[cfg(windows)]
+#[test]
+fn job251_windows_resume_held_by_another_process_keeps_pending_for_deliberate_retry(){
+    let f=job251_resume_fixture();
+    HeldChild::spawn(&f,"job251-undo-mid-write").kill();
+    let held=HeldChild::spawn(&f,"job251-resume-file-held");
+    assert!(checkpoints::undo_here(&f.store,&f.work,"resume_undo").unwrap_err().to_string().contains("not confirmed"));
+    held.kill();
+    assert_eq!(checkpoints::undo_state(&f.store,&f.work,"resume_undo"),UndoState::Resume{path:"note".into()});
+    assert_eq!(fs::read(f.work.join("note")).unwrap(),b"abcd5678");
+    let answer=checkpoints::undo_here(&f.store,&f.work,"resume_undo").unwrap();
+    assert_eq!(answer["restored"],json!(["note"]));
+    assert_eq!(fs::read(f.work.join("note")).unwrap(),b"abcdefgh");
+    assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"later file");
+}
+
+#[cfg(windows)]
+#[test]
+fn job251_windows_resume_damaged_saved_copy_keeps_pending_for_deliberate_retry(){
+    let f=job251_resume_fixture();
+    HeldChild::spawn(&f,"job251-undo-mid-write").kill();
+    let path=f.dir.join("undo-progress").join("resume_undo").join("pending.json");
+    let journal=fs::read(&path).unwrap();
+    let data:Value=serde_json::from_slice(&journal).unwrap();
+    let blob=f.blob(data["wanted"].as_str().unwrap());
+    let saved=fs::read(&blob).unwrap();
+    fs::write(&blob,b"lost saved bytes").unwrap();
+    assert!(checkpoints::undo_here(&f.store,&f.work,"resume_undo").unwrap_err().to_string().contains("not confirmed"));
+    assert_eq!(fs::read(&path).unwrap(),journal);
+    assert_eq!(fs::read(f.work.join("note")).unwrap(),b"abcd5678");
+    fs::write(&blob,saved).unwrap();
+    assert_eq!(checkpoints::undo_state(&f.store,&f.work,"resume_undo"),UndoState::Resume{path:"note".into()});
+    let answer=checkpoints::undo_here(&f.store,&f.work,"resume_undo").unwrap();
+    assert_eq!(answer["restored"],json!(["note"]));
+    assert_eq!(fs::read(f.work.join("note")).unwrap(),b"abcdefgh");
+    assert_eq!(fs::read(f.work.join("z-made")).unwrap(),b"later file");
 }

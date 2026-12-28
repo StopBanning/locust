@@ -1093,6 +1093,14 @@ fn undo_impl(store:&Store,workspace:&Path,id:&str,typed:bool)->io::Result<Value>
             }
             #[cfg(windows)]
             Err(e) if e.get_ref().is_some_and(|source|source.is::<crate::store_windows::WorkspaceUndoUncertain>())=>return Err(e),
+            #[cfg(windows)]
+            Err(e) if pending.is_some()&&!e.get_ref().is_some_and(|source|source.is::<crate::store_windows::WorkspaceUndoResumeRefused>())=>{
+                // The journaled file may still have torn bytes. A failed
+                // open, read of a kept copy, or progress receipt is NOT a
+                // checked refusal; retain its pending authority so a
+                // deliberate later retry can verify it again.
+                return Err(io::Error::other(retention::CLAIMED));
+            }
             Err(e) => {
                 let why=e.to_string();
                 #[cfg(windows)]

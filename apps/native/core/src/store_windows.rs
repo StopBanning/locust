@@ -541,6 +541,16 @@ impl std::fmt::Display for WorkspaceUndoUncertain{
 impl std::error::Error for WorkspaceUndoUncertain{}
 fn undo_uncertain()->io::Error{io::Error::other(WorkspaceUndoUncertain)}
 
+/// Only a checked, definite mismatch may close an interrupted file as
+/// left alone. A sharing/read error says nothing about its current bytes.
+#[derive(Debug)]
+pub(crate) struct WorkspaceUndoResumeRefused(&'static str);
+impl std::fmt::Display for WorkspaceUndoResumeRefused{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(self.0)}
+}
+impl std::error::Error for WorkspaceUndoResumeRefused{}
+
+
 impl WorkspaceUndo {
     pub(crate) fn open(store:&Store,workspace:&Path)->io::Result<Self>{
         // Keep protected app data out even when the selected workspace is
@@ -624,7 +634,7 @@ impl WorkspaceUndo {
                 if let Some((recorded,old))=resume{
                     let wanted=content.ok_or_else(refused)?;
                     if id!=recorded || !crate::store_windows_rules::possible_interrupted_overwrite(&bytes,old,wanted){
-                        return Err(io::Error::other("changed since Undo was interrupted"));
+                        return Err(io::Error::other(WorkspaceUndoResumeRefused("changed since Undo was interrupted")));
                     }
                 }else if expected!=Some(&crate::checkpoints::hash(&bytes)){
                     return Err(io::Error::other("changed since the turn"));
@@ -632,7 +642,8 @@ impl WorkspaceUndo {
                 Some((file,id))
             }
             Err(e) if e.kind()==io::ErrorKind::NotFound=>{
-                if expected.is_some() || resume.is_some(){return Err(io::Error::other("removed since the turn"));}
+                if resume.is_some(){return Err(io::Error::other(WorkspaceUndoResumeRefused("removed since the turn")));}
+                if expected.is_some(){return Err(io::Error::other("removed since the turn"));}
                 None
             }
             Err(e)=>return Err(e),
