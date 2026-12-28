@@ -116,6 +116,21 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Read at most one extra qualifying entry to distinguish a complete
+/// snapshot from a truncated one. An unreadable entry or folder is unknown.
+fn complete_names(path: &Path) -> Option<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for entry in std::fs::read_dir(path).ok()? {
+        let entry = entry.ok()?;
+        if !entry.file_type().ok()?.is_file() { continue; }
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if passing(&name) { continue; }
+        names.insert(name);
+        if names.len() > MAX_ENTRIES { return None; }
+    }
+    Some(names)
+}
+
 impl FileArrivals {
     pub fn new() -> Self {
         Self::default()
@@ -139,23 +154,19 @@ impl FileArrivals {
                 folder: watch.folder.clone(),
                 ..Watched::default()
             });
-            let names: Vec<String> = match std::fs::read_dir(&path) {
-                Ok(entries) => entries
-                    .flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|name| !passing(name))
-                    .take(MAX_ENTRIES)
-                    .collect(),
-                // Not there yet: a folder made later is watched from the moment it appears.
-                Err(_) if !watched.baselined => continue,
-                Err(_) => Vec::new(),
-            };
+            // No observed absence may be inferred from a failed or capped
+            // listing, including the first look at an oversized directory.
+            let Some(names) = complete_names(&path) else { continue };
             if !watched.baselined {
                 watched.seen.extend(names);
                 watched.baselined = true;
                 continue;
             }
+            // Unprocessed pending and held names still belong to that arrival,
+            // even if they momentarily vanish; never start a second one for it.
+            let pending = &watched.pending;
+            let held = &watched.held;
+            watched.seen.retain(|name| names.contains(name) || pending.contains(name) || held.contains(name));
             for name in &names {
                 if watched.seen.contains(name) {
                     continue;
@@ -280,6 +291,96 @@ mod tests {
         assert!(arrivals.ready("rt_1", T0 + SETTLE_MS).is_empty());
         arrivals.poll(&w, T0 + SETTLE_MS * 2 + 1, false);
         assert_eq!(arrivals.ready("rt_1", T0 + SETTLE_MS * 2 + 1), vec!["new.csv"]);
+    }
+
+    #[test]
+    fn f1307_the_same_name_is_a_new_arrival_only_after_a_known_absence() {
+        let p = project();
+        let root = &p.0;
+        let inbox = root.join("inbox");
+        let file = inbox.join("report.csv");
+        let mut arrivals = FileArrivals::new();
+        let w = watching(root);
+        arrivals.poll(&w, T0, false);
+        fs::write(&file, "first").unwrap();
+        arrivals.poll(&w, T0 + 1, false);
+        let t = T0 + SETTLE_MS + 2;
+        arrivals.poll(&w, t, false);
+        let first = arrivals.ready("rt_1", t);
+        assert_eq!(first, ["report.csv"]);
+        arrivals.fired("rt_1", &first, t);
+        // Temporarily inaccessible is unknown, *not* a successful empty list.
+        fs::rename(&inbox, root.join("held")).unwrap();
+        arrivals.poll(&w, t + 1, false);
+        fs::rename(root.join("held"), &inbox).unwrap();
+        arrivals.poll(&w, t + 2, false);
+        arrivals.poll(&w, t + SETTLE_MS + 3, false);
+        assert!(arrivals.ready("rt_1", t + SETTLE_MS + 3).is_empty());
+        // A complete read of the empty directory proves this old name gone.
+        fs::remove_file(&file).unwrap();
+        let t = t + SETTLE_MS + 4;
+        arrivals.poll(&w, t, false);
+        fs::write(&file, "second").unwrap();
+        arrivals.poll(&w, t + 1, false);
+        arrivals.poll(&w, t + SETTLE_MS + 2, false);
+        let next = arrivals.ready("rt_1", t + SETTLE_MS + 2);
+        assert_eq!(next, ["report.csv"]);
+        arrivals.fired("rt_1", &next, t + SETTLE_MS + 2);
+        arrivals.poll(&w, t + SETTLE_MS * 2 + 3, false);
+        assert!(arrivals.ready("rt_1", t + SETTLE_MS * 2 + 3).is_empty());
+    }
+
+    #[test]
+    fn f1307_an_arrival_already_held_or_pending_cannot_be_requeued_on_its_return() {
+        for writing in [false, true] {
+            let p = project();
+            let root = &p.0;
+            let file = root.join("inbox/report.csv");
+            let mut arrivals = FileArrivals::new();
+            let w = watching(root);
+            arrivals.poll(&w, T0, false);
+            fs::write(&file, "first").unwrap();
+            arrivals.poll(&w, T0 + 1, writing);
+            let t = T0 + SETTLE_MS + 2;
+            arrivals.poll(&w, t, writing);
+            fs::remove_file(&file).unwrap();
+            arrivals.poll(&w, t + 1, writing);
+            fs::write(&file, "same logical waiting arrival").unwrap();
+            arrivals.poll(&w, t + 2, writing);
+            let quiet = t + RELEASE_MS + 2;
+            arrivals.poll(&w, quiet, false);
+            let first = arrivals.ready("rt_1", quiet);
+            assert_eq!(first, ["report.csv"]);
+            arrivals.fired("rt_1", &first, quiet);
+            arrivals.poll(&w, quiet + SETTLE_MS + 3, false);
+            assert!(arrivals.ready("rt_1", quiet + SETTLE_MS + 3).is_empty(),
+                "a single waiting arrival was queued again");
+        }
+    }
+
+    #[test]
+    fn f1307_a_capped_listing_cannot_forget_a_previously_seen_file() {
+        let p = project();
+        let root = &p.0;
+        let file = root.join("inbox").join("already.csv");
+        fs::write(&file, "existing").unwrap();
+        let mut arrivals = FileArrivals::new();
+        let w = watching(root);
+        arrivals.poll(&w, T0, false);
+        // The original file temporarily goes away while the folder's eligible
+        // entries exceed the bounded listing. That read cannot prove absence.
+        fs::remove_file(&file).unwrap();
+        for n in 0..=MAX_ENTRIES {
+            fs::write(root.join("inbox").join(format!("f{n:04}.csv")), "").unwrap();
+        }
+        arrivals.poll(&w, T0 + 1, false);
+        for n in 0..=MAX_ENTRIES {
+            fs::remove_file(root.join("inbox").join(format!("f{n:04}.csv"))).unwrap();
+        }
+        fs::write(&file, "existing").unwrap();
+        arrivals.poll(&w, T0 + 2, false);
+        arrivals.poll(&w, T0 + SETTLE_MS + 3, false);
+        assert!(arrivals.ready("rt_1", T0 + SETTLE_MS + 3).is_empty());
     }
 
     #[test]
