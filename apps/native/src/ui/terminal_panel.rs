@@ -1551,7 +1551,10 @@ pub(super) fn shown_terminal(s: &State) -> Option<TerminalOffer> {
     let runtime = latest.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty());
     let model = latest.map(|m| m.model.as_str()).filter(|m| !m.is_empty());
     let name = selected_conversation(s).map(|(t, _)| t.name.clone());
-    terminal_offer(runtime, model, mission_id, turn_running(s), name.as_deref(), false)
+    // Antigravity's own window has no session to open; its CLI has.
+    let antigravity_cli = s.settings_panel.agents.as_ref()
+        .is_some_and(|agents| agents.iter().any(|found| found.id == "antigravity" && found.through_cli));
+    terminal_offer(runtime, model, mission_id, turn_running(s), name.as_deref(), antigravity_cli)
 }
 
 /// Open in terminal, from the More actions menu: the conversation's session resumed in its runtime's own interface.
