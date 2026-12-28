@@ -642,7 +642,7 @@ impl Inner {
         let confirmed = phase == Some(Phase::Completed) && !question;
         let step = execution["step"].as_u64().unwrap_or(1);
         let verdict = match &mission {
-            Some(m) if confirmed && checks(hand_offs(&execution), step) => {
+            Some(m) if confirmed && execution.get("goalTry").is_none() && checks(hand_offs(&execution), step) => {
                 Some(self.checker_said(m, &owner_of(&home, hand_offs(&execution), step)))
             }
             _ => None,
@@ -650,7 +650,13 @@ impl Inner {
         if let Some((false, why)) = verdict {
             self.hold(routine, &execution, &format!("{why}. The run does not count as done. Review the work, then run the routine again."), false, true, false)?;
         } else if confirmed && execution["step"] == execution["of"] {
-            self.complete(&id, &execution, None)?;
+            if execution.get("untilCheck").is_some() {
+                // The folder check is a command of the person's own, which may already have run before the last owner
+                // stopped: a finished turn proves neither that it passed nor that it is safe to run again.
+                self.hold(routine, &execution, "The saved step completed, but the folder check is not confirmed. Review the work before clearing this attempt. Nothing will be replayed.", false, true, false)?;
+            } else {
+                self.complete(&id, &execution, None)?;
+            }
         } else {
             let reason = if confirmed {
                 "The saved step completed. Review the remaining steps before continuing.".to_owned()

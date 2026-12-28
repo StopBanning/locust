@@ -229,6 +229,59 @@ fn reconciles_final_completion_after_a_crash_exactly_once_without_dispatching_an
     assert_eq!(f.started(), 1);
 }
 
+#[test]
+fn f1310_a_recovered_final_step_with_an_unconfirmed_goal_check_is_held_not_counted() {
+    for fixing in [false, true] {
+        let mut f = fixture();
+        let folder = f.root.join("project");
+        std::fs::create_dir(&folder).unwrap();
+        f.write(|r| {
+            r["untilCheck"] = json!({"tries": 3});
+            if fixing {
+                r["steps"] = json!(["Prepare the work.", "Check the work."]);
+                r["handOffs"] = json!([{}, {"check": true}]);
+            } else {
+                r["steps"] = json!(["Prepare the work."]);
+            }
+        });
+        let host = Arc::get_mut(&mut f.host).unwrap();
+        host.folder = Some(folder);
+        host.goal = Some(Mutex::new((vec![GoalCheck { command: "fixture-check".into(), passed: false, tail: vec!["fixture failure".into()] }], 0)));
+        let first = f.restart();
+        ok(first.run(&f.id, None));
+        f.complete("mission_1");
+        let mission = if fixing {
+            first.on_run_ended("mission_1").unwrap();
+            f.complete("mission_2");
+            f.host.reply("mission_2", "VERDICT: APPROVED");
+            first.on_run_ended("mission_2").unwrap();
+            assert_eq!(f.execution()["goalTry"], 1);
+            f.complete("mission_3");
+            f.host.reply("mission_3", "The test is fixed.");
+            "mission_3"
+        } else {
+            "mission_1"
+        };
+        let before = f.execution();
+        let checks = if fixing { 1 } else { 0 };
+        assert_eq!(f.host.goal.as_ref().unwrap().lock().unwrap().1, checks);
+        drop(first);
+        let second = f.restart();
+        second.reconcile().unwrap();
+        let held = f.execution();
+        assert_eq!(f.read()["runs"], 0);
+        assert_eq!(held["attemptId"], before["attemptId"]);
+        assert_eq!(held["missionId"], mission);
+        assert_eq!(held["status"], "held");
+        assert_eq!(held["canContinue"], false);
+        assert_eq!(held["reason"], "The saved step completed, but the folder check is not confirmed. Review the work before clearing this attempt. Nothing will be replayed.");
+        second.reconcile().unwrap();
+        assert_eq!(f.execution(), held);
+        assert_eq!(f.host.goal.as_ref().unwrap().lock().unwrap().1, checks, "recovery does not run an unknown check again");
+        assert_eq!(f.started(), if fixing { 3 } else { 1 });
+    }
+}
+
 // The real Stored routine, its real copy, and a stand-in turn. Only a
 // durable receipt is damaged; no permission assumption, sleep or race.
 fn copy_fixture() -> F {
