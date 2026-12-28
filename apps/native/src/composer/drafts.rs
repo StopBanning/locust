@@ -183,10 +183,6 @@ impl Drafts {
 
     pub(crate) fn take_held(&mut self, key: &str) -> Option<BoxDraft> { self.held.remove(key) }
 
-    pub(crate) fn restore_at(&mut self, key: &str, message: &str) {
-        self.return_to(key, message, &[], None);
-    }
-
     // Text-only probes predating attachment ownership. Product navigation uses
     // switch_box with explicit origin; only a confirmed launch calls promote.
     #[cfg(test)]

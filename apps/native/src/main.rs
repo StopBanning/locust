@@ -1882,9 +1882,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     }
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         s.scout.pending_send_card_id = None;
-        // Only the interactive composer prepared a prompt with these attachments.
-        if original.is_some() { s.attached.clear(); }
-        compare_view::start_comparison(s, original.map(|draft| draft.words));
+        // Its own launch holds the words and the files until it has started.
+        compare_view::start_comparison(s, original);
         return;
     }
     let Some(target) = composer_target(s) else {
