@@ -94,10 +94,14 @@ fn the_host_is_handed_an_apps_turn_as_the_apps_own_work_with_its_folder() {
         model: None,
         effort: None,
         account: None,
+        message_id: None,
     };
     let (_, origin, _) = job_of(request(Some("/work/review")), None);
     assert_eq!(origin.started_by, Some(json!({"kind": "mcp", "folder": "/work/review"})));
     assert_eq!((origin.mode, origin.folder), (Some(crate::approval::Mode::Auto), Some(PathBuf::from("/work/review"))));
     let (_, origin, _) = job_of(request(None), None);
     assert_eq!(origin.started_by, Some(json!({"kind": "mcp"})));
+    // The app's own id for the message is kept with the turn, so a retry of it is known.
+    let (_, origin, _) = job_of(StartRequest { message_id: Some("m1".into()), ..request(None) }, None);
+    assert_eq!(origin.started_by, Some(json!({"kind": "mcp", "messageId": "m1"})));
 }

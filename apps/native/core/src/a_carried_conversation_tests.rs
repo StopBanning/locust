@@ -211,6 +211,7 @@ fn the_engine_sends_a_kept_account_as_the_turns_own_and_holds_the_route_it_ran_o
         model: Some("grok".into()),
         effort: Some("high".into()),
         account: Some(None),
+        message_id: None,
     };
     let _held = holding();
     let (job, origin, route) = job_of(request.clone(), Some("low".into()));

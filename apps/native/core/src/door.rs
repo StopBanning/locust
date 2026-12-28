@@ -983,6 +983,9 @@ fn job_of(request: StartRequest, saved_effort: Option<String>) -> (crate::native
     if let Some(f) = &request.folder {
         started_by["folder"] = json!(f.to_string_lossy());
     }
+    if let Some(id) = &request.message_id {
+        started_by["messageId"] = json!(id);
+    }
     let route = Route {
         runtime: request.runtime.clone().or_else(|| request.teammate.runtime.clone()).unwrap_or_default(),
         model: request.model.clone().or_else(|| request.teammate.model.clone()),
@@ -1288,6 +1291,7 @@ impl crate::cli_sessions::CliHost for Editors {
                 model: None,
                 effort: None,
                 account: None,
+                message_id: None,
             },
         )?;
         let run_id = format!("run_{}", begun.mission_id);

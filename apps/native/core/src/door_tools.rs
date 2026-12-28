@@ -88,6 +88,8 @@ pub struct StartRequest {
     /// A follow-up's account, kept from its conversation (`routeOverrideFor`): `Some(None)` is the machine's own
     /// sign-in. `None`, for a new conversation, follows the teammate's saved route.
     pub account: Option<Option<String>>,
+    /// The app's own id for the message, kept with the turn it starts, so a retry of it is known.
+    pub message_id: Option<String>,
 }
 
 /// The route a turn ran on, as the host holds it (index.ts `TurnRoute`): what a follow-up of it keeps.
@@ -824,6 +826,7 @@ impl<L: Locust> Tools<L> {
             model: choice.as_ref().map(|c| c.model.clone()).or_else(|| kept.as_ref().and_then(|k| k.model.clone())),
             effort: choice.as_ref().and_then(|c| c.effort.clone()).or_else(|| kept.as_ref().and_then(|k| k.effort.clone())),
             account: kept.as_ref().map(|k| k.account.clone()),
+            message_id: text_arg(&args["message_id"], 200).map(|m| m.trim().to_owned()),
         };
         let begun = match self.locust.start(request) {
             Ok(b) => b,
@@ -1815,7 +1818,11 @@ impl<L: Locust> Tools<L> {
     /// A retry of a message `turn` was handed (locust-mcp-tools.ts `givenBefore`), answered from the turn's record so
     /// it is never handed over, queued or started twice, while the turn runs or after it has ended.
     fn given_before(turn: &Turn, message_id: &str) -> Option<ToolResult> {
-        if crate::mid_turn::steered_before(&turn.events, message_id) {
+        if turn.started_by["messageId"].as_str() == Some(message_id) {
+            let mut r = ToolResult::ok("That message was already sent: it started this conversation's newest turn, and was not sent again. read_reply for the answer.");
+            r.structured = Some(json!({"message": r.text, "status": "started", "message_id": message_id}));
+            Some(r)
+        } else if crate::mid_turn::steered_before(&turn.events, message_id) {
             Some(Self::steered_reply(message_id))
         } else if crate::mid_turn::unconfirmed_before(&turn.events, message_id) {
             Some(Self::unconfirmed_reply(message_id))
@@ -1990,7 +1997,7 @@ impl<L: Locust> Tools<L> {
         };
         // A start that panics is one whose outcome is unknown: held, never sent again on its own.
         let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.started(teammate, &row.text, Some(conversation), &json!({}), Some(&turn))
+            self.started(teammate, &row.text, Some(conversation), &json!({"message_id": row.message_id}), Some(&turn))
         }));
         match started {
             Ok(result) if !result.is_error => {}
@@ -2065,6 +2072,9 @@ impl<L: Locust> Tools<L> {
             let Some(message) = text_arg(&args["message"], 8000) else {
                 return ToolResult::refused("Give a message of up to 8,000 characters. Nothing was sent.");
             };
+            if !args["message_id"].is_null() && text_arg(&args["message_id"], 200).is_none() {
+                return ToolResult::refused("message_id is short text of your own, up to 200 characters. Nothing was sent.");
+            }
             // A retry of a message the turn was handed before it ended -- an app that stopped waiting for the first
             // answer, say -- is answered from that turn's record, never started as a new turn (review 13 Dec 2026, E1;
             // Electron's locust-mcp-tools.ts, PR #208).
