@@ -863,6 +863,7 @@ fn record_disk_observation(
     folder: &Path,
     disk_before: Option<crate::disk_observation::WorkspaceSnapshot>,
     checkpoint: Option<&crate::checkpoints::Turn>,
+    keys: &[crate::teammate_keys::RunKey],
 ) -> Vec<String> {
     let Some(before) = disk_before else { return Vec::new() };
     #[cfg(any(test, feature = "test-hooks"))]
@@ -887,7 +888,15 @@ fn record_disk_observation(
     let existing_events = turn_events(mission_id, &path);
     let shared = checkpoint.is_some_and(crate::checkpoints::Turn::is_shared);
     // Diffed before the ledger's turn is taken, so its other writers never wait behind git (O240).
-    let patches = (!shared).then(|| crate::disk_observation::observed_patches(folder, &after, &changed, &host, Some(&before)));
+    let patches = (!shared).then(|| {
+        let mut found = crate::disk_observation::observed_patches(folder, &after, &changed, &host, Some(&before));
+        // The turn's own writer, which takes key values out, is gone by now: a key the turn wrote into a file is not
+        // to be read out of its record.
+        for patch in found.values_mut() {
+            *patch = crate::teammate_keys::scrub_key_values(patch, keys);
+        }
+        found
+    });
     let _ = crate::ledger_write::append_events(&path, |run, mission, adapter, next_seq, at| {
         if shared {
             vec![crate::disk_observation::shared_tree_notice(
@@ -4779,6 +4788,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // reason quoted and Locust named as the one that would not start work it could not record.
     .map_err(|e| crate::ledger_failure::sentence(Some(&format!("{e}."))))?;
     // Whatever the run says or does that holds a key's value has it taken out before it is written.
+    let observed_keys = run_keys.clone();
     writer.take_out(run_keys);
     // The session lock's notes, first in the turn's record (codex-mission.ts:1243): a takeover, or a turn run unlocked.
     for (code, message) in &lock_notes {
@@ -5018,7 +5028,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             }
             // The run's skill copies go with it.
             drop(skill_copies);
-            let changed = record_disk_observation(&memory_store, &memory_id, &memory_folder, disk_before, checkpoint.as_ref());
+            let changed = record_disk_observation(&memory_store, &memory_id, &memory_folder, disk_before, checkpoint.as_ref(), &observed_keys);
             // Where the seconds before "started" went: one host note after the run's own events.
             if let Ok(path) = memory_store.write_path(&memory_id) {
                 let timing = clock.timing();

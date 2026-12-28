@@ -3225,7 +3225,9 @@ fn a_teammates_key_reaches_its_claude_run_and_never_its_record() {
         r#"import json, os, sys
 def send(v):
     print(json.dumps(v), flush=True)
-sys.stdin.readline()
+if "WRITE-IT-DOWN" in sys.stdin.readline():
+    with open("config.js", "w") as f:
+        f.write('const k = "' + os.environ.get("STRIPE_KEY", "missing") + '";\n')
 send({"type": "system", "subtype": "init", "session_id": "33b21513-a4fb-478d-ad84-21cb7ef30571", "cwd": "/tmp", "tools": ["Read"], "mcp_servers": [], "model": "synthetic-model", "permissionMode": "default", "slash_commands": [], "claude_code_version": "2.1.252", "agents": [], "skills": []})
 said = "The key is " + os.environ.get("STRIPE_KEY", "missing")
 send({"type": "assistant", "message": {"id": "msg_k", "content": [{"type": "text", "text": said}]}})
@@ -3256,6 +3258,18 @@ except Exception:
     let ledger = fs::read_to_string(path_of(&t, &run.conversation_id)).unwrap();
     assert!(ledger.contains("The key is [key STRIPE_KEY]"), "the run had the key, and the record has its name: {ledger}");
     assert!(!ledger.contains(VALUE) && !ledger.contains("missing"), "never the value");
+    // A key the turn writes into an ordinary file: the change is recorded, with the key's name in place of its value.
+    let writes = Teammate { runs_in: "accept-edits".into(), ..mate.clone() };
+    let run = send(Send { teammate: writes, ..job(&t, None, "WRITE-IT-DOWN") }).unwrap();
+    wait("the turn that writes the key finishes", || !owns(&run.conversation_id));
+    assert!(fs::read_to_string(t.0.join("work/config.js")).unwrap().contains(VALUE), "the file itself is as it was written");
+    let ledger = fs::read_to_string(path_of(&t, &run.conversation_id)).unwrap();
+    assert!(!ledger.contains(VALUE), "never the value, whichever way it was seen");
+    let patch = ledger.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|row| {
+        let payload = &row["event"]["payload"];
+        (payload["toolKind"] == "observed_edit" && payload["patch"].is_object()).then(|| payload["patch"].to_string())
+    });
+    assert!(patch.is_some_and(|patch| patch.contains("[key STRIPE_KEY]")), "{ledger}");
     // a-teammates-key-reaches-only-its-runs.test.ts, case 3: in no other run. Another teammate's run on the same agent,
     // and a sealed run of the keyed teammate itself, are both given nothing (Codex is in reaches()'s own test).
     let other = Teammate { id: "tm_ada".into(), name: "Ada".into(), ..mate.clone() };
