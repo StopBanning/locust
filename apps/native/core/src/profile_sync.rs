@@ -219,7 +219,18 @@ pub fn new_ask_keys() -> AskKeys {
 
 /// The code both screens show for one ask's key: `XXXX-XXXX` in Crockford base32 (40 bits).
 pub fn match_of(public_key: &str) -> String {
-    let digest = Sha256::digest(format!("{VERSION}|match|{public_key}").as_bytes());
+    code_of(&Sha256::digest(format!("{VERSION}|match|{public_key}").as_bytes()))
+}
+
+/// The code both screens show for the KEY an approval hands over, cut from it and from the ask it answers. The first code
+/// tells the old computer which ask is its owner's; this one tells the new computer which approval is.
+pub fn granted_match_of(profile_key: &[u8], ask_public_key: &str) -> String {
+    let mut said = format!("{VERSION}|granted|{ask_public_key}|").into_bytes();
+    said.extend_from_slice(profile_key);
+    code_of(&Sha256::digest(&said))
+}
+
+fn code_of(digest: &[u8]) -> String {
     let mut bits: u64 = 0;
     for &byte in &digest[..5] {
         bits = (bits << 8) | u64::from(byte);

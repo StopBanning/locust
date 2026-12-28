@@ -2,7 +2,7 @@ use crate::profile_backup::read_backup;
 use crate::profile_sync::{
     CHUNK_BYTES, HttpSyncRemote, PROFILE_SYNC_FILE, PushOptions, SEAL_OVERHEAD, SYNC_QUIET_MS,
     SyncHttpFetch, SyncHttpReply, SyncPulled, SyncPushed, SyncRefused, SyncRemote, SyncSchedule,
-    chunk_id_of, chunks_of, file_id_of, manifest_id, new_profile_key, open_file,
+    chunk_id_of, chunks_of, file_id_of, granted_match_of, manifest_id, match_of, new_ask_keys, new_profile_key, open_file,
     profile_key_from_code, pull_profile, push_profile, recovery_code, seal_file, sync_keys,
 };
 use crate::relay_crypto::random_text;
@@ -662,6 +662,17 @@ fn fall_at_fixed_offsets_so_an_appended_file_changes_only_its_last_piece() {
     let after = chunks_of(CHUNK_BYTES * 2 + 900);
     assert_eq!(&after[0..2], &before[0..2]);
     assert_eq!(after[2], (CHUNK_BYTES * 2, CHUNK_BYTES * 2 + 900));
+}
+
+#[test]
+fn the_second_code_follows_the_key_handed_over_and_the_ask_it_answers() {
+    let (key, ask) = (new_profile_key(), new_ask_keys().public_key);
+    let code = granted_match_of(&key, &ask);
+    assert_eq!((code.len(), code.as_bytes()[4]), (9, b'-'), "{code}");
+    assert_eq!(granted_match_of(&key, &ask), code);
+    assert_ne!(granted_match_of(&new_profile_key(), &ask), code);
+    assert_ne!(granted_match_of(&key, &new_ask_keys().public_key), code);
+    assert_ne!(match_of(&ask), code);
 }
 
 #[test]

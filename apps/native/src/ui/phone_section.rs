@@ -6801,9 +6801,22 @@ mod tests {
         assert!(!pending.exists() && rt.state.settings_panel.account.status.asking.is_some());
         std::fs::remove_file(&saved).unwrap();
         restore_idle(&mut rt,15.0);
-        assert!(pending.is_file(),"the actual grant check staged the restore without another press");
-        assert!(!remote.writes.lock().unwrap().contains_key(&ask_id()));
+        // Anything signed in to the account can leave an approval, so
+        // one that has come waits for the person to compare its code.
+        assert!(!pending.exists() && remote.writes.lock().unwrap().contains_key(&ask_id()));
+        let second=locust_core::profile_sync::granted_match_of(&key,asked["key"].as_str().unwrap());
+        assert_eq!(rt.state.settings_panel.account.status.asking.as_ref().unwrap().approvals,[second.clone()]);
         rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Settings));
+        rt.frame(0.016);
+        let bring=format!("account-bring-approved-{second}");
+        crate::your_account_section::test_arm_time(&mut rt.state,0);
+        press_key(&mut rt,&bring);
+        assert!(!pending.exists());
+        crate::your_account_section::test_arm_time(&mut rt.state,500);
+        press_key(&mut rt,&bring);
+        restore_idle(&mut rt,15.0);
+        assert!(pending.is_file(),"the confirmed approval staged the restore");
+        assert!(!remote.writes.lock().unwrap().contains_key(&ask_id()));
         rt.frame(0.016);
         assert!(all_text(&rt.elements()).contains("Other computer is ready. Restarting"));
         restore_tick(&mut rt,15.599);

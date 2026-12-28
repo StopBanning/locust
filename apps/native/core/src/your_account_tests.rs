@@ -738,18 +738,27 @@ fn the_mac_asks_both_screens_show_one_code_the_pc_approves_and_the_mac_brings_th
     assert_eq!(approved.good, Some(true));
     assert_eq!(
         approved.message.as_deref(),
-        Some("Approved. Colin's Mac brings your Locust in and restarts.")
+        Some("Approved. Colin's Mac now asks you to compare one more code there.")
     );
     assert!(approved.asks.is_empty());
+    // The code to look for stays on the PC while the Mac waits, whatever it syncs or says meanwhile.
+    pc.account.sync_now();
+    let approved = pc.account.status().approved;
+    assert_eq!(approved.len(), 1);
+    assert_eq!(approved[0].name, "Colin's Mac");
+    assert!(is_match_code(&approved[0].code), "bad code: {}", approved[0].code);
 
-    mac.account.check_ask();
-    assert_eq!(restores.lock().unwrap().len(), 1);
-    let status = mac.account.status();
-    assert_eq!(status.asking, None);
+    // An approval alone brings nothing here. The person says it is theirs.
+    let waiting = mac.account.check_ask();
+    assert!(restores.lock().unwrap().is_empty());
+    assert_eq!(waiting.asking.unwrap().approvals, [approved[0].code.clone()]);
     assert_eq!(
-        status.message.as_deref(),
-        Some("Your Locust from Colin's PC is ready. Restarting to bring it in\u{2026}")
+        mac.account.bring_approved(&approved[0].code),
+        BringHereResult::Ok { computer: "Colin's PC".into() }
     );
+    assert_eq!(restores.lock().unwrap().len(), 1);
+    assert_eq!(mac.account.status().asking, None);
+    assert!(pc.account.status().approved.is_empty());
     assert!(apply_pending_restore(&mac_profile.0, "0.845.0", Local::now()).unwrap().ok);
     assert!(fs::read_to_string(mac_profile.0.join("teammates.json")).unwrap().contains("Wren"));
     // The Mac now holds the same key: Keep a copy shows no new code.
@@ -768,7 +777,8 @@ fn the_ask_leaves_no_trace_the_mac_takes_it_down_and_the_pc_then_removes_its_gra
     let ask_room = on_pc.asks[0].room.clone();
     pc.account
         .approve(&ask_room, &asked.asking.as_ref().unwrap().match_code);
-    mac.account.check_ask();
+    let approvals = mac.account.check_ask().asking.unwrap().approvals;
+    assert!(matches!(mac.account.bring_approved(&approvals[0]), BringHereResult::Ok { .. }));
     assert!(!relay.ids_at(&ask_room).contains(&ask_id()));
     let _ = pc.account.status();
     let gid = grant_id_of(&ask_room);
@@ -821,6 +831,111 @@ fn a_key_swapped_at_the_relay_after_the_pc_showed_the_code_is_refused_the_pc_rea
     assert_eq!(refused.good, Some(false));
     let gid = grant_id_of(&ask_room);
     assert!(!relay.held_keys().iter().any(|k| k.ends_with(&gid)));
+    pc.account.stop();
+    mac.account.stop();
+}
+
+// Anything signed in to the same GitHub account can read an ask and answer it, with a key and a copy of its own. The
+// new computer must not take whichever came first: that copy's teammates, routines and skills would run there.
+#[test]
+fn a_new_computer_brings_in_only_the_approval_the_person_says_is_theirs() {
+    let (relay, _pc_p, pc, mac_profile, mac, restores) = pc_and_mac("stranger", None);
+    mac.advance_ms(60_000);
+    let asked = mac.account.ask().asking.unwrap();
+    assert!(asked.approvals.is_empty());
+
+    let stranger_profile = a_profile("stranger-comp");
+    fs::write(stranger_profile.0.join("teammates.json"), "{\"teammates\":[{\"name\":\"Mallory\"}]}\n").unwrap();
+    let stranger = an_account(
+        &stranger_profile.0,
+        Some(link_as(7, "colin")),
+        Some(Arc::clone(&relay)),
+        true,
+        "Colin's PC",
+        None,
+        None,
+    );
+    stranger.account.turn_on();
+    let seen = stranger.account.status().asks;
+    assert_eq!(stranger.account.approve(&seen[0].room, &asked.match_code).good, Some(true));
+
+    mac.account.check_ask();
+    assert!(restores.lock().unwrap().is_empty(), "nothing is brought in unasked");
+    assert!(!mac_profile.0.join(ACCOUNT_SYNC_FILE).exists(), "nor is its key kept");
+
+    // The real approval still arrives beside it, and the PC's code tells them apart.
+    let on_pc = pc.account.status();
+    assert_eq!(pc.account.approve(&on_pc.asks[0].room, &asked.match_code).good, Some(true));
+    let ours = pc.account.status().approved[0].code.clone();
+    let approvals = mac.account.check_ask().asking.unwrap().approvals;
+    assert_eq!(approvals.len(), 2);
+    assert!(approvals.contains(&ours));
+    assert_eq!(
+        mac.account.bring_approved("AAAA-AAAA"),
+        BringHereResult::Err { reason: "That approval is not waiting any more. Ask again.".into() }
+    );
+    assert!(restores.lock().unwrap().is_empty());
+
+    // The key the PC gave opens the PC's copy, though the stranger's is the newer one.
+    stranger.account.sync_now();
+    assert_eq!(mac.account.bring_approved(&ours), BringHereResult::Ok { computer: "Colin's PC".into() });
+    let folder = restores.lock().unwrap()[0].clone();
+    let brought = fs::read_to_string(folder.join("profile/teammates.json")).unwrap();
+    assert!(brought.contains("Wren") && !brought.contains("Mallory"), "{brought}");
+    // Used once, the opened copy does not stay in the profile.
+    assert!(apply_pending_restore(&mac_profile.0, "0.845.0", Local::now()).unwrap().ok);
+    assert!(!folder.exists());
+    for one in [&pc, &mac, &stranger] {
+        one.account.stop();
+    }
+}
+
+#[test]
+fn an_approval_that_came_in_time_waits_for_the_person_past_the_ten_minutes() {
+    let (_relay, _pc_p, pc, _mac_p, mac, _restores) = pc_and_mac("late-press", None);
+    let asked = mac.account.ask().asking.unwrap();
+    let on_pc = pc.account.status();
+    pc.account.approve(&on_pc.asks[0].room, &asked.match_code);
+    mac.account.check_ask();
+    mac.advance_ms(11 * 60_000);
+    let status = mac.account.check_ask();
+    assert_eq!(status.message, None);
+    assert_eq!(status.asking.unwrap().approvals.len(), 1);
+    pc.account.stop();
+    mac.account.stop();
+}
+
+#[test]
+fn a_computer_that_asks_again_after_an_approval_is_shown_again() {
+    let (_relay, _pc_p, pc, _mac_p, mac, _restores) = pc_and_mac("ask-again", None);
+    let first = mac.account.ask().asking.unwrap();
+    let on_pc = pc.account.status();
+    pc.account.approve(&on_pc.asks[0].room, &first.match_code);
+    assert!(pc.account.status().asks.is_empty());
+    let second = mac.account.ask().asking.unwrap();
+    let on_pc = pc.account.status();
+    assert_eq!(on_pc.asks.len(), 1);
+    assert_eq!(on_pc.asks[0].match_code, second.match_code);
+    pc.account.approve(&on_pc.asks[0].room, &second.match_code);
+    assert_eq!(mac.account.check_ask().asking.unwrap().approvals.len(), 1);
+    pc.account.stop();
+    mac.account.stop();
+}
+
+#[test]
+fn a_copy_that_could_not_be_brought_in_is_not_left_opened_here() {
+    let relay = FakeRelay::new(7, false);
+    let pc_profile = a_profile("left-pc");
+    let pc = an_account(&pc_profile.0, Some(link_as(7, "colin")), Some(Arc::clone(&relay)), true, "Colin's PC", None, None);
+    let code = pc.account.turn_on().code.unwrap();
+    let mac_profile = TempDir::new("left-mac");
+    let refuse: Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync> = Arc::new(|folder: &Path| {
+        assert!(folder.join("profile/teammates.json").is_file());
+        Err("A run is going.".into())
+    });
+    let mac = an_account(&mac_profile.0, Some(link_as(7, "colin")), Some(relay), true, "Colin's Mac", Some(refuse), None);
+    assert_eq!(mac.account.bring_here(&code), BringHereResult::Err { reason: "A run is going.".into() });
+    assert_eq!(fs::read_dir(mac_profile.0.join("account-copies")).unwrap().count(), 0);
     pc.account.stop();
     mac.account.stop();
 }

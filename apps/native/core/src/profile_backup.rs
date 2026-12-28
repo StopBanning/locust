@@ -804,9 +804,15 @@ pub fn apply_pending_restore(
     app_version: &str,
     now: DateTime<Local>,
 ) -> Option<RestoreOutcome> {
-    apply_pending_restore_with_copy(profile, app_version, now, |from, to| {
+    let outcome = apply_pending_restore_with_copy(profile, app_version, now, |from, to| {
         fs::copy(from, to).map(|_| ())
-    })
+    });
+    if outcome.is_some() {
+        // Copies brought from another computer are opened only for a restore, and none is waiting now. Each is a whole
+        // profile, and not a backup the person made.
+        let _ = fs::remove_dir_all(profile.join(crate::your_account::ACCOUNT_COPIES_FOLDER));
+    }
+    outcome
 }
 
 pub fn apply_pending_restore_with_copy<F>(
