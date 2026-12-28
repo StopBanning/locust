@@ -118,14 +118,14 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
 
 /// Read at most one extra qualifying entry to distinguish a complete
 /// snapshot from a truncated one. An unreadable entry or folder is unknown.
-fn complete_names(path: &Path) -> Option<BTreeSet<String>> {
-    let mut names = BTreeSet::new();
+fn complete_names(path: &Path) -> Option<Vec<String>> {
+    let mut names = Vec::new();
     for entry in std::fs::read_dir(path).ok()? {
         let entry = entry.ok()?;
         if !entry.file_type().ok()?.is_file() { continue; }
         let Ok(name) = entry.file_name().into_string() else { continue };
         if passing(&name) { continue; }
-        names.insert(name);
+        names.push(name);
         if names.len() > MAX_ENTRIES { return None; }
     }
     Some(names)
@@ -164,9 +164,10 @@ impl FileArrivals {
             }
             // Unprocessed pending and held names still belong to that arrival,
             // even if they momentarily vanish; never start a second one for it.
+            let present: BTreeSet<&str> = names.iter().map(String::as_str).collect();
             let pending = &watched.pending;
             let held = &watched.held;
-            watched.seen.retain(|name| names.contains(name) || pending.contains(name) || held.contains(name));
+            watched.seen.retain(|name| present.contains(name.as_str()) || pending.contains(name) || held.contains(name));
             for name in &names {
                 if watched.seen.contains(name) {
                     continue;
@@ -184,14 +185,16 @@ impl FileArrivals {
                         continue;
                     }
                 }
-                watched.settling.remove(name);
-                watched.seen.insert(name.clone());
                 if watched.held.len() + watched.pending.len() < MAX_PENDING {
+                    watched.settling.remove(name);
+                    watched.seen.insert(name.clone());
                     watched.held.push(name.clone());
                 }
+                // The other settled files keep their settling receipt. They
+                // are not seen/consumed until a later bounded batch fits.
             }
             // A name that went away while settling is let go.
-            watched.settling.retain(|name, _| names.contains(name));
+            watched.settling.retain(|name, _| present.contains(name.as_str()));
             // Runs quiet long enough for every turn to have said what it wrote: what is held came from someone else.
             if quiet && !watched.held.is_empty() {
                 for name in std::mem::take(&mut watched.held) {
@@ -381,6 +384,34 @@ mod tests {
         arrivals.poll(&w, T0 + 2, false);
         arrivals.poll(&w, T0 + SETTLE_MS + 3, false);
         assert!(arrivals.ready("rt_1", T0 + SETTLE_MS + 3).is_empty());
+    }
+
+    #[test]
+    fn f1308_every_settled_file_waits_for_its_batch_instead_of_being_forgotten() {
+        let p = project();
+        let root = &p.0;
+        let mut arrivals = FileArrivals::new();
+        let w = watching(root);
+        arrivals.poll(&w, T0, false);
+        let expected: BTreeSet<String> = (0..50).map(|n| format!("file-{n:02}.csv")).collect();
+        for name in &expected {
+            fs::write(root.join("inbox").join(name), "fixture").unwrap();
+        }
+        arrivals.poll(&w, T0 + 1, false);
+        let t = T0 + SETTLE_MS + 2;
+        arrivals.poll(&w, t, false);
+        let mut sent = BTreeSet::new();
+        for (round, expected_count) in [20, 20, 10].into_iter().enumerate() {
+            let now = t + round as i64;
+            arrivals.poll(&w, now, false);
+            let ready = arrivals.ready("rt_1", now);
+            assert_eq!(ready.len(), expected_count, "only one bounded batch at a time");
+            for name in &ready { assert!(sent.insert(name.clone()), "a file was offered twice"); }
+            arrivals.fired("rt_1", &ready, now);
+        }
+        assert_eq!(sent, expected);
+        arrivals.poll(&w, t + SETTLE_MS + 3, false);
+        assert!(arrivals.ready("rt_1", t + SETTLE_MS + 3).is_empty());
     }
 
     #[test]
