@@ -300,7 +300,8 @@ fn a_send_is_claimed_before_its_first_read_so_a_second_one_waits() {
     let first = send_from_another_thread(&tools, "first");
     wait_for("the first read", || tools.locust.reads.load(Ordering::SeqCst) == 1);
     let second = tools.call("send_message", &json!({"conversation_id": "mission_1", "message": "second"}));
-    assert_eq!(second.text, STARTING);
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(second.is_error);
     release.send(()).unwrap();
     assert!(!first.join().unwrap().is_error);
     assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
@@ -319,7 +320,8 @@ fn a_conversation_stays_claimed_until_its_next_turn_has_started() {
     release.send(()).unwrap();
     let first = first.join().unwrap();
     assert_eq!((reply(&first)["conversation_id"].as_str(), reply(&first)["mode"].as_str()), (Some("mission_1"), Some("ask")));
-    assert_eq!(second.text, STARTING);
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(second.is_error);
     assert_eq!(poll.text, STARTING);
     assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
     // That turn ends; the next send starts the one after it.
@@ -342,7 +344,8 @@ fn a_conversation_stays_claimed_while_its_next_turns_mode_is_looked_up() {
     release.send(()).unwrap();
     let first = first.join().unwrap();
     assert_eq!((reply(&first)["conversation_id"].as_str(), reply(&first)["mode"].as_str()), (Some("mission_1"), Some("auto")));
-    assert_eq!(second.text, STARTING);
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(second.is_error);
     assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
 }
 
@@ -359,7 +362,8 @@ fn a_claim_is_let_go_when_the_next_turn_cannot_start() {
     release.send(()).unwrap();
     let first = first.join().unwrap();
     assert_eq!((first.is_error, first.text.as_str()), (true, "start unavailable"));
-    assert_eq!(second.text, STARTING);
+    assert_eq!(second.text, "That conversation is still starting, so this message was not sent. Send it again in a moment.");
+    assert!(second.is_error);
     assert_eq!(tools.locust.starts.load(Ordering::SeqCst), 1);
     let after = tools.call("send_message", &json!({"conversation_id": "mission_1", "message": "after failure"}));
     assert_eq!((reply(&after)["conversation_id"].as_str(), reply(&after)["mode"].as_str()), (Some("mission_1"), Some("ask")));
