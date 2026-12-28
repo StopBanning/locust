@@ -940,7 +940,8 @@ pub(super) enum InlinePiece {
     Math {
         alt: String,
         src: String,
-        baseline: f32,
+        /// None for a displayed formula standing in the paragraph: it has no line of words to sit on.
+        baseline: Option<f32>,
     },
 }
 
@@ -992,32 +993,30 @@ fn parse_inline_math_pieces(
     let mut pieces = Vec::new();
     let mut pos = 0usize;
     let mut has_math = false;
-    while let Some(rel_open) = para[pos..].find("![") {
-        let open = pos + rel_open;
-        let Some(rel_mid) = para[open + 2..].find(&marker) else {
+    while let Some(rel_mid) = para[pos..].find(&marker) {
+        let mid = pos + rel_mid;
+        let src_start = mid + 2;
+        // The formula's own `![` is the last one before it. An earlier one is the person's words, as in `vec![0; n]`.
+        let Some(rel_open) = para[pos..mid].rfind("![") else {
             break;
         };
-        let mid = open + 2 + rel_mid;
-        let src_start = mid + 2;
         let Some(rel_close) = para[src_start..].find(')') else {
             break;
         };
+        let open = pos + rel_open;
         let close = src_start + rel_close;
         let src = &para[src_start..close];
-        if let Some(&baseline) = inline_math.get(src) {
-            if open > pos {
-                pieces.push(InlinePiece::Text(para[pos..open].replace('\n', " ")));
-            }
-            pieces.push(InlinePiece::Math {
-                alt: para[open + 2..mid].to_owned(),
-                src: src.to_owned(),
-                baseline,
-            });
-            has_math = true;
-            pos = close + 1;
-        } else {
-            pos = close + 1;
+        if open > pos {
+            pieces.push(InlinePiece::Text(para[pos..open].replace('\n', " ")));
         }
+        let baseline = inline_math.get(src).copied();
+        has_math |= baseline.is_some();
+        pieces.push(InlinePiece::Math {
+            alt: para[open + 2..mid].to_owned(),
+            src: src.to_owned(),
+            baseline,
+        });
+        pos = close + 1;
     }
     if !has_math {
         return None;
@@ -1602,9 +1601,10 @@ fn render_inline_math_para(
                         let (w, h) = math_image_size(px, super::thread_view::THREAD_MAX / math_scale)?;
                         let (w,h) = (w * math_scale, h * math_scale);
                         let scale_y = h / (px[1] as f32 / 2.0);
-                        let base = *baseline * scale_y;
-                        let d: f32 =
-                            (2.0_f32 * ((text_base - lh * 0.5) - (base - h * 0.5))).clamp(-12.0, 12.0);
+                        let d: f32 = baseline.map_or(0.0, |baseline| {
+                            let base = baseline * scale_y;
+                            (2.0_f32 * ((text_base - lh * 0.5) - (base - h * 0.5))).clamp(-12.0, 12.0)
+                        });
                         let raw_img = el()
                             .role("image")
                             .label(if alt.is_empty() { "Math" } else { alt.as_str() })

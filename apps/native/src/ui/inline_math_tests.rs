@@ -101,6 +101,25 @@ fn inline_math_stays_on_one_line_with_its_sentence_in_math_scene() {
     );
 }
 
+/// `![` in the words before a formula is not the start of that formula: the words between are drawn.
+#[test]
+fn words_with_an_exclamation_mark_and_a_bracket_before_a_formula_are_kept() {
+    let src = format!("{}inline", crate::math_tex::MATH_SRC_PREFIX);
+    let shown = format!("{}display", crate::math_tex::MATH_SRC_PREFIX);
+    let inline = std::collections::HashMap::from([(src.clone(), 9.0f32)]);
+    let formula = InlinePiece::Math { alt: "O(n)".into(), src: src.clone(), baseline: Some(9.0) };
+    let body = format!("Building `vec![0; n]` takes ![O(n)]({src}) time.");
+    assert_eq!(split_inline_math_segments(&body, &inline), vec![ReplySegment::InlineMathPara { pieces: vec![
+        InlinePiece::Text("Building `vec![0; n]` takes ".into()), formula.clone(), InlinePiece::Text(" time.".into()),
+    ] }]);
+    // Nor are the words before a displayed formula in the same paragraph dropped, nor the formula.
+    let body = format!("So ![x]({shown}) is ![O(n)]({src})");
+    assert_eq!(split_inline_math_segments(&body, &inline), vec![ReplySegment::InlineMathPara { pieces: vec![
+        InlinePiece::Text("So ".into()), InlinePiece::Math { alt: "x".into(), src: shown, baseline: None },
+        InlinePiece::Text(" is ".into()), formula,
+    ] }]);
+}
+
 #[test]
 fn wrapped_sentence_keeps_inline_formula_with_its_neighbouring_word() {
     // case: draws $...$ inside a sentence as inline math
