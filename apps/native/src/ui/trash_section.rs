@@ -30,19 +30,11 @@ fn privacy_open(s: &State) -> bool {
 }
 
 #[derive(Clone)]
-struct HeldStamp {
-    id: String,
-    deleted_at: String,
-}
+struct HeldStamp(TrashedMission);
 
 impl HeldStamp {
-    fn new(entry: &TrashedMission) -> Self {
-        Self { id: entry.mission_id.clone(), deleted_at: entry.deleted_at.clone() }
-    }
-
-    fn matches(&self, entry: &TrashedMission) -> bool {
-        self.id == entry.mission_id && self.deleted_at == entry.deleted_at
-    }
+    fn new(entry: &TrashedMission) -> Self { Self(entry.clone()) }
+    fn matches(&self, entry: &TrashedMission) -> bool { &self.0 == entry }
 }
 
 fn current_trash(s: &State) -> Option<&[TrashedMission]> {
@@ -60,7 +52,7 @@ fn restore_one(s: &mut State, shown: &HeldStamp, drawn_root: Option<&std::path::
     {
         return;
     }
-    let mission_id = &shown.id;
+    let mission_id = &shown.0.mission_id;
     s.settings_panel.privacy.trash.message = None;
     let Some(store) = s.data.clone() else {
         s.settings_panel.privacy.trash.message = Some(trash::ERR_RESTORE.into());
@@ -112,7 +104,8 @@ fn empty_all(s: &mut State, clicks: u32, reviewed: &[HeldStamp], drawn_root: Opt
         s.settings_panel.privacy.trash.message = Some(trash::ERR_EMPTY.into());
         return;
     };
-    match trash::empty_trash(&store) {
+    let reviewed: Vec<_> = reviewed.iter().map(|seen| seen.0.clone()).collect();
+    match trash::empty_reviewed(&store, &reviewed) {
         Ok(gone) => {
             s.settings_panel.privacy.trash.message = Some(format!("Deleted {gone} for good."));
             crate::backup_section::reload(s);

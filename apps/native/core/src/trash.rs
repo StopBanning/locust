@@ -25,6 +25,35 @@ pub struct TrashedMission {
     pub bytes: u64,
     pub prompt: Option<String>,
     pub created_at: Option<String>,
+    /// Non-display identity of the reviewed file. None is not permission to delete.
+    pub receipt: Option<TrashReceipt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashReceipt {
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: (crate::store_windows_rules::Identity, i64),
+}
+
+fn receipt_of(file: &File) -> Option<TrashReceipt> {
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() { return None; }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(TrashReceipt { modified: meta.modified().ok()?,
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()) })
+    }
+    #[cfg(windows)]
+    {
+        Some(TrashReceipt { modified: meta.modified().ok()?,
+            identity: crate::store_windows::file_cache_identity(file).ok()? })
+    }
+    #[cfg(not(any(unix, windows)))]
+    { None }
 }
 
 /// Matches Electron `SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/`.
@@ -50,10 +79,7 @@ fn trash_path(ledger_dir: &Path, mission_id: &str) -> Result<PathBuf, String> {
     Ok(ledger_dir.join(TRASH_DIR).join(format!("{mission_id}.jsonl")))
 }
 
-fn header_of(path: &Path) -> (Option<String>, Option<String>) {
-    let Ok(mut file) = File::open(path) else {
-        return (None, None);
-    };
+fn header_of(mut file: &File) -> (Option<String>, Option<String>) {
     let mut buf = [0u8; 16_384];
     let Ok(n) = file.read(&mut buf) else {
         return (None, None);
@@ -141,23 +167,32 @@ pub fn list_trashed_missions(ledger_dir: &Path) -> Result<Vec<TrashedMission>, S
         let Some(mission_id) = name_str.strip_suffix(".jsonl") else {
             continue;
         };
-        let path = entry.path();
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        let deleted_at = DateTime::<Utc>::from(mtime).to_rfc3339_opts(SecondsFormat::Millis, true);
-        let (prompt, created_at) = header_of(&path);
-        found.push(TrashedMission {
-            mission_id: mission_id.to_owned(),
-            deleted_at,
-            bytes: meta.len(),
-            prompt,
-            created_at,
-        });
+        if let Some(receipt) = read_trashed_entry(&entry.path(), mission_id) {
+            found.push(receipt);
+        }
     }
     found.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
     Ok(found)
+}
+
+// The same disk reading is used by the list and by the final deletion.
+// An unreadable or no-longer-regular entry supplies no confirmation.
+fn read_trashed_entry(path: &Path, mission_id: &str) -> Option<TrashedMission> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() { return None; }
+    let mtime = meta.modified().ok()?;
+    let deleted_at = DateTime::<Utc>::from(mtime).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let opened = File::open(path).ok();
+    let receipt = opened.as_ref().and_then(receipt_of);
+    let (prompt, created_at) = opened.as_ref().map(header_of).unwrap_or_default();
+    Some(TrashedMission {
+        mission_id: mission_id.to_owned(),
+        deleted_at,
+        bytes: meta.len(),
+        prompt,
+        created_at,
+        receipt,
+    })
 }
 
 /// Put a trashed mission back into `mission-ledger/`.
@@ -191,29 +226,47 @@ pub fn restore_mission_or_err(ledger_dir: &Path, mission_id: &str) -> Result<(),
 /// Delete all trashed `.jsonl` files in `ledger_dir` without touching `teammates.json` / `references.json`.
 pub fn empty_trash_dir(ledger_dir: &Path) -> Result<(usize, Vec<String>), String> {
     let held = list_trashed_missions(ledger_dir).map_err(|_| ERR_EMPTY.to_string())?;
-    let mut gone = 0usize;
+    empty_reviewed_dir(ledger_dir, &held)
+}
+
+// The confirmation carries exactly the rows the person was shown. A
+// second window can move another conversation into Trash while that
+// confirmation is open; it is not part of this decision.
+fn empty_reviewed_dir(ledger_dir: &Path, held: &[TrashedMission]) -> Result<(usize, Vec<String>), String> {
     let mut ids = Vec::with_capacity(held.len());
     for entry in held {
         if let Ok(path) = trash_path(ledger_dir, &entry.mission_id)
             && let Ok(live) = mission_path(ledger_dir, &entry.mission_id)
-            && crate::ledger_write::ledger_turn(&live, || fs::remove_file(path)).is_ok()
+            && crate::ledger_write::ledger_turn(&live, || -> io::Result<bool> {
+                // Delete and restore use this same turn gate. Recheck the
+                // exact reviewed receipt here, rather than trusting the list.
+                if entry.receipt.is_none() || read_trashed_entry(&path, &entry.mission_id).as_ref() != Some(entry) {
+                    return Ok(false);
+                }
+                fs::remove_file(path)?;
+                Ok(true)
+            }).unwrap_or(false)
         {
-            // A sharing refusal still has a restorable record. Only the
-            // actual deleted IDs may lose their owners, references, names
-            // or the comparison whose answers they carry.
-            ids.push(entry.mission_id);
-            gone += 1;
+            // Only actual deleted IDs may lose owners or linked records.
+            ids.push(entry.mission_id.clone());
         }
     }
-    Ok((gone, ids))
+    Ok((ids.len(), ids))
 }
 
 /// Empty the native Trash for good, then drop owners from `teammates.json`, forget references,
 /// and remove any comparisons whose every answer is gone along with their copies (`comparesGoneWith`).
 pub fn empty_trash(store: &Store) -> Result<usize, String> {
     let ledger_dir = store.ledger_dir().map_err(|_| ERR_EMPTY.to_string())?;
+    let reviewed = list_trashed_missions(&ledger_dir).map_err(|_| ERR_EMPTY.to_string())?;
+    empty_reviewed(store, &reviewed)
+}
+
+/// Empty only the reviewed records, and leave any new or replaced row alone.
+pub fn empty_reviewed(store: &Store, reviewed: &[TrashedMission]) -> Result<usize, String> {
+    let ledger_dir = store.ledger_dir().map_err(|_| ERR_EMPTY.to_string())?;
     let sessions = crate::session_import::sessions_in_trash(store);
-    let (gone, ids) = empty_trash_dir(&ledger_dir)?;
+    let (gone, ids) = empty_reviewed_dir(&ledger_dir, reviewed)?;
     if ids.is_empty() { return Ok(0); }
     let _ = crate::session_import::forget_deleted_for_good(store, &sessions);
     let _ = crate::references::forget(store, &ids);
