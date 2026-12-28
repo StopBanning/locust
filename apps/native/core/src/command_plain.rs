@@ -550,7 +550,8 @@ fn step_of(words: &[String]) -> Option<Step> {
             }
         }
         "python" | "python3" | "py" => python(args),
-        "node" | "deno" => script(args),
+        "node" => script(args),
+        "deno" => deno(args),
         "pytest" => Some(Step::new(format!(
             "Runs this project{AP}s Python tests.",
             AP = '\u{2019}'
@@ -785,17 +786,49 @@ fn version_of(verb: &str, args: &[String]) -> Option<Step> {
 
 // --- git ---------------------------------------------------------------------
 
+/// What stands before git's own word: another folder is named, and a setting or another repository is never called
+/// only looking, since each can run a program (`-c core.fsmonitor=…`) or act somewhere else.
 fn git(all: &[String]) -> Option<Step> {
     let mut at = 0;
+    let mut elsewhere: Option<String> = None;
+    let mut changed = false;
     while at < all.len() && all[at].starts_with('-') {
-        at += if all[at] == "-C" || all[at] == "-c" {
-            2
-        } else {
-            1
-        };
+        match all[at].as_str() {
+            "-C" => {
+                let next = all.get(at + 1)?;
+                elsewhere = Some(match elsewhere {
+                    // Each one is taken from the one before it.
+                    Some(folder) => std::path::Path::new(&folder).join(next).to_string_lossy().into_owned(),
+                    None => next.clone(),
+                });
+                at += 2;
+            }
+            "-c" => {
+                changed = true;
+                at += 2;
+            }
+            "--no-pager" | "-P" | "--no-optional-locks" => at += 1,
+            _ => {
+                changed = true;
+                at += 1;
+            }
+        }
     }
-    let sub = all.get(at)?.as_str();
-    let args = &all[at + 1..];
+    let mut step = git_here(all.get(at..)?)?;
+    if changed && step.looks {
+        return None;
+    }
+    if let Some(folder) = elsewhere
+        && !step.said.is_empty()
+    {
+        step.said = format!("In {folder}: {}", lower_first(&step.said));
+    }
+    Some(step)
+}
+
+fn git_here(all: &[String]) -> Option<Step> {
+    let sub = all.first()?.as_str();
+    let args = &all[1..];
     let plain = plain_of(
         args,
         "git",
@@ -824,6 +857,16 @@ fn git(all: &[String]) -> Option<Step> {
             })
         })
     };
+    // Writes a file, or runs the program a setting or the option names. Git takes a long option cut short too.
+    if matches!(sub, "diff" | "log" | "shortlog" | "reflog" | "show" | "grep")
+        && args.iter().take_while(|a| a.as_str() != "--").any(|a| {
+            a.starts_with("--out")
+                || a.starts_with("--ext")
+                || (sub == "grep" && (a.starts_with("-O") || a.starts_with("--open")))
+        })
+    {
+        return None;
+    }
     match sub {
         "status" => Some(Step::looking("Shows which files have changed.")),
         "diff" => {
@@ -1644,13 +1687,21 @@ fn pip(args: &[String]) -> Option<Step> {
     }
 }
 
+/// Only what stands before the script's name is Python's own; the rest is the script's.
 fn python(args: &[String]) -> Option<Step> {
-    if args.iter().any(|a| a == "-c") {
-        return None;
+    let mut at = 0;
+    while args.get(at).is_some_and(|a| a.starts_with('-') && a != "-m") {
+        let own = args[at].as_str();
+        match own {
+            "-W" | "-X" => at += 2,
+            // Code on the line or from a pipe, a module joined to its letter, or an option this does not know.
+            _ if own == "-" || own.starts_with("--") || own.contains(['c', 'm']) => return None,
+            _ => at += 1,
+        }
     }
-    if let Some(module) = value_of(args, &["-m"]) {
-        let m_at = args.iter().position(|a| a == "-m").unwrap();
-        let after = &args[m_at + 2..];
+    if args.get(at)? == "-m" {
+        let module = args.get(at + 1)?;
+        let after = &args[at + 2..];
         if module == "pip" {
             return pip(after);
         }
@@ -1669,24 +1720,46 @@ fn python(args: &[String]) -> Option<Step> {
         }
         return Some(Step::new(format!("Runs the Python module {module}.")));
     }
-    script(args)
+    Some(Step::new(format!("Runs the script {}.", args[at])))
 }
 
-fn script(args: &[String]) -> Option<Step> {
-    if args
-        .iter()
-        .any(|arg| arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print")
-    {
+fn deno(args: &[String]) -> Option<Step> {
+    if args.first()? != "run" {
         return None;
     }
-    let file = args.iter().find(|arg| !arg.starts_with('-'))?;
-    if args.iter().any(|a| a == "--check" || a == "-c") {
+    let file = args[1..].iter().find(|arg| !arg.starts_with('-'))?;
+    Some(Step::new(format!("Runs the script {file}.")))
+}
+
+/// Only what stands before the script's name is Node's own; the rest is the script's.
+fn script(args: &[String]) -> Option<Step> {
+    let mut at = 0;
+    while args.get(at).is_some_and(|a| a.starts_with('-')) {
+        let own = args[at].as_str();
+        match own {
+            "-r" | "--require" | "--import" | "--loader" | "--experimental-loader" | "-C" | "--conditions" => at += 2,
+            // Code on the line, or from a pipe.
+            _ if own == "-"
+                || own.starts_with("-e")
+                || own.starts_with("-p")
+                || own.starts_with("--eval")
+                || own.starts_with("--print") =>
+            {
+                return None;
+            }
+            _ => at += 1,
+        }
+    }
+    let file = args.get(at)?;
+    let own = &args[..at];
+    // Alone: a file asked for beside it (`-r`) is run first.
+    if own.len() == 1 && (own[0] == "--check" || own[0] == "-c") {
         return Some(Step::looking(format!(
             "Checks {file} for mistakes in how it is written, without running it."
         )));
     }
-    if args.iter().any(|a| a == "--test") {
-        let files: Vec<String> = args
+    if own.iter().any(|a| a == "--test") {
+        let files: Vec<String> = args[at..]
             .iter()
             .filter(|arg| !arg.starts_with('-'))
             .cloned()
@@ -1704,6 +1777,9 @@ fn cargo(args: &[String]) -> Option<Step> {
         ))),
         Some("build") => Some(Step::new("Builds this Rust project.")),
         Some("run") => Some(Step::new("Builds this Rust project and runs it.")),
+        Some("check" | "clippy") if args.iter().any(|a| a == "--fix") => Some(Step::new(
+            "Checks this Rust project for mistakes and changes its files to put right what it can.",
+        )),
         Some("check" | "clippy") => Some(Step::looking("Checks this Rust project for mistakes.")),
         _ => None,
     }

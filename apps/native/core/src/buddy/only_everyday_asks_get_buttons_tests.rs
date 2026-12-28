@@ -47,6 +47,8 @@ fn risky_or_unknown_asks_get_only_open() {
         // A risky subcommand behind an option and its value (/buggin F15, 14 Dec).
         "git -c x=y push origin main", "git -C . push", "git --git-dir .git push", "npm --prefix web install left-pad",
         "cargo +nightly install ripgrep", "yarn --cwd web add left-pad", "pnpm -C web publish",
+        // Reads like looking, and changes files or runs a program a setting names.
+        "cargo clippy --fix", "git -c core.fsmonitor=x status",
         // Words that reach what runs, what Claude may do, or secrets.
         "cp hook.sh .git/hooks/pre-commit", "touch .claude/settings.local.json", "cat .env", "cp a.json .mcp.json",
         "cat /Users/you/now-coding/.env.local", "echo x > .github/workflows/ci.yml",

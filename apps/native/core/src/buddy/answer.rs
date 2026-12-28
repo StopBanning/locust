@@ -146,7 +146,7 @@ fn everyday_command(command: &str, cwd: &Path) -> bool {
             matches!(word.components().next(), Some(Component::Prefix(_)));
         w.starts_with('~') || w.split('/').any(|part| part == "..") || (names_root && !inside(word, cwd)) || reaches_what_runs(word, cwd)
     });
-    if leaves || all.iter().any(|w| w.starts_with("--force") || w.starts_with("--output") || *w == "--amend" || *w == "-f" || *w == "--hard" || *w == "--delete") {
+    if leaves || all.iter().any(|w| w.starts_with("--force") || w.starts_with("--output") || *w == "--amend" || *w == "--fix" || *w == "-f" || *w == "--hard" || *w == "--delete") {
         return false;
     }
     // Each command in the chain: a risky program, or a risky subcommand of a known one.

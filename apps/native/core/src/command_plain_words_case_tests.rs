@@ -200,6 +200,37 @@ fn plain_words_says_where_what_it_prints_is_saved_and_when_that_loses_a_fil() {
     assert_eq!(view("node build.mjs > build.log").unwrap().1, false);
 }
 
+#[test]
+fn plain_words_never_says_it_only_looks_about_a_command_that_runs_or_writes() {
+    for command in [
+        "node deploy.mjs -c prod.json",
+        "node scripts/release.mjs --check",
+        "node -r ./setup.js --check app.js",
+        "python manage.py makemigrations --check",
+        "deno run --check build.ts",
+        "cargo clippy --fix",
+        "git -c core.fsmonitor=x status",
+        "git -c diff.external=x diff",
+        "git diff --output=notes.txt",
+        "git log --ext-diff -p",
+        "git grep -Ovi word",
+    ] {
+        assert!(!plain_command(command).is_some_and(|p| p.only_looks), "{command}");
+    }
+    assert!(said("git -C ../other reset --hard").unwrap().starts_with("In ../other: throws away every change"));
+    assert!(plain_command("git -C ../other reset --hard").unwrap().careful);
+    // A setting does not take a warning away.
+    assert!(plain_command("git -c user.name=me reset --hard").unwrap().careful);
+    assert_eq!(said("python script.py -m msg").as_deref(), Some("Runs the script script.py."));
+    assert_eq!(said("node deploy.mjs -p 80").as_deref(), Some("Runs the script deploy.mjs."));
+    // What only looks still says so.
+    assert_eq!(said("git -C ../other status").as_deref(), Some("In ../other: shows which files have changed. It only looks."));
+    assert_eq!(said("git --no-pager log -5").as_deref(), Some("Lists recent commits. It only looks."));
+    assert_eq!(said("cargo clippy --workspace").as_deref(), Some("Checks this Rust project for mistakes. It only looks."));
+    assert_eq!(view("python -c \"print(1)\""), None);
+    assert_eq!(view("node -e \"1\" --check"), None);
+}
+
 // case: names a setting made for the commands after it, never its value
 #[test]
 fn plain_words_names_a_setting_made_for_the_commands_after_it_never_its_val() {
