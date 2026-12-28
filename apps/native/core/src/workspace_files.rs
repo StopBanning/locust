@@ -1,5 +1,5 @@
 //! Read-only workspace listing for @ and calls, following main/workspace-files.ts.
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path, process::Command, time::Duration};
 pub const MAX: usize = 50_000;
 const SKIP: &[&str] = &[
     ".git",
@@ -36,20 +36,22 @@ pub fn from_git<'a>(listed: impl Iterator<Item = &'a str>) -> (Vec<String>, bool
 }
 
 pub fn list(root: &Path) -> (Vec<String>, bool) {
-    if let Ok(cwd)=crate::child_paths::ordinary(root)
-        && let Ok(output) = Command::new("git")
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .current_dir(cwd)
-        .output()
-        && output.status.success()
-    {
-        return from_git(String::from_utf8_lossy(&output.stdout).split('\0'));
+    list_with(root, Path::new("git"), Duration::from_secs(5))
+}
+
+/// A git that has not answered by `limit` (a drive that is gone, a stuck file watcher) is stopped, and the folder walked
+/// instead.
+fn list_with(root: &Path, git: &Path, limit: Duration) -> (Vec<String>, bool) {
+    if let Ok(cwd) = crate::child_paths::ordinary(root) {
+        let mut command = Command::new(git);
+        command
+            .args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+            .current_dir(cwd);
+        if let Ok(output) = crate::session_import::output_within(&mut command, limit)
+            && output.status.success()
+        {
+            return from_git(String::from_utf8_lossy(&output.stdout).split('\0'));
+        }
     }
     list_without_git(root)
 }
@@ -99,4 +101,25 @@ pub fn list_without_git(root: &Path) -> (Vec<String>, bool) {
     let mut truncated = false;
     walk(root, "", 0, &mut paths, &mut truncated);
     (paths, truncated)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_git_that_never_answers_does_not_hold_the_list() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("locust-slow-git-{}", crate::invariants::unique_nanos()));
+        let root = dir.join("project");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("notes.md"), "x").unwrap();
+        let git = dir.join("slow-git");
+        fs::write(&git, "#!/bin/sh\nsleep 60\n").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        let begun = std::time::Instant::now();
+        assert_eq!(list_with(&root, &git, Duration::from_millis(200)), (vec!["notes.md".to_owned()], false));
+        assert!(begun.elapsed() < Duration::from_secs(30), "{:?}", begun.elapsed());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

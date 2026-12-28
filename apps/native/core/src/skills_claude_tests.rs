@@ -100,6 +100,26 @@ fn a_link_inside_a_skill_is_not_copied_so_removing_the_copy_cannot_reach_past_it
     assert_eq!(std::fs::read_to_string(precious.join("keep.txt")).unwrap(), "keep\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_skill_that_could_not_be_copied_whole_is_left_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Temp::new();
+    let (workspace, copies) = (t.dir("ws"), t.dir("copies"));
+    let root = workspace.join(".claude/skills");
+    skill(&root, "whole");
+    skill(&root, "locked");
+    let shut = root.join("locked/steps.md");
+    std::fs::write(&shut, "steps\n").unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&shut).is_ok() {
+        return; // An administrator reads it all the same, so nothing fails to copy.
+    }
+    let plugins = prepare_claude(&copies, &workspace, false, None, false, &Sources::default());
+    assert_eq!(plugins[0].skills, ["project:whole"]);
+    assert_eq!(listing(&plugins[0].dir.join("skills")), ["whole"]);
+}
+
 #[test]
 fn a_folder_with_no_skills_hands_over_nothing_and_leaves_nothing_behind() {
     let t = Temp::new();

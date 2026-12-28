@@ -584,3 +584,21 @@ fn job218_workspace_receipt_refuses_same_path_reselection_and_damaged_revision()
     assert!(crate::native::set_open_folder_if_receipt(&other,&absent,&before).is_err());
     assert!(!other.root().join("workspace.json").exists());
 }
+
+#[test]
+fn a_launch_folder_that_is_gone_does_not_replace_the_remembered_one() {
+    let argv = vec!["locust".into()];
+    assert_eq!(
+        resolve_workspace_path(&ResolveOptions {
+            argv: &argv,
+            cwd: "",
+            install_directory: None,
+            remembered: Some("/work/shop"),
+            default_workspace: None,
+            win32: false,
+            home_directory: None,
+            system_directory: None,
+        }),
+        WorkspaceResolution { path: Some("/work/shop".into()), source: WorkspaceSource::Remembered }
+    );
+}
