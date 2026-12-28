@@ -1293,6 +1293,11 @@ pub fn branch_runs_of(json: &str) -> Vec<BranchRun> {
     let mut out = Vec::new();
     for one in arr {
         let Some(run) = one.as_object() else { continue };
+        // A PR's source may have the same name as our default branch.
+        // Filter before grouping by workflow, or it could hide that branch's actual result.
+        if matches!(run.get("event").and_then(Value::as_str), Some("pull_request" | "pull_request_target")) {
+            continue;
+        }
         if run.get("status").and_then(Value::as_str) != Some("completed") {
             continue;
         }

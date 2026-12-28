@@ -151,7 +151,7 @@ where
                 "--limit",
                 "30",
                 "--json",
-                "databaseId,conclusion,status,workflowName,url",
+                "databaseId,conclusion,status,workflowName,url,event",
             ],
             folder,
         )

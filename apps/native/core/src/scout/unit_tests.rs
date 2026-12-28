@@ -849,6 +849,33 @@ fn read_scout_github_asks_nothing_more_when_first_read_fails_and_classifies_reas
     assert_eq!(github_unread_why(&GhError::Failed("timeout".into())), ScoutGithubUnread::Unreadable);
 }
 
+#[test]
+fn job255_scout_checks_only_runs_of_the_branch_not_pull_requests() {
+    let read = read_scout_github(Path::new("/fixture"), |args, _| {
+        let joined=args.join(" ");
+        if joined.starts_with("repo view") { return Ok("main".into()); }
+        if joined.starts_with("run list") {
+            assert!(args.last().unwrap().split(',').any(|f|f=="event"),"the query must ask for each run's event");
+            return Ok(json!([
+                {"databaseId":30,"status":"completed","conclusion":"failure","workflowName":"CI",
+                 "url":"https://github.com/acme/app/actions/runs/30","event":"pull_request"},
+                {"databaseId":29,"status":"completed","conclusion":"failure","workflowName":"CI",
+                 "url":"https://github.com/acme/app/actions/runs/29","event":"pull_request_target"},
+                {"databaseId":28,"status":"completed","conclusion":"success","workflowName":"CI",
+                 "url":"https://github.com/acme/app/actions/runs/28","event":"push"},
+                {"databaseId":27,"status":"completed","conclusion":"failure","workflowName":"Lint",
+                 "url":"https://github.com/acme/app/actions/runs/27","event":"schedule"}
+            ]).to_string());
+        }
+        Ok("[]".into())
+    }, None, None).unwrap();
+    let branch=read.branch.unwrap();
+    assert_eq!(branch.runs.iter().map(|r|r.id).collect::<Vec<_>>(), vec![28,27]);
+    let facts=branch_facts(&branch.name,&branch.runs);
+    assert_eq!(facts.len(),1);
+    assert_eq!(facts[0].said,"Lint failed on main.");
+}
+
 // ---- main/scout-folder.ts folder_mark_of ----
 
 #[test]
