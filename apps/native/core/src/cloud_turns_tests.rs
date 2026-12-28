@@ -41,6 +41,8 @@ struct FakeOptions {
     existing: Option<Codespace>,
     still_open: bool,
     refuse_open: bool,
+    /// Which `git apply` answers with a failure: "check" for the trial run, "apply" for the real one.
+    apply_fails: Option<&'static str>,
 }
 
 impl FakeOptions {
@@ -50,6 +52,7 @@ impl FakeOptions {
             existing: None,
             still_open: true,
             refuse_open: false,
+            apply_fails: None,
         }
     }
 
@@ -65,6 +68,7 @@ impl FakeOptions {
             }),
             still_open: true,
             refuse_open: false,
+            apply_fails: None,
         }
     }
 }
@@ -298,6 +302,7 @@ where
     let told: RefCell<Vec<PublicCloudTurn>> = RefCell::new(Vec::new());
     let applied: RefCell<Vec<String>> = RefCell::new(Vec::new());
     let on_github = opts.on_github;
+    let apply_fails = opts.apply_fails;
     let git = |args: &[&str], _cwd: &Path| -> Result<Ran, String> {
         Ok(match args.first().copied() {
             Some("remote") if !on_github => Ran::new(2, "", "no such remote"),
@@ -308,7 +313,12 @@ where
     };
     let git_run = |args: &[&str], _cwd: &Path| -> Result<Ran, String> {
         applied.borrow_mut().push(args.join(" "));
-        Ok(Ran::new(0, "", ""))
+        let trial = args.get(1) == Some(&"--check");
+        Ok(match (args.first().copied(), apply_fails) {
+            (Some("apply"), Some("check")) if trial => Ran::new(1, "", "error: patch does not apply"),
+            (Some("apply"), Some("apply")) if !trial => Ran::new(1, "", "error: greeting.txt: Permission denied"),
+            _ => Ran::new(0, "", ""),
+        })
     };
     let turns = CloudTurns::new(
         dir.path.join("cloud-turns.json"),
@@ -1230,4 +1240,25 @@ fn a_change_comes_home_whole_in_a_folder_inside_a_repository() {
     latin.extend_from_slice(b"\xe9\n");
     super::apply_here(&shop, &latin, &real).unwrap();
     assert_eq!(fs::read(spot.path.join("latin.txt")).unwrap(), b"caf\xe9\n");
+}
+
+#[test]
+// case: a change that no longer fits the folder is not called home, and the copy there keeps it
+fn a_change_that_does_not_fit_or_does_not_go_in_is_not_called_home_and_stays_there() {
+    for (fails, said) in [("check", "no longer fits"), ("apply", "could not be applied")] {
+        let mut opts = FakeOptions::with_existing("Available");
+        opts.apply_fails = Some(fails);
+        with_world(opts, |folder, turns, computers, _told, applied| {
+            begin(turns, folder, "mission_1", None);
+            turns.settled("mission_1");
+            let CloudTurnAction::Err { message } = turns.apply("mission_1") else {
+                panic!("{fails}: called home though git refused it")
+            };
+            assert!(message.contains(said), "{fails}: {message}");
+            assert!(applied.borrow().iter().any(|c| c.starts_with("apply")), "{fails}: git apply was never asked");
+            assert_eq!(turns.turns(&["mission_1"])[0].state, CloudTurnState::There, "{fails}");
+            assert_eq!(turns.turns(&["mission_1"])[0].applied_at, None, "{fails}");
+            assert!(!computers.calls.borrow().iter().any(|c| c.starts_with("settle")), "{fails}: the copy moved on");
+        });
+    }
 }
