@@ -1407,6 +1407,18 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
     if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
 }
 
+/// Send now on a queued message that cannot go until the person changes something says why and lets go of the press:
+/// left armed, the message would go by itself whenever that changed. A passing wait keeps it, as its words promise.
+/// Called with the queued words in the box.
+fn disarm_blocked_send(s: &mut State, key: &str, forced: bool) {
+    let looking = s.settings_panel.agents.is_none() && s.settings_panel.agents_job.is_pending();
+    let lasting = s.nothing_installed || native_blocked(s) || !s.route_can_run || (!looking && !selected_ready_now(s));
+    if forced && lasting && s.queue_send_now.as_ref().is_some_and(|(armed, _)| armed == key) {
+        s.queue_send_now = None;
+        s.composer_note = send_blocked_now(s).map(str::to_owned);
+    }
+}
+
 pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     read_app_queue(s);
     if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
@@ -1463,6 +1475,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     if !can_send(s) || s.compare.composer_mode != compare_view::CompareComposerMode::Direct
         || crate::folder_confirmation::hold_send(s)
     {
+        disarm_blocked_send(s, &key, forced);
         s.draft.replace_text(draft);
         return;
     }

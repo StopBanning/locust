@@ -187,6 +187,74 @@ fn a_pressed_queue_edit_is_published_only_after_the_saved_write_lands() {
     assert!(rt.find("queued").is_some());
 }
 
+/// Words typed while a message is being saved to the queue are the next message: the queued ones leave the box.
+#[test]
+fn what_is_typed_while_a_message_is_being_queued_is_all_that_stays_in_the_box() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_here(&mut s);
+    s.attached = vec!["first.txt".into()];
+    let (release, writing) = pause_write(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    type_and_queue(&mut rt);
+    writing.recv_timeout(WAIT).expect("the message was not being saved");
+    rt.update(|s, _| {
+        s.draft.replace_text("New words. And more");
+        s.attached.push("second.txt".into());
+    });
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    assert_eq!(pairs(&rt.state.queue_rows), [("run_one", "New words.")]);
+    assert_eq!(rt.state.queue_rows[0].attachments, ["first.txt"]);
+    assert_eq!(rt.state.draft.text, "And more");
+    assert_eq!(rt.state.attached, ["second.txt"]);
+}
+
+/// Typing while a queued message is taken off the list does not hold it back, and the typing stays.
+#[test]
+fn a_queued_message_goes_while_the_next_one_is_being_typed() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"First words."}]));
+    let mut s = disk.state();
+    let (release, writing) = pause_write(&mut s);
+    let dispatch = refuse(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_send(&mut rt);
+    writing.recv_timeout(WAIT).expect("removal was requested");
+    rt.update(|s, _| s.draft.replace_text("My next thought"));
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    assert_eq!(dispatch.recv_timeout(WAIT).expect("the queued message goes"), ("run_one".into(), "First words.".into()));
+    assert_eq!(rt.state.draft.text, "My next thought");
+}
+
+/// A press that cannot send says why and is over. A wait that passes by itself keeps it.
+#[test]
+fn send_now_that_cannot_send_says_why_and_does_not_fire_later() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"First words."}]));
+    let mut s = disk.state();
+    s.route_can_run = false;
+    let dispatch = refuse(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    rt.update(|s, tx| press_queue_send(s, tx, "run_one", "one", false));
+    assert!(rt.state.queue_send_now.is_none());
+    assert!(rt.state.composer_note.as_deref().is_some_and(|why| why.contains("mode cannot run")), "{:?}", rt.state.composer_note);
+    // The team list is being read again: this one settles by itself.
+    let (settle, settled) = mpsc::channel::<()>();
+    rt.update(|s, _| {
+        s.route_can_run = true;
+        s.composer_note = None;
+        s.team.request(settled, |settled| { let _ = settled.recv_timeout(WAIT); Err("Fixture team list".into()) });
+    });
+    rt.update(|s, tx| press_queue_send(s, tx, "run_one", "one", false));
+    assert!(rt.state.queue_send_now.is_some(), "it goes once the list is read");
+    assert!(rt.state.composer_note.is_none() && !rt.state.queue_io.writing());
+    assert!(dispatch.try_recv().is_err());
+    drop(settle);
+}
+
 // case: Another queued Send waits while the first Send is still being acknowledged.
 // Electron: apps/desktop/src/renderer/src/a-restored-queue-waits-for-send.test.ts:103 — a second actual Send cannot dispatch before the first acknowledgment.
 #[test]
