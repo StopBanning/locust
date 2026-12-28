@@ -1825,7 +1825,11 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
-    let now = epoch_ms();
+    poll_at(s, epoch_ms(), clock, tx)
+}
+
+/// [`poll`] at `now`, in milliseconds since 1970.
+fn poll_at(s: &mut State, now: u64, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = poll_open(s) | poll_setup(s);
     if s.quit_after_setup && !s.setup_busy { stop_listening(); std::process::exit(0); }
     if let Some(cut) = s.sheet_job.take() {
@@ -2045,3 +2049,7 @@ mod the_furry_ghost_reacts_to_the_hand_tests;
 #[cfg(test)]
 #[path = "the_bubble_answers_an_everyday_ask_tests.rs"]
 mod the_bubble_answers_an_everyday_ask_tests;
+
+#[cfg(test)]
+#[path = "the_buddy_lives_through_a_long_night_tests.rs"]
+mod the_buddy_lives_through_a_long_night_tests;

@@ -340,3 +340,7 @@ their plain-text path. No dependency or licence changes.
 - `rune::DRAWN_LAYER_Z`: the `zPosition` the window's drawing gets once the window has a system material, as a public
   constant. A native view meant to be seen over the drawing (Locust's web views) puts its own layer above it; being the
   later subview is not enough. Held by `src/ui/page_card_ui_tests.rs`.
+
+- `pixels::fit_in`: a picture with `SurfaceFit::Fit` in a box less than a device pixel wide or high fills the box. It
+  asked for a size between 1 and less than 1, which panics, and closed Code Buddy as a helper shrank away (28 Dec).
+  Held by `a_picture_fits_a_box_smaller_than_a_pixel` and `src/the_buddy_lives_through_a_long_night_tests.rs`.
