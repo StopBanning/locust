@@ -4016,7 +4016,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         scout_cards::sent_comment(
                             s,
                             cid.clone(),
-                            started.conversation_id.clone(),
+                            send_away::turn_of(&started),
                             id.clone(),
                         );
                         if s.scout

@@ -462,7 +462,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     if !admitted.listed_in(&s.recent) { s.send_admitted_rows.push(admitted); }
                 }
                 if let Some((card, teammate, _)) = send.scout.take() {
-                    scout_cards::sent_comment(s, card, started.conversation_id.clone(), teammate);
+                    scout_cards::sent_comment(s, card, turn_of(&started), teammate);
                 }
                 if let Some(key) = &send.origin.queue_key {
                     move_queue(s, key, &started.conversation_id, false, cloud_mission);
@@ -564,7 +564,7 @@ impl AwayStop {
 }
 
 /// The turn a start made. A host that does not say names only the conversation, which is its first turn.
-fn turn_of(started: &Started) -> String {
+pub(super) fn turn_of(started: &Started) -> String {
     started.turn.clone().unwrap_or_else(|| started.conversation_id.clone())
 }
 

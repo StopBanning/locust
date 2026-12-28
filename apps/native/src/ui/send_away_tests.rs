@@ -1486,6 +1486,49 @@ fn a_reply_stopped_then_left(refuses: Option<&'static str>) -> StoppedReply {
     reply
 }
 
+/// A `/locust` ask sent into a conversation that already answered something waits for its own turn's answer. The first
+/// turn's old answer must never come back as a card ready to post in public.
+#[test]
+fn an_ask_from_github_waits_for_its_own_turn_not_the_conversations_first() {
+    for left in [false, true] {
+        let mut rt = refusal_fixture();
+        let _folder = with_a_queue_file(&mut rt);
+        completed(recorded(&rt, ORIGINAL, None));
+        let turn = recorded(&rt, REPLY, Some(ORIGINAL));
+        let store = rt.state.data.clone().unwrap();
+        store.save_json("scout.json", &serde_json::json!({"settings":{"on":false},"cards":[
+            {"cardId":"ask-fixture","at":"2026-12-20T12:00:00Z","key":"comment-ask:fixture","urgency":"now","said":"Fixture",
+             "commentAsk":{"id":"fixture-comment","repository":"example/fixture","number":2,
+                "url":"https://github.com/example/fixture/issues/2","message":"Made-up ask."}}
+        ]})).unwrap();
+        let (go, answers) = mpsc::channel::<Result<Started, String>>();
+        let answers = std::sync::Mutex::new(answers);
+        rt.state.test_send = Some(Arc::new(move |_: Option<String>, _: String| answers.lock().unwrap().recv_timeout(HOLD).unwrap()));
+        let (land, landed) = mpsc::channel();
+        let waker: Waker = Arc::new(move || { let _ = land.send(()); });
+        rt.state.sending.set_waker(waker.clone());
+        rt.state.send_waker = Some(waker);
+        rt.update(|s, tx| {
+            s.selected_ready = true;
+            s.route_can_run = true;
+            s.scout.pending_send_card_id = Some("ask-fixture".into());
+            s.draft.replace_text(WORDS);
+            send(s, tx);
+        });
+        assert!(rt.state.sending.is_pending());
+        if left {
+            press(&mut rt, "sidebar-home-button");
+            assert_eq!(rt.state.detached_sends.len(), 1);
+        }
+        answer(&mut rt, &go, &landed, replied());
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(store.root().join("scout.json")).unwrap()).unwrap();
+        let waiting: Vec<&String> = kept["commentTurns"].as_object().expect("the ask waits for its answer").keys().collect();
+        assert_eq!(waiting, [REPLY], "left: {left}");
+        assert!(kept["cards"].as_array().unwrap().is_empty(), "nothing to post yet: {kept}");
+        drop(turn);
+    }
+}
+
 /// The host's answer to a reply names the conversation and, apart from it, the turn.
 fn replied() -> Result<Started, String> {
     Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: Some(REPLY.into()) })
