@@ -64,6 +64,15 @@ fn preview(bytes: &[u8]) -> vt100::Parser {
     p
 }
 
+/// A Chinese letter or an emoji takes two cells of the screen and is one letter of the words copied.
+#[test]
+fn wide_letters_are_copied_without_a_space_after_each() {
+    let p = preview("日本🙂a\r\nb".as_bytes());
+    assert_eq!(selected_words(p.screen(), 0, 6), "日本🙂a");
+    assert_eq!(selected_words(p.screen(), 7, 0), "日本🙂a ", "an empty cell is still a space");
+    assert!(selected_words(p.screen(), 0, 40).ends_with("\nb"));
+}
+
 /// A real shell in a fresh folder running `script`.
 fn shell(script: &str) -> (terminal::Terminal, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("locust-terminal-port-{}", native::uuid_v4().unwrap()));

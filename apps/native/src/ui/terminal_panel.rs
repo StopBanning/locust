@@ -1006,6 +1006,25 @@ fn grid(screen: &vt100::Screen, l: &crate::look::controls::Look, selection: Opti
     }
     out
 }
+/// The words between two cells of the screen, either way round, each row on its own line.
+fn selected_words(screen: &vt100::Screen, a: usize, b: usize) -> String {
+    let cols = screen.size().1.get() as usize;
+    let mut out = String::new();
+    for pos in a.min(b)..=a.max(b) {
+        if pos > a.min(b) && pos % cols == 0 {
+            out.push('\n');
+        }
+        if let Some(c) = screen.cell((pos / cols) as u16, (pos % cols) as u16) {
+            // The second half of a wide letter: the letter is already there.
+            if c.is_wide_continuation() {
+                continue;
+            }
+            out.push_str(if c.contents().is_empty() { " " } else { c.contents() });
+        }
+    }
+    out
+}
+
 fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     // Ctrl+` is the window's, to close the terminal it is typing in; the shell never sees it.
     if is_toggle_key(event) {
@@ -1018,29 +1037,7 @@ fn input(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     // chord goes on to the shell (Ctrl+C, an interrupt, off macOS).
     if event.is_command('c') && !event.mods.alt && s.terminal.selection.is_some() {
         let parser = crate::invariants::lock(&t.screen);
-        let screen = parser.screen();
-        let (_, cols) = screen.size();
-        let words = if let Some((a, b)) = s.terminal.selection {
-            let mut out = String::new();
-            for pos in a.min(b)..=a.max(b) {
-                if pos > a.min(b) && pos % cols.get() as usize == 0 {
-                    out.push('\n');
-                }
-                if let Some(c) = screen.cell(
-                    (pos / cols.get() as usize) as u16,
-                    (pos % cols.get() as usize) as u16,
-                ) {
-                    out.push_str(if c.contents().is_empty() {
-                        " "
-                    } else {
-                        c.contents()
-                    });
-                }
-            }
-            out
-        } else {
-            String::new()
-        };
+        let words = s.terminal.selection.map(|(a, b)| selected_words(parser.screen(), a, b)).unwrap_or_default();
         tx.copy_with_status(words, |s: &mut State, written, _| {
             if !written {
                 s.terminal.error = Some(COPY_FAILED.into());
