@@ -259,7 +259,8 @@ impl Effects for Arc<Fake> {
     }
     fn latest(&self, _: &str) -> Option<Release> {
         self.calls.lock().unwrap().latest += 1;
-        Some(self.latest.clone())
+        // No version at all is npm not answering.
+        (!self.latest.version.is_empty()).then(|| self.latest.clone())
     }
     fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
         self.held.clone()
@@ -461,6 +462,34 @@ fn says_when_an_update_failed_and_keeps_saying_it() {
 }
 
 #[test]
+fn a_look_nobody_answered_is_made_again_at_the_next_tick() {
+    let (u, f) = run(Setup { latest: Some(Release { version: String::new(), published_at: None }), ..setup() });
+    u.tick();
+    assert_eq!(u.state().checked_at, None, "nothing was heard, so nothing was checked");
+    u.tick();
+    assert_eq!(f.calls.lock().unwrap().latest, 2);
+}
+
+#[test]
+fn a_failed_update_is_not_said_once_that_version_is_installed_another_way() {
+    let failed = Status::Failed { version: "0.156.1".into(), what: "npm could not replace the files.".into(), at: "2026-09-24T11:00:00.000Z".into() };
+    let saved = Saved { checked_at: Some(now() - HOUR), latest: [("@openai/codex".to_owned(), released("0.156.1", 40))].into(), last: [("codex".to_owned(), failed)].into(), ..nothing_saved() };
+    let fake = Arc::new(Fake {
+        saved: Mutex::new(Some(saved)),
+        in_use: false,
+        latest: released("0.156.1", 40),
+        install_ok: true,
+        discovered: Discovered { version: Some("0.156.1".into()), ..codex() },
+        held: None,
+        calls: Mutex::new(Calls::default()),
+        gate: Mutex::new(None),
+    });
+    let u = Updates::new(Box::new(fake));
+    u.tick();
+    assert_eq!(first(&u), Status::Current);
+}
+
+#[test]
 fn a_past_update_is_said_again_until_something_newer_is_out() {
     // 0.156.1 landed last time; discovery now reports it, and npm's newest is the same: the row keeps saying so.
     let last = Status::Updated { from: "0.153.0".into(), to: "0.156.1".into(), at: "2026-09-24T11:00:00.000Z".into() };
@@ -642,6 +671,10 @@ fn the_real_effects_refuse_to_run_in_a_test() {
     let saved = Saved { automatic: false, chosen: true, ..nothing_saved() };
     m.save(&saved);
     assert_eq!(m.load(), Some(saved));
+    // Nothing else is left beside it, and a file that is there but cannot be read never turns updates back on.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::write(dir.join(FILE), "").unwrap();
+    assert!(m.load().is_some_and(|saved| !saved.automatic && saved.chosen));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -680,6 +713,8 @@ fn a_runtimes_row_offers_update_when_the_download_is_the_persons_to_start_not_fo
     assert!(!offers_update(Some(&waiting_view(Why::TooNew))));
     assert!(!offers_update(Some(&view(Status::Updating { version: "0.156.1".into() }))));
     assert!(!offers_update(Some(&view(Status::Current))));
+    // One that failed is offered again: "stopped unexpectedly" is never tried again on its own.
+    assert!(offers_update(Some(&view(Status::Failed { version: "0.156.1".into(), what: UNEXPECTED_STOP.into(), at: "2026-09-24T11:05:00".into() }))));
     assert!(!offers_update(None));
 }
 
@@ -1174,4 +1209,21 @@ fn windows_in_use_asks_powershell_with_utf8_normalizes_slashes_and_fails_closed(
     assert!(in_use_from("win32", folder, Err("powershell exited 1")).is_err());
     assert!(in_use_from("win32", folder, Ok(b"   \r\n")).is_err());
     assert!(in_use_from("darwin", "/opt/homebrew/lib/node_modules/@openai/codex", Ok(b"")).is_err());
+}
+
+/// What the window's update holds is seen by whatever process starts the turns, and let go with it.
+#[test]
+fn an_agent_being_replaced_is_seen_from_its_lock_and_only_while_it_is_held() {
+    let root = std::env::temp_dir().join(format!("locust-updates-lock-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(root.join("native")).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    assert!(!being_replaced(&store, "codex"));
+    assert!(!store.root().join("runtime-updating-codex.lock").exists(), "asking leaves nothing behind");
+    let held = hold_replacing(store.root(), "codex").unwrap();
+    assert!(being_replaced(&store, "codex"));
+    assert!(!being_replaced(&store, "copilot"), "another agent is not held back by it");
+    drop(held);
+    assert!(!being_replaced(&store, "codex"));
+    let _ = std::fs::remove_dir_all(&root);
 }

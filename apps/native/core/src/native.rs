@@ -3924,6 +3924,13 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     // one that is not says which kind of not ready.
     clock.track(origin.window_send_id.as_deref(), runtime_name);
     clock.mark(crate::start_timing::Phase::Looking);
+    // First, and for an added account too: it is the same program, and its files are being written over.
+    if crate::agent_updates::being_replaced(store, runtime_name) {
+        return Err(format!(
+            "{} is updating to its newest version. Try again in a moment.",
+            crate::failure_words::runtime_display_name(runtime_name)
+        ));
+    }
     if let Some(why) = start_readiness_refusal(runtime_name, effective_account.as_deref()) {
         return Err(why);
     }

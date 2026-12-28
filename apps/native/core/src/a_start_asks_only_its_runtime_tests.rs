@@ -307,6 +307,20 @@ fn a_real_start_on_a_runtime_whose_check_did_not_answer_is_said_unconfirmed_neve
     assert_eq!(t.missions(), 0, "nothing was started or recorded");
 }
 
+/// The update runs in the window's process and the start in another: a turn begun while its program is written over
+/// would die partway.
+#[test]
+fn a_real_start_on_an_agent_being_updated_is_refused_and_nothing_is_recorded() {
+    let t = Temp::new("replaced");
+    let _g = hooks::install(t.store(), fake_codex());
+    let h = install(harness(60_000));
+    h.set_held(vec![runtime("codex", Probe::Ready)]);
+    let held = crate::shared_write::hold(t.store().root(), "runtime-updating-codex").unwrap();
+    assert_eq!(send_to_codex(&t).unwrap_err(), "Codex CLI is updating to its newest version. Try again in a moment.");
+    assert_eq!(t.missions(), 0, "nothing was started or recorded");
+    drop(held);
+}
+
 #[test]
 fn a_real_start_on_a_runtime_discovery_does_not_find_is_refused_as_not_installed() {
     let t = Temp::new("missing");
