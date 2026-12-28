@@ -110,6 +110,37 @@ fn a_closed_browser_with_a_sign_ins_list_still_looks_again_only_once_a_second() 
 }
 
 #[test]
+fn a_closed_browser_s_tabs_are_looked_at_once_a_second_unless_one_is_at_work() {
+    let d = dirs();
+    let mut s = window(&d, "one");
+    let host = s.browser.host.clone();
+    let tab = crate::invariants::lock(&host).add(Profile(None)).unwrap();
+    crate::invariants::lock(&host).open = false;
+    let settle = |loading: bool| {
+        let mut h = crate::invariants::lock(&host);
+        let t = h.tabs.iter_mut().find(|t| t.id == tab).unwrap();
+        t.commands.clear();
+        t.loading = loading;
+    };
+    settle(false);
+    assert_eq!(keep_up(&mut s), RESTING, "left behind, it needs no 100 ms");
+    settle(true);
+    assert_eq!(keep_up(&mut s), BUSY, "a page still loading");
+    settle(false);
+    crate::invariants::lock(&host).tabs[0].commands.push_back(crate::browser::Command::Reload);
+    assert_eq!(keep_up(&mut s), BUSY, "a press not yet carried out");
+    settle(false);
+    let ticket = crate::invariants::lock(&host).begin_activity(crate::browser::Activity { teammate: "scout".into(), action: "reads", detail: None });
+    // The person closes the browser while the teammate still works in it.
+    crate::invariants::lock(&host).open = false;
+    assert_eq!(keep_up(&mut s), BUSY, "a teammate at work");
+    crate::invariants::lock(&host).end_activity(ticket);
+    assert_eq!(keep_up(&mut s), RESTING);
+    crate::invariants::lock(&host).open = true;
+    assert_eq!(keep_up(&mut s), BUSY, "opened again");
+}
+
+#[test]
 fn other_frames_do_not_queue_a_trail_of_browser_wakes() {
     let mut rt = rune::Runtime::new(State::default(), |_, _| col(), (300.0, 200.0), rune::Env::new(true, 1.0));
     rt.state.browser.initialized = true;
@@ -119,7 +150,11 @@ fn other_frames_do_not_queue_a_trail_of_browser_wakes() {
         plan_next_look(s, tx);
         false
     });
-    crate::invariants::lock(&rt.state.browser.host).add(Profile(None)).unwrap();
+    {
+        let mut h = crate::invariants::lock(&rt.state.browser.host);
+        h.add(Profile(None)).unwrap();
+        h.open = true;
+    }
     rt.frame(0.0);
     let first = rt.wake_deadline().unwrap();
     assert_eq!(first, BUSY.as_secs_f64());

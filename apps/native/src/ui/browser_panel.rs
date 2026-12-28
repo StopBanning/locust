@@ -244,7 +244,7 @@ fn schedule_look(s: &mut State, tx: &mut Tx) {
     }
 }
 
-/// How soon the browser looks again: while it shows or holds tabs, often enough to follow its pages.
+/// How soon the browser looks again while it shows or one of its tabs is at work: often enough to follow its pages.
 pub(super) const BUSY: Duration = Duration::from_millis(100);
 /// Host refresh cadence hint when there is nothing to follow, not an idle wake.
 const RESTING: Duration = Duration::from_secs(1);
@@ -374,7 +374,10 @@ fn keep_up(s: &mut State) -> Duration {
             s.browser.workspace_for = key;
         }
     }
-    if h.open || !h.tabs.is_empty() { BUSY } else { RESTING }
+    // Closed, its tabs are followed closely only while one loads, has something still to be told, or a teammate works in
+    // it: left behind, they had the window look ten times a second all day.
+    let followed = h.open || !h.activities.is_empty() || h.tabs.iter().any(|t| t.loading || !t.commands.is_empty());
+    if followed { BUSY } else { RESTING }
 }
 /// `.lc-viewer__action` / `.lc-viewer__close` (shell.css:21173-21190 at 3f8b2e0b2): a `size` glyph in 3 of padding with
 /// the control radius, transparent in muted ink; under the pointer, primary ink on the control fill. The rule has no
