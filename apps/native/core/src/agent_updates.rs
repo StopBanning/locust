@@ -845,7 +845,7 @@ pub fn being_replaced(store: &crate::store::Store, runtime: &str) -> bool {
         && store.root().join(format!("{}.lock", replacing(runtime))).exists()
         && crate::shared_write::open(store, &replacing(runtime)).is_ok_and(|file| match file.try_lock() {
             Ok(()) => {
-                let _ = file.unlock();
+                drop(crate::shared_write::Locked::new(file));
                 false
             }
             Err(error) => matches!(error, std::fs::TryLockError::WouldBlock),
