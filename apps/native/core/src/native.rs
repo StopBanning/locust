@@ -513,6 +513,11 @@ struct Route {
     account: Option<String>,
 }
 /// teammate-store.ts: isTeammateRoute. A malformed route reads as no route.
+/// Whether a teammate's saved agent can be read; one that cannot is refused on every save.
+pub fn route_reads(route: &Value) -> bool {
+    route_of(route).is_some()
+}
+
 fn route_of(v: &Value) -> Option<Route> {
     let runtime = v["runtime"].as_str().filter(|r| RUNTIMES.contains(r))?;
     let model = v["model"]

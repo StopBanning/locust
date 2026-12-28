@@ -953,8 +953,11 @@ fn save_entry(panel: &Panel, store: &locust_core::store::Store, mut entry: Value
         return people::save_teammate_id(store, entry);
     }
     // Reading the route into the form fills in what it left unsaid, which is no change of it. A pick is (pick_model).
-    if !panel.route_changed {
-        entry["route"] = panel.opened["route"].clone();
+    // An agent the record names in a way that does not read is: what the form shows takes its place, or no edit of this
+    // teammate could ever be saved.
+    let opened = &panel.opened["route"];
+    if !panel.route_changed && (opened.is_null() || locust_core::native::route_reads(opened)) {
+        entry["route"] = opened.clone();
     }
     people::save_teammate_edit(store, &panel.opened, &entry)
 }
