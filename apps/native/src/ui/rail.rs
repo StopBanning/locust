@@ -439,7 +439,7 @@ fn rename_row(s: &State, mission: &SidebarMission, rename_id: &str, l: &crate::l
         if let Some(store) = &s.data {
             let keys = conversation_list::conversation_keys(&row);
             let root = row.root_id.as_deref().unwrap_or(&row.mission_id);
-            if let Err(words) = org::change(store, &mut s.org, |store, org| org::rename_conversation(store, org, root, &keys, &next.text)) {
+            if let Err(words) = org::rename_conversation(store, &mut s.org, root, &keys, &next.text) {
                 s.status = words;
                 s.status_tone = StatusTone::Amber;
             }

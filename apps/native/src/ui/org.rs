@@ -223,30 +223,6 @@ pub fn load_org(store: &Store) -> OrgState {
     state
 }
 
-/// Every change the window makes to names, pins and put-away marks: under teammates.json's own lock, and made to the
-/// file as it is now, so a name or a teammate the engine saved meanwhile (a relayed turn is named there) is kept.
-/// A refused change leaves what is on screen as it was. `make` takes no lock of its own.
-pub fn change(
-    store: &Store,
-    state: &mut OrgState,
-    make: impl FnOnce(&Store, &mut OrgState) -> Result<(), String>,
-) -> Result<(), String> {
-    let _gate = locust_core::people::hold_writes_for(store)?;
-    let now = load_org(store);
-    state.teammates_org_unreadable = now.teammates_org_unreadable;
-    if now.teammates_org_unreadable {
-        // What is on screen stays; there is no file to add to.
-        return Err("Teammates could not be read".into());
-    }
-    let mut next = state.clone();
-    next.titles = now.titles;
-    next.pins = now.pins;
-    next.settled = now.settled;
-    make(store, &mut next)?;
-    *state = next;
-    Ok(())
-}
-
 /// The saved routines from the same file, read only; none when it is missing or unreadable.
 pub fn routine_names(store: &Store) -> Vec<RoutineName> {
     let own = store.root().join("routines.json");
@@ -345,17 +321,19 @@ fn source_file(store: &Store, path: &Path, name: &str, max: u64) -> Result<Value
     }
 }
 
-/// Edit the current organization fields under the same file gate as the
-/// engine's owner/title writers. A stale window is never a complete file.
+/// Every change the window makes to names, pins and put-away marks: under teammates.json's own lock, and made to the
+/// file as it is now, so a name or a teammate the engine saved meanwhile (a relayed turn is named there) is kept.
+/// A refused change leaves what is on screen as it was. It takes the lock itself: a caller already holding it would
+/// wait for itself and be refused.
 fn change_org(store: &Store, state: &mut OrgState,
     change: impl FnOnce(&mut OrgState) -> Result<(), String>) -> Result<(), String> {
-    if state.teammates_org_unreadable {
-        return Err("Teammates could not be read".into());
-    }
     let _lock = locust_core::people::hold_writes_for(store)?;
     let path = store.teammates_json_path().map_err(|e| e.to_string())?;
-    let mut body = source_file(store, &path, "teammates.json", MAX_TEAMMATES_BYTES)?;
-    if body["schemaVersion"] != json!(1) { return Err("Teammates could not be read".into()); }
+    let read = source_file(store, &path, "teammates.json", MAX_TEAMMATES_BYTES).ok()
+        .filter(|body| body["schemaVersion"] == json!(1));
+    // As the file is now, not as the window last found it: one put right since then takes the change.
+    state.teammates_org_unreadable = read.is_none();
+    let Some(mut body) = read else { return Err("Teammates could not be read".into()) };
     let mut next = state.clone();
     next.titles = parse_titles(&body);
     next.pins = parse_pins(&body);
@@ -778,7 +756,7 @@ mod review_tests {
         std::fs::write(store.teammates_json_path().unwrap(), json!({"schemaVersion":1,"teammates":[],"missionOwners":owners}).to_string()).unwrap();
         let mut state = load_org(&store);
         assert!(!state.teammates_org_unreadable);
-        change(&store, &mut state, |store, org| pin_mission(store, org, "m_1", true)).unwrap();
+        pin_mission(&store, &mut state, "m_1", true).unwrap();
         assert_eq!(load_org(&store).pins, ["m_1"]);
     }
 
@@ -788,7 +766,7 @@ mod review_tests {
         std::fs::write(store.teammates_json_path().unwrap(), r#"{"schemaVersion":1,"teammates":[]}"#).unwrap();
         let mut state = load_org(&store);
         locust_core::people::set_mission_title(&store, "m_relay", "Wren's replies").unwrap();
-        change(&store, &mut state, |store, org| pin_mission(store, org, "m_other", true)).unwrap();
+        pin_mission(&store, &mut state, "m_other", true).unwrap();
         let kept = load_org(&store);
         assert_eq!(kept.titles.get("m_relay").map(String::as_str), Some("Wren's replies"));
         assert_eq!(kept.pins, ["m_other"]);
@@ -800,13 +778,13 @@ mod review_tests {
         let (_dir, store) = temp_store();
         let mut state = load_org(&store);
         locust_core::people::set_mission_title(&store, "m_relay", "Wren's replies").unwrap();
-        change(&store, &mut state, |store, org| toggle_conversation_pin(store, org, "m_other", &["m_other".to_owned()])).unwrap();
+        toggle_conversation_pin(&store, &mut state, "m_other", &["m_other".to_owned()]).unwrap();
         let saved = load_org(&store);
         assert_eq!(saved.titles.get("m_relay").map(String::as_str), Some("Wren's replies"));
         assert_eq!(saved.pins, ["m_other"]);
         assert_eq!(state.titles, saved.titles, "the window shows the name as well");
         // The lock is let go: a second change goes through.
-        change(&store, &mut state, |store, org| settle_mission(store, org, "m_other", Some(None))).unwrap();
+        settle_mission(&store, &mut state, "m_other", Some(None)).unwrap();
         assert!(load_org(&store).titles.contains_key("m_relay"));
     }
 
@@ -817,7 +795,7 @@ mod review_tests {
         rename_mission(&store, &mut state, "m", "Named").unwrap();
         let path = store.teammates_json_path().unwrap();
         std::fs::write(&path, "{broken").unwrap();
-        assert!(change(&store, &mut state, |store, org| pin_mission(store, org, "m", true)).is_err());
+        assert!(pin_mission(&store, &mut state, "m", true).is_err());
         assert_eq!(state.titles.get("m").map(String::as_str), Some("Named"));
         assert!(state.pins.is_empty());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{broken");
